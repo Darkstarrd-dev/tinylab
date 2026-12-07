@@ -109,10 +109,15 @@ var loomyContextWindowOverrides = map[string]int{
 	"spark-x2.6-preview": 262_144,
 }
 
-// loomyImageCapabilityOverrides 是「远端漏报但实测能读图」的补报表。
-// ⚠️ 只放实测确认的个案；qwen-3.8-max 远端只下发 text 却实测读得出图
-// （2026-10-14 用户报障）。
-var loomyImageCapabilityOverrides = map[string]bool{"qwen-3.8-max": true}
+// loomyImageCapabilityOverrides 是「远端漏报或离线兜底需补报但实测能读图」的补报表。
+// ⚠️ 键必须小写（loomyCatalogKey 归一）；只放实测确认 ✅ 的个案（ref loomy-product.ts）。
+var loomyImageCapabilityOverrides = map[string]bool{
+	"qwen-3.8-max":        true,
+	"deepseek-v4.1-flash": true,
+	"kimi-k2.6":           true,
+	"qwen3.8-flash":       true,
+	"mimo-v2.5":           true,
+}
 
 // loomyCatalogKey 归一化查表键（小写 + 去首尾空白）。
 // ⚠️ 归一只能发生在查表那一刻，绝不改对外 model.id。
@@ -282,9 +287,25 @@ func (m *Manager) loomyFetchModels(ctx context.Context, token string) ([]loomyRe
 	return models, nil
 }
 
-// loomyRemoteModels 返回缓存的远端目录（过期则刷新）。失败/冷却/并发时返回 nil
-// （调用方回落兜底表）。目录与账号无关：进程级缓存 + 并发去重；无可用凭据时
-// 不发请求（ref fetchModels 的同款取舍）。
+// mergeLoomyRemoteCatalogs 将多账号拉取到的远端目录按 id 去重取并集（先到先得、保留顺序）。
+// 对齐上游 7f4f4e4b（GitHub #207）：多账号目录内容可能不同，单账号失败不拖垮整体。
+func mergeLoomyRemoteCatalogs(catalogs [][]loomyRemoteModel) []loomyRemoteModel {
+	var merged []loomyRemoteModel
+	seen := make(map[string]bool)
+	for _, cat := range catalogs {
+		for _, entry := range cat {
+			if seen[entry.ID] {
+				continue
+			}
+			seen[entry.ID] = true
+			merged = append(merged, entry)
+		}
+	}
+	return merged
+}
+
+// loomyRemoteModels 返回缓存的远端目录（过期则遍历全部启用账号分别拉取并按 id 取并集）。
+// 单账号失败不拖垮整体；全部失败/无可用凭据/冷却/并发时返回 nil（调用方回落兜底表）。
 func (m *Manager) loomyRemoteModels(ctx context.Context) []loomyRemoteModel {
 	loomyCatalogCache.mu.Lock()
 	now := time.Now()
@@ -301,36 +322,54 @@ func (m *Manager) loomyRemoteModels(ctx context.Context) []loomyRemoteModel {
 		loomyCatalogCache.mu.Unlock()
 		return nil // 并发去重：等待者直接回落兜底表，不排队
 	}
-	var token string
+	var tokens []string
+	seenTok := make(map[string]bool)
 	for _, acc := range m.Accounts("loomy") {
 		if !acc.Enabled {
 			continue
 		}
 		if cred, err := m.loomyCredentialFor(acc.ID); err == nil && cred.AccessToken != "" {
-			token = cred.AccessToken
-			break
+			if !seenTok[cred.AccessToken] {
+				seenTok[cred.AccessToken] = true
+				tokens = append(tokens, cred.AccessToken)
+			}
 		}
 	}
-	if token == "" {
+	if len(tokens) == 0 {
 		loomyCatalogCache.mu.Unlock()
 		return nil
 	}
 	loomyCatalogCache.inflight = true
 	loomyCatalogCache.mu.Unlock()
 
-	models, err := m.loomyFetchModels(ctx, token)
+	catalogs := make([][]loomyRemoteModel, 0, len(tokens))
+	var lastErr error
+	for _, token := range tokens {
+		list, err := m.loomyFetchModels(ctx, token)
+		if err != nil {
+			lastErr = err
+			if m.logger != nil {
+				m.logger.Warn("[jethub] loomy 单账号远端目录拉取失败（继续尝试其余账号）：%v", err)
+			}
+			continue
+		}
+		if len(list) > 0 {
+			catalogs = append(catalogs, list)
+		}
+	}
+	models := mergeLoomyRemoteCatalogs(catalogs)
 
 	loomyCatalogCache.mu.Lock()
 	loomyCatalogCache.inflight = false
 	loomyCatalogCache.fetched = time.Now()
-	loomyCatalogCache.failed = err != nil || len(models) == 0
-	if err == nil && len(models) > 0 {
+	loomyCatalogCache.failed = len(models) == 0
+	if len(models) > 0 {
 		loomyCatalogCache.models = models
 	}
 	loomyCatalogCache.mu.Unlock()
-	if err != nil {
-		if m.logger != nil {
-			m.logger.Warn("[jethub] loomy 远端目录拉取失败（回落兜底表）：%v", err)
+	if len(models) == 0 {
+		if lastErr != nil && m.logger != nil {
+			m.logger.Warn("[jethub] loomy 远端目录拉取全部失败（回落兜底表）：%v", lastErr)
 		}
 		return nil
 	}
@@ -358,13 +397,43 @@ func loomyModelTable(models []loomyRemoteModel) ModelTable {
 	return out
 }
 
+// loomyFallbackWithSupplement 在静态兜底表上补齐上游新增的 DeepSeek-V4.1-Flash（ctx 1048576），
+// 无需修改共享文件 trae_model.go（对齐 ref loomy-product.ts LOOMY_FALLBACK_MODELS）。
+func loomyFallbackWithSupplement() ModelTable {
+	base := loomyFallbackModels()
+	for _, md := range base {
+		if md.ID == "DeepSeek-V4.1-Flash" {
+			return base
+		}
+	}
+	ds41 := config.ModelDef{
+		ID:        "DeepSeek-V4.1-Flash",
+		Alias:     "DeepSeek V4.1 Flash · x2.0",
+		Note:      "ctx 1048576; efforts none/low/medium/high/xhigh; default high",
+		QuotaType: "limited",
+	}
+	out := make(ModelTable, 0, len(base)+1)
+	inserted := false
+	for _, md := range base {
+		out = append(out, md)
+		if !inserted && md.ID == "deepseek-v4-flash-0731" {
+			out = append(out, ds41)
+			inserted = true
+		}
+	}
+	if !inserted {
+		out = append(out, ds41)
+	}
+	return out
+}
+
 // LoomyModelsFor 是 Product.ModelsFor 的动态来源：远端优先（有缓存才用），
-// 未落地时回落静态兜底表。SyncKeys 与 /models API 共用这一份。
+// 未落地时回落含 DeepSeek-V4.1-Flash 的兜底表。SyncKeys 与 /models API 共用这一份。
 func LoomyModelsFor(m *Manager) ModelTable {
 	if m != nil {
 		if models := m.loomyRemoteModels(context.Background()); len(models) > 0 {
 			return loomyModelTable(models)
 		}
 	}
-	return loomyFallbackModels()
+	return loomyFallbackWithSupplement()
 }

@@ -157,22 +157,34 @@ func fixNicknameMojibake(raw, uid string) string {
 	return raw
 }
 
-// latin1ToUTF8 treats each byte of raw as a latin-1 rune and re-encodes.
+// latin1ToUTF8 将被误按 Latin-1 逐字节解码成 Unicode 码点的 UTF-8 乱码还原为原始 UTF-8。
+//
+// ⚠️ Go 的 string 本身已是 UTF-8，原实现直接取 []byte(raw) 等价于原样不动；
+// 正确做法是逐 rune 检查全部 <= 0xFF 后把每个 rune 低 8 位收为 []byte，
+// 再校验还原出的字节序列是否为合法 UTF-8 且非纯 ASCII。
 func latin1ToUTF8(raw string) string {
-	bytes := []byte(raw)
-	needsFix := false
-	for _, b := range bytes {
-		if b >= 0x80 {
-			needsFix = true // multibyte utf8 sequence misread as latin1
+	var buf []byte
+	hasHigh := false
+	for _, r := range raw {
+		if r > 0xFF {
+			return raw // 已含非 Latin-1 字符（例如正常中文），绝不改写
 		}
+		if r >= 0x80 {
+			hasHigh = true
+		}
+		buf = append(buf, byte(r))
 	}
-	if !needsFix {
-		return raw
+	if !hasHigh {
+		return raw // 纯 ASCII 无需还原
 	}
-	// The reference re-decodes with Buffer.from(latin1).toString('utf8'):
-	// i.e. treat the string bytes as a UTF-8 sequence if valid.
-	if isValidUTF8(bytes) {
-		return string(bytes)
+	if isValidUTF8(buf) {
+		decoded := string(buf)
+		// 确认结果非纯 ASCII（高字节组合成合法多字节 UTF-8 字符）
+		for _, r := range decoded {
+			if r >= 0x80 {
+				return decoded
+			}
+		}
 	}
 	return raw
 }

@@ -32,11 +32,14 @@ const probeMaxRead = 4096
 const probeTimeout = 60 * time.Second
 
 // probeEntryPath returns the proxy entry path and the minimal request body for
-// a provider: minimax is Anthropic Messages native passthrough, everything
-// else is OpenAI chat-completions compatible (trae's SOLO conversion and
-// qoder's payload build happen inside their augmenters, from this OpenAI body).
+// a provider: minimax/minimaxintl/baizhi/monkeycode* are Anthropic Messages
+// native passthrough, everything else is OpenAI chat-completions compatible.
+//
+// ⚠️ 对齐上游 src/account-probe.ts：OpenAI 探针无条件带 system 消息
+// （"You are a helpful assistant."），否则 WorkBuddy（www.workbuddy.ai）恒返回
+// HTTP 400 11128 导致重测永久失败。
 func probeEntryPath(provider, model string) (string, []byte) {
-	if provider == "minimax" {
+	if provider == "minimax" || provider == "minimaxintl" || provider == "baizhi" || provider == "monkeycode" || provider == "monkeycodeintl" {
 		body, _ := json.Marshal(map[string]any{
 			"model":      model,
 			"max_tokens": 16,
@@ -44,26 +47,26 @@ func probeEntryPath(provider, model string) (string, []byte) {
 		})
 		return "/v1/messages", body
 	}
+	probeMsgs := []map[string]string{
+		{"role": "system", "content": "You are a helpful assistant."},
+		{"role": "user", "content": "ping"},
+	}
 	if provider == "officeace" {
-		// ref 只发流式请求（officeace-adapter.ts 恒 stream:true）；探针只看
-		// HTTP 状态码并丢弃 body，SSE 响应照常成立。max_tokens 会低于
-		// officeaceAdjustBody 的 4096 下限被丢弃（端点默认上限兜底）——探针
-		// 语义不变（能路由 + 能出 200 就是通）。
+		// ref 只发流式请求（officeace-adapter.ts 恒 stream:true）；探针看
+		// InterceptResponse + HTTP 状态码。max_tokens 低于 4096 下限会被丢弃。
 		body, _ := json.Marshal(map[string]any{
 			"model":    model,
 			"stream":   true,
-			"messages": []map[string]string{{"role": "user", "content": "ping"}},
+			"messages": probeMsgs,
 		})
 		return "/v1/chat/completions", body
 	}
 	if provider == "accio" {
-		// ref 只发流式请求（accio-adapter.ts 恒 stream:true）；探针只看 HTTP
-		// 状态码并丢弃 body。⚠️ 不带 max_tokens：Accio body 无此字段（上限
-		// 由服务端配额管），多发的字段虽然不至于报错，但保持与 ref 同形。
+		// ref 只发流式请求（accio-adapter.ts 恒 stream:true），不带 max_tokens。
 		body, _ := json.Marshal(map[string]any{
 			"model":    model,
 			"stream":   true,
-			"messages": []map[string]string{{"role": "user", "content": "ping"}},
+			"messages": probeMsgs,
 		})
 		return "/v1/chat/completions", body
 	}
@@ -71,7 +74,7 @@ func probeEntryPath(provider, model string) (string, []byte) {
 		"model":      model,
 		"max_tokens": 16,
 		"stream":     false,
-		"messages":   []map[string]string{{"role": "user", "content": "ping"}},
+		"messages":   probeMsgs,
 	})
 	return "/v1/chat/completions", body
 }
@@ -146,12 +149,32 @@ func (b *Bridge) ProbeAccountModel(ctx context.Context, provider, accountID, mod
 		return fmt.Errorf("jethub: probe send: %w", err)
 	}
 	defer resp.Body.Close()
+
+	// 接入统一 ResponseInterceptor：codearts/accio/qoder/trae/zcode/minimax/lobsterai
+	// 等渠道常以 HTTP 200 + 流内错误帧返回限流/欠费；直接看 StatusCode==200 会把
+	// 仍在限流的账号误判成「已恢复」并清空限流标记。
+	isStream := provider == "officeace" || provider == "accio" || provider == "minimax" || provider == "minimaxintl" ||
+		strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
+	replaced, retryMs, interceptErr := b.m.InterceptResponse(req, resp, ProviderID(provider), accountID, model, isStream)
+	if interceptErr != nil {
+		b.m.MarkModelGone(provider, model, interceptErr.Error())
+		return interceptErr
+	}
+	if retryMs > 0 {
+		return fmt.Errorf("上游排队限流（建议 %dms 后重试）", retryMs)
+	}
 	if resp.StatusCode == http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		reader := io.Reader(resp.Body)
+		if replaced != nil {
+			reader = replaced
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(reader, 1<<16))
 		return nil
 	}
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, probeMaxRead))
-	return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+	msg := fmt.Sprintf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(snippet)))
+	b.m.MarkModelGone(provider, model, msg)
+	return fmt.Errorf("%s", msg)
 }
 
 // isBookkeepingRateLimitKey reports whether a modelRateLimits key is internal

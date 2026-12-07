@@ -183,13 +183,12 @@ func TestProviderClaimSemantics(t *testing.T) {
 		kind       string
 		onboarding bool
 	}{
-		// raccoon：唯一的接口是**一次性**登录奖励 ⇒ 必须是 onboarding，
-		// 且**不得**再渲染一个「新手任务」按钮（同一个动作不该出现两次）。
-		"raccoon": {true, "onboarding", false},
+		// raccoon（R12）：已接真实每日签到 ⇒ daily，一次性登录奖励是独立「新手任务」按钮。
+		"raccoon": {true, "daily", true},
 		// loomy：每日签到 + **另有**一次性新手任务（两个独立按钮）。
 		"loomy": {true, "daily", true},
-		// workbuddy 国际版：后端无签到接口 ⇒ 不渲染领取按钮。
-		"workbuddy": {false, "daily", false},
+		// workbuddy 国际版（R12，ref 45cce0ed）：每日签到已实测接通 ⇒ 渲染领取按钮。
+		"workbuddy": {true, "daily", false},
 		"qoder":     {true, "daily", false},
 		"codearts":  {true, "daily", false},
 	} {

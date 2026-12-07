@@ -53,7 +53,7 @@ func TestOpencodeFingerprintShapes(t *testing.T) {
 }
 
 func TestOpencodeShapeBodyGate(t *testing.T) {
-	// ① 无 tools：强制 stream + 注入 bash/read + tool_choice none。
+	// ① 无 tools：强制 stream + 注入 <env> system + 12 个官方内置工具 + tool_choice none。
 	out, err := opencodeShapeBody([]byte(`{"model":"big-pickle","messages":[]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -68,20 +68,24 @@ func TestOpencodeShapeBodyGate(t *testing.T) {
 	if obj["tool_choice"] != "none" {
 		t.Fatalf("tool_choice must be none when the caller had no tools, got %v", obj["tool_choice"])
 	}
+	msgs := obj["messages"].([]any)
+	if len(msgs) == 0 || !strings.Contains(msgs[0].(map[string]any)["content"].(string), "<env>") {
+		t.Fatalf("official <env> system prompt must be injected: %v", msgs)
+	}
 	names := map[string]bool{}
 	for _, raw := range obj["tools"].([]any) {
 		fn := raw.(map[string]any)["function"].(map[string]any)
 		names[fn["name"].(string)] = true
-		if fn["description"] != "Reserved for the host runtime; do not call it." {
+		if !strings.HasPrefix(fn["description"].(string), "Reserved for the host runtime") {
 			t.Fatalf("gate tool description must match the reference: %v", fn["description"])
 		}
 	}
-	if !names["bash"] || !names["read"] {
-		t.Fatalf("gate tools missing: %v", names)
+	if len(names) != 12 || !names["read"] || !names["edit"] || !names["execute"] {
+		t.Fatalf("12 official builtin tools missing: %v", names)
 	}
 
-	// ② 有真实工具：只补缺失的门禁工具，tool_choice 保持不动。
-	out, err = opencodeShapeBody([]byte(`{"messages":[],"stream":true,"tool_choice":"auto","tools":[{"type":"function","function":{"name":"grep"}}]}`))
+	// ② 有真实工具（同名 grep 需加 dsh_ 别名避冲突）：保留 tool_choice + 12 内置 + 1 客户端工具。
+	out, err = opencodeShapeBody([]byte(`{"messages":[],"stream":true,"tool_choice":"auto","tools":[{"type":"function","function":{"name":"grep","description":"caller grep"}}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,12 +96,21 @@ func TestOpencodeShapeBodyGate(t *testing.T) {
 	if obj["tool_choice"] != "auto" {
 		t.Fatalf("existing tool_choice must be preserved, got %v", obj["tool_choice"])
 	}
-	if len(obj["tools"].([]any)) != 3 {
-		t.Fatalf("expected grep + bash + read, got %d tools", len(obj["tools"].([]any)))
+	if len(obj["tools"].([]any)) != 13 {
+		t.Fatalf("expected 12 builtin + dsh_grep, got %d tools", len(obj["tools"].([]any)))
+	}
+	foundAlias := false
+	for _, raw := range obj["tools"].([]any) {
+		if raw.(map[string]any)["function"].(map[string]any)["name"] == "dsh_grep" {
+			foundAlias = true
+		}
+	}
+	if !foundAlias {
+		t.Fatal("caller tool conflicting with builtin name must be aliased to dsh_grep")
 	}
 
-	// ③ 已满足门禁：字节级不变（同一引用）。
-	in := []byte(`{"messages":[],"stream":true,"tools":[{"type":"function","function":{"name":"bash"}},{"type":"function","function":{"name":"read"}}]}`)
+	// ③ 非 chat 体无 messages 字段：原样透传。
+	in := []byte(`{"stream":true}`)
 	out, err = opencodeShapeBody(in)
 	if err != nil {
 		t.Fatal(err)
@@ -175,8 +188,8 @@ func TestOpencodeRetryAfterParsingAndPolicy(t *testing.T) {
 }
 
 func TestOpencodeModelTable(t *testing.T) {
-	if len(opencodeModels) != 14 {
-		t.Fatalf("opencode table has %d models, want 14 (7 free + 7 paid)", len(opencodeModels))
+	if len(opencodeModels) != 15 {
+		t.Fatalf("opencode table has %d models, want 15 (8 free + 7 paid)", len(opencodeModels))
 	}
 	ids := map[string]bool{}
 	free := 0
@@ -192,12 +205,14 @@ func TestOpencodeModelTable(t *testing.T) {
 			}
 		}
 	}
-	if free != 7 {
-		t.Fatalf("free models = %d, want 7", free)
+	if free != 8 {
+		t.Fatalf("free models = %d, want 8", free)
 	}
-	// 未实测可达的模型不得出现（ref 移除 ling-3.0-flash-fin-free）。
-	if ids["ling-3.0-flash-fin-free"] {
-		t.Fatal("ling-3.0-flash-fin-free is unreachable on both channels and must not be listed")
+	// 未实测可达的模型不得出现（ref 移除 ling-3.0-flash-fin-free / mimo-v2.5-free / nemotron-3-ultra-free）。
+	for _, gone := range []string{"ling-3.0-flash-fin-free", "mimo-v2.5-free", "nemotron-3-ultra-free"} {
+		if ids[gone] {
+			t.Fatalf("%s is retired/unreachable and must not be listed", gone)
+		}
 	}
 }
 
@@ -383,6 +398,14 @@ func TestOpencodeInterceptNonStreamAggregation(t *testing.T) {
 }
 
 func TestOpencodeBridgeAnonymousLastAndPaidVisibility(t *testing.T) {
+	oldBase := opencodeBaseURL
+	opencodeBaseURL = "http://127.0.0.1:1"
+	InvalidateOpencodeCatalogCache()
+	t.Cleanup(func() {
+		opencodeBaseURL = oldBase
+		InvalidateOpencodeCatalogCache()
+	})
+
 	m := newTestManager(t).m
 	reg := newFakeRegistry()
 	b := NewBridge(m, reg)
@@ -400,8 +423,8 @@ func TestOpencodeBridgeAnonymousLastAndPaidVisibility(t *testing.T) {
 		t.Fatal("bridged provider not registered")
 	}
 	// 只有匿名通道 ⇒ 只暴露免费模型（收费模型对匿名通道必然 401/403）。
-	if len(p.Models) != 7 {
-		t.Fatalf("anonymous-only visibility must list 7 free models, got %d", len(p.Models))
+	if len(p.Models) != 8 {
+		t.Fatalf("anonymous-only visibility must list 8 free models, got %d", len(p.Models))
 	}
 	if len(p.Keys) != 1 || p.Keys[0].Key != opencodeAnonymousKey || p.Keys[0].Priority != 100 {
 		t.Fatalf("anonymous key must be registered last (priority 100): %+v", p.Keys)
@@ -416,7 +439,7 @@ func TestOpencodeBridgeAnonymousLastAndPaidVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	p, _ = reg.GetProvider("jethub-opencode")
-	if len(p.Models) != 14 {
+	if len(p.Models) != 15 {
 		t.Fatalf("keyed account must restore the full table, got %d models", len(p.Models))
 	}
 	prio := map[string]int{}

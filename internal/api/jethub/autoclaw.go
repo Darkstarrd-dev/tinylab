@@ -1,17 +1,21 @@
 package jethub
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
+	corejethub "github.com/tinylab/tinylab/internal/jethub"
 )
 
-// RegisterAutoclaw mounts the AutoClaw endpoints (R7-3):
-// SMS login + balance + claim + refresh + status.
+// RegisterAutoclaw mounts the AutoClaw (CN + Intl) endpoints:
+// CN: SMS login + balance + claim + refresh + status.
+// Intl: Z.ai OAuth loopback login + balance + claim + refresh + status.
 func (h *Handler) RegisterAutoclaw(r chi.Router) {
 	r.Post("/autoclaw/login/sms/send", h.autoclawSmsSend)
 	r.Post("/autoclaw/login/sms/submit", h.autoclawSmsSubmit)
@@ -19,6 +23,59 @@ func (h *Handler) RegisterAutoclaw(r chi.Router) {
 	r.Get("/autoclaw/balance", h.autoclawBalance)
 	r.Post("/autoclaw/claim", h.autoclawClaim)
 	r.Post("/autoclaw/refresh", h.autoclawRefresh)
+
+	r.Post("/autoclawintl/login", h.autoclawIntlLogin)
+	r.Get("/autoclawintl/status", h.autoclawIntlStatus)
+	r.Get("/autoclawintl/balance", h.autoclawBalance)
+	r.Post("/autoclawintl/claim", h.autoclawClaim)
+	r.Post("/autoclawintl/refresh", h.autoclawRefresh)
+}
+
+// autoclawIntlLogin POST /api/jethub/autoclawintl/login
+func (h *Handler) autoclawIntlLogin(w http.ResponseWriter, r *http.Request) {
+	sel := decodeLoginOpen(r)
+	id, credentialRef := corejethub.NewAccountID("autoclawintl")
+	opt, err := h.prepareLoginOpen(sel, id)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	started, err := h.d.Manager.StartAutoclawIntlLogin(context.Background())
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if err := h.d.Manager.AddAccount(corejethub.Account{
+		ID: id, Provider: "autoclawintl", Nickname: id,
+		Enabled: true, CredentialRef: credentialRef,
+		CreatedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		started.Close()
+		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	h.d.Manager.OpenURLWithBrowser(started.LoginURL, opt)
+	loginID := corejethub.NewLoginSessionID()
+	sess := &corejethub.LoginSession{Started: started, Account: id, Manager: h.d.Manager}
+	corejethub.RegisterLoginSession(loginID, sess)
+	go corejethub.SettleAndCleanup(sess, func(o corejethub.LoginOutcome) error {
+		return h.d.Manager.CompleteAutoclawIntlLogin(id, o.CredentialJSON, o.ExpiresAt, o.Refreshable)
+	})
+	apibase.WriteJSON(w, http.StatusCreated, map[string]any{
+		"accountId": id,
+		"loginId":   loginID,
+		"loginUrl":  started.LoginURL,
+		"loginMode": "url",
+	})
+}
+
+// autoclawIntlStatus GET /api/jethub/autoclawintl/status
+func (h *Handler) autoclawIntlStatus(w http.ResponseWriter, r *http.Request) {
+	if loginID := r.URL.Query().Get("loginId"); loginID != "" {
+		h.pollLogin(loginID, w, r)
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{"accounts": h.d.Manager.Accounts("autoclawintl")})
 }
 
 // autoclawSmsSend POST /api/jethub/autoclaw/login/sms/send

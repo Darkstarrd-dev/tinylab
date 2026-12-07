@@ -160,12 +160,28 @@ func (m *Manager) CompleteTraeLogin(accountID string, cred *TraeCredential) erro
 	return nil
 }
 
+// traeRefreshLeadMs 是后台批量续期的提前窗口（距过期不足 1 小时才触发，
+// 对齐 ref trae-auth.ts REFRESH_LEAD_MS）。
+const traeRefreshLeadMs = 60 * 60 * 1000
+
+func init() {
+	RegisterRefreshRunner("trae", func(ctx context.Context, m *Manager) {
+		m.RefreshAllTrae(ctx)
+	})
+}
+
 // RefreshTraeAccount renews via ExchangeToken (rotating the refresh token).
+// 加 per-(provider, credentialRef) 串行锁与锁内重读，并用 isTerminalRefreshHTTP
+// 严格区分终态失效与瞬态故障，避免网络抖动/5xx/并发竞争把健康账号标死。
 func (m *Manager) RefreshTraeAccount(ctx context.Context, accountID string) error {
 	acc, ok := m.FindAccount(accountID)
 	if !ok {
 		return ErrNotFound
 	}
+	mu := m.refreshLockFor("trae", acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
 	raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
 	if !ok {
 		return fmt.Errorf("jethub: credential missing for %s", accountID)
@@ -184,7 +200,9 @@ func (m *Manager) RefreshTraeAccount(ctx context.Context, accountID string) erro
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	tctx, cancel := context.WithTimeout(ctx, traeRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, http.MethodPost,
 		traeOAuthHost+traeExchangePath, strReader(string(body)))
 	if err != nil {
 		return err
@@ -192,9 +210,6 @@ func (m *Manager) RefreshTraeAccount(ctx context.Context, accountID string) erro
 	for k, v := range traeOAuthHeaders() {
 		req.Header.Set(k, v)
 	}
-	tctx, cancel := context.WithTimeout(ctx, traeRequestTimeout)
-	defer cancel()
-	req = req.WithContext(tctx)
 	resp, err := m.httpClient("trae").Do(req)
 	if err != nil {
 		return fmt.Errorf("TRAE ExchangeToken 失败：%w", err)
@@ -202,6 +217,17 @@ func (m *Manager) RefreshTraeAccount(ctx context.Context, accountID string) erro
 	raw2, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isTerminalRefreshHTTP(resp.StatusCode, raw2) {
+			// 判终态前重读：若 refresh_token 已被他处轮换，不标死账号。
+			if latestRaw, exists := m.Credential(acc.Provider, acc.CredentialRef); exists {
+				var latest TraeCredential
+				if jsonUnmarshal(latestRaw, &latest) == nil && latest.RefreshToken != "" && latest.RefreshToken != cred.RefreshToken {
+					return nil
+				}
+			}
+			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+			return ErrRefreshTokenExpired
+		}
 		return fmt.Errorf("TRAE ExchangeToken 失败（HTTP %d）", resp.StatusCode)
 	}
 	var parsed map[string]any
@@ -212,7 +238,7 @@ func (m *Manager) RefreshTraeAccount(ctx context.Context, accountID string) erro
 	if exchange == nil {
 		return fmt.Errorf("TRAE ExchangeToken 响应缺少 Token")
 	}
-	refreshed := *(&cred)
+	refreshed := cred
 	refreshed.AccessToken = exchange.AccessToken
 	if exchange.RefreshToken != "" {
 		refreshed.RefreshToken = exchange.RefreshToken
@@ -223,6 +249,31 @@ func (m *Manager) RefreshTraeAccount(ctx context.Context, accountID string) erro
 		return err
 	}
 	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, traeCredentialExpiresAtMs(&refreshed), refreshed.RefreshToken != "")
+}
+
+// RefreshAllTrae 批量续期全部可续期的 TRAE 账号（含已停用账号，仅距过期不足 1 小时才发请求）。
+func (m *Manager) RefreshAllTrae(ctx context.Context) {
+	now := nowMillis()
+	for _, acc := range m.Accounts("trae") {
+		if ctx.Err() != nil {
+			return
+		}
+		if !acc.Refreshable {
+			continue
+		}
+		exp := acc.ExpiresAt
+		if exp == 0 {
+			if cred, err := m.traeCredentialFor(acc.ID); err == nil {
+				exp = traeCredentialExpiresAtMs(cred)
+			}
+		}
+		if exp > 0 && now+traeRefreshLeadMs < exp {
+			continue
+		}
+		if err := m.RefreshTraeAccount(ctx, acc.ID); err != nil && m.logger != nil {
+			m.logger.Warn("[jethub] trae 账号 %s 后台续期失败：%v", acc.ID, err)
+		}
+	}
 }
 
 // traeCheckinHeaders builds the complete checkin header set (ref
@@ -250,8 +301,8 @@ func traeCheckinHeaders(cred *TraeCredential, userID string) map[string]string {
 }
 
 // ClaimTraeDaily executes the daily check-in claim with the complete header
-// set; a 9074 (device-level rate limit) bumps the checkin device generation
-// once and retries (device_id is the rate-limit scope, not the account).
+// set (traeCheckinHeaders); a 9074 (device-level rate limit) bumps the
+// persisted checkin device generation and retries from the persisted value.
 func (m *Manager) ClaimTraeDaily(ctx context.Context, accountID string) (*ClaimOutcome, error) {
 	acc, ok := m.FindAccount(accountID)
 	if !ok {
@@ -261,8 +312,25 @@ func (m *Manager) ClaimTraeDaily(ctx context.Context, accountID string) (*ClaimO
 	if err != nil {
 		return nil, err
 	}
-	for generation := 0; generation < 5; generation++ {
-		headers := traeUgHeaders(cred, generation)
+	// 从账号持久化记录恢复起始代次，避免每次签到都退回 generation=0 重撞 9074。
+	startGen := acc.TraeCheckinDeviceGeneration
+	if acc.ModelRateLimits != nil {
+		if stored := int(acc.ModelRateLimits["__trae_checkin_gen__"]); stored > startGen {
+			startGen = stored
+		}
+	}
+	if startGen < 0 {
+		startGen = 0
+	}
+	for attempt := 0; attempt < 5; attempt++ {
+		generation := startGen + attempt
+		headers := traeCheckinHeaders(cred, cred.UID)
+		if generation > 0 {
+			baseDev := firstNonEmpty(headers["X-Device-Id"], cred.DeviceID)
+			if baseDev != "" {
+				headers["X-Device-Id"] = DeriveCheckinDeviceID(baseDev, generation)
+			}
+		}
 		claimURL := traeUGHost + traeCheckinClaim
 		resp, err := m.traeUGPost(ctx, claimURL, headers, "{}")
 		if err != nil {
@@ -271,8 +339,12 @@ func (m *Manager) ClaimTraeDaily(ctx context.Context, accountID string) (*ClaimO
 		code := int(bodyCode(resp))
 		message := bodyMessage(resp)
 		if code == 9074 {
-			// Bump the rotation generation and retry (persisted per account).
-			_ = m.UpdateModelRateLimit(acc.ID, "__trae_checkin_gen__", int64(generation+1))
+			// 持久化递增后的代次（双写 TraeCheckinDeviceGeneration 与 __trae_checkin_gen__）。
+			nextGen := generation + 1
+			_ = m.UpdateAccount(acc.ID, func(a *Account) {
+				a.TraeCheckinDeviceGeneration = nextGen
+			})
+			_ = m.UpdateModelRateLimit(acc.ID, "__trae_checkin_gen__", int64(nextGen))
 			continue
 		}
 		if code != 0 {
@@ -316,7 +388,7 @@ func (m *Manager) TraeBalance(ctx context.Context, accountID string) (*CreditBal
 		return nil, err
 	}
 	headers := traeCheckinHeaders(cred, cred.UID)
-	body, err := m.traeUGPost(ctx, traeEntUsagePath, headers, traeEntUsageBody)
+	body, err := m.traeUGPost(ctx, traeUGHost+traeEntUsagePath, headers, traeEntUsageBody)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +540,16 @@ func (m *Manager) traeAugment(r *http.Request, body []byte, providerID, keyID, u
 	if err := json.Unmarshal(body, &openaiBody); err != nil {
 		return nil, fmt.Errorf("jethub: trae body not JSON: %w", err)
 	}
-	soloBody, err := transformToSOLOBody(openaiBody, "solo_work_lite")
+	modelName := upstreamModel
+	if modelName == "" {
+		modelName, _ = openaiBody["model"].(string)
+	}
+	channel := firstNonEmpty(traeChannelForModel(modelName), traeProduct.Function)
+	sessionID := ""
+	if r != nil {
+		sessionID = firstNonEmpty(r.Header.Get("X-Session-Id"), r.Header.Get("Vscode-Sessionid"))
+	}
+	soloBody, err := transformToSOLOBody(openaiBody, channel, sessionID)
 	if err != nil {
 		return nil, err
 	}

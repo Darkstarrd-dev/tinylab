@@ -17,15 +17,51 @@ import (
 // 参考：ref/deepseek-harness-codearts/src/modelscope-product.ts / modelscope.ts / modelscope-credits.ts / modelscope-messages.ts
 
 const (
-	modelscopeBaseURL    = "https://api-inference.modelscope.cn/v1"
-	modelscopeChatPath   = "/chat/completions"
-	modelscopeBalanceURL = "https://www.modelscope.cn/openapi/v1/magicubes/balance"
+	modelscopeBaseURL        = "https://api-inference.modelscope.cn/v1"
+	modelscopeIntlBaseURL    = "https://api-inference.modelscope.ai/v1"
+	modelscopeChatPath       = "/chat/completions"
+	modelscopeBalanceURL     = "https://www.modelscope.cn/openapi/v1/magicubes/balance"
+	modelscopeIntlBalanceURL = "https://www.modelscope.ai/openapi/v1/magicubes/balance"
 )
 
-// ModelscopeCredential 持久化凭据结构。
+type modelscopeSite struct {
+	Region     string
+	APIBase    string
+	SiteBase   string
+	BalanceURL string
+}
+
+func normalizeModelscopeRegion(region string) string {
+	switch strings.ToLower(strings.TrimSpace(region)) {
+	case "intl", "global", "en", "ai":
+		return "intl"
+	default:
+		return "cn"
+	}
+}
+
+func modelscopeSiteOf(region string) modelscopeSite {
+	if normalizeModelscopeRegion(region) == "intl" {
+		return modelscopeSite{
+			Region:     "intl",
+			APIBase:    modelscopeIntlBaseURL,
+			SiteBase:   "https://www.modelscope.ai",
+			BalanceURL: modelscopeIntlBalanceURL,
+		}
+	}
+	return modelscopeSite{
+		Region:     "cn",
+		APIBase:    modelscopeBaseURL,
+		SiteBase:   "https://www.modelscope.cn",
+		BalanceURL: modelscopeBalanceURL,
+	}
+}
+
+// ModelscopeCredential 持久化凭据结构（支持单 provider 账号级站点 region: cn/intl，ref a89ae06c）。
 // ⚠️ 字段名必须是 access_token（与上游 AccountPool 身份反查要求同源）。
 type ModelscopeCredential struct {
 	AccessToken string `json:"access_token"`
+	Region      string `json:"region,omitempty"`
 	Nickname    string `json:"nickname,omitempty"`
 	ExpiresAt   int64  `json:"expires_at,omitempty"`
 	UserID      string `json:"user_id,omitempty"`
@@ -61,8 +97,13 @@ func (m *Manager) modelscopeCredentialFor(accountID string) (*ModelscopeCredenti
 	return &cred, nil
 }
 
-// AddModelscopeAccount 添加或复用一个魔搭 API Key 账号。
+// AddModelscopeAccount 添加或复用一个魔搭 API Key 账号（默认国内站 cn）。
 func (m *Manager) AddModelscopeAccount(apiKey, nickname string) (string, bool, error) {
+	return m.AddModelscopeAccountWithRegion(apiKey, nickname, "cn")
+}
+
+// AddModelscopeAccountWithRegion 添加或复用魔搭账号，支持 region = "cn" | "intl"（ref a89ae06c）。
+func (m *Manager) AddModelscopeAccountWithRegion(apiKey, nickname, region string) (string, bool, error) {
 	apiKey = strings.TrimSpace(apiKey)
 	if apiKey == "" {
 		return "", false, errors.New("jethub: API key 不能为空")
@@ -70,6 +111,11 @@ func (m *Manager) AddModelscopeAccount(apiKey, nickname string) (string, bool, e
 	if !strings.HasPrefix(apiKey, "ms-") || len(apiKey) < 16 {
 		return "", false, errors.New("jethub: ModelScope API key 格式无效（形如 ms-…，至少 16 位）")
 	}
+	reg := strings.ToLower(strings.TrimSpace(region))
+	if reg != "" && reg != "cn" && reg != "intl" && reg != "global" && reg != "ai" {
+		return "", false, fmt.Errorf("jethub: ModelScope 站点 region 无效（仅支持 cn / intl），收到 %q", region)
+	}
+	normRegion := normalizeModelscopeRegion(reg)
 	// 按 access_token 去重：同一 Key 重复添加则复用
 	for _, a := range m.Accounts("modelscope") {
 		cred, err := m.modelscopeCredentialFor(a.ID)
@@ -86,7 +132,11 @@ func (m *Manager) AddModelscopeAccount(apiKey, nickname string) (string, bool, e
 		if len(tail) > 4 {
 			tail = tail[len(tail)-4:]
 		}
-		nick = "ModelScope " + tail
+		if normRegion == "intl" {
+			nick = "ModelScope Intl " + tail
+		} else {
+			nick = "ModelScope " + tail
+		}
 	}
 	id, ref := NewAccountID("modelscope")
 	if err := m.AddAccount(Account{
@@ -99,7 +149,7 @@ func (m *Manager) AddModelscopeAccount(apiKey, nickname string) (string, bool, e
 	}); err != nil {
 		return "", false, err
 	}
-	cred := ModelscopeCredential{AccessToken: apiKey, Nickname: nick}
+	cred := ModelscopeCredential{AccessToken: apiKey, Region: normRegion, Nickname: nick}
 	raw, err := json.Marshal(cred)
 	if err != nil {
 		return "", false, err
@@ -109,6 +159,19 @@ func (m *Manager) AddModelscopeAccount(apiKey, nickname string) (string, bool, e
 		return "", false, err
 	}
 	return id, false, nil
+}
+
+// modelscopeCustomize 按账号站点（cn/intl）动态决定推理端点 URL（ref a89ae06c）。
+func (m *Manager) modelscopeCustomize(r *http.Request, body []byte, provider, keyID, upstreamModel string) (string, []byte, error) {
+	cred, err := m.modelscopeCredentialFor(keyID)
+	if err != nil {
+		return "", nil, err
+	}
+	outBody, err := m.modelscopeAugment(r, body, ProviderID(provider), keyID, upstreamModel)
+	if err != nil {
+		return "", nil, err
+	}
+	return modelscopeSiteOf(cred.Region).APIBase + modelscopeChatPath, outBody, nil
 }
 
 // modelscopeAugment 注入鉴权头并规范化工具定义（避免上游 400 校验拦截）。
@@ -124,12 +187,22 @@ func (m *Manager) modelscopeAugment(r *http.Request, body []byte, providerID, ke
 		r.Header.Set("Accept", "text/event-stream")
 	}
 
-	// 扁平工具包装处理
+	// 扁平工具包装处理 + 流式自动补 stream_options.include_usage（ref 054b959a）
 	if len(body) > 0 {
 		var payload map[string]any
 		if err := json.Unmarshal(body, &payload); err == nil {
+			modified := false
+			if stream, _ := payload["stream"].(bool); stream {
+				opts, _ := payload["stream_options"].(map[string]any)
+				if opts == nil {
+					payload["stream_options"] = map[string]any{"include_usage": true}
+					modified = true
+				} else if inc, ok := opts["include_usage"].(bool); !ok || !inc {
+					opts["include_usage"] = true
+					modified = true
+				}
+			}
 			if tools, ok := payload["tools"].([]any); ok && len(tools) > 0 {
-				modified := false
 				for i, t := range tools {
 					tm, ok := t.(map[string]any)
 					if !ok {
@@ -145,9 +218,11 @@ func (m *Manager) modelscopeAugment(r *http.Request, body []byte, providerID, ke
 				}
 				if modified {
 					payload["tools"] = tools
-					if updated, err := json.Marshal(payload); err == nil {
-						body = updated
-					}
+				}
+			}
+			if modified {
+				if updated, err := json.Marshal(payload); err == nil {
+					body = updated
 				}
 			}
 		}
@@ -155,20 +230,19 @@ func (m *Manager) modelscopeAugment(r *http.Request, body []byte, providerID, ke
 	return body, nil
 }
 
-// ModelscopeBalance 查询魔搭魔粒余额。
-// ⚠️ 端点位于 https://www.modelscope.cn/openapi/v1/magicubes/balance，
-// 不在 api-inference.modelscope.cn 主机上。
+// ModelscopeBalance 查询魔搭魔粒余额（按账号 region 分派 .cn / .ai 站点）。
 func (m *Manager) ModelscopeBalance(ctx context.Context, accountID string) (*CreditBalance, error) {
 	cred, err := m.modelscopeCredentialFor(accountID)
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelscopeBalanceURL, nil)
+	site := modelscopeSiteOf(cred.Region)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.BalanceURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+cred.AccessToken)
-	req.Header.Set("Referer", "https://www.modelscope.cn/my/overview")
+	req.Header.Set("Referer", site.SiteBase+"/my/overview")
 	req.Header.Set("Accept", "application/json")
 
 	tctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -252,8 +326,6 @@ func modelscopeFallbackModels() ModelTable {
 		// 静态兜底表在远端目录失败时就是「可调用清单」，登记已下线 id 会让用户
 		// 选中后必然 400 ⇒ 只登记在服务的快照。
 		md("deepseek-ai/DeepSeek-V4.1-Flash-1017", "DeepSeek-V4.1-Flash (魔搭)", "1048576", true, "none"),
-		md("deepseek-ai/DeepSeek-V4-Pro", "DeepSeek-V4-Pro (魔搭)", "1048576", false, ""),
-		md("deepseek-ai/DeepSeek-V4-Flash-0731", "DeepSeek-V4-Flash-0731 (魔搭)", "1048576", false, ""),
 		md("deepseek-ai/DeepSeek-V4-Pro-0813", "DeepSeek-V4-Pro-0813 (魔搭)", "1048576", false, ""),
 
 		// GLM / 智谱 系
@@ -261,7 +333,6 @@ func modelscopeFallbackModels() ModelTable {
 		md("ZhipuAI/GLM-4.7-Flash", "GLM-4.7-Flash (魔搭)", "1048576", false, ""),
 
 		// MiniMax 系
-		md("MiniMax/MiniMax-M3", "MiniMax-M3 (魔搭)", "1000000", false, ""),
 		md("MiniMax/MiniMax-M1-80k", "MiniMax-M1-80k (魔搭)", "512000", false, ""),
 
 		// Qwen 系
@@ -283,8 +354,6 @@ func modelscopeFallbackModels() ModelTable {
 		md("Shanghai_AI_Laboratory/Intern-S1", "Intern-S1 (魔搭)", "512000", false, ""),
 		md("Shanghai_AI_Laboratory/Intern-S1-mini", "Intern-S1-mini (魔搭)", "512000", false, ""),
 		md("Shanghai_AI_Laboratory/Intern-S2-Preview", "Intern-S2-Preview (魔搭)", "512000", false, ""),
-		md("stepfun-ai/Step-3.7-Flash", "Step-3.7-Flash (魔搭)", "512000", false, ""),
-		md("stepfun-ai/Step-3.5-Flash", "Step-3.5-Flash (魔搭)", "512000", false, ""),
 		md("nex-agi/Nex-N2.5-Pro", "Nex-N2.5-Pro (魔搭)", "512000", false, ""),
 		md("nex-agi/Nex-N2.5-mini", "Nex-N2.5-mini (魔搭)", "512000", false, ""),
 		md("mistralai/Mistral-Large-Instruct-2407", "Mistral-Large-Instruct-2407 (魔搭)", "512000", false, ""),

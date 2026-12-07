@@ -3,11 +3,16 @@ package jethub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
 
 // --- 手机号掩码归一化（用户要求：只露末 2 位，幂等） ---
@@ -403,18 +408,200 @@ func TestLobsteraiRefreshTerminalExpired(t *testing.T) {
 			t.Errorf("refresh must NOT carry Authorization")
 		}
 		w.WriteHeader(http.StatusUnauthorized)
-		w.Write([]byte(`{"code":401,"message":"token expired"}`))
+		w.Write([]byte(`{"code":40100,"message":"refresh token rejected"}`))
 	})
 	defer srv.Close()
 	restoreLobsteraiEndpoint(t, srv.URL)
 
 	accID := firstLobsteraiAccount(t, m)
 	if err := m.RefreshLobsteraiAccount(context.Background(), accID); err != ErrRefreshTokenExpired {
-		t.Fatalf("expected ErrRefreshTokenExpired, got %v", err)
+		t.Fatalf("expected ErrRefreshTokenExpired for 40100, got %v", err)
 	}
 	acc, _ := m.FindAccount(accID)
 	if acc.Refreshable {
-		t.Fatal("terminal refresh failure must mark refreshable:false")
+		t.Fatal("terminal refresh failure (40100) must mark refreshable:false")
+	}
+}
+
+func TestLobsteraiRefreshTransientKeepsRefreshable(t *testing.T) {
+	m := newSeedLobsteraiManager(t)
+	accID := firstLobsteraiAccount(t, m)
+
+	// 泛化 401 + "token expired"（无 40100/40101 终态码）与 502 都不得误标死账号
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusUnauthorized, `{"code":401,"message":"token expired"}`},
+		{http.StatusBadGateway, `{"message":"bad gateway invalid response"}`},
+	} {
+		srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			w.Write([]byte(tc.body))
+		})
+		restoreLobsteraiEndpoint(t, srv.URL)
+		err := m.RefreshLobsteraiAccount(context.Background(), accID)
+		if err == nil || errors.Is(err, ErrRefreshTokenExpired) {
+			t.Fatalf("status=%d must not be terminal, got %v", tc.status, err)
+		}
+		if acc, _ := m.FindAccount(accID); !acc.Refreshable {
+			t.Fatalf("status=%d must keep Refreshable=true", tc.status)
+		}
+		srv.Close()
+	}
+}
+
+func TestLobsteraiBalanceSkipsInactiveInFaceInference(t *testing.T) {
+	m := newSeedLobsteraiManager(t)
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"code":0,"data":{
+			"totalCreditsRemaining":180,
+			"creditItems":[
+				{"label":"活动积分","type":"campaign","creditsRemaining":500,"expiresAt":"2020-01-01T00:00:00"},
+				{"label":"活动积分","type":"campaign","creditsRemaining":100,"expiresAt":"2099-01-01T00:00:00"},
+				{"label":"活动积分","type":"campaign","creditsRemaining":80,"expiresAt":"2099-01-02T00:00:00"}
+			]}}`))
+	})
+	defer srv.Close()
+	restoreLobsteraiEndpoint(t, srv.URL)
+
+	bal, err := m.LobsteraiBalance(context.Background(), firstLobsteraiAccount(t, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pkg := range bal.Packages {
+		if !pkg.Active {
+			if pkg.Total != 0 {
+				t.Fatalf("inactive package must keep Total=0, got %+v", pkg)
+			}
+			continue
+		}
+		if pkg.Total != 100 {
+			t.Fatalf("active package face value polluted by inactive 500: got Total=%v", pkg.Total)
+		}
+	}
+}
+
+func TestLobsteraiInterceptResponse(t *testing.T) {
+	m := &Manager{}
+
+	// HTTP 400 中文额度耗尽 → BillingLockError
+	for _, msg := range []string{"免费额度已用完，请升级套餐", "积分不足，请充值", "余额不足"} {
+		resp := &http.Response{
+			StatusCode: http.StatusBadRequest,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"` + msg + `"}}`)),
+		}
+		_, _, err := m.lobsteraiInterceptResponse(resp, "kimi-k3", true)
+		var ble *upstreamerr.BillingLockError
+		if !errors.As(err, &ble) {
+			t.Fatalf("msg=%q must yield BillingLockError, got %T (%v)", msg, err, err)
+		}
+	}
+
+	// HTTP 400 非目标错误 → 原样还回 resp.Body
+	origBody := `{"error":{"message":"invalid temperature"}}`
+	resp400 := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(origBody)),
+	}
+	r, _, err := m.lobsteraiInterceptResponse(resp400, "kimi-k3", false)
+	if err != nil || r != nil {
+		t.Fatalf("non-quota 400 must pass through, got r=%v err=%v", r, err)
+	}
+	restored, _ := io.ReadAll(resp400.Body)
+	if string(restored) != origBody {
+		t.Fatalf("body not restored: %q", string(restored))
+	}
+
+	// HTTP 200 SSE 首帧错误：额度耗尽
+	sseQuota := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader("data: {\"error\":{\"message\":\"免费额度已用完\"}}\n\n")),
+	}
+	_, _, err = m.lobsteraiInterceptResponse(sseQuota, "kimi-k3", true)
+	var ble *upstreamerr.BillingLockError
+	if !errors.As(err, &ble) {
+		t.Fatalf("in-stream quota error must yield BillingLockError, got %v", err)
+	}
+
+	// HTTP 200 SSE 正常流：还原字节透传
+	normalSSE := "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+	sseOK := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(normalSSE)),
+	}
+	reader, _, err := m.lobsteraiInterceptResponse(sseOK, "kimi-k3", true)
+	if err != nil || reader == nil {
+		t.Fatalf("normal SSE must pass through, reader=%v err=%v", reader, err)
+	}
+	got, _ := io.ReadAll(reader)
+	if string(got) != normalSSE {
+		t.Fatalf("SSE bytes altered: %q", string(got))
+	}
+}
+
+func TestLobsteraiModelsForCatalog(t *testing.T) {
+	InvalidateLobsteraiCatalogCache()
+	t.Cleanup(InvalidateLobsteraiCatalogCache)
+
+	m := newSeedLobsteraiManager(t)
+	now := time.Now()
+	startIn := now.Add(-1 * time.Hour).UTC().Format(time.RFC3339)
+	endIn := now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	startPast := now.Add(-4 * time.Hour).UTC().Format(time.RFC3339)
+	endPast := now.Add(-1 * time.Hour).UTC().Format(time.RFC3339)
+
+	var hits atomic.Int32
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if strings.Contains(r.URL.RawQuery, "refreshToken") {
+			t.Errorf("models query must not leak refreshToken: %s", r.URL.RawQuery)
+		}
+		if r.Header.Get("X-LobsterAI-Client-Capabilities") == "" {
+			t.Error("models request must carry capability header")
+		}
+		w.Write([]byte(`{"code":0,"data":[
+			{"modelId":"m-free-now","modelName":"Free Now","costMultiplier":0.5,"accessible":true,
+			 "limitedFree":true,"limitedFreeActive":false,"limitedFreeStartAt":"` + startIn + `","limitedFreeEndAt":"` + endIn + `"},
+			{"modelId":"m-free-expired","modelName":"Free Expired","costMultiplier":0.5,"accessible":true,
+			 "limitedFree":true,"limitedFreeActive":true,"limitedFreeStartAt":"` + startPast + `","limitedFreeEndAt":"` + endPast + `"},
+			{"modelId":"m-half-window","modelName":"Half Window","costMultiplier":0.8,"accessible":true,
+			 "limitedFree":true,"limitedFreeActive":true,"limitedFreeStartAt":"` + startIn + `"},
+			{"modelId":"m-sub","modelName":"Sub Only","costMultiplier":2,"accessible":false,"subscriptionPriority":true}
+		]}`))
+	})
+	defer srv.Close()
+	restoreLobsteraiEndpoint(t, srv.URL)
+
+	models := LobsteraiModelsFor(m)
+	if len(models) != 4 {
+		t.Fatalf("got %d models, want 4", len(models))
+	}
+	_ = LobsteraiModelsFor(m)
+	if hits.Load() != 1 {
+		t.Fatalf("expected cached hit, hits=%d", hits.Load())
+	}
+	byID := map[string]string{}
+	qtByID := map[string]string{}
+	for _, md := range models {
+		byID[md.ID] = md.Alias
+		qtByID[md.ID] = md.QuotaType
+	}
+	if byID["m-free-now"] != "Free Now · x0" || qtByID["m-free-now"] != "unlimited" {
+		t.Fatalf("in-window free wrong: alias=%q qt=%q", byID["m-free-now"], qtByID["m-free-now"])
+	}
+	if byID["m-free-expired"] != "Free Expired · x0.5" || qtByID["m-free-expired"] != "limited" {
+		t.Fatalf("expired window must not be free: alias=%q qt=%q", byID["m-free-expired"], qtByID["m-free-expired"])
+	}
+	if byID["m-half-window"] != "Half Window · x0.8" || qtByID["m-half-window"] != "limited" {
+		t.Fatalf("half-open window must not be free: alias=%q qt=%q", byID["m-half-window"], qtByID["m-half-window"])
+	}
+	if byID["m-sub"] != "Sub Only · 需订阅 · x2" {
+		t.Fatalf("subscription gate alias wrong: %q", byID["m-sub"])
 	}
 }
 

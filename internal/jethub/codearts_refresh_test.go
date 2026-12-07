@@ -236,6 +236,8 @@ func TestRefreshCodeArtsTerminalKeepsCredential(t *testing.T) {
 // 尝试不得再签入/发送该头，且标记必须跨头部重写存活（拦截器据此判断「已试过」）。
 func TestCodeartsAugmentDropsBenefitHeaderOnRetry(t *testing.T) {
 	m := newAugmentTestManager(t)
+	setCodeArtsBenefitModels([]string{"deepseek-v4.1-flash"})
+	t.Cleanup(func() { setCodeArtsBenefitModels(nil) })
 	accID := firstCodeArtsAccount(t, m)
 	req := httptest.NewRequest(http.MethodPost, "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions", nil)
 	req.Header.Set(upstreamerr.RetryDropHeaderMarker, "maas_type")
@@ -265,7 +267,7 @@ func TestCodeartsAugmentDropsBenefitHeaderOnRetry(t *testing.T) {
 func TestCodeartsClampMaxTokens(t *testing.T) {
 	for _, model := range []string{
 		"GLM-5.2", "deepseek-v4-flash", "deepseek-v4-pro",
-		"glm-5.3-flash", "deepseek-v4.1-flash",
+		"glm-5.3-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
 	} {
 		for _, field := range []string{"max_tokens", "max_completion_tokens"} {
 			in := []byte(`{"model":"x","` + field + `":128000}`)

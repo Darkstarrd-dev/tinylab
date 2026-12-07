@@ -211,10 +211,11 @@ func InvalidateRaccoonCatalogCache() {
 	raccoonCatalogCache.failed = false
 }
 
-// raccoonFetchCatalog 发一次目录请求（GET，凭据走 raccoonRequest 的统一头）。
+// raccoonFetchCatalog 发一次目录请求（GET，凭据走 raccoonRequest 的统一头；前置懒确认 IAM 会话）。
 func (m *Manager) raccoonFetchCatalog(ctx context.Context, cred *RaccoonCredential) ([]raccoonRemoteModel, error) {
 	tctx, cancel := context.WithTimeout(ctx, raccoonCatalogHTTPTimeout)
 	defer cancel()
+	m.ensureRaccoonIAMConfirmed(tctx, cred)
 	env, err := m.raccoonRequest(tctx, cred, http.MethodGet, raccoonAPIBase+raccoonModelCatalog, "")
 	if err != nil {
 		return nil, err

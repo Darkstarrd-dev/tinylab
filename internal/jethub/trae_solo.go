@@ -1,9 +1,16 @@
 package jethub
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"strings"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
 
 // cloneJSONMap deep-copies a JSON value tree (shared with jethub only).
@@ -40,13 +47,29 @@ func cloneJSONValue(v any) any {
 //     ⚠️ assistant messages with content=null but tool_calls must NOT be
 //     dropped (the trae silent-failure trap);
 //  7. tools[].function.parameters object → JSON string (SOLO requirement).
-func transformToSOLOBody(openaiBody map[string]any, channel string) (map[string]any, error) {
+//  8. session_id 写入请求体（优先调用方已有 > 会话派生 id > 随机 UUID，
+//     修复零费率促销模型恒回流内 2001 的问题，对齐 ref trae.ts GitHub #218 ①）。
+func transformToSOLOBody(openaiBody map[string]any, channel string, sessionID ...string) (map[string]any, error) {
 	if openaiBody == nil {
 		return nil, fmt.Errorf("jethub: trae 空 body")
 	}
 	body := cloneJSONValue(openaiBody).(map[string]any)
 	body["stream"] = true
 	body["function"] = firstNonEmpty(channel, traeProduct.Function)
+
+	// session_id 优先级：调用方 body 已有 > 传入 sessionID > 随机 UUID。
+	// 上游对新用户促销模型校验 body.session_id（头里 Vscode-Sessionid 不起作用），
+	// 缺省恒回流内 code=2001 missing new user promo request identity。
+	supplied := ""
+	if existing, ok := body["session_id"].(string); ok && strings.TrimSpace(existing) != "" {
+		supplied = strings.TrimSpace(existing)
+	} else if len(sessionID) > 0 && strings.TrimSpace(sessionID[0]) != "" {
+		supplied = strings.TrimSpace(sessionID[0])
+	}
+	if supplied == "" {
+		supplied = lobsteraiRandomID()
+	}
+	body["session_id"] = supplied
 
 	// messages 转换。
 	if msgs, ok := body["messages"].([]any); ok {
@@ -168,7 +191,10 @@ func normalizeTraeToolChoice(body map[string]any) {
 	}
 }
 
-// normalizeTraeTools serializes parameters objects to JSON strings.
+// normalizeTraeTools 清洗工具参数 JSON Schema 并序列化为 SOLO 要求的 JSON 字符串。
+// 复用波次 1 的 sanitizeToolSchema + forceObjectSchema：
+//   - 修复缺失 parameters / 缺 type / 非 object 根级触发的流内 4027；
+//   - 修复 GitHub #221 根级 authoring 裸属性表被丢弃或拒收的问题。
 func normalizeTraeTools(body map[string]any) {
 	raw, ok := body["tools"].([]any)
 	if !ok || len(raw) == 0 {
@@ -184,11 +210,25 @@ func normalizeTraeTools(body map[string]any) {
 		if !ok {
 			continue
 		}
-		if params, ok := fn["parameters"].(map[string]any); ok {
-			data, err := json.Marshal(params)
-			if err == nil {
-				fn["parameters"] = string(data)
+		var rawParams map[string]any
+		switch p := fn["parameters"].(type) {
+		case map[string]any:
+			rawParams = p
+		case string:
+			// 兼容调用方已经把 parameters 预序列化为 JSON 字符串的场景。
+			var decoded map[string]any
+			if err := json.Unmarshal([]byte(p), &decoded); err == nil && decoded != nil {
+				rawParams = decoded
 			}
+		}
+		if rawParams == nil {
+			rawParams = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		cleaned, _ := sanitizeToolSchema(rawParams, true)
+		cleanedMap, _ := cleaned.(map[string]any)
+		forced := forceObjectSchema(cleanedMap)
+		if data, err := json.Marshal(forced); err == nil {
+			fn["parameters"] = string(data)
 		}
 		out = append(out, t)
 	}
@@ -226,8 +266,14 @@ func parseTraeSSELine(eventName, dataLine string) *traeSSEEvent {
 	}
 	switch event {
 	case "output":
-		ev.Response = jsonStringField(raw, "response")
-		ev.ReasoningContent = jsonStringField(raw, "reasoning_content")
+		// ⚠️ 模型正文与思考增量包含合法空格/换行/制表符，必须保留原始字符串，
+		// 绝不可过 jsonStringField/stripControlChars（否则英文空格与代码换行被吞）。
+		if s, ok := raw["response"].(string); ok {
+			ev.Response = s
+		}
+		if s, ok := raw["reasoning_content"].(string); ok {
+			ev.ReasoningContent = s
+		}
 		if calls, ok := raw["tool_calls"].([]any); ok && len(calls) > 0 {
 			ev.ToolCalls = normalizeTraeToolCallsWire(calls)
 		}
@@ -318,8 +364,402 @@ func aggregateTraeSSE(lines []string) *traeAggregated {
 		case strings.HasPrefix(line, "event:"):
 			curEvent = trimSpaces(line[len("event:"):])
 		case strings.HasPrefix(line, "data:"):
-			curData += line[len("data:"):]
+			curData += strings.TrimSpace(line[len("data:"):])
 		}
 	}
+	flush()
 	return result
+}
+
+// --- TRAE 响应拦截器（SOLO SSE → OpenAI SSE / 非流式聚合 / 流内错误分类） ---
+
+// traeRewriteAsClientError 将流内确定性业务错改写为 HTTP 400 OpenAI 错误信封，
+// 令代理直接透传给客户端：不重试、不冷却 Key、不切号。
+func traeRewriteAsClientError(resp *http.Response, message, errType string, code int) {
+	resp.StatusCode = http.StatusBadRequest
+	body, err := json.Marshal(map[string]any{
+		"error": map[string]any{
+			"message": message,
+			"type":    errType,
+			"code":    code,
+		},
+	})
+	if err != nil {
+		return
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	resp.Header.Set("Content-Type", "application/json; charset=utf-8")
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+}
+
+// traeClassifyStreamError 对 SOLO 流内 event:error 做结构化分类：
+//   - 4001（通道/模型不匹配）与 4027（参数 schema 错）⇒ 确定性 400（不可重试）；
+//   - 4006 / 1005 / 4008（额度/权益耗尽）⇒ BillingLockError（锁至 UTC+8 次日 00:00 并切号）；
+//   - 其余 ⇒ 透出真实错误码与文案。
+func traeClassifyStreamError(resp *http.Response, code float64, msg, upstreamModel string) (io.Reader, int64, error) {
+	intCode := int(code)
+	base := fmt.Sprintf("trae: %s (code=%d)", firstNonEmpty(strings.TrimSpace(msg), "上游流内错误"), intCode)
+	switch intCode {
+	case 4001:
+		detail := fmt.Sprintf("%s —— 模型「%s」与通道不匹配或不可调用，请切换其它模型", base, firstNonEmpty(upstreamModel, "unknown"))
+		traeRewriteAsClientError(resp, detail, "trae_model_error", intCode)
+		return nil, 0, nil
+	case 4027:
+		detail := fmt.Sprintf("%s —— 请求参数或工具 Schema 不符合上游要求", base)
+		traeRewriteAsClientError(resp, detail, "invalid_request_error", intCode)
+		return nil, 0, nil
+	case 4006, 1005, 4008:
+		_ = resp.Body.Close()
+		return nil, 0, &upstreamerr.BillingLockError{
+			Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
+			Reason: fmt.Sprintf("%s —— 额度/权益受限（锁至 UTC+8 次日 00:00 后切号）", base),
+		}
+	default:
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("%s", base)
+	}
+}
+
+// traeUsageToOpenAI 将 SOLO token_usage 字段转换为标准 OpenAI usage 对象。
+func traeUsageToOpenAI(raw map[string]any) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	prompt := firstNonEmptyFloat(jsonNumberField(raw, "prompt_tokens"), jsonNumberField(raw, "input_tokens"))
+	completion := firstNonEmptyFloat(jsonNumberField(raw, "completion_tokens"), jsonNumberField(raw, "output_tokens"))
+	total := jsonNumberField(raw, "total_tokens")
+	if total <= 0 {
+		total = prompt + completion
+	}
+	if prompt == 0 && completion == 0 && total == 0 {
+		return nil
+	}
+	return map[string]any{
+		"prompt_tokens":     int64(prompt),
+		"completion_tokens": int64(completion),
+		"total_tokens":      int64(total),
+	}
+}
+
+// traeIsHTTPQuotaError 判断 HTTP >= 400 响应体是否命中 TRAE 额度/权益耗尽。
+func traeIsHTTPQuotaError(body string) bool {
+	if body == "" {
+		return false
+	}
+	lower := strings.ToLower(body)
+	if (strings.Contains(body, `"code":1005`) || strings.Contains(body, "1005")) && strings.Contains(lower, "plan") {
+		return true
+	}
+	for _, marker := range []string{`"code":4008`, "4008", "exceeded the quota"} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// traePeekFirstMeaningfulEvent 读取 SOLO SSE 流直到遇到首条有意义事件
+// （error / output / token_usage / done），返回全部已消费字节以便回放。
+func traePeekFirstMeaningfulEvent(src io.Reader) (peeked []byte, first *traeSSEEvent, err error) {
+	var acc []byte
+	scanned := 0
+	var curEvent, curData string
+	buf := make([]byte, 8192)
+
+	checkFlush := func() *traeSSEEvent {
+		if curEvent == "" && curData == "" {
+			return nil
+		}
+		ev := parseTraeSSELine(curEvent, curData)
+		curEvent, curData = "", ""
+		if ev == nil {
+			return nil
+		}
+		switch ev.Event {
+		case "error", "output", "token_usage", "done":
+			return ev
+		}
+		return nil
+	}
+
+	for {
+		for {
+			idx := bytes.IndexByte(acc[scanned:], '\n')
+			if idx < 0 {
+				break
+			}
+			end := scanned + idx
+			line := strings.TrimSuffix(string(acc[scanned:end]), "\r")
+			scanned = end + 1
+			switch {
+			case line == "":
+				if ev := checkFlush(); ev != nil {
+					return acc, ev, nil
+				}
+			case strings.HasPrefix(line, "event:"):
+				curEvent = trimSpaces(line[len("event:"):])
+			case strings.HasPrefix(line, "data:"):
+				curData += strings.TrimSpace(line[len("data:"):])
+			}
+		}
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			acc = append(acc, buf[:n]...)
+			if len(acc) > 1<<20 {
+				return acc, nil, nil
+			}
+			continue
+		}
+		if readErr != nil {
+			if ev := checkFlush(); ev != nil {
+				return acc, ev, nil
+			}
+			return acc, nil, readErr
+		}
+	}
+}
+
+// traeInterceptResponse 是 TRAE 响应侧拦截器（供 Manager.InterceptResponse 分发）：
+//   - HTTP >= 400：识别额度/权益耗尽返回 BillingLockError，其余归还 resp.Body 交通用分类；
+//   - HTTP 200 流式：peek 首帧拦截流内 event:error，正常流转换 SOLO SSE → 标准 OpenAI SSE chunk + [DONE]；
+//   - HTTP 200 非流式：调用 aggregateTraeSSE 聚合为标准 chat.completion JSON（清 Content-Length）。
+func (m *Manager) traeInterceptResponse(resp *http.Response, upstreamModel string, isStream bool) (io.Reader, int64, error) {
+	if resp == nil {
+		return nil, 0, nil
+	}
+	if resp.StatusCode >= 400 {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return nil, 0, nil
+		}
+		if traeIsHTTPQuotaError(string(raw)) {
+			_ = resp.Body.Close()
+			return nil, 0, &upstreamerr.BillingLockError{
+				Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
+				Reason: fmt.Sprintf("trae: 模型 %s 额度/权益不足（HTTP %d）→ 标记至 UTC+8 次日 00:00 并切号", firstNonEmpty(upstreamModel, "unknown"), resp.StatusCode),
+			}
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return nil, 0, nil
+	}
+
+	model := firstNonEmpty(upstreamModel, traeDefaultModel)
+	if !isStream {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, 0, fmt.Errorf("trae: 读取上游非流式响应失败：%w", err)
+		}
+		lines := strings.Split(string(raw), "\n")
+		agg := aggregateTraeSSE(lines)
+		if agg.HasError {
+			return traeClassifyStreamError(resp, agg.ErrCode, agg.ErrMsg, model)
+		}
+		msg := map[string]any{
+			"role":    "assistant",
+			"content": agg.Content,
+		}
+		if agg.Content == "" && len(agg.ToolCalls) > 0 {
+			msg["content"] = nil
+		}
+		if agg.ReasoningContent != "" {
+			msg["reasoning_content"] = agg.ReasoningContent
+		}
+		if len(agg.ToolCalls) > 0 {
+			msg["tool_calls"] = agg.ToolCalls
+		}
+		finishReason := firstNonEmpty(agg.FinishReason, "stop")
+		if len(agg.ToolCalls) > 0 && finishReason == "stop" {
+			finishReason = "tool_calls"
+		}
+		payload := map[string]any{
+			"id":      "chatcmpl-" + lobsteraiRandomID(),
+			"object":  "chat.completion",
+			"created": time.Now().Unix(),
+			"model":   model,
+			"choices": []any{
+				map[string]any{
+					"index":         0,
+					"message":       msg,
+					"finish_reason": finishReason,
+				},
+			},
+		}
+		if usage := traeUsageToOpenAI(agg.Usage); usage != nil {
+			payload["usage"] = usage
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, 0, fmt.Errorf("trae: 组装非流式响应失败：%w", err)
+		}
+		resp.Header.Set("Content-Type", "application/json; charset=utf-8")
+		resp.Header.Del("Content-Length")
+		resp.ContentLength = -1
+		return bytes.NewReader(encoded), 0, nil
+	}
+
+	// 流式模式：先 peek 首条有意义事件，在尚未向客户端发字前拦截流内 event:error。
+	peeked, first, perr := traePeekFirstMeaningfulEvent(resp.Body)
+	if first != nil && first.Event == "error" {
+		return traeClassifyStreamError(resp, first.ErrorCode, first.ErrorMessage, model)
+	}
+	_ = perr // EOF 交由转换 reader 自然收尾
+	src := io.MultiReader(bytes.NewReader(peeked), resp.Body)
+	resp.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
+	resp.Header.Del("Content-Length")
+	resp.ContentLength = -1
+	return newTraeOpenAISSEReader(src, model), 0, nil
+}
+
+// traeOpenAISSEReader 将 SOLO 自定义 SSE 事件流实时转换为标准 OpenAI SSE chunk 流。
+type traeOpenAISSEReader struct {
+	scanner     *bufio.Scanner
+	id          string
+	model       string
+	created     int64
+	buf         bytes.Buffer
+	curEvent    string
+	curData     string
+	sentRole    bool
+	sawToolCall bool
+	doneEmitted bool
+	usage       map[string]any
+	eof         bool
+}
+
+func newTraeOpenAISSEReader(src io.Reader, model string) *traeOpenAISSEReader {
+	sc := bufio.NewScanner(src)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	return &traeOpenAISSEReader{
+		scanner: sc,
+		id:      "chatcmpl-" + lobsteraiRandomID(),
+		model:   model,
+		created: time.Now().Unix(),
+	}
+}
+
+func (r *traeOpenAISSEReader) Read(p []byte) (int, error) {
+	for r.buf.Len() == 0 {
+		if r.eof {
+			return 0, io.EOF
+		}
+		if !r.scanner.Scan() {
+			r.flushEvent()
+			if !r.doneEmitted {
+				r.emitDone("stop")
+			}
+			r.eof = true
+			if r.buf.Len() == 0 {
+				if err := r.scanner.Err(); err != nil {
+					return 0, err
+				}
+				return 0, io.EOF
+			}
+			break
+		}
+		line := strings.TrimRight(r.scanner.Text(), "\r\n")
+		switch {
+		case line == "":
+			r.flushEvent()
+		case strings.HasPrefix(line, "event:"):
+			r.curEvent = trimSpaces(line[len("event:"):])
+		case strings.HasPrefix(line, "data:"):
+			r.curData += strings.TrimSpace(line[len("data:"):])
+		}
+	}
+	return r.buf.Read(p)
+}
+
+func (r *traeOpenAISSEReader) flushEvent() {
+	if r.curEvent == "" && r.curData == "" {
+		return
+	}
+	ev := parseTraeSSELine(r.curEvent, r.curData)
+	r.curEvent, r.curData = "", ""
+	if ev == nil {
+		return
+	}
+	switch ev.Event {
+	case "output":
+		delta := map[string]any{}
+		if !r.sentRole {
+			delta["role"] = "assistant"
+			r.sentRole = true
+		}
+		if ev.Response != "" {
+			delta["content"] = ev.Response
+		}
+		if ev.ReasoningContent != "" {
+			delta["reasoning_content"] = ev.ReasoningContent
+		}
+		if len(ev.ToolCalls) > 0 {
+			r.sawToolCall = true
+			delta["tool_calls"] = ev.ToolCalls
+		}
+		if len(delta) == 0 {
+			return
+		}
+		r.writeChunk(delta, nil, nil)
+	case "token_usage":
+		if u := traeUsageToOpenAI(ev.Usage); u != nil {
+			r.usage = u
+		}
+	case "done":
+		if !r.doneEmitted {
+			finish := firstNonEmpty(ev.FinishReason, "stop")
+			if r.sawToolCall && finish == "stop" {
+				finish = "tool_calls"
+			}
+			r.emitDone(finish)
+		}
+	case "error":
+		// 流中途报错（极少数情况未在首帧触发）：透出错误信息并收尾，不静默吞掉。
+		if !r.doneEmitted {
+			errChunk := map[string]any{
+				"error": map[string]any{
+					"message": fmt.Sprintf("trae: %s (code=%d)", firstNonEmpty(ev.ErrorMessage, "流内错误"), int(ev.ErrorCode)),
+					"type":    "trae_stream_error",
+					"code":    int(ev.ErrorCode),
+				},
+			}
+			if raw, err := json.Marshal(errChunk); err == nil {
+				r.buf.WriteString("data: ")
+				r.buf.Write(raw)
+				r.buf.WriteString("\n\n")
+			}
+			r.buf.WriteString("data: [DONE]\n\n")
+			r.doneEmitted = true
+		}
+	}
+}
+
+func (r *traeOpenAISSEReader) emitDone(finishReason string) {
+	r.doneEmitted = true
+	r.writeChunk(map[string]any{}, finishReason, r.usage)
+	r.buf.WriteString("data: [DONE]\n\n")
+}
+
+func (r *traeOpenAISSEReader) writeChunk(delta map[string]any, finishReason any, usage map[string]any) {
+	chunk := map[string]any{
+		"id":      r.id,
+		"object":  "chat.completion.chunk",
+		"created": r.created,
+		"model":   r.model,
+		"choices": []any{
+			map[string]any{
+				"index":         0,
+				"delta":         delta,
+				"finish_reason": finishReason,
+			},
+		},
+	}
+	if usage != nil {
+		chunk["usage"] = usage
+	}
+	if raw, err := json.Marshal(chunk); err == nil {
+		r.buf.WriteString("data: ")
+		r.buf.Write(raw)
+		r.buf.WriteString("\n\n")
+	}
 }

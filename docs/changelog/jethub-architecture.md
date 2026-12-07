@@ -1,3 +1,22 @@
+## 2026-12-08 — R12 上游全量同步（pin `9ffd65e` → `58b94521`）+ 移植全面审核 + 7 家新渠道（19 → 26 家）
+
+**范围**：同步 `ref/deepseek-harness-codearts` 自 `9ffd65e` 至 `58b94521` 的 723 commits（612 非 merge commits），并逐一审核既有 19 家移植完整性与前后端缺口，按 7 个波次一次性完成落地。
+
+**关键改动**：
+1. **底座与公共组件加固（波次 1）**：
+   - 新增 `tool_schema.go`（GitHub #221 根级裸属性表搬运+`required:true` 提升+`\0→\x00`+12 容器全递归+腾讯指纹净化）、`refresh_helper.go`（通用 per-ref 串行锁+结构化终态判据+统一目录失效注册表）、`cap_pow.go`（UTF-16 `fnv1a32`+`xorshift32`+1-based 题号+5M 预算）、`cdp_capture.go`（独立临时 profile `chromedp` Cookie/`localStorage` 捕获器）、`permanent_lock.go`（`PermanentLocks` 真正落地到 `Bridge.SyncKeys` 过滤已确证仅剩永久积分账号）。
+   - 修复 `ClearModelRateLimits` 保留 `__*` 内部键、`balances` 补 `codely` 并改 6 路并发、`deadmodels.go` 收窄词表、`probe.go` 接入 `InterceptResponse`/`MarkModelGone` 与 OpenAI system 注入、`sessions.go` 统一 HTTP/1.1 纪律、`backup.go` 双向兼容 `loomyPermanentLocked` 与超界时间戳清洗、`manager.go` 补 6 个上游新字段与精准单渠道 `InvalidateBalanceSummary`、`codearts_refresh.go` 15s 启动错峰与 `RegisterRefreshRunner` 统一调度。
+2. **既有 19 家深度补齐（波次 2–3）**：
+   - 补齐 10 家缺失的远端目录（`codearts_models.go`、`buddy_models.go`、`trae_models.go`、`lobsterai_models.go`、`cline_models.go`、`qoder_models.go`、`zcode` 4.1.2+CDN `GLM-5.4`、`minimax_models.go`、`modelscope_models.go`、`opencode_models.go`）。
+   - 补齐 5 家缺失的响应拦截（`trae_solo.go` SOLO→OpenAI 双向桥、`lobsterai_response.go`、`cline_response.go`、`loomy_response.go`、`raccoon_response.go`），修复 ZCode 原生 Anthropic 流式 peek 丢首帧、Accio `msg["name"]` panic、Qoder `FetchQoderUserNickname` 写死 `"qoder"`、AutoClaw 毫秒 `>1e12` 溢出、Codely 402 连坐全池、OfficeAce 一次性 RT 落盘顺序、MiniMax 307 地理分流防剥头等。
+   - 升级 Raccoon（`/authorize` 浏览器授权+真实每日签到 `v3/setting_info`+独立新人任务）、WorkBuddy（`HasCredits:true`+`41000`+report/streak）、ModelScope（账号级 `cn`/`intl` 站点+每日魔粒签到 `modelscope_checkin.go`）、OpenCode（迁 `/inference`+`opencode/latest/2.1.1/cli`+官方 `<env>`+12 官方内置工具+`dsh_` 别名+410 判死，按决策不引入 `utls`）、ZCode 4.0 身份块重提取（35+3039 UTF-16）。
+3. **新增 7 家渠道（波次 4–5，provider 19 → 26 家）**：
+   - 第一梯队：`autoclawintl`（Z.ai OAuth 白名单端口+`Connection: close`）、`qiniu`（静态 Key+77 条快照+远端目录+工具清洗）、`baizhi`（Anthropic Messages 桥+逐模型 `max_tokens` 夹取+Cookie 钱包+Cap PoW 签到+CDP 双 Cookie 换 Key+永久锁）。
+   - 第二梯队：`monkeycode`/`monkeycodeintl`（Anthropic Messages+4 级 prompt HMAC-SHA256 签名+9 条模型表+Cookie 钱包+Cap PoW 签到+CDP 校验登录态换 `oma_`+`signing_secret`）、`magicrew`/`magicrewintl`（真实 Chrome build UA 规避阿里 WAF 405+2h `mgw_` key & 7d 一次性 RT 串行续期+`max_tokens>=512`+拦截 200 JSON `code:403`+27 条快照 & 远端目录+UTC+8 到期解析+空串 body `login-gift`+国内新人任务+CDP 原子读 `localStorage`+永久锁）。
+   - 排除 `marvis`/`agnescode*`/`doubao`/`today*`/`astudio`（记入 `jethub-upstream-sync.md` §5）。
+4. **前端 UI 修复与死代码清理（波次 6）**：
+   - 修复 `web/static/jethub.js` 8 项缺陷（`provider` 未定义、`__jethubSplitByExpiry` 排除过期包、批量全选遵守过滤、停用账号可签到、`jethubClaimAll` 排除 `zcode` 且按 `outcome.kind` 统计+刷新余额、新增刷新模型/复制链接按钮、全渠道 `browser`+`apikey` 双模弹窗、删号显示昵称），同步 `i18n.js` en/cn；精简 `httpclient.go`（去 `HTTPClient` 留 `HTTPError`）、`accountpool.go`（去 `AccountPool` 留 `NewAccountID`），删除死常量 `CodeArtsQueueStatusBase`。
+
 ## 2026-10-30 — R11 codearts 模型目录校准（用户报障：缺 `deepseek-v4.1-flash-1017`）
 
 **用户报障**：「检查各个渠道模型列表，当前 codearts 渠道未见 `deepseek-v4.1-flash-1017` 模型，而上游项目中有」。

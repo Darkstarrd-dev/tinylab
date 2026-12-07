@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -12,8 +13,9 @@ import (
 	corejethub "github.com/tinylab/tinylab/internal/jethub"
 )
 
-// RegisterRaccoon mounts the raccoon routes (P3.3.3): WeChat QR login
-// (client-side QR page) + SMS login + login reward + balance.
+// RegisterRaccoon mounts the raccoon routes (P3.3.3): Browser authorize login
+// (default) + WeChat QR login (mode=qr fallback) + SMS login + daily check-in +
+// one-time onboarding login reward + balance.
 func (h *Handler) RegisterRaccoon(r chi.Router) {
 	r.Post("/raccoon/login", h.raccoonLogin)
 	r.Get("/raccoon/status", h.raccoonStatus)
@@ -21,6 +23,10 @@ func (h *Handler) RegisterRaccoon(r chi.Router) {
 	r.Post("/raccoon/sms/submit", h.raccoonSmsSubmit)
 	r.Post("/raccoon/refresh", h.raccoonRefresh)
 	r.Post("/raccoon/claim", h.raccoonClaim)
+	r.Post("/raccoon/onboarding", h.raccoonOnboarding)
+	// 前端「新手任务」按钮统一 POST /jethub/{provider}/onboarding/claim（loomy 同款形状）。
+	r.Post("/raccoon/onboarding/claim", h.raccoonOnboardingClaim)
+	r.Get("/raccoon/onboarding", h.raccoonOnboardingStatus)
 	r.Get("/raccoon/balance", h.raccoonBalance)
 }
 
@@ -40,9 +46,16 @@ func (h *Handler) RegisterRaccoon(r chi.Router) {
 // moment — a r.Context()-bound poll aborts before the user even opens the
 // QR page (the "placeholder account, credential never lands" defect).
 func (h *Handler) raccoonLogin(w http.ResponseWriter, r *http.Request) {
-	sel := decodeLoginOpen(r)
+	var req struct {
+		Mode string `json:"mode"`
+		loginOpenFields
+	}
+	if r != nil && r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	id, credentialRef := corejethub.NewAccountID("raccoon")
-	opt, err := h.prepareLoginOpen(sel, id)
+	opt, err := h.prepareLoginOpen(req.loginOpenFields, id)
 	if err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
 		return
@@ -56,8 +69,21 @@ func (h *Handler) raccoonLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	loginID := corejethub.NewLoginSessionID()
-	pageURL := raccoonLoginPageURL(r, loginID)
-	started, err := h.d.Manager.StartRaccoonQRLogin(context.Background(), id, pageURL)
+
+	var started *corejethub.StartedLogin
+	var openURL string
+	if mode == "qr" {
+		// 保留旧版扫码本地页兼容路径（mode=qr 显式指定）。
+		pageURL := raccoonLoginPageURL(r, loginID)
+		started, err = h.d.Manager.StartRaccoonQRLogin(context.Background(), id, pageURL)
+		openURL = pageURL
+	} else {
+		// 默认 / mode=browser / mode=url：走官方浏览器授权回环链（/authorize → 127.0.0.1/auth/callback）。
+		started, err = h.d.Manager.StartRaccoonBrowserLogin(context.Background(), id)
+		if err == nil {
+			openURL = started.LoginURL
+		}
+	}
 	if err != nil {
 		_ = h.d.Manager.DeleteAccount(id)
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
@@ -69,8 +95,8 @@ func (h *Handler) raccoonLogin(w http.ResponseWriter, r *http.Request) {
 	// poll and deletes the placeholder on failure. The flow persists the
 	// credential itself via CompleteRaccoonLogin, so nothing extra here.
 	go corejethub.SettleAndCleanup(sess, nil)
-	// Session registered → the page can already read its QR payload.
-	h.d.Manager.OpenURLWithBrowser(pageURL, opt)
+	// 先注册会话再打开浏览器。
+	h.d.Manager.OpenURLWithBrowser(openURL, opt)
 
 	apibase.WriteJSON(w, http.StatusCreated, map[string]any{
 		"accountId": id,
@@ -140,7 +166,7 @@ func (h *Handler) raccoonRefresh(w http.ResponseWriter, r *http.Request) {
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// raccoonClaim POST — desktop login reward (idempotent-once).
+// raccoonClaim POST — daily check-in (GET /api/web/office/v3/setting_info + 余额差 + v2 账单核对).
 func (h *Handler) raccoonClaim(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AccountID string `json:"accountId"`
@@ -149,12 +175,69 @@ func (h *Handler) raccoonClaim(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "accountId required")
 		return
 	}
-	outcome, err := h.d.Manager.ClaimRaccoonLoginReward(r.Context(), req.AccountID)
+	outcome, err := h.d.Manager.ClaimRaccoonDaily(r.Context(), req.AccountID)
 	if err != nil {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+}
+
+// raccoonOnboardingClaim POST /raccoon/onboarding/claim — 与 loomy 的新手任务端点同形
+// （前端 jethubClaimOnboarding 共用），把一次性登录奖励的 outcome 映射成
+// `{claimed:[…], earned}`；已领取/未开通时 claimed 为空并带 message。
+func (h *Handler) raccoonOnboardingClaim(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AccountID == "" {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "accountId required")
+		return
+	}
+	outcome, err := h.d.Manager.ClaimRaccoonOnboarding(r.Context(), req.AccountID)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	claimed := []string{}
+	earned := float64(0)
+	if outcome != nil && outcome.Kind == "claimed" {
+		claimed = append(claimed, "login-reward")
+		earned = outcome.Credit
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{"claimed": claimed, "earned": earned, "outcome": outcome})
+}
+
+// raccoonOnboarding POST — one-time desktop login reward (3000 积分，幂等一次性，独立于每日签到).
+func (h *Handler) raccoonOnboarding(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AccountID == "" {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "accountId required")
+		return
+	}
+	outcome, err := h.d.Manager.ClaimRaccoonOnboarding(r.Context(), req.AccountID)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+}
+
+// raccoonOnboardingStatus GET ?accountId=... — 查询一次性登录奖励是否已领（v2 收入账单）.
+func (h *Handler) raccoonOnboardingStatus(w http.ResponseWriter, r *http.Request) {
+	accountID := r.URL.Query().Get("accountId")
+	if accountID == "" {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "accountId required")
+		return
+	}
+	claimed, err := h.d.Manager.RaccoonOnboardingClaimed(r.Context(), accountID)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{"claimed": claimed})
 }
 
 // raccoonBalance GET — points/v1/balance.

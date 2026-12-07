@@ -255,8 +255,80 @@ func TestLoomyModelsForOfflineFallback(t *testing.T) {
 	restoreLoomyAPIBase(t, "http://127.0.0.1:1")
 
 	models := LoomyModelsFor(m)
-	if len(models) != 8 {
-		t.Fatalf("offline fallback must yield the 8-model table, got %d", len(models))
+	if len(models) != 9 {
+		t.Fatalf("offline fallback must yield the 9-model table (including DeepSeek-V4.1-Flash), got %d", len(models))
+	}
+	foundDS41 := false
+	for _, md := range models {
+		if md.ID == "DeepSeek-V4.1-Flash" {
+			foundDS41 = true
+			if !strings.Contains(md.Note, "ctx 1048576") {
+				t.Fatalf("DeepSeek-V4.1-Flash note must declare ctx 1048576, got %q", md.Note)
+			}
+		}
+	}
+	if !foundDS41 {
+		t.Fatalf("offline fallback missing DeepSeek-V4.1-Flash: %+v", models)
+	}
+}
+
+func TestLoomyImageCapabilityOverridesFourNewModels(t *testing.T) {
+	for _, id := range []string{"deepseek-v4.1-flash", "DeepSeek-V4.1-Flash", "kimi-k2.6", "Kimi-k2.6", "qwen3.8-flash", "mimo-v2.5"} {
+		if !loomySupportsImage(id, false) {
+			t.Errorf("model %q must be overridden to support image", id)
+		}
+	}
+}
+
+func TestLoomyRemoteModelsMultiAccountUnion(t *testing.T) {
+	resetLoomyCatalogCache()
+	defer resetLoomyCatalogCache()
+
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		tok := r.Header.Get("token")
+		switch tok {
+		case "tok-a":
+			w.Write([]byte(`{"data":[
+				{"id":"shared","name":"Shared From A（x1.0）","type":"chat","context_length":100000},
+				{"id":"only-a","name":"Only A（x2.0）","type":"chat","context_length":100000}
+			]}`))
+		case "tok-fail":
+			w.WriteHeader(http.StatusInternalServerError)
+		case "tok-b":
+			w.Write([]byte(`{"data":[
+				{"id":"shared","name":"Shared From B（x9.9）","type":"chat","context_length":100000},
+				{"id":"only-b","name":"Only B（x3.0）","type":"chat","context_length":200000}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	})
+	restoreLoomyAPIBase(t, srv.URL)
+
+	m := newTestManager(t).m
+	addLoomy := func(tok string, enabled bool) {
+		id, ref := NewAccountID("loomy")
+		if err := m.AddAccount(Account{ID: id, Provider: "loomy", Enabled: enabled, CredentialRef: ref}); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.SetCredential("loomy", ref, []byte(`{"access_token":"`+tok+`","userid":"u"}`), 0, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addLoomy("tok-a", true)
+	addLoomy("tok-fail", true)
+	addLoomy("tok-b", true)
+	addLoomy("tok-disabled", false)
+
+	got := m.loomyRemoteModels(context.Background())
+	if len(got) != 3 {
+		t.Fatalf("expected union of 3 models across enabled accounts, got %+v", got)
+	}
+	if got[0].ID != "shared" || got[0].Name != "Shared From A · x1.0" {
+		t.Fatalf("first-wins deduplication violated: %+v", got[0])
+	}
+	if got[1].ID != "only-a" || got[2].ID != "only-b" {
+		t.Fatalf("missing account-exclusive models in union: %+v", got)
 	}
 }
 

@@ -229,6 +229,11 @@ func (b *Bridge) SyncKeys(provider string) error {
 		if !a.Enabled {
 			continue
 		}
+		// 永久积分锁（用户开启且已实测该账号零临时/每日积分）⇒ 跳过不进路由选号池，
+		// 避免烧掉永久积分。未查过余额的账号按未知放行，不误杀。
+		if b.m.IsBlockedByPermanentLock(provider, a.ID) {
+			continue
+		}
 		cred, ok := b.m.Credential(provider, a.CredentialRef)
 		if !ok {
 			continue

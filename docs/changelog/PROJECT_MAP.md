@@ -1,3 +1,13 @@
+## 2026-12-08 — Free Hub R12 全量上游同步（pin `58b94521`）+ 移植审核 + 7 家新渠道（19 → 26 家）
+
+- **范围**：`ref/deepseek-harness-codearts` pin `9ffd65e` → `58b94521`（723 commits / 612 非 merge commits），并全量复核 Free Hub 底座、既有 19 家渠道与前端移植完整度。
+- **落点**：
+  - 底座：`internal/jethub/{tool_schema,refresh_helper,cap_pow,cdp_capture,permanent_lock}.go`（`PermanentLocks` 落地至 `Bridge.SyncKeys` 选号过滤、`chromedp` 独立临时 profile 捕获、`balances` 6 路并发）；
+  - 既有 19 家补齐：10 家新增远端目录 `*_models.go`、5 家新增流内响应拦截 `*_response.go` 及 Trae SOLO→OpenAI 桥、OpenCode `/inference` + 12 官方内置工具 + `dsh_` 别名与 410 分类、各渠道鉴权/续期/签到/额度修复；
+  - 新增 7 家渠道：`autoclawintl`、`qiniu`、`baizhi`、`monkeycode`、`monkeycodeintl`、`magicrew`、`magicrewintl` 及 `internal/api/jethub/{qiniu,baizhi,monkeycode,magicrew}.go`；
+  - 前端与清理：`web/static/jethub.js` 修复 8 项缺陷与全渠道双模弹窗、`web/static/i18n.js` 双字典同步、`web/jethub.test.js` 追加回归，清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 死代码；文档同步见 `docs/jethub-upstream-sync.md`、`docs/jethub-architecture.md`、`docs/changelog/jethub-architecture.md`。
+- **验证**：`go build ./...`、`go vet ./...`、`go test ./...`（含 `internal/jethub` / `internal/api/jethub`）及 `web/jethub.test.js`（31 项）、`web/monitor-quota-balance.test.js`（11 项）、`web/raccoon-qr.test.js`（6 项）全绿；`go.mod`/`go.sum` 零新增外部依赖。
+
 ## 2026-11-23 — 上下文实时快捷键提示 HUD（ShortcutHints / TinyLab / Q）
 
 - **触发**：用户需求——基于当前可见且可用的界面状态动态提示快捷键（隐藏/未打开的弹窗与非当前子模式不显示；与 `Shortcuts` 配置及各模块共享绑定动态联动而非写死）；有可见实体按钮的在按钮旁悬浮显示，无实体按钮或目标被遮挡/隐藏的居中弹窗展示并底部列出 Windows Systray 全局热键；点击左上角 `TinyLab` 或按 `Q` 开关（非阻塞实时随页面/状态更新，不扩充设置页除 `Q` 外的快捷键列表）。

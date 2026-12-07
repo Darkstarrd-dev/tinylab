@@ -6,6 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
+	"os"
+	"regexp"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,8 +33,68 @@ import (
 //     intuitive order is wrong.
 const (
 	qoderWasmImportModule = "./qoder_auth_wasm_bg.js"
-	qoderCosyVersion      = "1.1.49"
+	// qoderCosyVersion 对齐上游 ref qoder-wasm.ts（2026-11-07 抬至 1.1.79，跨过 fast 1.1.70 版本闸门）。
+	qoderCosyVersion = "1.1.79"
 )
+
+// --- 出站请求头形态对齐（ref qoder-align.ts） ---
+
+var qoderMachineOSPattern = regexp.MustCompile(`^(x86_64|aarch64)_(win32|darwin|linux)$`)
+
+// qoderAlignHeadersEnabled 判是否补形态头（默认开，DSH_QODER_ALIGN_HEADERS=0/off/false/no 关）。
+func qoderAlignHeadersEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("DSH_QODER_ALIGN_HEADERS")))
+	return v != "0" && v != "off" && v != "false" && v != "no"
+}
+
+// qoderAlignHostnameEnabled 判是否补 Cosy-MachineHostname（默认关，避免泄漏本机主机名）。
+func qoderAlignHostnameEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("DSH_QODER_ALIGN_HOSTNAME")))
+	return v == "1" || v == "on" || v == "true" || v == "yes"
+}
+
+// qoderMachineOS 计算 Cosy-MachineOS（{arch}_{platform} 形态，对齐 ref qoder-align.ts）。
+// 支持 DSH_QODER_MACHINE_OS 显式覆盖，但非法值（含换行/非标准串）fail-safe 回落本机平台。
+func qoderMachineOS() string {
+	if override := strings.TrimSpace(os.Getenv("DSH_QODER_MACHINE_OS")); override != "" {
+		if qoderMachineOSPattern.MatchString(override) {
+			return override
+		}
+	}
+	arch := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		arch = "aarch64"
+	}
+	switch runtime.GOOS {
+	case "windows":
+		return arch + "_win32"
+	case "darwin":
+		return arch + "_darwin"
+	default:
+		return arch + "_linux"
+	}
+}
+
+// qoderAlignHeaders 为 COSY 签名请求补充形态头（Cosy-MachineOS 与可选 Cosy-MachineHostname）。
+// 只补缺失，绝不覆盖 WASM 已生成或调用方已设置的头；不触碰任何签名头。
+func qoderAlignHeaders(r *http.Request) {
+	if r == nil || !qoderAlignHeadersEnabled() {
+		return
+	}
+	if r.Header == nil {
+		r.Header = make(http.Header)
+	}
+	if r.Header.Get("Cosy-MachineOS") == "" {
+		r.Header.Set("Cosy-MachineOS", qoderMachineOS())
+	}
+	if qoderAlignHostnameEnabled() && r.Header.Get("Cosy-MachineHostname") == "" {
+		if host, err := os.Hostname(); err == nil {
+			if trimmed := strings.TrimSpace(host); trimmed != "" {
+				r.Header.Set("Cosy-MachineHostname", trimmed)
+			}
+		}
+	}
+}
 
 // QoderRuntimeAuthFields = generate_runtime_auth_fields output.
 type QoderRuntimeAuthFields struct {
@@ -575,7 +640,57 @@ func (g *qoderGlue) addStack(delta int64) int64 {
 }
 
 func (g *qoderGlue) freeWasm(ptr, length int32) {
-	_, _ = g.instance.ExportedFunction("__wbindgen_export4").Call(context.Background(), uint64(uint32(ptr)), uint64(uint32(length)), 1)
+	if ptr == 0 {
+		return
+	}
+	if fn := g.instance.ExportedFunction("__wbindgen_export4"); fn != nil {
+		_, _ = fn.Call(context.Background(), uint64(uint32(ptr)), uint64(uint32(length)), 1)
+	}
+}
+
+// freePointer 释放 wasm 堆上的 Rust 对象（__wbg_requestresult_free / __wbg_qodercontext_free），
+// 防止进程级 wasm 线性内存只增不减最终 trap unreachable。
+func (g *qoderGlue) freePointer(name string, ptr int32) {
+	if ptr == 0 {
+		return
+	}
+	if fn := g.instance.ExportedFunction(name); fn != nil {
+		_, _ = fn.Call(context.Background(), uint64(uint32(ptr)), 0)
+	}
+}
+
+// decryptServerResponse 调用 WASM 导出的 decrypt_server_response 解密线上响应体（如 /api/v2/model/list?Encode=1）。
+func (g *qoderGlue) decryptServerResponse(encrypted string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	fn := g.instance.ExportedFunction("decrypt_server_response")
+	if fn == nil {
+		return "", errors.New("jethub: qoder wasm missing decrypt_server_response")
+	}
+	return g.callString(func(stack int64) {
+		a, aLen := g.writeString(encrypted)
+		if _, callErr := fn.Call(
+			context.Background(),
+			uint64(uint32(stack)),
+			uint64(uint32(a)), uint64(uint32(aLen)),
+		); callErr != nil {
+			panic(fmt.Sprintf("wasm call failed: %v", callErr))
+		}
+	})
+}
+
+// decryptQoderServerResponseOrRaw 复刻官方 rb() 语义：先尝试 WASM 解密，失败即按明文返回。
+// 实测 /api/v2/model/list?Encode=1 在两站常直接返回明文 JSON，故失败回退是协议要求。
+func decryptQoderServerResponseOrRaw(text string) string {
+	g, err := buildQoderGlue(context.Background())
+	if err != nil {
+		return text
+	}
+	plain, err := g.decryptServerResponse(text)
+	if err != nil || plain == "" {
+		return text
+	}
+	return plain
 }
 
 func leInt32(b []byte) uint32 {
@@ -635,15 +750,22 @@ type QoderInferRequest struct {
 // — one instance per account, reused across requests; every call serializes
 // on the glue mutex).
 type qoderEncryptedInfer struct {
-	g       *qoderGlue
-	context int32
-	host    string
+	g        *qoderGlue
+	context  int32
+	host     string
+	disposed bool
 }
 
-// newQoderEncryptedInfer: generate_runtime_auth_fields → qodercontext_new.
+// newQoderEncryptedInfer: generate_runtime_auth_fields → qodercontext_new（默认 CLI 身份）。
+func newQoderEncryptedInfer(user QoderWasmUserInfo, machineID, host string) (*qoderEncryptedInfer, error) {
+	return newQoderEncryptedInferWithMeta(user, machineID, host, qoderClientMetadata)
+}
+
+// newQoderEncryptedInferWithMeta 允许传入自定义 clientMetadata（如桌面 app 身份 10/app/app/app，
+// 供 app-only 模型目录探测与 HungerG 推理使用）。
 // ⚠️ qodercontext_new parameter order (ref): (sp, machineId, len, version,
 // len, userInfo, len, clientMeta, len); LAYOUT B return (ptr/errIdx/isErr).
-func newQoderEncryptedInfer(user QoderWasmUserInfo, machineID, host string) (*qoderEncryptedInfer, error) {
+func newQoderEncryptedInferWithMeta(user QoderWasmUserInfo, machineID, host string, metadata map[string]string) (*qoderEncryptedInfer, error) {
 	g, err := buildQoderGlue(context.Background())
 	if err != nil {
 		return nil, err
@@ -664,7 +786,10 @@ func newQoderEncryptedInfer(user QoderWasmUserInfo, machineID, host string) (*qo
 		"organization_tags":  tags,
 		"data_policy_agreed": user.DataPolicyAgreed,
 	})
-	metaJSON, _ := json.Marshal(qoderClientMetadata)
+	if len(metadata) == 0 {
+		metadata = qoderClientMetadata
+	}
+	metaJSON, _ := json.Marshal(metadata)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -688,6 +813,68 @@ func newQoderEncryptedInfer(user QoderWasmUserInfo, machineID, host string) (*qo
 	return &qoderEncryptedInfer{g: g, context: ctxPtr, host: host}, nil
 }
 
+// dispose 幂等释放 wasm 侧持有的 QoderContext，防止周期性目录拉取持续泄漏线性内存。
+func (e *qoderEncryptedInfer) dispose() {
+	if e == nil || e.g == nil {
+		return
+	}
+	e.g.mu.Lock()
+	defer e.g.mu.Unlock()
+	if e.disposed {
+		return
+	}
+	e.disposed = true
+	e.g.freePointer("__wbg_qodercontext_free", e.context)
+	e.context = 0
+}
+
+// readRequestResultLocked 在持有 g.mu 时从 RequestResult 读取 url/headers/body，并释放 result 与返回字符串。
+func (g *qoderGlue) readRequestResultLocked(result int32) *QoderInferRequest {
+	defer g.freePointer("__wbg_requestresult_free", result)
+
+	headers := map[string]string{}
+	if ret, callErr := g.instance.ExportedFunction("requestresult_headers").Call(
+		context.Background(), uint64(uint32(result))); callErr == nil && len(ret) > 0 {
+		obj := g.takeObject(int32(ret[0]))
+		keys, vals := qoderWasmMapPairs(obj)
+		for i := range keys {
+			k, _ := keys[i].(string)
+			v, _ := vals[i].(string)
+			if k != "" {
+				headers[k] = v
+			}
+		}
+	}
+
+	// ⚠️ TRAP 3: requestresult_url / requestresult_body 参数顺序为 (stack, result)。
+	readResultString := func(fnName string) string {
+		stack := g.addStack(-16)
+		defer g.addStack(16)
+		if _, callErr := g.instance.ExportedFunction(fnName).Call(
+			context.Background(), uint64(uint32(stack)), uint64(uint32(result))); callErr != nil {
+			return ""
+		}
+		frame, ok := g.instance.Memory().Read(uint32(stack), 16)
+		if !ok {
+			return ""
+		}
+		ptr := int32(leInt32(frame[0:4]))
+		length := int32(leInt32(frame[4:8]))
+		if ptr == 0 {
+			return ""
+		}
+		out := g.readString(ptr, length)
+		g.freeWasm(ptr, length)
+		return out
+	}
+
+	return &QoderInferRequest{
+		URL:     readResultString("requestresult_url"),
+		Headers: headers,
+		Body:    readResultString("requestresult_body"),
+	}
+}
+
 // prepareInfer runs qodercontext_prepareInferRequest and extracts
 // url / headers / body from the RequestResult.
 // ⚠️ TRAP 3: requestresult_url / requestresult_body take the STACK POINTER
@@ -696,6 +883,9 @@ func (e *qoderEncryptedInfer) prepareInfer(payloadJSON, modelKey, source string)
 	g := e.g
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if e.disposed {
+		return nil, errors.New("jethub: qoder context disposed")
+	}
 	result, err := g.callPointer(func(stack int64) {
 		host, hostLen := g.writeString(e.host)
 		body, bodyLen := g.writeString(payloadJSON)
@@ -713,46 +903,48 @@ func (e *qoderEncryptedInfer) prepareInfer(payloadJSON, modelKey, source string)
 	if err != nil {
 		return nil, fmt.Errorf("jethub: prepareInferRequest: %w", err)
 	}
+	return g.readRequestResultLocked(result), nil
+}
 
-	headers := map[string]string{}
-	if ret, callErr := g.instance.ExportedFunction("requestresult_headers").Call(
-		context.Background(), uint64(uint32(result))); callErr == nil && len(ret) > 0 {
-		obj := g.takeObject(int32(ret[0]))
-		keys, vals := qoderWasmMapPairs(obj)
-		for i := range keys {
-			k, _ := keys[i].(string)
-			v, _ := vals[i].(string)
-			if k != "" {
-				headers[k] = v
-			}
-		}
+// prepareRequest 调用通用签名导出 qodercontext_prepareRequest（供 /api/v2/model/list?Encode=1 等端点使用）。
+// body / headers 为 nil 时按 wasm-bindgen 约定传 ptr=0, len=0（而非空字符串指针）。
+func (e *qoderEncryptedInfer) prepareRequest(endpoint, path, method, mode string, body, headers *string) (*QoderInferRequest, error) {
+	g := e.g
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if e.disposed {
+		return nil, errors.New("jethub: qoder context disposed")
 	}
-
-	// requestresult_url/body: stack-pointer-first string read (no free —
-	// mirrors the reference glue; the result strings are owned by the result
-	// box whose lifetime matches the per-request window).
-	readResultString := func(fnName string) string {
-		stack := g.addStack(-16)
-		defer g.addStack(16)
-		if _, callErr := g.instance.ExportedFunction(fnName).Call(
-			context.Background(), uint64(uint32(stack)), uint64(uint32(result))); callErr != nil {
-			return ""
-		}
-		frame, ok := g.instance.Memory().Read(uint32(stack), 16)
-		if !ok {
-			return ""
-		}
-		ptr := int32(leInt32(frame[0:4]))
-		length := int32(leInt32(frame[4:8]))
-		if ptr == 0 {
-			return ""
-		}
-		return g.readString(ptr, length)
+	fn := g.instance.ExportedFunction("qodercontext_prepareRequest")
+	if fn == nil {
+		return nil, errors.New("jethub: qoder wasm missing qodercontext_prepareRequest")
 	}
-
-	return &QoderInferRequest{
-		URL:     readResultString("requestresult_url"),
-		Headers: headers,
-		Body:    readResultString("requestresult_body"),
-	}, nil
+	result, err := g.callPointer(func(stack int64) {
+		ep, epLen := g.writeString(endpoint)
+		pt, ptLen := g.writeString(path)
+		md, mdLen := g.writeString(method)
+		mo, moLen := g.writeString(mode)
+		var bd, bdLen, hd, hdLen int32
+		if body != nil {
+			bd, bdLen = g.writeString(*body)
+		}
+		if headers != nil {
+			hd, hdLen = g.writeString(*headers)
+		}
+		if _, callErr := fn.Call(
+			context.Background(), uint64(uint32(stack)), uint64(uint32(e.context)),
+			uint64(uint32(ep)), uint64(uint32(epLen)),
+			uint64(uint32(pt)), uint64(uint32(ptLen)),
+			uint64(uint32(md)), uint64(uint32(mdLen)),
+			uint64(uint32(mo)), uint64(uint32(moLen)),
+			uint64(uint32(bd)), uint64(uint32(bdLen)),
+			uint64(uint32(hd)), uint64(uint32(hdLen)),
+		); callErr != nil {
+			panic(fmt.Sprintf("wasm call failed: %v", callErr))
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("jethub: prepareRequest: %w", err)
+	}
+	return g.readRequestResultLocked(result), nil
 }

@@ -85,15 +85,15 @@ const (
 // (mmoat_ prefix, 60 chars, 0 dots) — expires_at MUST be written from
 // expires_in or the account shows "unknown" forever.
 type MinimaxCredential struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	TokenType    string `json:"token_type,omitempty"`
-	// ExpiresAt: ms string; a seconds-typed value (>1e12 判据 inverted: ≤1e12
-	// = seconds) is tolerated on read — the buddy.ts convention.
-	ExpiresAt string `json:"expires_at,omitempty"`
-	Scope     string `json:"scope,omitempty"`
-	AccountID string `json:"account_id,omitempty"`
-	Nickname  string `json:"nickname,omitempty"`
+	AccessToken           string   `json:"access_token"`
+	RefreshToken          string   `json:"refresh_token,omitempty"`
+	TokenType             string   `json:"token_type,omitempty"`
+	ExpiresAt             string   `json:"expires_at,omitempty"`
+	Scope                 string   `json:"scope,omitempty"`
+	AccountID             string   `json:"account_id,omitempty"`
+	UserID                string   `json:"user_id,omitempty"`
+	Nickname              string   `json:"nickname,omitempty"`
+	PreviousRefreshTokens []string `json:"previous_refresh_tokens,omitempty"`
 }
 
 // MinimaxExpiresAtMs: numeric-only parsing (' 123 '/'123abc'/'1e12' are
@@ -235,6 +235,13 @@ func (m *Manager) StartMinimaxDeviceAuthorizationFor(ctx context.Context, provid
 // expires_in positive, scope MUST contain the product scope (else the
 // credential is invalid — invalid_token_response).
 func parseMinimaxTokenGrant(payload map[string]any, previousRefresh string) (*MinimaxCredential, error) {
+	return parseMinimaxTokenGrantFor(minimaxProduct, payload, previousRefresh)
+}
+
+func parseMinimaxTokenGrantFor(cfg *minimaxConfig, payload map[string]any, previousRefresh string) (*MinimaxCredential, error) {
+	if cfg == nil {
+		cfg = minimaxProduct
+	}
 	if payload == nil {
 		return nil, fmt.Errorf("MiniMax 令牌响应不是对象")
 	}
@@ -258,16 +265,14 @@ func parseMinimaxTokenGrant(payload map[string]any, previousRefresh string) (*Mi
 		return nil, fmt.Errorf("MiniMax 令牌响应缺少 expires_in")
 	}
 	scope := jsonStringField(payload, "scope")
-	if !containsToken(scope, minimaxProduct.Scope) {
-		return nil, fmt.Errorf("MiniMax 令牌响应的 scope 不含 %s", minimaxProduct.Scope)
+	if cfg.Scope != "" && !containsToken(scope, cfg.Scope) {
+		return nil, fmt.Errorf("MiniMax 令牌响应的 scope 不含 %s", cfg.Scope)
 	}
-	// ⚠️ expires_at 以 expires_in 为准（token 非 JWT——不能指望从 token 解；
-	// 不写 expires_at 会让账号永远显示「未知」）。
 	return &MinimaxCredential{
 		AccessToken: access, RefreshToken: refresh, TokenType: "Bearer",
 		ExpiresAt: fmt.Sprintf("%d", nowMillis()+int64(expiresIn)*1000),
 		Scope:     scope,
-		AccountID: jwtSubOf(access), // JWT 兜底兼容（当前恒空）
+		AccountID: jwtSubOf(access),
 	}, nil
 }
 

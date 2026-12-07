@@ -22,9 +22,6 @@ const (
 // CodeArtsChatAPIBase is the inference base URL registered by the product.
 const CodeArtsChatAPIBase = codeartsBaseURL
 
-// CodeArtsQueueStatusBase is the concurrency queue status endpoint.
-const CodeArtsQueueStatusBase = "https://snap-access.cn-north-4.myhuaweicloud.com/api/v1/queue/status"
-
 // ticketResponse mirrors ref types.ts CodeArtsCredentialResponse.
 type ticketResponse struct {
 	Credential *struct {
@@ -327,30 +324,82 @@ func (m *Manager) RefreshAllCodeArts(ctx context.Context) {
 	}
 }
 
-// RefreshAllCatalogs 刷新各动态模型 provider 的远端目录并同步到注册表（对齐上游 catalog-refresher 20 分钟周期）。
+func init() {
+	RegisterCatalogInvalidator("raccoon", InvalidateRaccoonCatalogCache)
+	RegisterCatalogInvalidator("loomy", InvalidateLoomyCatalogCache)
+	RegisterCatalogInvalidator("accio", InvalidateAccioCatalogCache)
+}
+
+// RefreshAllCatalogs 刷新所有已注册动态模型目录 provider 的远端缓存并同步到注册表
+// （通过统一注册表遍历，新增动态目录不会再遗漏）。
 func (m *Manager) RefreshAllCatalogs(ctx context.Context) {
-	InvalidateRaccoonCatalogCache()
-	InvalidateLoomyCatalogCache()
-	InvalidateAccioCatalogCache()
+	InvalidateCatalogCache("")
 	m.mu.Lock()
 	hook := m.onAccountCredentialed
 	m.mu.Unlock()
 	if hook != nil {
-		hook("raccoon")
-		hook("loomy")
-		hook("accio")
+		for _, provider := range DynamicCatalogProviders() {
+			hook(provider)
+		}
 	}
 }
 
-// StartRefreshScheduler runs the codearts renewal loop until ctx is done: one
-// pass immediately (the plugin's startup first round) and then every 30
-// minutes (ref index.ts). Failures never surface to the user — they are
-// logged and retried next round.
+// refreshSchedulerInitialDelay 是启动后首次后台续期的错峰延迟（对齐上游
+// 856ecb6d refresh-scheduler.ts 15s 延迟，避免启动瞬间抢连接）；测试可置 0。
+var refreshSchedulerInitialDelay = 15 * time.Second
+
+// providerRefreshRunners 登记各渠道的批量续期回调，供 StartRefreshScheduler
+// 统一轮询；每家在波次 2/3 补齐安全锁与窗口判断后逐一注册，结构性防漏。
+var (
+	providerRefreshRunnersMu sync.RWMutex
+	providerRefreshRunners   = map[string]func(ctx context.Context, m *Manager){}
+)
+
+// RegisterRefreshRunner 注册某渠道的周期性续期执行器。
+func RegisterRefreshRunner(provider string, fn func(ctx context.Context, m *Manager)) {
+	if provider == "" || fn == nil {
+		return
+	}
+	providerRefreshRunnersMu.Lock()
+	providerRefreshRunners[provider] = fn
+	providerRefreshRunnersMu.Unlock()
+}
+
+// runAllRefreshRunners 执行一轮全部渠道的后台续期。
+func (m *Manager) runAllRefreshRunners(ctx context.Context) {
+	m.RefreshAllCodeArts(ctx)
+	m.RefreshAllOfficeace(ctx)
+	m.RefreshAllAccio(ctx)
+	providerRefreshRunnersMu.RLock()
+	runners := make([]func(context.Context, *Manager), 0, len(providerRefreshRunners))
+	for _, fn := range providerRefreshRunners {
+		runners = append(runners, fn)
+	}
+	providerRefreshRunnersMu.RUnlock()
+	for _, fn := range runners {
+		if ctx.Err() != nil {
+			return
+		}
+		fn(ctx, m)
+	}
+}
+
+// StartRefreshScheduler runs the renewal loop for all refreshable providers
+// until ctx is done: one pass after a short startup stagger (15s) and then
+// every 30 minutes (ref index.ts). Failures never surface to the user — they
+// are logged and retried next round.
 func (m *Manager) StartRefreshScheduler(ctx context.Context) {
 	go func() {
-		m.RefreshAllCodeArts(ctx)
-		m.RefreshAllOfficeace(ctx)
-		m.RefreshAllAccio(ctx)
+		if delay := refreshSchedulerInitialDelay; delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+		m.runAllRefreshRunners(ctx)
 		ticker := time.NewTicker(codeartsRefreshSchedulerInterval)
 		defer ticker.Stop()
 		catalogTicker := time.NewTicker(modelCatalogRefreshInterval)
@@ -360,9 +409,7 @@ func (m *Manager) StartRefreshScheduler(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				m.RefreshAllCodeArts(ctx)
-				m.RefreshAllOfficeace(ctx)
-				m.RefreshAllAccio(ctx)
+				m.runAllRefreshRunners(ctx)
 			case <-catalogTicker.C:
 				m.RefreshAllCatalogs(ctx)
 			}

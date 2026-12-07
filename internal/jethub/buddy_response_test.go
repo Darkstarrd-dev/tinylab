@@ -139,3 +139,67 @@ func TestBuddyInterceptorDispatchedFromManager(t *testing.T) {
 		}
 	}
 }
+
+// TestBuddyInterceptorAccountRestricted11140 验证第五族 11140（账号受限）提取 displayTips.zh
+// 返回可读报错，同时不误伤 11128 渠道校验。
+func TestBuddyInterceptorAccountRestricted11140(t *testing.T) {
+	m := newTestManager(t).m
+	body := `{"code":11140,"msg":"request illegal","displayTips":{"zh":"账号存在异常行为，已被限制使用"}}`
+	resp := &http.Response{
+		StatusCode: 403,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     http.Header{},
+	}
+	_, _, err := m.buddyInterceptResponse(resp, "deepseek-v4.1-flash")
+	if err == nil {
+		t.Fatal("expected error for 11140 account restriction")
+	}
+	if !strings.Contains(err.Error(), "11140") || !strings.Contains(err.Error(), "账号存在异常行为，已被限制使用") {
+		t.Fatalf("11140 error must include displayTips.zh, got %q", err.Error())
+	}
+
+	// 反例：11128 不得命中 11140 判据，正文原样透传。
+	body11128 := `{"code":11128,"msg":"request illegal","displayTips":{"zh":"这次调用没通过渠道校验"}}`
+	resp11128 := &http.Response{
+		StatusCode: 400,
+		Body:       io.NopCloser(strings.NewReader(body11128)),
+		Header:     http.Header{},
+	}
+	if _, _, err := m.buddyInterceptResponse(resp11128, "deepseek-v4.1-flash"); err != nil {
+		t.Fatalf("11128 must not match 11140 restriction: %v", err)
+	}
+	restored, _ := io.ReadAll(resp11128.Body)
+	if string(restored) != body11128 {
+		t.Fatalf("11128 body not restored: %q", restored)
+	}
+}
+
+// TestBuddyInterceptorCorruptToolHistory11133 验证 HTTP 400 + 11133 + Invalid request parameters
+// 返回可行动的新建会话提示，且不泛化到 model_param_invalid 等其它 11133 子原因。
+func TestBuddyInterceptorCorruptToolHistory11133(t *testing.T) {
+	m := newTestManager(t).m
+	body := `{"code":11133,"msg":"Invalid request parameters"}`
+	resp := &http.Response{
+		StatusCode: 400,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Header:     http.Header{},
+	}
+	_, _, err := m.buddyInterceptResponse(resp, "deepseek-v4.1-flash")
+	if err == nil {
+		t.Fatal("expected actionable error for 11133 Invalid request parameters")
+	}
+	if !strings.Contains(err.Error(), "11133") || !strings.Contains(err.Error(), "工具调用") || !strings.Contains(err.Error(), "新建会话") {
+		t.Fatalf("11133 error must explain tool-call mismatch and advise new session, got %q", err.Error())
+	}
+
+	// 反例：其它 11133 子原因（如 model_param_invalid）不得被当成历史损坏。
+	other11133 := `{"code":11133,"msg":"the reasoning effort value is invalid","extError":{"code":"model_param_invalid"}}`
+	respOther := &http.Response{
+		StatusCode: 400,
+		Body:       io.NopCloser(strings.NewReader(other11133)),
+		Header:     http.Header{},
+	}
+	if _, _, err := m.buddyInterceptResponse(respOther, "deepseek-v4.1-flash"); err != nil {
+		t.Fatalf("other 11133 sub-reason must pass through, got %v", err)
+	}
+}

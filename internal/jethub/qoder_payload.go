@@ -305,11 +305,13 @@ func joinNonEmpty(parts []string, sep string) string {
 
 // qoderModelMeta carries the per-model payload fields the directory knows
 // (ref QoderProductFallbackModel: contextWindow / supportsThinking /
-// supportsImage). Only what buildQoderInferPayload consumes.
+// supportsImage / requiresAppIdentity). Only what buildQoderInferPayload /
+// qoder_adapter consumes.
 type qoderModelMeta struct {
 	Ctx       int  // contextWindow（context_config 档位表最大档）
 	Reasoning bool // supportsThinking（目录 is_reasoning）
 	Vl        bool // supportsImage（目录 is_vl，实测全 true 除 CN mmodel）
+	AppOnly   bool // 仅桌面 app 身份可用（如 HungerG / hmodel，推理须切 session_type=app 与 appClientMetadata）
 }
 
 // qoderModelMetas: per-product meta tables (ref qoder-product.ts
@@ -322,6 +324,9 @@ var qoderModelMetas = map[string]map[string]qoderModelMeta{
 		"ultimate":      {Ctx: 1_000_000, Reasoning: true, Vl: true},
 		"performance":   {Ctx: 1_000_000, Reasoning: false, Vl: true},
 		"efficient":     {Ctx: 1_000_000, Reasoning: false, Vl: true},
+		"fast":          {Ctx: 1_000_000, Reasoning: false, Vl: true},
+		"lmodel":        {Ctx: 1_000_000, Reasoning: true, Vl: true},
+		"hmodel":        {Ctx: 1_000_000, Reasoning: true, Vl: true, AppOnly: true},
 		"smodel":        {Ctx: 1_000_000, Reasoning: true, Vl: true},
 		"cmodel":        {Ctx: 1_000_000, Reasoning: true, Vl: true},
 		"qmodel_38max":  {Ctx: 1_000_000, Reasoning: true, Vl: true},
@@ -338,6 +343,9 @@ var qoderModelMetas = map[string]map[string]qoderModelMeta{
 	},
 	"qodercn": {
 		"auto":          {Ctx: 200_000, Reasoning: true, Vl: true},
+		"fast":          {Ctx: 1_000_000, Reasoning: false, Vl: true},
+		"lmodel":        {Ctx: 1_000_000, Reasoning: true, Vl: true},
+		"hmodel":        {Ctx: 1_000_000, Reasoning: true, Vl: true, AppOnly: true},
 		"qmodel_38max":  {Ctx: 1_000_000, Reasoning: true, Vl: true},
 		"qfmodel":       {Ctx: 1_000_000, Reasoning: true, Vl: true},
 		"qmodel_latest": {Ctx: 1_000_000, Reasoning: true, Vl: true},
@@ -356,9 +364,12 @@ var qoderModelMetas = map[string]map[string]qoderModelMeta{
 	},
 }
 
-// qoderModelMetaFor looks up the meta for one model; unknown ids fall back to
-// the ref defaults (200K window, no thinking, images on).
+// qoderModelMetaFor looks up the meta for one model (远端目录缓存优先，兜底静态表);
+// unknown ids fall back to the ref defaults (200K window, no thinking, images on).
 func qoderModelMetaFor(provider, id string) qoderModelMeta {
+	if meta, ok := qoderCachedRemoteMeta(provider, id); ok {
+		return meta
+	}
 	if table, ok := qoderModelMetas[provider]; ok {
 		if meta, ok := table[id]; ok {
 			return meta

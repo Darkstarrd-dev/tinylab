@@ -16,17 +16,21 @@ import (
 
 // OpenCode Zen provider constants (ref opencode-product.ts, branch
 // feat/opencode-provider @ 7dd3422; the branch is not merged into master yet).
+var (
+	// opencodeBaseURL 已于上游 58b94521 迁至 https://opencode.ai/inference（旧 /zen 已弃用）；
+	// 设为 var 便于单测隔离远端目录不打公网。
+	opencodeBaseURL = "https://opencode.ai/inference"
+)
+
 const (
-	// opencodeBaseURL is the Zen gateway origin.
-	opencodeBaseURL = "https://opencode.ai/zen"
-	// opencodeChatPath is the OpenAI-compatible chat endpoint.
-	opencodeChatPath = "/v1/chat/completions"
+	// opencodeChatPath 是 OpenAI 兼容聊天端点（/openai/v1/chat/completions）。
+	opencodeChatPath = "/openai/v1/chat/completions"
 	// opencodeAnonymousKey is the literal the official CLI sends when no key is
 	// configured (`{ apiKey: 'public' }`); the anonymous channel only serves
 	// free models.
 	opencodeAnonymousKey = "public"
-	// opencodeDefaultUA mirrors the reference default (`opencode/<version>`).
-	opencodeDefaultUA = "opencode/1.18.22"
+	// opencodeDefaultUA 升级至官方 v2 通道 UA（ref be45f0d6）。
+	opencodeDefaultUA = "opencode/latest/2.1.1/cli"
 )
 
 // opencodeGateTools are the tool names the anonymous free-lane shape gate
@@ -304,37 +308,35 @@ func (m *Manager) OpencodeChannelBalance(accountID string) (*CreditBalance, stri
 
 // --- Model table (ref OPENCODE_FALLBACK_MODELS, 实测 2026-10-01) ---
 
-// opencodeFreeModels is the set the ANONYMOUS channel may use (`Bearer public`);
-// everything else requires a keyed account. Only ids verified reachable on the
-// chat endpoint are listed (ref dropped ling-3.0-flash-fin-free: its endpoint
-// 500s / 404s on both channels).
+// opencodeFreeModels is the set the ANONYMOUS channel may use (`Bearer public`).
+// R12 同步：剔除已下线 410/503 的 mimo-v2.5-free 与 nemotron-3-ultra-free，
+// 补齐新增免费模型 deepseek-v4.1-flash-free / glm-5.3-flash-free / nemotron-3.5-super-vl-free。
 var opencodeFreeModels = map[string]bool{
-	"big-pickle":                  true,
-	"space-bunny-free":            true,
-	"longcat-2.5-preview-free":    true,
-	"mimo-v2.6-flash-free":        true,
-	"mimo-v2.5-free":              true,
-	"nemotron-3-ultra-free":       true,
-	"nemotron-3.5-lightning-free": true,
+	"big-pickle":                   true,
+	"space-bunny-free":             true,
+	"longcat-2.5-preview-free":     true,
+	"mimo-v2.6-flash-free":         true,
+	"nemotron-3.5-lightning-free":  true,
+	"deepseek-v4.1-flash-free":     true,
+	"glm-5.3-flash-free":           true,
+	"nemotron-3.5-super-vl-free":   true,
 }
 
-// isFreeOpencodeModel reports whether the anonymous channel can serve the model
-// (unknown ids ⇒ false: the remote catalog may contain new free models, but
-// exposing them to the anonymous slot before verification only buys 403s).
+// isFreeOpencodeModel reports whether the anonymous channel can serve the model.
 func isFreeOpencodeModel(id string) bool {
 	return opencodeFreeModels[id]
 }
 
 // opencodeModels is the static fallback table (ctx 262144 = ref value).
-// Free entries carry the panel's ` · 免费` marker (same convention as cline).
 var opencodeModels = ModelTable{
 	{ID: "big-pickle", QuotaType: "unlimited", Alias: "Big Pickle · 免费", Note: "ctx 262144"},
 	{ID: "space-bunny-free", QuotaType: "unlimited", Alias: "Space Bunny Free · 免费", Note: "ctx 262144"},
 	{ID: "longcat-2.5-preview-free", QuotaType: "unlimited", Alias: "LongCat 2.5 Preview Free · 免费", Note: "ctx 262144"},
 	{ID: "mimo-v2.6-flash-free", QuotaType: "unlimited", Alias: "MiMo-V2.6-Flash Free · 免费", Note: "ctx 262144"},
-	{ID: "mimo-v2.5-free", QuotaType: "unlimited", Alias: "MiMo-V2.5 Free · 免费", Note: "ctx 262144"},
-	{ID: "nemotron-3-ultra-free", QuotaType: "unlimited", Alias: "Nemotron 3 Ultra Free · 免费", Note: "ctx 262144"},
 	{ID: "nemotron-3.5-lightning-free", QuotaType: "unlimited", Alias: "Nemotron 3.5 Lightning Free · 免费", Note: "ctx 262144"},
+	{ID: "deepseek-v4.1-flash-free", QuotaType: "unlimited", Alias: "DeepSeek V4.1 Flash Free · 免费", Note: "ctx 262144"},
+	{ID: "glm-5.3-flash-free", QuotaType: "unlimited", Alias: "GLM 5.3 Flash Free · 免费", Note: "ctx 262144"},
+	{ID: "nemotron-3.5-super-vl-free", QuotaType: "unlimited", Alias: "Nemotron 3.5 Super VL Free · 免费", Note: "ctx 262144"},
 	{ID: "deepseek-v4-flash", QuotaType: "limited", Alias: "DeepSeek V4 Flash", Note: "ctx 262144"},
 	{ID: "deepseek-v4.1-flash", QuotaType: "limited", Alias: "DeepSeek V4.1 Flash", Note: "ctx 262144"},
 	{ID: "glm-5.2", QuotaType: "limited", Alias: "GLM 5.2", Note: "ctx 262144"},

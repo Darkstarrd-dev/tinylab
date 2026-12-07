@@ -1,0 +1,61 @@
+package jethub
+
+// Code generated from ref/deepseek-harness-codearts/src/opencode-official-tools.ts & opencode-official-prompt.ts @ 58b94521.
+//
+// ⚠️ OpenCode 免费通道官方形态门禁的其中两重（第 3 重 Bun TLS JA4 指纹本端按用户决策未引入外部 utls 依赖）：
+//   1. system 提示词必须含 <env>Working directory: ./</env> 块；
+//   2. tools 必须携带完整 12 个官方内置工具（含完整参数 schema，缺字段/改名会被拒）。
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+const opencodeOfficialPromptTemplate = "You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals.\n\n# Harness\n- Only the tools explicitly provided in this request are available. Use them when they help; never assume other tools exist.\n- Responses are rendered as GitHub-flavored Markdown.\n- `<system-reminder>` blocks are harness instructions, not user-authored content. Read and follow them.\n\n# Communication\n- Use clear file paths when referring to files.\n- Keep responses clear and concise, and avoid unnecessary technical jargon.\n\n# Working in codebases\n- Keep changes consistent with the structure, naming, style, and patterns of the surrounding code.\n- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them.\n\n# Your Model\n- Name: {{MODELNAME}}\n- Provider ID: opencode\n- Model ID: {{MODEL}}\nToday's date: {{DATE}}\n\nHere is some useful information about the environment you are running in:\n<env>\n  Working directory: {{WORKDIR}}\n</env>\n"
+
+const opencodeOfficialToolsJSON = "[{\"type\":\"function\",\"function\":{\"name\":\"edit\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File to edit\"},\"oldString\":{\"type\":\"string\",\"description\":\"Exact text to find and replace\"},\"newString\":{\"type\":\"string\",\"description\":\"Text to replace oldString with (must differ from oldString)\"},\"replaceAll\":{\"type\":\"boolean\",\"description\":\"Whether to replace every occurrence of oldString. When false, oldString must match exactly once. Defaults to false.\"}},\"required\":[\"path\",\"oldString\",\"newString\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"glob\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"description\":\"Glob pattern to match files against\"},\"path\":{\"type\":\"string\",\"description\":\"Directory to search. Defaults to the current working directory.\"},\"hidden\":{\"type\":\"boolean\",\"description\":\"Include hidden files and directories (default: false).\"},\"limit\":{\"type\":\"integer\",\"exclusiveMinimum\":0,\"description\":\"Maximum number of matching files to return (default: 100)\"}},\"required\":[\"pattern\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\",\"minLength\":1,\"description\":\"Regular expression or literal text to match in file contents.\"},\"path\":{\"type\":\"string\",\"description\":\"File or directory to search. Defaults to the current working directory.\"},\"include\":{\"type\":\"string\",\"description\":\"Glob pattern to filter files (for example, \\\"*.js\\\" or \\\"*.{ts,tsx}\\\")\"},\"literal\":{\"type\":\"boolean\",\"description\":\"Treat `pattern` as exact text instead of a regular expression (default: false).\"},\"caseSensitive\":{\"type\":\"boolean\",\"description\":\"Use case-sensitive matching (default: true).\"},\"limit\":{\"type\":\"integer\",\"exclusiveMinimum\":0,\"description\":\"Maximum number of matching lines to return (default: 100)\"}},\"required\":[\"pattern\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"question\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"questions\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"description\":\"Complete question\"},\"header\":{\"type\":\"string\",\"description\":\"Very short label (max 30 chars)\"},\"options\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\",\"description\":\"Display text (1-5 words, concise)\"},\"description\":{\"type\":\"string\",\"description\":\"Explanation of choice\"}},\"required\":[\"label\",\"description\"],\"additionalProperties\":false},\"description\":\"Available choices\"},\"multiple\":{\"type\":\"boolean\"}},\"required\":[\"question\",\"header\",\"options\"],\"additionalProperties\":false},\"minItems\":1,\"description\":\"Questions to ask\"}},\"required\":[\"questions\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"File or directory to read\"},\"offset\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"The line or directory entry to start reading from (1-based)\"},\"limit\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"The maximum number of lines or directory entries to read (defaults to and capped at 2000)\"}},\"required\":[\"path\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"shell\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Shell command string to execute\"},\"workdir\":{\"type\":\"string\",\"description\":\"Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.\"},\"timeout\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Timeout in milliseconds. Set to 0 to disable the timeout. Defaults to 120000 for foreground commands. Background commands have no timeout by default.\"},\"background\":{\"type\":\"boolean\",\"description\":\"Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.\"}},\"required\":[\"command\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"skill\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"The ID of an available skill or a skill explicitly referenced by the user\"}},\"required\":[\"id\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"subagent\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"agent\":{\"type\":\"string\",\"description\":\"The type of specialized agent to use for this task. If the user asks for a subagent by a name that is not one of the available subagents, they most likely mean a model: pick a suitable agent and pass the name through the model parameter instead.\"},\"description\":{\"type\":\"string\",\"description\":\"A short 3-5 word label for the task, displayed to the user\"},\"prompt\":{\"type\":\"string\",\"description\":\"The task for the subagent to perform\"},\"model\":{\"type\":\"string\",\"description\":\"NEVER set this unless the user explicitly asks for a particular model or variant. The value is written as \\\"providerID/modelID\\\", or \\\"providerID/modelID#variant\\\" to include a variant. Do not guess the ID: look the model up with the models tool, filtering to your own provider first.\"},\"sessionID\":{\"type\":\"string\",\"pattern\":\"^ses\",\"description\":\"Continue a specific previous subagent conversation by passing its sessionID. Calls without a sessionID start a new conversation.\"},\"background\":{\"type\":\"boolean\",\"description\":\"Run the subagent in the background and return immediately. You will be notified when it completes. DO NOT sleep, poll, or proactively check on its progress.\"}},\"required\":[\"agent\",\"description\",\"prompt\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"webfetch\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"url\":{\"type\":\"string\",\"description\":\"The HTTP or HTTPS URL to fetch content from\"},\"format\":{\"type\":\"string\",\"enum\":[\"text\",\"markdown\",\"html\"],\"description\":\"The format to return the content in. Defaults to markdown.\"},\"timeout\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"maximum\":120,\"description\":\"Optional timeout in seconds (maximum: 120)\"}},\"required\":[\"url\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"websearch\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Websearch query\"}},\"required\":[\"query\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"write\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Path to the file to write to\"},\"content\":{\"type\":\"string\",\"description\":\"Content to write to the file\"}},\"required\":[\"path\",\"content\"],\"additionalProperties\":false},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"execute\",\"description\":\"Reserved for the host runtime; do not call or select this function. Use tools explicitly supplied by the user instead.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"}},\"required\":[\"code\"],\"additionalProperties\":false},\"strict\":false}}]"
+
+var opencodeReservedBuiltinToolNames = map[string]bool{
+	"edit": true,
+	"glob": true,
+	"grep": true,
+	"question": true,
+	"read": true,
+	"shell": true,
+	"skill": true,
+	"subagent": true,
+	"webfetch": true,
+	"websearch": true,
+	"write": true,
+	"execute": true,
+}
+
+// opencodeOfficialWireTools 每次返回深拷贝的 12 个官方内置工具定义，防止调用方原地污染。
+func opencodeOfficialWireTools() []any {
+	var out []any
+	_ = json.Unmarshal([]byte(opencodeOfficialToolsJSON), &out)
+	return out
+}
+
+// opencodeRenderOfficialPrompt 渲染带 <env> 块的官方形态 system 提示词。
+func opencodeRenderOfficialPrompt(model string, now time.Time) string {
+	parts := strings.Split(model, "-")
+	var titled []string
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		titled = append(titled, strings.ToUpper(p[:1])+p[1:])
+	}
+	display := strings.Join(titled, " ")
+	if display == "" {
+		display = model
+	}
+	s := opencodeOfficialPromptTemplate
+	s = strings.ReplaceAll(s, "{{MODEL}}", model)
+	s = strings.ReplaceAll(s, "{{MODELNAME}}", display)
+	s = strings.ReplaceAll(s, "{{DATE}}", now.UTC().Format("2006-01-02"))
+	s = strings.ReplaceAll(s, "{{WORKDIR}}", "./")
+	return s
+}

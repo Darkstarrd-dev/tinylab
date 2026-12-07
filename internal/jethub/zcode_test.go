@@ -20,27 +20,26 @@ import (
 // 上游对 system 做内容检查，缺身份块直接 3012，且 3012 有账号冷却惩罚
 // （30min → 24h → 停用）。故文本必须与参考实现逐字一致：字符数 + sha256 双锁。
 func TestZcodeIdentityTextMatchesReference(t *testing.T) {
-	if len(zcodeIdentityCLIPrefix) != 42 {
-		t.Fatalf("cliPrefix len = %d, want 42", len(zcodeIdentityCLIPrefix))
+	if len(zcodeIdentityCLIPrefix) != 35 {
+		t.Fatalf("cliPrefix len = %d, want 35 (4.0 代)", len(zcodeIdentityCLIPrefix))
 	}
-	if zcodeIdentityCLIPrefix != "You are ZCode, an interactive coding agent" {
+	if zcodeIdentityCLIPrefix != "You are ZCode, an interactive agent" {
 		t.Fatalf("cliPrefix text drifted: %q", zcodeIdentityCLIPrefix)
 	}
 	if got := len(zcodeIdentityStableSections); got != 2 {
-		t.Fatalf("stable sections = %d, want 2 (官方 2026-10-23 起不再有 # Working style)", got)
+		t.Fatalf("stable sections = %d, want 2", got)
 	}
 	stable := zcodeStableText()
-	// ⚠️ 参考实现的 2590 是 JS 的 UTF-16 码元数；Go 的 len() 是 UTF-8 字节数
-	// （文本含 em-dash 等非 ASCII）⇒ 2594 字节才是同一份文本。
-	if len(stable) != 2594 {
-		t.Fatalf("stable len = %d bytes, want 2594 (2590 UTF-16 units)", len(stable))
+	// 4.0 代（ref 58b94521）：3039 UTF-16 units = 3043 UTF-8 bytes
+	if len(stable) != 3043 {
+		t.Fatalf("stable len = %d bytes, want 3043 (3039 UTF-16 units)", len(stable))
 	}
 	sum := sha256.Sum256([]byte(stable))
-	if hex.EncodeToString(sum[:]) != "135a288c4616306ef3c084312f0568be7e20997b9261626c85309d75fa00144c" {
-		t.Fatalf("stable sha256 drifted — the identity text no longer matches ref zcode-identity.ts @ 9ffd65e")
+	if hex.EncodeToString(sum[:]) != "4b2e78359909908708f2039c1a3d942059ab033c842beb6f627a95a82c7ff47e" {
+		t.Fatalf("stable sha256 drifted — the identity text no longer matches ref zcode-identity.ts @ 58b94521")
 	}
 	cliSum := sha256.Sum256([]byte(zcodeIdentityCLIPrefix))
-	if hex.EncodeToString(cliSum[:]) != "46dd360a22c87a92dfdf29ae2c3011b0f9a014209a7b607f8fcd17a920e5eafa" {
+	if hex.EncodeToString(cliSum[:]) != "7779642ea44a46963bcdc9c151aa95d4761f17182929e41cb5bff571110af440" {
 		t.Fatalf("cliPrefix sha256 drifted")
 	}
 }
@@ -164,17 +163,17 @@ func TestZcodeDeviceMidShape(t *testing.T) {
 
 func TestZcodeFallbackModelsAndEffortGate(t *testing.T) {
 	models := zcodeFallbackModels()
-	if len(models) != 2 {
-		t.Fatalf("fallback models = %d, want 2 (GLM-5-Turbo/GLM-5.2 实测空响应，不列出)", len(models))
+	if len(models) != 3 {
+		t.Fatalf("fallback models = %d, want 3 (GLM-5.4 + GLM-5.3-Flash + GLM-5.3)", len(models))
 	}
-	if models[0].ID != "GLM-5.3-Flash" || models[1].ID != "GLM-5.3" {
-		t.Fatalf("unexpected model ids: %q %q", models[0].ID, models[1].ID)
+	if models[0].ID != "GLM-5.4" || models[1].ID != "GLM-5.3-Flash" || models[2].ID != "GLM-5.3" {
+		t.Fatalf("unexpected model ids: %q %q %q", models[0].ID, models[1].ID, models[2].ID)
 	}
-	if !strings.Contains(models[0].Note, "vision") || strings.Contains(models[1].Note, "vision") {
-		t.Fatalf("vision capability must be declared on Flash only: %q / %q", models[0].Note, models[1].Note)
+	if !strings.Contains(models[0].Note, "vision") || !strings.Contains(models[1].Note, "vision") || strings.Contains(models[2].Note, "vision") {
+		t.Fatalf("vision capability mismatch: %q / %q / %q", models[0].Note, models[1].Note, models[2].Note)
 	}
 	for _, level := range []string{"low", "high", "max"} {
-		if !zcodeModelDeclaresEffort("GLM-5.3", level) {
+		if !zcodeModelDeclaresEffort("GLM-5.3", level) || !zcodeModelDeclaresEffort("GLM-5.4", level) {
 			t.Fatalf("level %q must be declared", level)
 		}
 	}
@@ -184,7 +183,7 @@ func TestZcodeFallbackModelsAndEffortGate(t *testing.T) {
 	if zcodeModelDeclaresEffort("GLM-5-Turbo", "low") {
 		t.Fatal("models outside the catalog declare nothing")
 	}
-	if !zcodeModelSupportsImage["GLM-5.3-Flash"] || zcodeModelSupportsImage["GLM-5.3"] {
+	if !zcodeModelSupportsImage["GLM-5.3-Flash"] || !zcodeModelSupportsImage["GLM-5.4"] || zcodeModelSupportsImage["GLM-5.3"] {
 		t.Fatal("image capability table drifted")
 	}
 }
@@ -207,11 +206,11 @@ func TestZcodeHeaders(t *testing.T) {
 	cred := &ZcodeCredential{ZcodeJWT: "jwt-1", DeviceMid: "mid-1", AppVersion: "3.14.9"}
 	headers := zcodeHeaders(cred, true, nil)
 	checks := map[string]string{
-		// 官方 3.16.3 抓包：版本门控到 3.16.3；release-channel/platform 逐字对齐。
-		"User-Agent":           "ZCode/3.16.3",
+		// 官方 4.0.0 抓包：版本门控到 4.0.0（与 4.0 代身份块同代配对）。
+		"User-Agent":           "ZCode/4.0.0",
 		"HTTP-Referer":         "https://zcode.z.ai",
 		"X-Title":              "Z Code@electron",
-		"X-ZCode-App-Version":  "3.16.3",
+		"X-ZCode-App-Version":  "4.0.0",
 		"X-Release-Channel":    "production",
 		"X-Client-Language":    "zh-CN",
 		"X-Client-Timezone":    "Asia/Shanghai",
@@ -262,15 +261,15 @@ func TestZcodeAppVersionGate(t *testing.T) {
 	cases := []struct {
 		stored, clean, gated string
 	}{
-		{"", "3.14.3", "3.16.3"},
-		{"3.14.9", "3.14.9", "3.16.3"},
-		{"3.16.2", "3.16.2", "3.16.3"},
-		{"3.16.3", "3.16.3", "3.16.3"},
-		{"3.17.0", "3.17.0", "3.17.0"},
-		{"3.016.3", "3.14.3", "3.16.3"},                 // 前导零 = 脏值，且不得绕过门控
-		{"3.16.3-beta.1", "3.14.3", "3.16.3"},           // 非纯数字
-		{"3.16.3\r\nX-Injected: 1", "3.14.3", "3.16.3"}, // 头注入
-		{" 3.16.4 ", "3.16.4", "3.16.4"},                // 仅首尾空白
+		{"", "3.14.3", "4.0.0"},
+		{"3.14.9", "3.14.9", "4.0.0"},
+		{"3.16.2", "3.16.2", "4.0.0"},
+		{"4.0.0", "4.0.0", "4.0.0"},
+		{"4.1.2", "4.1.2", "4.1.2"},
+		{"3.016.3", "3.14.3", "4.0.0"},                 // 前导零 = 脏值，且不得绕过门控
+		{"4.0.0-beta.1", "3.14.3", "4.0.0"},            // 非纯数字
+		{"4.0.0\r\nX-Injected: 1", "3.14.3", "4.0.0"},  // 头注入
+		{" 4.0.1 ", "4.0.1", "4.0.1"},                  // 仅首尾空白
 	}
 	for _, tc := range cases {
 		cred := &ZcodeCredential{AppVersion: tc.stored}

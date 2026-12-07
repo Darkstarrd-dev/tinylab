@@ -215,12 +215,18 @@ func (m *Manager) LobsteraiBalance(ctx context.Context, accountID string) (*Cred
 	// ⚠️ 只对有效包推断 —— 失效包可能当初面值不同，宁可显示 ?。
 	faceByGroup := map[string]float64{}
 	for _, pkg := range out.Packages {
+		if !pkg.Active {
+			continue
+		}
 		if pkg.Remaining > faceByGroup[pkg.Name] {
 			faceByGroup[pkg.Name] = pkg.Remaining
 		}
 	}
 	for i := range out.Packages {
 		pkg := &out.Packages[i]
+		if !pkg.Active {
+			continue
+		}
 		if face := faceByGroup[pkg.Name]; face > 0 {
 			pkg.Total = roundCredits(face)
 			if pkg.Used <= 0 {

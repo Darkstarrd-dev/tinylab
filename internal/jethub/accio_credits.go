@@ -129,6 +129,8 @@ func accioCallEndpoint(ctx context.Context, client *http.Client, cred *AccioCred
 		return accioEnvelope{message: err.Error()}
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", accioUserAgent)
+	accioApplyRegionHeaders(req.Header, cred)
 	resp, err := client.Do(req)
 	if err != nil {
 		return accioEnvelope{message: err.Error()}

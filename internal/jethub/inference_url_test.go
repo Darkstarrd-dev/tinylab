@@ -35,7 +35,15 @@ var expectedInferenceEndpoints = map[string]string{
 	// R6: accio 的真实出站 URL 带 per-request `?sg_k=md5(requestId)` 查询串
 	// （与 body 里的 requestId 共享同一次随机）；这里锁的是声明值/兜底值，
 	// Customize 部分（sg_k 形状）由 accio_test.go 的 TestAccioInferenceURL 锁。
-	"accio": accioGatewayBase + accioLLMPath,
+	"accio":        accioGatewayBase + accioLLMPath,
+	"autoclaw":     autoclawAPIBase + autoclawChatPath,
+	"autoclawintl": autoclawIntlAPIBase + autoclawChatPath,
+	"qiniu":          qiniuBaseURL + qiniuChatPath,
+	"baizhi":         baizhiBaseURL + baizhiMessagesPath,
+	"monkeycode":     monkeycodeProducts["monkeycode"].GatewayBaseURL + monkeycodeGatewayMessagesPath,
+	"monkeycodeintl": monkeycodeProducts["monkeycodeintl"].GatewayBaseURL + monkeycodeGatewayMessagesPath,
+	"magicrew":       magicrewProducts["magicrew"].Host + magicrewChatPath,
+	"magicrewintl":   magicrewProducts["magicrewintl"].Host + magicrewChatPath,
 }
 
 // newInferenceURLManager wires the real product table onto a throwaway bridge.

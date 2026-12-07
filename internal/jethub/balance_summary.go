@@ -151,6 +151,8 @@ func (m *Manager) balanceSummaryFresh(ctx context.Context, provider string) (*Ba
 			sum.FailedCount++
 			continue
 		}
+		// 同步记录该账号是否仍持有可消耗临时/每日积分，供永久积分锁选号过滤使用。
+		m.RecordAccountBalance(provider, acc.ID, balance)
 		sum.OKCount++
 		unit, ok := normalizedBalanceUnit(balance)
 		if !ok {
@@ -208,8 +210,16 @@ func (m *Manager) balanceForAccount(ctx context.Context, provider, accountID str
 		return m.AccioBalance(ctx, accountID)
 	case "modelscope":
 		return m.ModelscopeBalance(ctx, accountID)
-	case "autoclaw":
+	case "autoclaw", "autoclawintl":
 		return m.AutoclawBalance(ctx, accountID)
+	case "baizhi":
+		return m.BaizhiBalance(ctx, accountID)
+	case "monkeycode", "monkeycodeintl":
+		return m.MonkeycodeBalance(ctx, accountID)
+	case "magicrew", "magicrewintl":
+		return m.MagicrewBalance(ctx, accountID)
+	case "codely":
+		return m.FetchCodelyBalance(ctx, accountID)
 	default:
 		return nil, errAccountNotFound(provider)
 	}

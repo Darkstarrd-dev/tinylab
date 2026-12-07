@@ -429,12 +429,7 @@ func mustJSON(t *testing.T, v any) []byte {
 
 // resetAccioCatalogCache clears the process-wide catalog cache between tests.
 func resetAccioCatalogCache() {
-	accioCatalogCache.mu.Lock()
-	defer accioCatalogCache.mu.Unlock()
-	accioCatalogCache.models = nil
-	accioCatalogCache.fetched = time.Time{}
-	accioCatalogCache.failed = false
-	accioCatalogCache.inflight = false
+	InvalidateAccioCatalogCache()
 }
 
 // TestAccioParseCatalog: visible!==true 剔除、modelCode 空剔除、按倍率升序

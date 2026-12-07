@@ -72,10 +72,10 @@ type buddyUARule struct {
 	UA    string
 }
 
-// WorkBuddy UA forms (ref product.ts).
+// WorkBuddy UA forms (ref product.ts, 5.9.4).
 const (
-	workbuddyUAIntl = "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/5.5.2"
-	workbuddyUACN   = "WorkBuddy/5.5.2 WorkBuddy/5.5.2 CLI/5.5.2"
+	workbuddyUAIntl = "WorkBuddy/5.9.4 WorkBuddy AI/5.9.4 CLI/5.9.4"
+	workbuddyUACN   = "WorkBuddy/5.9.4 WorkBuddy/5.9.4 CLI/5.9.4"
 )
 
 // buddyProductsMap is the registry of CodeBuddy-family products (var so
@@ -85,8 +85,8 @@ var buddyProductsMap = map[string]*BuddyProduct{
 		ID: "buddy", Platform: "ide",
 		Endpoint: "https://copilot.tencent.com", APIDomain: "copilot.tencent.com",
 		DisplayName: "CodeBuddy", ProductCode: "codebuddy",
-		UserAgent: "CodeBuddyIDE/1.106.1", AttributionName: "CodeBuddy",
-		ClientVersion: "1.106.1", CLIVersion: "2.137.1",
+		UserAgent: "CodeBuddyIDE/4.12.2", AttributionName: "CodeBuddy",
+		ClientVersion: "4.12.2", CLIVersion: "2.137.1",
 		CredPrefix: "BUDDY", AppendSession: false,
 	},
 	"workbuddy": {
@@ -94,8 +94,8 @@ var buddyProductsMap = map[string]*BuddyProduct{
 		Endpoint: "https://www.workbuddy.ai", APIDomain: "www.workbuddy.ai",
 		DisplayName: "WorkBuddy", ProductCode: "workbuddy",
 		UserAgent: workbuddyUAIntl, AttributionName: "WorkBuddy",
-		ClientVersion: "5.5.2", CLIVersion: "5.5.2",
-		CredPrefix: "WORKBUDDY", AppendSession: true, PluginVersion: "5.5.2",
+		ClientVersion: "5.9.4", CLIVersion: "5.9.4",
+		CredPrefix: "WORKBUDDY", AppendSession: true, PluginVersion: "5.9.4",
 		UAByModelFamily: []buddyUARule{
 			{"gpt-", workbuddyUAIntl}, {"gemini-", workbuddyUAIntl}, {"claude-", workbuddyUAIntl},
 			{"glm-", workbuddyUACN}, {"hy", workbuddyUACN}, {"kimi-", workbuddyUACN}, {"minimax-", workbuddyUACN},

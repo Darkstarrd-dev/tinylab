@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // MiniMax signin + credits + augment (ref minimax-credits.ts /
@@ -30,11 +31,39 @@ func (m *Manager) minimaxEnvelope(ctx context.Context, provider string, cred *Mi
 	tctx, cancel := context.WithTimeout(ctx, minimaxRequestTimeout)
 	defer cancel()
 	req = req.WithContext(tctx)
-	resp, err := m.httpClient(provider).Do(req)
+	// P0 修复（minimaxintl 307 地理分流）：Go 默认跨 host 重定向剥离 Authorization，
+	// 导致大陆直连 agent.minimax.io 跳到 agent.minimaxi.com 后误报 400/401。
+	baseClient := m.httpClient(provider)
+	client := &http.Client{
+		Transport: baseClient.Transport,
+		Timeout:   baseClient.Timeout,
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			if provider == "minimaxintl" && nextReq.URL != nil && strings.Contains(strings.ToLower(nextReq.URL.Host), "minimaxi.com") {
+				return http.ErrUseLastResponse
+			}
+			// 同域或明确允许的重定向保留 Authorization 头
+			if len(via) > 0 && nextReq.Header.Get("Authorization") == "" {
+				if auth := via[0].Header.Get("Authorization"); auth != "" {
+					nextReq.Header.Set("Authorization", auth)
+				}
+			}
+			return nil
+		},
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, -1, err.Error(), false
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusPermanentRedirect || resp.StatusCode == http.StatusFound {
+		loc := resp.Header.Get("Location")
+		if provider == "minimaxintl" && strings.Contains(strings.ToLower(loc), "minimaxi.com") {
+			return nil, int64(resp.StatusCode), "MiniMax 国际版被地理分流重定向至国内站（307），请开启该渠道 Use Proxy 或切换非大陆出口后重试", false
+		}
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
@@ -317,8 +346,14 @@ func (m *Manager) MinimaxBalance(ctx context.Context, accountID string) (*Credit
 		return nil, err
 	}
 	cfg := MinimaxConfigFor(acc.Provider)
+	// ref a95ac6d6 / d12448ae：credit/details 默认仅返回前 20 个包，必须带 ?page_size=100；
+	// 若带参失败则回退裸 URL，防止上游收紧参数时整体不可用。
 	payload, code, msg, ok := m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
-		cfg.APIHost+minimaxCreditDetails, "")
+		cfg.APIHost+minimaxCreditDetails+"?page_size=100", "")
+	if !ok {
+		payload, code, msg, ok = m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
+			cfg.APIHost+minimaxCreditDetails, "")
+	}
 	if !ok {
 		return nil, fmt.Errorf("minimax: %s（%d）", msg, code)
 	}
@@ -329,16 +364,50 @@ func (m *Manager) MinimaxBalance(ctx context.Context, accountID string) (*Credit
 		return nil, fmt.Errorf("minimax: 余额响应形状不对") // 不编造 0
 	}
 	total := 0.0
+	pkgs := make([]CreditPackage, 0, len(details))
 	for _, entry := range details {
 		e, ok2 := entry.(map[string]any)
 		if !ok2 {
 			continue
 		}
-		if remaining := looseAmount(e["remaining_amount"]); remaining != nil {
-			total += *remaining
+		remaining := looseAmount(e["remaining_amount"])
+		if remaining == nil {
+			continue
 		}
+		total += *remaining
+		pkgTotal := *remaining
+		if orig := looseAmount(e["initial_amount"]); orig != nil && *orig > 0 {
+			pkgTotal = *orig
+		} else if orig := looseAmount(e["total_amount"]); orig != nil && *orig > 0 {
+			pkgTotal = *orig
+		}
+		name := firstNonEmpty(jsonStringField(e, "package_name"), jsonStringField(e, "source_name"), jsonStringField(e, "source"), "积分包")
+		pkg := CreditPackage{
+			Name:      name,
+			Unit:      "credit",
+			Total:     roundCredits(pkgTotal),
+			Remaining: roundCredits(*remaining),
+			Used:      roundCredits(pkgTotal - *remaining),
+			Active:    *remaining > 0,
+		}
+		if exp := jsonNumberField(e, "expire_at_ms"); exp > 0 {
+			expMs := int64(exp)
+			if expMs <= 1e12 {
+				expMs *= 1000
+			}
+			pkg.DeductionEndTime = expMs
+			pkg.ExpiresAt = time.UnixMilli(expMs).UTC().Format(time.RFC3339)
+		} else if exp := jsonNumberField(e, "expire_at"); exp > 0 {
+			expMs := int64(exp)
+			if expMs <= 1e12 {
+				expMs *= 1000
+			}
+			pkg.DeductionEndTime = expMs
+			pkg.ExpiresAt = time.UnixMilli(expMs).UTC().Format(time.RFC3339)
+		}
+		pkgs = append(pkgs, pkg)
 	}
-	return &CreditBalance{Total: roundCredits(total), Packages: []CreditPackage{}, IsCredit: true}, nil
+	return &CreditBalance{Total: roundCredits(total), Packages: pkgs, IsCredit: true}, nil
 }
 
 // looseAmount parses money amounts tolerating string forms ("800.00").
@@ -430,12 +499,23 @@ func (m *Manager) CompleteMinimaxLogin(accountID string, cred *MinimaxCredential
 	return nil
 }
 
-// RefreshMinimaxAccount renews one stored credential.
+func init() {
+	RegisterRefreshRunner("minimax", func(ctx context.Context, m *Manager) {
+		m.RefreshAllMinimax(ctx)
+	})
+}
+
+// RefreshMinimaxAccount renews one stored credential with per-ref lock,
+// identity preservation (Nickname/UserID/AccountID) and RT history stack.
 func (m *Manager) RefreshMinimaxAccount(ctx context.Context, accountID string) error {
 	acc, ok := m.FindAccount(accountID)
 	if !ok {
 		return ErrNotFound
 	}
+	mu := m.refreshLockFor(acc.Provider, acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
 	raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
 	if !ok {
 		return fmt.Errorf("jethub: credential missing for %s", accountID)
@@ -445,15 +525,68 @@ func (m *Manager) RefreshMinimaxAccount(ctx context.Context, accountID string) e
 		return fmt.Errorf("jethub: parse minimax credential %s: %w", accountID, err)
 	}
 	if !MinimaxRefreshable(&cred) {
+		if acc.Refreshable {
+			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+		}
 		return ErrRefreshTokenExpired
 	}
 	refreshed, err := m.RefreshMinimaxCredentialFor(ctx, acc.Provider, &cred)
 	if err != nil {
+		if err == ErrRefreshTokenExpired && acc.Refreshable {
+			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+		}
 		return err
+	}
+	// 继承身份字段（防止续期覆盖抹掉 Nickname / UserID / AccountID）
+	if refreshed.Nickname == "" {
+		refreshed.Nickname = cred.Nickname
+	}
+	if refreshed.UserID == "" {
+		refreshed.UserID = cred.UserID
+	}
+	if refreshed.AccountID == "" {
+		refreshed.AccountID = cred.AccountID
+	}
+	// 保留最近 3 代历史 RT 栈（ref 05802276）
+	if cred.RefreshToken != "" && cred.RefreshToken != refreshed.RefreshToken {
+		prev := append([]string{cred.RefreshToken}, cred.PreviousRefreshTokens...)
+		if len(prev) > 3 {
+			prev = prev[:3]
+		}
+		refreshed.PreviousRefreshTokens = prev
+	} else {
+		refreshed.PreviousRefreshTokens = cred.PreviousRefreshTokens
 	}
 	credJSON, err := json.Marshal(refreshed)
 	if err != nil {
 		return err
 	}
 	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, MinimaxExpiresAtMs(refreshed), MinimaxRefreshable(refreshed))
+}
+
+// RefreshAllMinimax 周期性对账并续期即将过期的 minimax / minimaxintl 账号。
+func (m *Manager) RefreshAllMinimax(ctx context.Context) {
+	now := nowMillis()
+	for _, provider := range []string{"minimax", "minimaxintl"} {
+		for _, acc := range m.Accounts(provider) {
+			cred, err := m.minimaxCredentialFor(acc.ID)
+			if err != nil || cred == nil {
+				continue
+			}
+			want := MinimaxRefreshable(cred)
+			if acc.Refreshable != want {
+				_ = m.UpdateAccount(acc.ID, func(a *Account) { a.Refreshable = want })
+			}
+			if !want {
+				continue
+			}
+			exp := MinimaxExpiresAtMs(cred)
+			if exp > 0 && exp-now > time.Hour.Milliseconds() {
+				continue
+			}
+			if err := m.RefreshMinimaxAccount(ctx, acc.ID); err != nil && m.logger != nil {
+				m.logger.Warn("[jethub] %s 账号 %s 续期失败: %v", provider, acc.ID, err)
+			}
+		}
+	}
 }

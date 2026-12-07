@@ -53,6 +53,7 @@ func (m *Manager) accioCustomize(r *http.Request, body []byte, provider, keyID, 
 	for k, v := range accioHeaders(accioUtdid, cred.Sgcookie) {
 		r.Header.Set(k, v)
 	}
+	accioApplyRegionHeaders(r.Header, cred)
 	// ⚠️ 绝不发 Authorization：token 走 body，头上放了恒 HTTP 200 + 流内 402
 	// （ref 实测）。代理对「augmenter 没设 Authorization」的桥接请求会兜底填
 	// `Bearer <key>` —— 该兜底对 accio 是**错误**形状，用 loopback 标记关掉
@@ -246,7 +247,7 @@ func accioOpenAIToContents(parsed map[string]any) (contents []any, system string
 					}
 					responseJSON = string(b)
 				}
-				name := msg["name"].(string)
+				name, _ := msg["name"].(string)
 				if name == "" {
 					name = callNames[id]
 				}

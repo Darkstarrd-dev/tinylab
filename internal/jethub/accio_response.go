@@ -854,6 +854,14 @@ func accioAggregateSSE(src io.Reader, openai bool, model string) ([]byte, error)
 //
 // ⚠️ 错误帧恒在第一帧（qoder/minimax 的同款纪律）：在内容到达客户端之前截住，
 // 重试才干净 —— peek 首帧失败是唯一能把「流内错误」变成**整体失败**的时机。
+// accioMediaTypeOf 归一化 Content-Type 媒体类型（去分号参数、小写，ref c1381cbd）。
+func accioMediaTypeOf(ct string) string {
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = ct[:i]
+	}
+	return strings.ToLower(strings.TrimSpace(ct))
+}
+
 func (m *Manager) accioInterceptResponse(clientReq *http.Request, resp *http.Response, upstreamModel string, isStream bool) (io.Reader, int64, error) {
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// ref httpErrorCode(402) = QUOTA_EXCEEDED：额度耗尽必须按计费锁处理
@@ -864,13 +872,23 @@ func (m *Manager) accioInterceptResponse(clientReq *http.Request, resp *http.Res
 			Reason: "accio: 额度耗尽（HTTP 402）",
 		}
 	}
+	// ref c1381cbd/dd81abb9：HTTP 403 + text/html 是网关风控/地域拦截页，
+	// 必须立即硬停报错（归一化为 400 pass-through，不触发换号/重试/刷 RT）。
+	if resp.StatusCode == http.StatusForbidden && accioMediaTypeOf(resp.Header.Get("Content-Type")) == "text/html" {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		msg := fmt.Sprintf("accio: 上游返回 HTTP 403 HTML 风控/拒绝页（不会自动重试，请检查出口 IP 或代理）：%.200s", strings.TrimSpace(string(raw)))
+		resp.StatusCode = http.StatusBadRequest
+		resp.Header.Set("Content-Type", "application/json")
+		resp.Header.Del("Content-Length")
+		errBody, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg, "type": "accio_blocked"}})
+		return bytes.NewReader(errBody), 0, nil
+	}
 	if resp.StatusCode >= 400 {
 		return nil, 0, nil // 其他错误原样透传（代理统一处理）
 	}
-	// 200 但不是 text/event-stream：上游代理可能回风控 HTML 页（实测形态：
-	// 200 + text/html + `bixi-intl.alicdn.com/punish`，缺 utdid 时触发）或
-	// JSON 错误体 —— 都不是成功流，必须显式报错（不重试）。
-	if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(ct, "text/event-stream") {
+	// 200 但不是 text/event-stream：上游代理可能回风控 HTML 页或 JSON 错误体，必须显式报错。
+	if mt := accioMediaTypeOf(resp.Header.Get("Content-Type")); mt != "" && mt != "text/event-stream" {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		text := strings.TrimSpace(string(raw))
 		hint := ""

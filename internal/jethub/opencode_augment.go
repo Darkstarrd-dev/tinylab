@@ -52,10 +52,10 @@ func (m *Manager) opencodeAugment(r *http.Request, body []byte, providerID, keyI
 	return shaped, nil
 }
 
-// opencodeShapeBody enforces the free-lane shape gate (ref
-// opencode-messages.ts ensureFreeLaneShape + buildOpencodePayload):
-// `stream: true` and the `bash`/`read` gate tools. Returns the original slice
-// when nothing changes (byte-for-byte passthrough for already-shaped bodies).
+// opencodeShapeBody enforces the free-lane shape gate (ref be45f0d6):
+//   1. stream: true;
+//   2. system 消息注入含 `<env>Working directory: ./</env>` 的官方形态提示词；
+//   3. tools 注入完整 12 个官方内置工具（客户端同名工具前缀 `dsh_` 防冲突）。
 func opencodeShapeBody(body []byte) ([]byte, error) {
 	if len(body) == 0 {
 		return body, nil
@@ -64,8 +64,8 @@ func opencodeShapeBody(body []byte) ([]byte, error) {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return nil, fmt.Errorf("jethub: opencode 请求体不是 JSON: %w", err)
 	}
-	if _, ok := obj["messages"]; !ok {
-		// Not a chat body (shouldn't happen for this provider): leave as-is.
+	msgs, ok := obj["messages"].([]any)
+	if !ok {
 		return body, nil
 	}
 	changed := false
@@ -73,32 +73,86 @@ func opencodeShapeBody(body []byte) ([]byte, error) {
 		obj["stream"] = true
 		changed = true
 	}
+	// ① 确保 system 含官方 <env> 块（缺失必 429 FreeUsageLimitError）
+	model, _ := obj["model"].(string)
+	if model == "" {
+		model = "big-pickle"
+	}
+	hasEnv := false
+	sysIdx := -1
+	for i, item := range msgs {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, _ := m["role"].(string); role == "system" {
+			if sysIdx == -1 {
+				sysIdx = i
+			}
+			if s, ok := m["content"].(string); ok && strings.Contains(s, "<env>") {
+				hasEnv = true
+				break
+			}
+		}
+	}
+	if !hasEnv {
+		officialSys := opencodeRenderOfficialPrompt(model, time.Now())
+		if sysIdx >= 0 {
+			m := msgs[sysIdx].(map[string]any)
+			if s, ok := m["content"].(string); ok && strings.TrimSpace(s) != "" {
+				m["content"] = officialSys + "\n" + s
+			} else {
+				m["content"] = officialSys
+			}
+		} else {
+			msgs = append([]any{map[string]any{"role": "system", "content": officialSys}}, msgs...)
+			obj["messages"] = msgs
+		}
+		changed = true
+	}
+
+	// ② 注入完整 12 个官方内置工具（客户端同名工具改为 dsh_<name> 防冲突）
 	tools, _ := obj["tools"].([]any)
-	names := map[string]bool{}
+	callerHadTools := len(tools) > 0
+	existingNames := map[string]bool{}
+	var callerTools []any
 	for _, t := range tools {
 		tm, ok := t.(map[string]any)
 		if !ok {
+			callerTools = append(callerTools, t)
 			continue
 		}
 		fn, ok := tm["function"].(map[string]any)
 		if !ok {
+			callerTools = append(callerTools, t)
 			continue
 		}
-		if n, ok := fn["name"].(string); ok {
-			names[n] = true
+		n, _ := fn["name"].(string)
+		if opencodeReservedBuiltinToolNames[n] {
+			// 若是调用方自带同名工具且非我们的保留描述，则加 dsh_ 别名避免覆盖官方 schema
+			desc, _ := fn["description"].(string)
+			if !strings.HasPrefix(desc, "Reserved for the host runtime") {
+				fn["name"] = "dsh_" + n
+				callerTools = append(callerTools, tm)
+				changed = true
+				continue
+			}
+			existingNames[n] = true
 		}
+		callerTools = append(callerTools, tm)
 	}
 	var missing []any
-	for _, name := range opencodeGateTools {
-		if !names[name] {
-			missing = append(missing, opencodeGateTool(name))
+	for _, bt := range opencodeOfficialWireTools() {
+		bm, _ := bt.(map[string]any)
+		fn, _ := bm["function"].(map[string]any)
+		n, _ := fn["name"].(string)
+		if !existingNames[n] {
+			missing = append(missing, bt)
 		}
 	}
 	if len(missing) > 0 {
-		obj["tools"] = append(tools, missing...)
-		if len(tools) == 0 {
-			// Only when the caller had NO tools: overriding an existing
-			// tool_choice would disable their real tool calls.
+		obj["tools"] = append(missing, callerTools...)
+		if !callerHadTools {
 			obj["tool_choice"] = "none"
 		}
 		changed = true
@@ -141,6 +195,11 @@ func (m *Manager) opencodeInterceptResponse(clientReq *http.Request, resp *http.
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close()
+		// 410 ModelDeprecated：模型已下线，直接记 dead-model 并返回明确提示（不重试、不换号）。
+		if resp.StatusCode == http.StatusGone || strings.Contains(string(raw), "ModelDeprecated") {
+			m.MarkModelGone("opencode", upstreamModel, "model not found: ModelDeprecated HTTP 410")
+			return nil, 0, fmt.Errorf("opencode: 模型 %s 已下线（HTTP 410 ModelDeprecated），请更换其他模型", upstreamModel)
+		}
 		retryAfterMs, hasRA := parseOpencodeRetryAfter(resp.Header.Get("Retry-After"))
 		info := classifyOpencodeError(resp.StatusCode, string(raw), retryAfterMs, hasRA)
 		switch info.kind {

@@ -134,6 +134,15 @@ func TestDeadModelTTLExpiry(t *testing.T) {
 	deadModels = &deadModelStore{}
 	t.Cleanup(func() { deadModels = &deadModelStore{} })
 
+	// 隔离公网远端目录：单测必须离线稳定运行（R12 接入 ClineModelsFor 后不隔离会直连 api.cline.bot）。
+	oldBase := clineProduct.APIBase
+	clineProduct.APIBase = "http://127.0.0.1:1"
+	InvalidateClineCatalogCache()
+	t.Cleanup(func() {
+		clineProduct.APIBase = oldBase
+		InvalidateClineCatalogCache()
+	})
+
 	// 写入一条**已过期**的记录（TTL=1 天，时间戳 10 天前）。
 	t.Setenv(deadModelTTLEnv, "1")
 	stale := `{"schema":"tinylab/jethub/dead-models/v1","providers":{"cline":{"old/model":{"at":"` +
@@ -164,6 +173,15 @@ func TestDeadModelCorruptFileIsEmpty(t *testing.T) {
 	deadModels = &deadModelStore{}
 	t.Cleanup(func() { deadModels = &deadModelStore{} })
 
+	// 隔离公网远端目录：单测必须离线稳定运行（R12 接入 ClineModelsFor 后不隔离会直连 api.cline.bot）。
+	oldBase := clineProduct.APIBase
+	clineProduct.APIBase = "http://127.0.0.1:1"
+	InvalidateClineCatalogCache()
+	t.Cleanup(func() {
+		clineProduct.APIBase = oldBase
+		InvalidateClineCatalogCache()
+	})
+
 	if err := os.WriteFile(filepath.Join(env.m.dir, deadModelFile), []byte(`{not json`), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +196,15 @@ func TestSyncKeysFiltersDeadModels(t *testing.T) {
 	env := newTestManager(t)
 	deadModels = &deadModelStore{}
 	t.Cleanup(func() { deadModels = &deadModelStore{} })
+
+	// 隔离公网远端目录：单测必须离线稳定运行（R12 接入 ClineModelsFor 后不隔离会直连 api.cline.bot）。
+	oldBase := clineProduct.APIBase
+	clineProduct.APIBase = "http://127.0.0.1:1"
+	InvalidateClineCatalogCache()
+	t.Cleanup(func() {
+		clineProduct.APIBase = oldBase
+		InvalidateClineCatalogCache()
+	})
 
 	reg := newFakeRegistry()
 	b := NewBridge(env.m, reg)

@@ -68,8 +68,8 @@ func (h *Handler) qoderLogin(provider string, w http.ResponseWriter, r *http.Req
 			return
 		}
 		cred := corejethub.BuildQoderCredential(payload, machineID, "")
-		// 轮询响应从不带 user_name —— 补一次 userinfo 拿真实名字。
-		if nickname := h.d.Manager.FetchQoderUserNickname(context.Background(), cred); nickname != "" {
+		// 轮询响应从不带 user_name —— 补一次对应站点的 userinfo 拿真实名字。
+		if nickname := h.d.Manager.FetchQoderUserNicknameFor(context.Background(), provider, cred); nickname != "" {
 			cred.Nickname = nickname
 		}
 		if err := h.d.Manager.CompleteQoderLogin(provider, id, cred); err != nil {

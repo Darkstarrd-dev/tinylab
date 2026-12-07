@@ -90,10 +90,14 @@ func (f *fakeRegistry) ListProviders() []config.Provider {
 
 func TestProvidersMetadata(t *testing.T) {
 	metas := Providers()
-	if len(metas) != 19 {
-		t.Fatalf("expected 19 providers, got %d", len(metas))
+	if len(metas) != 26 {
+		t.Fatalf("expected 26 providers, got %d", len(metas))
 	}
-	for _, p := range []string{"codearts", "minimax", "minimaxintl", "opencode", "zcode", "officeace", "accio", "modelscope", "autoclaw", "codely"} {
+	for _, p := range []string{
+		"codearts", "minimax", "minimaxintl", "opencode", "zcode", "officeace", "accio",
+		"modelscope", "autoclaw", "autoclawintl", "codely",
+		"qiniu", "baizhi", "monkeycode", "monkeycodeintl", "magicrew", "magicrewintl",
+	} {
 		if !ProviderExists(p) {
 			t.Fatalf("%s should be known provider", p)
 		}

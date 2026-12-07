@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,13 +22,19 @@ import (
 // CFB phone transport encryption (public constant, not a security boundary),
 // `extra_body.thinking` as the ONLY working reasoning channel.
 const (
-	raccoonLLMPrefix     = "/api/web/llm/v2"
-	raccoonPointsPrefix  = "/api/web/points/v1"
-	raccoonDesktopPrefix = "/api/web/desktop/v1"
-	raccoonChatPath      = raccoonLLMPrefix + "/chat/completions"
-	raccoonModelCatalog  = raccoonLLMPrefix + "/model_catalog"
-	raccoonBalancePath   = raccoonPointsPrefix + "/balance"
-	raccoonGrantReward   = raccoonDesktopPrefix + "/login/points/grant"
+	raccoonLLMPrefix       = "/api/web/llm/v2"
+	raccoonPointsPrefix    = "/api/web/points/v1"
+	raccoonPointsV2Prefix  = "/api/web/points/v2"
+	raccoonDesktopPrefix   = "/api/web/desktop/v1"
+	raccoonOfficePrefix    = "/api/web/office/v3"
+	raccoonChatPath        = raccoonLLMPrefix + "/chat/completions"
+	raccoonModelCatalog    = raccoonLLMPrefix + "/model_catalog"
+	raccoonBalancePath     = raccoonPointsPrefix + "/balance"
+	raccoonBillsV2Path     = raccoonPointsV2Prefix + "/bills?paging.limit=100&type=income"
+	raccoonSettingInfoPath = raccoonOfficePrefix + "/setting_info"
+	raccoonGrantReward     = raccoonDesktopPrefix + "/login/points/grant"
+	// raccoonMaxOutputTokens 是上游网关硬校验上限（实测 max_tokens must be 1..65536）。
+	raccoonMaxOutputTokens = 65_536
 	// raccoonPhoneCipherSecret: 公开常量（客户端逆向所得，非安全边界）。
 	raccoonPhoneCipherSecret = "senseraccoon2023"
 	raccoonRequestTimeout    = 60 * time.Second
@@ -36,6 +43,12 @@ const (
 	raccoonUserAgent         = "Raccoon Work/1.0.35 (Windows)"
 	raccoonClientPlatform    = "desktop-windows"
 	raccoonClientVersion     = "v1.0.35"
+
+	// 续期提前策略（对齐上游 61e26d7c / issue #219）：access_token 与 refresh_token 同寿命 30d，
+	// 按总寿命 20% 提前刷新并夹在 [30min, 7d]，避免等到期同瞬间双双失效。
+	raccoonRefreshLeadRatio = 0.2
+	raccoonMinRefreshLeadMS = int64(30 * time.Minute / time.Millisecond)
+	raccoonMaxRefreshLeadMS = int64(7 * 24 * time.Hour / time.Millisecond)
 )
 
 // raccoonAPIBase is a var so tests can repoint it at a mock server.
@@ -102,6 +115,36 @@ func RaccoonExpiresAtMs(cred *RaccoonCredential) int64 {
 // unlike loomy).
 func RaccoonRefreshable(cred *RaccoonCredential) bool {
 	return strings.TrimSpace(cred.RefreshToken) != ""
+}
+
+// shouldRefreshRaccoon 按 JWT 总寿命的 20% 提前触发续期（夹在 30min..7d，对齐上游 61e26d7c）。
+// 读不到 iat（非 JWT 或手造凭据）时退回「已过期才刷」（nowMs >= expiresAt），避免短寿命凭据空转续期。
+func shouldRefreshRaccoon(cred *RaccoonCredential, nowMs int64) bool {
+	if cred == nil {
+		return false
+	}
+	expiresAt := RaccoonExpiresAtMs(cred)
+	if expiresAt <= 0 {
+		return false
+	}
+	issuedAt := jwtIssuedAtMs(cred.AccessToken)
+	if issuedAt <= 0 || expiresAt <= issuedAt {
+		return nowMs >= expiresAt
+	}
+	lifetime := expiresAt - issuedAt
+	lead := int64(float64(lifetime) * raccoonRefreshLeadRatio)
+	if lead < raccoonMinRefreshLeadMS {
+		lead = raccoonMinRefreshLeadMS
+	}
+	if lead > raccoonMaxRefreshLeadMS {
+		lead = raccoonMaxRefreshLeadMS
+	}
+	return nowMs >= expiresAt-lead
+}
+
+// ShouldRefreshRaccoon 是 shouldRefreshRaccoon 的导出别名（供外部或测试按需调用）。
+func ShouldRefreshRaccoon(cred *RaccoonCredential, nowMs int64) bool {
+	return shouldRefreshRaccoon(cred, nowMs)
 }
 
 // EncryptRaccoonPhone implements the client's phone transport encryption:
@@ -229,6 +272,10 @@ func (e *raccoonEnvelope) err(fallback string) error {
 
 // raccoonRequest posts a JSON business request and returns the envelope.
 func (m *Manager) raccoonRequest(ctx context.Context, cred *RaccoonCredential, method, url, body string) (*raccoonEnvelope, error) {
+	// IAM 业务会话懒确认（按 access_token 去重，非 IAM 令牌零开销，排除 /iam/confirm 防递归）。
+	if cred != nil && cred.AccessToken != "" && !strings.Contains(url, "/iam/confirm") {
+		m.ensureRaccoonIAMConfirmed(ctx, cred)
+	}
 	var reader io.Reader
 	if body != "" {
 		reader = strReader(body)
@@ -380,17 +427,45 @@ func (m *Manager) LoginRaccoonWithSmsCode(ctx context.Context, phone, smsCode st
 
 // RefreshRaccoonCredential renews via /refresh. ⚠️ The server may return ONLY
 // a new access_token (no refresh_token) — keep the old one or one renewal
-// would turn the account non-refreshable. ⚠️ 401/200003 = terminal
-// (re-login required, no retry).
+// would turn the account non-refreshable. ⚠️ 使用结构化终态判据（isTerminalRefreshHTTP
+// 含 200003 终态码，不再依赖中文文案匹配），5xx/429/网络抖动一律非终态。
 func (m *Manager) RefreshRaccoonCredential(ctx context.Context, previous *RaccoonCredential) (*RaccoonCredential, error) {
-	body, _ := json.Marshal(map[string]string{"refresh_token": previous.RefreshToken})
-	env, err := m.raccoonRequest(ctx, nil, http.MethodPost,
-		raccoonAPIBase+raccoonAuthPrefix+"/refresh", string(body))
+	reqBody, _ := json.Marshal(map[string]string{"refresh_token": previous.RefreshToken})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		raccoonAPIBase+raccoonAuthPrefix+"/refresh", strReader(string(reqBody)))
 	if err != nil {
 		return nil, err
 	}
-	if env.Code == 200003 {
-		return nil, fmt.Errorf("raccoon: 登录态已过期，请重新登录")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Raccoon-Language", "zh")
+	req.Header.Set("X-Client-Platform", raccoonClientPlatform)
+	req.Header.Set("X-Client-Version", raccoonClientVersion)
+	tctx, cancel := context.WithTimeout(ctx, raccoonRequestTimeout)
+	defer cancel()
+	req = req.WithContext(tctx)
+
+	resp, err := m.httpClient("raccoon").Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("raccoon: 续期网络失败：%w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isTerminalRefreshHTTP(resp.StatusCode, raw, "200003") {
+			return nil, fmt.Errorf("raccoon: %w（HTTP %d）", ErrRefreshTokenExpired, resp.StatusCode)
+		}
+		return nil, fmt.Errorf("raccoon: 续期失败（HTTP %d）", resp.StatusCode)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("raccoon: 续期响应不是 JSON（HTTP %d）", resp.StatusCode)
+	}
+	env := parseRaccoonEnvelope(parsed, resp.StatusCode)
+	if env.Code == 200003 || isTerminalRefreshHTTP(http.StatusBadRequest, raw, "200003") {
+		return nil, fmt.Errorf("raccoon: %w（code=200003）", ErrRefreshTokenExpired)
 	}
 	if env.Code != 0 {
 		return nil, env.err("续期失败")
@@ -412,6 +487,9 @@ func (m *Manager) RefreshRaccoonCredential(ctx context.Context, previous *Raccoo
 	}
 	return &next, nil
 }
+
+// errorsIsGuard 避免未来删减时丢 import。
+var _ = errors.Is
 
 // FetchRaccoonUserInfo pulls display info. ⚠️ Failures return an EMPTY object
 // (info is display-only; login already succeeded) — never an error.

@@ -36,6 +36,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -108,10 +109,12 @@ type AccioCredential struct {
 	ExpiresAtMs int64  `json:"expires_at"`
 	Sgcookie    string `json:"sgcookie,omitempty"`
 	// Region is the login-page region chosen at login ("cn"/"global").
-	Region   string `json:"region,omitempty"`
-	UserID   string `json:"user_id,omitempty"`
-	AccioID  string `json:"accio_id,omitempty"`
-	Nickname string `json:"nickname,omitempty"`
+	Region      string `json:"region,omitempty"`
+	RouteRegion string `json:"route_region,omitempty"`
+	TeamID      string `json:"team_id,omitempty"`
+	UserID      string `json:"user_id,omitempty"`
+	AccioID     string `json:"accio_id,omitempty"`
+	Nickname    string `json:"nickname,omitempty"`
 }
 
 // accioExpiresAtMs normalizes the upstream `expiresAt` (SECONDS — or already
@@ -328,6 +331,10 @@ func buildAccioBody(o accioBodyOptions) map[string]any {
 	return body
 }
 
+// accioUserAgent 对齐官方客户端 `OneChat/<appVersion>`（ref aea15bc3，GitHub #223），
+// 避免发出暴露的 Go-http-client/1.1 触发风控。
+const accioUserAgent = accioAppKey + "/" + accioAppVersion
+
 // accioHeaders builds the inference request headers. ⚠️ **不带** SecurityGuard
 // `pctb-x-*`（实测不必需）；**不带** Authorization（token 走 body —— 头上放了
 // 恒 HTTP 200 + 流内 402，ref accio.ts 文件头 + providers-accio.md §4.2）。
@@ -335,6 +342,7 @@ func accioHeaders(utdid, sgcookie string) map[string]string {
 	headers := map[string]string{
 		"Content-Type": "application/json",
 		"Accept":       "text/event-stream",
+		"User-Agent":   accioUserAgent,
 		"utdid":        utdid,
 		"version":      accioAppVersion,
 		"appKey":       accioAppKey,
@@ -343,6 +351,26 @@ func accioHeaders(utdid, sgcookie string) map[string]string {
 		headers["sgcookie"] = sgcookie
 	}
 	return headers
+}
+
+// accioApplyRegionHeaders 注入账号区域与路由头（ref f2ba0a26）：
+// 国际站带上 `x-package-region: GLOBAL` 后可见模型由 16 条增至 30 条（含 GPT 族）。
+func accioApplyRegionHeaders(h http.Header, cred *AccioCredential) {
+	if h == nil || cred == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(cred.Region)) {
+	case "global":
+		h.Set("x-package-region", "GLOBAL")
+	case "cn":
+		h.Set("x-package-region", "CN")
+	}
+	if rr := strings.TrimSpace(cred.RouteRegion); rr != "" {
+		h.Set("x-accio-route-region", rr)
+	}
+	if tid := strings.TrimSpace(cred.TeamID); tid != "" {
+		h.Set("x-team-id", tid)
+	}
 }
 
 // accioStableUtdid returns the process-wide stable device id. 上游不校验它的

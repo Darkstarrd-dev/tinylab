@@ -77,7 +77,11 @@ func (m *Manager) refreshOfficeaceLocked(ctx context.Context, acc *Account, cred
 	if err != nil {
 		return err
 	}
-	token, err := exchangeOfficeaceRefreshToken(ctx, cred.RefreshToken, priv)
+	token, err := officeaceTokenRequestWithClient(ctx, m.httpClient("officeace"), map[string]string{
+		"grant_type":    "refresh_token",
+		"client_id":     officeaceClientID,
+		"refresh_token": cred.RefreshToken,
+	}, priv)
 	if err != nil {
 		if err == ErrRefreshTokenExpired {
 			// 判终态前先重读（规则 3）：refresh_token 已被他处换新 ⇒
@@ -119,18 +123,29 @@ func (m *Manager) refreshOfficeaceLocked(ctx context.Context, acc *Account, cred
 	if next.ProjectID == "" {
 		next.ProjectID = cred.ProjectID
 	}
-	// modelInfo 里的 MaaS 凭据可能轮换：拉取失败不回滚 STS（推理凭据可能仍有效，
-	// ref doRefreshCredential 的同款宽容）。
-	if err := officeaceFetchModelInfo(ctx, m, next); err != nil && m.logger != nil {
-		m.logger.Warn("[jethub] officeace 账号 %s 续期后刷新 modelInfo 失败（保留原 MaaS 凭据）: %v", acc.ID, err)
-	}
+	// ⚠️ 先立即落盘新 STS + 新一次性 refresh_token：此刻旧 RT 已被服务端作废，
+	// 绝不能先发外网 modelInfo 请求再落盘（超时/崩溃会导致新 RT 永久丢失）。
 	raw, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
-	// ⚠️ 立即落盘：此刻旧 refresh_token 已被服务端作废，落盘前被打断 = 新 token
-	// 永久丢失。SetCredential 同时刷新账号显示字段并触发桥接同步。
-	return m.SetCredential(acc.Provider, acc.CredentialRef, raw, officeaceCredentialExpiresAt(next), officeaceRefreshable(next))
+	if err := m.SetCredential(acc.Provider, acc.CredentialRef, raw, officeaceCredentialExpiresAt(next), officeaceRefreshable(next)); err != nil {
+		return err
+	}
+	// modelInfo 里的 MaaS 凭据可能轮换：拉取失败不回滚 STS；成功且发生变化时再持久化一次。
+	prevKey, prevSecret, prevBase := next.ModelAppKey, next.ModelAppSecret, next.MaasBaseUrl
+	if err := officeaceFetchModelInfo(ctx, m, next); err != nil {
+		if m.logger != nil {
+			m.logger.Warn("[jethub] officeace 账号 %s 续期后刷新 modelInfo 失败（保留原 MaaS 凭据）: %v", acc.ID, err)
+		}
+		return nil
+	}
+	if next.ModelAppKey != prevKey || next.ModelAppSecret != prevSecret || next.MaasBaseUrl != prevBase {
+		if updatedRaw, merr := json.Marshal(next); merr == nil {
+			_ = m.SetCredential(acc.Provider, acc.CredentialRef, updatedRaw, officeaceCredentialExpiresAt(next), officeaceRefreshable(next))
+		}
+	}
+	return nil
 }
 
 // RefreshAllOfficeace renews every officeace account whose credential material

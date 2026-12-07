@@ -38,23 +38,29 @@ const (
 	accioCatalogHTTPTimeout = 15 * time.Second
 )
 
-// accioCatalogCache is the process-wide remote-catalog cache (nil entries =
-// no cached table; state carries success/failure freshness).
-var accioCatalogCache = struct {
-	mu       sync.Mutex
+// accioCatalogEntry 是按 region 分桶的单份目录缓存。
+type accioCatalogSlot struct {
 	models   []accioModelEntry
 	fetched  time.Time
 	failed   bool
 	inflight bool
-}{}
+}
+
+// accioCatalogCache is the process-wide remote-catalog cache partitioned by
+// region key ("cn"/"global"/""), preventing cn/global accounts from clobbering
+// each other when x-package-region is sent (ref f2ba0a26).
+var accioCatalogCache = struct {
+	mu    sync.Mutex
+	slots map[string]*accioCatalogSlot
+}{
+	slots: map[string]*accioCatalogSlot{},
+}
 
 // InvalidateAccioCatalogCache 清空 Accio 远端目录缓存（账号登录/变动或手动刷新时调用）。
 func InvalidateAccioCatalogCache() {
 	accioCatalogCache.mu.Lock()
 	defer accioCatalogCache.mu.Unlock()
-	accioCatalogCache.models = nil
-	accioCatalogCache.fetched = time.Time{}
-	accioCatalogCache.failed = false
+	accioCatalogCache.slots = map[string]*accioCatalogSlot{}
 }
 
 // accioParseCatalog parses `data[].modelList[]`（ref parseAccioCatalog +
@@ -127,7 +133,14 @@ func accioParseCatalog(raw []byte) []accioModelEntry {
 
 // accioFetchCatalog performs the remote catalog call (POST, token in body).
 func accioFetchCatalog(ctx context.Context, accessToken string) ([]accioModelEntry, error) {
-	payload, err := json.Marshal(map[string]any{"token": accessToken})
+	return accioFetchCatalogWithClient(ctx, callbackClient, &AccioCredential{AccessToken: accessToken})
+}
+
+func accioFetchCatalogWithClient(ctx context.Context, client *http.Client, cred *AccioCredential) ([]accioModelEntry, error) {
+	if client == nil {
+		client = callbackClient
+	}
+	payload, err := json.Marshal(map[string]any{"token": cred.AccessToken})
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +152,9 @@ func accioFetchCatalog(ctx context.Context, accessToken string) ([]accioModelEnt
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	resp, err := callbackClient.Do(req)
+	req.Header.Set("User-Agent", accioUserAgent)
+	accioApplyRegionHeaders(req.Header, cred)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("accio: 目录请求失败：%w", err)
 	}
@@ -159,51 +174,75 @@ func accioFetchCatalog(ctx context.Context, accessToken string) ([]accioModelEnt
 }
 
 // accioRemoteModels returns the cached remote table, refreshing it when stale.
-// 失败/冷却时返回 nil（调用方回落兜底表）。⚠️ 目录与账号无关：进程级缓存 +
-// 并发去重，没有可用凭据时（未登录）不发请求 —— 打日志只会制造噪声
-// （ref fetchModels 的同款取舍）。
+// 按 region（global/cn）分别缓存并合并去重；走 m.httpClient("accio") 遵循渠道代理开关。
 func (m *Manager) accioRemoteModels(ctx context.Context) []accioModelEntry {
-	accioCatalogCache.mu.Lock()
-	now := time.Now()
-	if len(accioCatalogCache.models) > 0 && now.Sub(accioCatalogCache.fetched) < accioCatalogSuccessTTL {
-		models := accioCatalogCache.models
-		accioCatalogCache.mu.Unlock()
-		return models
-	}
-	if accioCatalogCache.failed && now.Sub(accioCatalogCache.fetched) < accioCatalogFailureTTL {
-		accioCatalogCache.mu.Unlock()
-		return nil
-	}
-	if accioCatalogCache.inflight {
-		accioCatalogCache.mu.Unlock()
-		return nil // 并发去重：等待者直接回落兜底表，不排队
-	}
-	// 选一个带凭据的账号（任一启用账号；目录读数与选号无关）。
-	var token string
+	// 按 region 各选一个代表凭据（同时存在 cn + global 时都拉取并合并去重）。
+	byRegion := map[string]*AccioCredential{}
+	regionOrder := []string{}
 	for _, acc := range m.Accounts("accio") {
 		if !acc.Enabled {
 			continue
 		}
 		if cred, err := m.accioCredential(&acc); err == nil && cred != nil && cred.AccessToken != "" {
-			token = cred.AccessToken
-			break
+			rk := strings.ToLower(strings.TrimSpace(cred.Region))
+			if _, seen := byRegion[rk]; !seen {
+				byRegion[rk] = cred
+				regionOrder = append(regionOrder, rk)
+			}
 		}
 	}
-	if token == "" {
+	if len(regionOrder) == 0 {
+		return nil
+	}
+	var merged []accioModelEntry
+	seenID := map[string]bool{}
+	for _, rk := range regionOrder {
+		entries := m.accioRemoteModelsForRegion(ctx, rk, byRegion[rk])
+		for _, e := range entries {
+			if !seenID[e.ID] {
+				seenID[e.ID] = true
+				merged = append(merged, e)
+			}
+		}
+	}
+	return merged
+}
+
+func (m *Manager) accioRemoteModelsForRegion(ctx context.Context, regionKey string, cred *AccioCredential) []accioModelEntry {
+	accioCatalogCache.mu.Lock()
+	if accioCatalogCache.slots == nil {
+		accioCatalogCache.slots = map[string]*accioCatalogSlot{}
+	}
+	slot := accioCatalogCache.slots[regionKey]
+	if slot == nil {
+		slot = &accioCatalogSlot{}
+		accioCatalogCache.slots[regionKey] = slot
+	}
+	now := time.Now()
+	if len(slot.models) > 0 && now.Sub(slot.fetched) < accioCatalogSuccessTTL {
+		models := slot.models
+		accioCatalogCache.mu.Unlock()
+		return models
+	}
+	if slot.failed && now.Sub(slot.fetched) < accioCatalogFailureTTL {
 		accioCatalogCache.mu.Unlock()
 		return nil
 	}
-	accioCatalogCache.inflight = true
+	if slot.inflight {
+		accioCatalogCache.mu.Unlock()
+		return nil // 并发去重：等待者直接回落兜底表，不排队
+	}
+	slot.inflight = true
 	accioCatalogCache.mu.Unlock()
 
-	models, err := accioFetchCatalog(ctx, token)
+	models, err := accioFetchCatalogWithClient(ctx, m.httpClient("accio"), cred)
 
 	accioCatalogCache.mu.Lock()
-	accioCatalogCache.inflight = false
-	accioCatalogCache.fetched = time.Now()
-	accioCatalogCache.failed = err != nil || len(models) == 0
+	slot.inflight = false
+	slot.fetched = time.Now()
+	slot.failed = err != nil || len(models) == 0
 	if err == nil && len(models) > 0 {
-		accioCatalogCache.models = models
+		slot.models = models
 	}
 	accioCatalogCache.mu.Unlock()
 	if err != nil {

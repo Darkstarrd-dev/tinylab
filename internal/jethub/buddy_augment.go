@@ -25,10 +25,21 @@ func (m *Manager) buddyAugment(p *BuddyProduct) RequestAugmenterFunc {
 		if cred.AccessToken == "" {
 			return nil, errCredentialMissing(keyID)
 		}
-		// ⚠️ R7（上游 commit e261cd6 / 1361706）：撤回对 workbuddy 剥离 reasoning_effort 的修改。
-		// 实测虽然下发 reasoning_effort 会在部分带工具的场景吞正文前言，但不下发它会导致
-		// workbuddy 的 deepseek-v4.1-flash 完全无法输出思考（usage.reasoning_tokens 恒为 0）。
-		// 用户明确取舍：「思考优先于前言，宁可使用有思考输出的」，故保持字节级透传。
+		// ⚠️ R7（上游 commit e261cd6 / 1361706）：不剥离 reasoning_effort，保留思考输出。
+		// 工具 JSON Schema 清洗（防 400 `11129`）+ 腾讯系内容指纹窄脱敏（防 11128 内容拦截）：
+		// 仅当任一发生实际改写时才重新 Marshal；无变化保持原 slice 字节透传。
+		if len(body) > 0 {
+			var parsed map[string]any
+			if err := json.Unmarshal(body, &parsed); err == nil && parsed != nil {
+				schemaChanged := sanitizeOpenAITools(parsed, false)
+				fpChanged := rewriteTencentBodyMessages(parsed, p.ID)
+				if schemaChanged || fpChanged {
+					if out, err := json.Marshal(parsed); err == nil {
+						body = out
+					}
+				}
+			}
+		}
 		// Full header reset: the signed/attribution set IS the request identity.
 		r.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 		r.Header.Set("Content-Type", "application/json")
@@ -48,32 +59,6 @@ func (m *Manager) buddyAugment(p *BuddyProduct) RequestAugmenterFunc {
 		r.Header.Set("User-Agent", resolveBuddyUserAgent(p, upstreamModel))
 		return body, nil
 	}
-}
-
-// buddyStripReasoningEffort drops `reasoning_effort` for the workbuddy channel
-// (ref buddy-adapter.ts suppressesProseWhenEffortSent, 2026-10-13/14 实测).
-//
-// ⚠️ 这是**服务端事实**而不是面板偏好：workbuddy 的 deepseek-v4.1-flash 带 tools
-// 时一旦下发 `reasoning_effort`，工具调用前的正文前言会被上游整段吞掉（`text`
-// 块恒 0）；buddy 无此缺陷，故只对 workbuddy 生效，且只在键存在时才改写 body
-// （无该键时字节级透传，避免无谓重排 JSON）。
-func buddyStripReasoningEffort(provider string, body []byte) ([]byte, error) {
-	if provider != "workbuddy" || len(body) == 0 {
-		return body, nil
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, err
-	}
-	if _, ok := parsed["reasoning_effort"]; !ok {
-		return body, nil
-	}
-	delete(parsed, "reasoning_effort")
-	out, err := json.Marshal(parsed)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 
 type simpleError struct{ msg string }

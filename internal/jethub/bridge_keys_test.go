@@ -32,6 +32,14 @@ func TestEveryProviderYieldsNonEmptyKey(t *testing.T) {
 		{"minimax", MinimaxCredential{AccessToken: "mmoat_x"}},
 		{"qoder", QoderCredential{AccessToken: "at"}},
 		{"qodercn", QoderCredential{AccessToken: "at"}},
+		{"autoclaw", AutoclawCredential{AccessToken: "at"}},
+		{"autoclawintl", AutoclawCredential{AccessToken: "at"}},
+		{"qiniu", QiniuCredential{AccessToken: "sk-qiniu-1234567890abcdef"}},
+		{"baizhi", BaizhiCredential{AccessToken: "sk-baizhi-1234567890abcdef"}},
+		{"monkeycode", MonkeycodeCredential{AccessToken: "oma_1234567890abcdef", SigningSecret: "sec"}},
+		{"monkeycodeintl", MonkeycodeCredential{AccessToken: "oma_1234567890abcdef", SigningSecret: "sec"}},
+		{"magicrew", MagicrewCredential{JWT: "jwt.payload.sig", APIKey: "mgw_1234567890"}},
+		{"magicrewintl", MagicrewCredential{JWT: "jwt.payload.sig", APIKey: "mgw_1234567890", OrganizationCode: "org1"}},
 	}
 	for _, tc := range cases {
 		raw, err := json.Marshal(tc.cred)

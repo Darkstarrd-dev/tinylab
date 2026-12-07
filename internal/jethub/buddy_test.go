@@ -163,8 +163,15 @@ func TestDecorateBuddyLoginURL(t *testing.T) {
 	if !strings.HasPrefix(wb, base+"?") {
 		t.Fatalf("URL must be preserved: %q", wb)
 	}
-	if !strings.Contains(wb, "version=5.5.2") || !strings.Contains(wb, "loginSessionId=") {
-		t.Fatalf("workbuddy must append version + loginSessionId: %q", wb)
+	if !strings.Contains(wb, "version=5.9.4") || !strings.Contains(wb, "loginSessionId=") {
+		t.Fatalf("workbuddy must append version=5.9.4 + loginSessionId: %q", wb)
+	}
+	// 验证 buddy=4.12.2 与 workbuddy=5.9.4 版本常量。
+	if products["buddy"].UserAgent != "CodeBuddyIDE/4.12.2" || products["buddy"].ClientVersion != "4.12.2" {
+		t.Fatalf("buddy version/UA mismatch: %+v", products["buddy"])
+	}
+	if products["workbuddy"].ClientVersion != "5.9.4" || products["workbuddy"].CLIVersion != "5.9.4" || products["workbuddy"].PluginVersion != "5.9.4" {
+		t.Fatalf("workbuddy version mismatch: %+v", products["workbuddy"])
 	}
 	// 已有 query 时用 & 追加。
 	wb2 := DecorateBuddyLoginURL(base+"?a=1", products["workbuddy"])
@@ -378,7 +385,7 @@ func TestBuddyBalanceDoubleNested(t *testing.T) {
 	}
 }
 
-// --- refresh：终态判定 ---
+// --- refresh：终态判定（12153 才标死，泛 401/5xx/传输故障绝不标死）与保活续期 ---
 
 func TestBuddyRefreshTerminalExpired(t *testing.T) {
 	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +396,7 @@ func TestBuddyRefreshTerminalExpired(t *testing.T) {
 			t.Errorf("X-Auth-Refresh-Source missing")
 		}
 		w.WriteHeader(http.StatusUnauthorized)
-		w.Write([]byte(`{"code":401,"message":"token expired"}`))
+		w.Write([]byte(`{"code":12153,"msg":"12153:refresh token is invalid"}`))
 	})
 	defer srv.Close()
 	old := buddyProductsMap
@@ -405,11 +412,183 @@ func TestBuddyRefreshTerminalExpired(t *testing.T) {
 	_ = m.SetCredential("buddy", ref, data, 1, true)
 
 	if err := m.RefreshBuddyAccount(context.Background(), "buddy", id); err != ErrRefreshTokenExpired {
-		t.Fatalf("expected ErrRefreshTokenExpired, got %v", err)
+		t.Fatalf("expected ErrRefreshTokenExpired for code 12153, got %v", err)
 	}
 	acc, _ := m.FindAccount(id)
 	if acc.Refreshable {
-		t.Fatal("account must be marked non-refreshable (终态，停止重试)")
+		t.Fatal("account must be marked non-refreshable on terminal code 12153")
+	}
+}
+
+func TestBuddyRefreshNonTerminalPreservesRefreshable(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"generic 401 without terminal code", http.StatusUnauthorized, `{"code":401,"message":"token expired"}`},
+		{"502 gateway error", http.StatusBadGateway, `<html>502 Bad Gateway</html>`},
+		{"503 unavailable", http.StatusServiceUnavailable, `{"code":503,"message":"invalid upstream"}`},
+		{"429 rate limit", http.StatusTooManyRequests, `{"code":429,"message":"too many requests"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				w.Write([]byte(tc.body))
+			})
+			defer srv.Close()
+			old := buddyProductsMap
+			buddyProductsMap = map[string]*BuddyProduct{
+				"buddy": {ID: "buddy", Endpoint: srv.URL, APIDomain: "x", ProductCode: "codebuddy", UserAgent: testUA},
+			}
+			defer func() { buddyProductsMap = old }()
+
+			m := newTestManager(t).m
+			id, ref := NewAccountID("buddy")
+			_ = m.AddAccount(Account{ID: id, Provider: "buddy", Enabled: true, CredentialRef: ref})
+			data, _ := json.Marshal(&BuddyCredential{AccessToken: "t", RefreshToken: "rt-1"})
+			_ = m.SetCredential("buddy", ref, data, 1, true)
+
+			err := m.RefreshBuddyAccount(context.Background(), "buddy", id)
+			if err == nil || err == ErrRefreshTokenExpired {
+				t.Fatalf("expected non-terminal error, got %v", err)
+			}
+			acc, _ := m.FindAccount(id)
+			if !acc.Refreshable {
+				t.Fatal("non-terminal refresh error must NOT flip Refreshable to false")
+			}
+		})
+	}
+}
+
+func TestRefreshAllBuddyHealsAndKeepAlive7Days(t *testing.T) {
+	nowSec := time.Now().Unix()
+	var refreshedIDs []string
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		refreshedIDs = append(refreshedIDs, r.Header.Get(buddyHeaderRefreshToken))
+		newTok := mustJWT(t, map[string]any{"iat": float64(nowSec), "exp": float64(nowSec + 30*86400)})
+		w.Write([]byte(`{"code":0,"data":{"accessToken":"` + newTok + `","refreshToken":"rt-new","expiresIn":2592000}}`))
+	})
+	defer srv.Close()
+	old := buddyProductsMap
+	buddyProductsMap = map[string]*BuddyProduct{
+		"buddy":     {ID: "buddy", Endpoint: srv.URL, APIDomain: "copilot.tencent.com", ProductCode: "codebuddy", UserAgent: testUA},
+		"workbuddy": {ID: "workbuddy", Endpoint: srv.URL, APIDomain: "www.workbuddy.ai", ProductCode: "workbuddy", UserAgent: testUA},
+	}
+	defer func() { buddyProductsMap = old }()
+
+	m := newTestManager(t).m
+	// 账号 1 (buddy)：被误标 Refreshable=false，距到期仅 30min ⇒ 必须自愈并刷新。
+	id1, ref1 := NewAccountID("buddy")
+	_ = m.AddAccount(Account{ID: id1, Provider: "buddy", Enabled: true, CredentialRef: ref1})
+	tok1 := mustJWT(t, map[string]any{"iat": float64(nowSec - 3600), "exp": float64(nowSec + 1800)})
+	d1, _ := json.Marshal(&BuddyCredential{AccessToken: tok1, RefreshToken: "rt-expiring"})
+	_ = m.SetCredential("buddy", ref1, d1, (nowSec+1800)*1000, false) // 故意标 false 测自愈
+
+	// 账号 2 (workbuddy)：距到期还有 20 天，但距签发已 8 天 ⇒ 触发 7 天保活续期。
+	id2, ref2 := NewAccountID("workbuddy")
+	_ = m.AddAccount(Account{ID: id2, Provider: "workbuddy", Enabled: false, CredentialRef: ref2}) // 停用账号也必须续期
+	tok2 := mustJWT(t, map[string]any{"iat": float64(nowSec - 8*86400), "exp": float64(nowSec + 20*86400)})
+	d2, _ := json.Marshal(&BuddyCredential{AccessToken: tok2, RefreshToken: "rt-keepalive"})
+	_ = m.SetCredential("workbuddy", ref2, d2, (nowSec+20*86400)*1000, true)
+
+	// 账号 3 (buddy)：新鲜（1 天前签发、29 天后到期）⇒ 不应触发刷新。
+	id3, ref3 := NewAccountID("buddy")
+	_ = m.AddAccount(Account{ID: id3, Provider: "buddy", Enabled: true, CredentialRef: ref3})
+	tok3 := mustJWT(t, map[string]any{"iat": float64(nowSec - 86400), "exp": float64(nowSec + 29*86400)})
+	d3, _ := json.Marshal(&BuddyCredential{AccessToken: tok3, RefreshToken: "rt-fresh"})
+	_ = m.SetCredential("buddy", ref3, d3, (nowSec+29*86400)*1000, true)
+
+	m.RefreshAllBuddy(context.Background())
+
+	if len(refreshedIDs) != 2 {
+		t.Fatalf("expected 2 refreshes (expiring + 7d keepalive), got %v", refreshedIDs)
+	}
+	acc1, _ := m.FindAccount(id1)
+	if !acc1.Refreshable {
+		t.Fatal("healed account must be Refreshable=true after renewal")
+	}
+}
+
+func TestWorkBuddyIntlClaim41000AndActivityReport(t *testing.T) {
+	// 1. 业务码 41000 → inactive，不发活跃上报。
+	var reportHits, streakHits int
+	srvInactive := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case buddyDailyCheckinPath:
+			w.Write([]byte(`{"code":"41000","msg":"活动未开始"}`))
+		case workbuddyIntlReportPath:
+			reportHits++
+			w.Write([]byte(`{"code":0}`))
+		case workbuddyIntlStreakPath:
+			streakHits++
+			w.Write([]byte(`{"code":0,"data":{"streak":{"days":5}}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	defer srvInactive.Close()
+
+	old := buddyProductsMap
+	buddyProductsMap = map[string]*BuddyProduct{
+		"workbuddy": {ID: "workbuddy", Endpoint: srvInactive.URL, APIDomain: "www.workbuddy.ai", ProductCode: "workbuddy", UserAgent: testUA},
+	}
+	defer func() { buddyProductsMap = old }()
+
+	m := newTestManager(t).m
+	id, ref := NewAccountID("workbuddy")
+	_ = m.AddAccount(Account{ID: id, Provider: "workbuddy", Enabled: true, CredentialRef: ref})
+	credBytes, _ := json.Marshal(&BuddyCredential{AccessToken: "wb-t", UserID: "uid-42"})
+	_ = m.SetCredential("workbuddy", ref, credBytes, 1, true)
+
+	out, err := m.ClaimBuddyDaily(context.Background(), "workbuddy", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Kind != "inactive" {
+		t.Fatalf("code 41000 must map to inactive, got %+v", out)
+	}
+	if reportHits != 0 || streakHits != 0 {
+		t.Fatalf("inactive must NOT trigger activity report/streak: report=%d streak=%d", reportHits, streakHits)
+	}
+
+	// 2. 签到成功 → best-effort 发送 /v2/report (chat_request_send) 与 /activity/growth/streak。
+	var gotEventCode string
+	srvClaimed := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case buddyDailyCheckinPath:
+			w.Write([]byte(`{"code":0,"data":{"credit":500}}`))
+		case workbuddyIntlReportPath:
+			reportHits++
+			var events []map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&events)
+			if len(events) > 0 {
+				gotEventCode = strOf(events[0]["eventCode"])
+			}
+			w.Write([]byte(`{"code":0}`))
+		case workbuddyIntlStreakPath:
+			streakHits++
+			w.Write([]byte(`{"code":0,"data":{"streak":{"days":7}}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	defer srvClaimed.Close()
+	buddyProductsMap["workbuddy"].Endpoint = srvClaimed.URL
+
+	out2, err := m.ClaimBuddyDaily(context.Background(), "workbuddy", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2.Kind != "claimed" || out2.Credit != 500 {
+		t.Fatalf("unexpected claimed outcome: %+v", out2)
+	}
+	if reportHits != 1 || streakHits != 1 || gotEventCode != "chat_request_send" {
+		t.Fatalf("expected report(chat_request_send)+streak, got report=%d streak=%d event=%q", reportHits, streakHits, gotEventCode)
+	}
+	if !strings.Contains(out2.Message, "连登 7 天") {
+		t.Fatalf("outcome message should carry streak note, got %q", out2.Message)
 	}
 }
 

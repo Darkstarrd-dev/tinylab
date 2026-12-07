@@ -73,14 +73,20 @@ func (m *Manager) ExportBackup() (*BackupPayload, []string) {
 			locks[p] = true
 		}
 	}
+	var loomyLocked *bool
+	if locks["loomy"] {
+		v := true
+		loomyLocked = &v
+	}
 	return &BackupPayload{
-		Format:         BackupFormat,
-		Version:        BackupVersion,
-		ExportedAt:     time.Now().UTC().Format(time.RFC3339),
-		Credentials:    credentials,
-		Accounts:       accounts,
-		DisabledModels: disabled,
-		PermanentLocks: locks,
+		Format:               BackupFormat,
+		Version:              BackupVersion,
+		ExportedAt:           time.Now().UTC().Format(time.RFC3339),
+		Credentials:          credentials,
+		Accounts:             accounts,
+		DisabledModels:       disabled,
+		PermanentLocks:       locks,
+		LoomyPermanentLocked: loomyLocked,
 	}, warnings
 }
 
@@ -101,10 +107,21 @@ func (m *Manager) ImportBackup(payload *BackupPayload) (imported, skipped int, w
 	defer m.mu.Unlock()
 
 	refProvider := map[string]string{}
+	// 清洗异常限流时间戳上界（防手改/损坏备份 1e308 等超大值导致前端时间格式化崩溃）。
+	const maxValidResetAtMs int64 = 4_102_444_800_000 // 2100-01-01T00:00:00Z
 	for _, entry := range payload.Accounts {
 		if entry.ID == "" || entry.Provider == "" || entry.CredentialRef == "" {
 			warnings = append(warnings, "跳过无效账号条目: "+entry.ID)
 			continue
+		}
+		if len(entry.ModelRateLimits) > 0 {
+			cleaned := make(map[string]int64, len(entry.ModelRateLimits))
+			for k, ts := range entry.ModelRateLimits {
+				if isBookkeepingRateLimitKey(k) || (ts > 0 && ts <= maxValidResetAtMs) {
+					cleaned[k] = ts
+				}
+			}
+			entry.ModelRateLimits = cleaned
 		}
 		refProvider[entry.CredentialRef] = entry.Provider
 		replaced := false

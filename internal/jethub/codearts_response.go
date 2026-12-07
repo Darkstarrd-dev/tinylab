@@ -49,6 +49,39 @@ const codeartsQueueErrorDelay = 10 * time.Second
 // no benefit package" (ref BENEFIT_NOT_FOUND_CODE / CODEARTS_BENEFIT_NOT_FOUND_ERROR_CODE).
 const codeartsBenefitNotFoundCode = "InferHub.4004.200"
 
+// 四个明确单列的 CodeArts 业务码（对齐 ref llm-adapter.ts）：
+//   - TM.00000001：华为 WAF 按 User-Agent 拒发（非凭据问题）；
+//   - TM.00001041：账号级并发上限（400 走排队重试，403 单列明确文案）；
+//   - TM.000010051：模型未在本租户开通（换模型/换号，不可归为积分耗尽）；
+//   - TM.00001050：账号积分已耗尽（BillingLockError 锁至次日 UTC+8 00:00 并换号）。
+const (
+	codeartsGatewayBusyCode      = "TM.00000001"
+	codeartsConcurrencyLimitCode = "TM.00001041"
+	codeartsTenantNotEnabledCode = "TM.000010051"
+	codeartsCreditExhaustedCode  = "TM.00001050"
+)
+
+// codeartsHasBusinessCode 精确匹配业务码并强制右侧数字边界（对齐 ref hasBusinessCode）：
+// 防止纯数字后缀前缀误匹配（如 TM.00001050 误中 TM.000010501、TM.00000001 误中 TM.000000011、
+// 或共享 9 字符词干的 TM.00001050 vs TM.000010051）。大小写敏感。
+func codeartsHasBusinessCode(body, code string) bool {
+	if body == "" || code == "" {
+		return false
+	}
+	search := body
+	for {
+		idx := strings.Index(search, code)
+		if idx < 0 {
+			return false
+		}
+		after := idx + len(code)
+		if after >= len(search) || search[after] < '0' || search[after] > '9' {
+			return true
+		}
+		search = search[idx+1:]
+	}
+}
+
 // retryDropHeaderOf reads the loopback retry marker the proxy retry loop sets
 // on the client request when it resends because of a SameKeyRetryError; ""
 // when absent (nil-safe for tests).
@@ -72,25 +105,74 @@ var codeartsQueueBodyRe = regexp.MustCompile(`(?i)peak\s+usage|try\s+again\s+aft
 // Requests` (space) still match; `4291` does not.
 var codeartsSSEQueueCodeRe = regexp.MustCompile(`(?i)81111|81114|TPM|(^|[^0-9])429([^0-9]|$)|rate.?limit|too many requests|排队|限流`)
 
-// codeartsQuotaExhaustedCodeRe / codeartsQuotaExhaustedMsgRe mirror the
-// reference isSseQuotaExhaustedErrorCode (ref 784210d): code substring `4291`
-// (deliberately not full-equality — the server assigns the suffix, other
-// `InferHub.4291.xxx` tails should still classify) plus an
-// `insufficient quota` message fallback in case the code value ever changes.
-// ⚠️ Must be checked BEFORE isCodeArtsSSEQueueCode at every call site.
+// codeartsQuotaExhaustedCodeRe / codeartsQuotaExhaustedMsgRe 覆盖 benefit 通道（4291 / insufficient quota），
+// codeartsCreditExhaustedMsgRe 覆盖账号积分耗尽中文/英文文案（TM.00001050 / 积分已耗尽 / 额度用尽 / 余额不足）。
+// ⚠️ 必须排在 isCodeArtsSSEQueueCode 之前检查。
 var (
 	codeartsQuotaExhaustedCodeRe = regexp.MustCompile(`4291`)
 	codeartsQuotaExhaustedMsgRe  = regexp.MustCompile(`(?i)insufficient[\s_-]+quota`)
+	codeartsCreditExhaustedMsgRe = regexp.MustCompile(`(?i)credits?\s+exhausted|quota\s+exhausted|积分.{0,4}(?:不足|耗尽|用尽)|额度.{0,4}(?:不足|耗尽|用尽)|余额.{0,4}(?:不足|耗尽|用尽)`)
+	codeartsNotQuotaRelatedRe    = regexp.MustCompile(`实名认证|实名验证|身份认证`)
 )
 
-// isCodeArtsSSEQuotaExhausted reports whether an error code/message means
-// "quota exhausted" — a DETERMINISTIC daily-settled failure. Retrying is
-// pointless (the same result after 180 attempts); the key+model must be
-// billing-locked until UTC+8 midnight and the account switched, mirroring
-// qoder's `110` / opencode quota handling.
-func isCodeArtsSSEQuotaExhausted(code, msg string) bool {
+// isCodeArtsBenefitQuotaExhausted 判断是否为 benefit 免费额度用尽（4291 / insufficient quota）。
+func isCodeArtsBenefitQuotaExhausted(code, msg string) bool {
 	return codeartsQuotaExhaustedCodeRe.MatchString(code) ||
 		codeartsQuotaExhaustedMsgRe.MatchString(msg)
+}
+
+// isCodeArtsCreditExhausted 判断是否为账号积分耗尽（TM.00001050 或中文/英文额度耗尽文案）。
+// 排除 benefit 码（优先按 benefit 分类）、4004.200 benefit 缺失及实名认证等非额度文案。
+func isCodeArtsCreditExhausted(code, msg string) bool {
+	if isCodeArtsBenefitQuotaExhausted(code, msg) {
+		return false
+	}
+	if codeartsHasBusinessCode(code, codeartsCreditExhaustedCode) ||
+		codeartsHasBusinessCode(msg, codeartsCreditExhaustedCode) {
+		return true
+	}
+	if strings.Contains(code, codeartsBenefitNotFoundCode) || strings.Contains(msg, codeartsBenefitNotFoundCode) {
+		return false
+	}
+	if codeartsNotQuotaRelatedRe.MatchString(msg) {
+		return false
+	}
+	return codeartsCreditExhaustedMsgRe.MatchString(msg)
+}
+
+// isCodeArtsSSEQuotaExhausted reports whether an error code/message means
+// "quota exhausted" (either benefit daily quota or account credit exhausted) —
+// a DETERMINISTIC failure that should billing-lock key+model until UTC+8
+// midnight and rotate accounts.
+func isCodeArtsSSEQuotaExhausted(code, msg string) bool {
+	return isCodeArtsBenefitQuotaExhausted(code, msg) || isCodeArtsCreditExhausted(code, msg)
+}
+
+// codeartsRequestIDSuffix 从响应头提取 x-request-id 并格式化为错误文案尾巴。
+func codeartsRequestIDSuffix(resp *http.Response) string {
+	if resp == nil || resp.Header == nil {
+		return ""
+	}
+	reqID := strings.TrimSpace(resp.Header.Get("X-Request-Id"))
+	if reqID == "" {
+		return ""
+	}
+	return fmt.Sprintf("（x-request-id: %s）", reqID)
+}
+
+func codeartsGatewayBusyErr(model, reqIDSuffix string) error {
+	return fmt.Errorf("codearts: 上游网关 WAF 拒绝了客户端请求（%s「网络繁忙」，非凭据问题；已发送官方 CodeArts UA，若为瞬时抖动可手动重试，连续失败说明上游策略已变，模型：%s）%s",
+		codeartsGatewayBusyCode, model, reqIDSuffix)
+}
+
+func codeartsConcurrencyLimitErr(model, reqIDSuffix string) error {
+	return fmt.Errorf("codearts: 账号级并发上限已达（%s，单账号最多 3 路并发，非凭据问题；请等 1~2 分钟或切换账号，模型：%s）%s",
+		codeartsConcurrencyLimitCode, model, reqIDSuffix)
+}
+
+func codeartsTenantNotEnabledErr(model, reqIDSuffix string) error {
+	return fmt.Errorf("codearts: 模型未在本租户开通（%s，非凭据问题，重试无效；请改用其它模型或切换已开通账号，模型：%s）%s",
+		codeartsTenantNotEnabledCode, model, reqIDSuffix)
 }
 
 // isCodeArtsQueueError reports whether an HTTP error body means "queued /
@@ -139,27 +221,42 @@ func codeartsErrorFrame(payload string) (code, msg string, ok bool) {
 // non-stream path, so both are inspected.
 func (m *Manager) codeartsInterceptResponse(clientReq *http.Request, resp *http.Response, upstreamModel string, isStream bool) (io.Reader, int64, error) {
 	queueRetryMs := int64(codeartsQueueErrorDelay / time.Millisecond)
+	reqIDSuffix := codeartsRequestIDSuffix(resp)
 
 	if resp.StatusCode >= 400 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		body := string(raw)
-		// 额度用尽（不可重试，ref 784210d）：必须排在排队判据**之前**——
-		// `insufficient quota` 这类文案若被限流判据先接走，就会被当成
-		// 「重试可自愈」，而它其实是按自然日结算的确定性失败。实测该码
-		// 主要走 SSE 通道（HTTP 200），但服务端同样可能以 4xx 下发——
-		// 两条通道都接，避免哪天改了形态就漏。
+		// 额度/积分用尽（不可重试，ref 784210d / TM.00001050）：必须排在排队判据之前。
 		if isCodeArtsSSEQuotaExhausted(body, body) {
 			_ = resp.Body.Close()
+			reason := fmt.Sprintf("codearts: 模型 %s 的免费额度（benefit）已用尽（预计 UTC+8 当日 24:00 重置），可改用其它模型或切换账号%s", upstreamModel, reqIDSuffix)
+			if isCodeArtsCreditExhausted(body, body) {
+				reason = fmt.Sprintf("codearts: 模型 %s 的账号积分已耗尽（上游 %s），积分需充值或领取活动积分，不会按日自动恢复；可改用其它模型或切换账号%s",
+					upstreamModel, codeartsCreditExhaustedCode, reqIDSuffix)
+			}
 			return nil, 0, &upstreamerr.BillingLockError{
 				Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
-				Reason: fmt.Sprintf("codearts: 模型 %s 的免费额度（benefit）已用尽（预计 UTC+8 当日 24:00 重置），可改用其它模型或切换账号", upstreamModel),
+				Reason: reason,
 			}
 		}
 		if isCodeArtsQueueError(resp.StatusCode, body) {
-			// 排队/并发上限：等 10s 后用同一个 Key 重发（ref 同款；由代理的
+			// 400 形态的排队/并发上限：等 10s 后用同一个 Key 重发（ref 同款；由代理的
 			// maxQueueAttempts 兜 30 分钟上限）。
 			_ = resp.Body.Close()
 			return nil, queueRetryMs, nil
+		}
+		// 单列三个非凭据业务码（ref llm-adapter.ts 2026-11-05/28）：避免 403 被通用分类当成凭据失效。
+		if codeartsHasBusinessCode(body, codeartsGatewayBusyCode) {
+			_ = resp.Body.Close()
+			return nil, 0, codeartsGatewayBusyErr(upstreamModel, reqIDSuffix)
+		}
+		if codeartsHasBusinessCode(body, codeartsConcurrencyLimitCode) {
+			_ = resp.Body.Close()
+			return nil, 0, codeartsConcurrencyLimitErr(upstreamModel, reqIDSuffix)
+		}
+		if codeartsHasBusinessCode(body, codeartsTenantNotEnabledCode) {
+			_ = resp.Body.Close()
+			return nil, 0, codeartsTenantNotEnabledErr(upstreamModel, reqIDSuffix)
 		}
 		// 其它错误原样透传（代理统一分类/展示）—— 必须把已读走的 body 还回去。
 		_ = resp.Body.Close()
@@ -176,17 +273,18 @@ func (m *Manager) codeartsInterceptResponse(clientReq *http.Request, resp *http.
 	}
 	if code, msg, ok := codeartsErrorFrame(payload); ok {
 		_ = resp.Body.Close()
-		// 额度用尽（`InferHub.4291.200`，不可重试）：必须排在排队判据之前
-		// （否则 4291 命中排队正则的 429 前缀 → 30 分钟静默重试零输出，
-		// ref 784210d 的真实报障）。锁 key+model 至 UTC+8 当日 24:00 并换号，
-		// 与 qoder 的 110 / opencode 额度错误同款。
+		// 额度/积分用尽（InferHub.4291.200 / TM.00001050，不可重试）：必须排在排队判据之前。
 		if isCodeArtsSSEQuotaExhausted(code, msg) {
 			if msg == "" {
 				msg = "insufficient quota"
 			}
+			reason := fmt.Sprintf("codearts: %s %s（模型 %s 免费额度已用尽，预计 UTC+8 当日 24:00 重置）%s", code, msg, upstreamModel, reqIDSuffix)
+			if isCodeArtsCreditExhausted(code, msg) {
+				reason = fmt.Sprintf("codearts: %s %s（模型 %s 账号积分已耗尽，请充值/领积分或切换账号）%s", code, msg, upstreamModel, reqIDSuffix)
+			}
 			return nil, 0, &upstreamerr.BillingLockError{
 				Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
-				Reason: fmt.Sprintf("codearts: %s %s（模型 %s 免费额度已用尽，预计 UTC+8 当日 24:00 重置）", code, msg, upstreamModel),
+				Reason: reason,
 			}
 		}
 		if isCodeArtsSSEQueueCode(code) {
@@ -201,8 +299,14 @@ func (m *Manager) codeartsInterceptResponse(clientReq *http.Request, resp *http.
 			}
 			return nil, 0, &upstreamerr.SameKeyRetryError{
 				Header: "maas_type",
-				Reason: fmt.Sprintf("codearts: %s %s (retrying without maas_type)", code, msg),
+				Reason: fmt.Sprintf("codearts: %s %s (retrying without maas_type)%s", code, msg, reqIDSuffix),
 			}
+		}
+		if codeartsHasBusinessCode(code, codeartsGatewayBusyCode) {
+			return nil, 0, codeartsGatewayBusyErr(upstreamModel, reqIDSuffix)
+		}
+		if codeartsHasBusinessCode(code, codeartsTenantNotEnabledCode) {
+			return nil, 0, codeartsTenantNotEnabledErr(upstreamModel, reqIDSuffix)
 		}
 		// 非排队错误（如 `InferHub.4004.200 benefit not found`）：让本次尝试失败，
 		// 由代理按错误分类处理（换号/重试/把真实原因报给客户端），而不是返回
@@ -210,7 +314,7 @@ func (m *Manager) codeartsInterceptResponse(clientReq *http.Request, resp *http.
 		if msg == "" {
 			msg = "no error_msg"
 		}
-		return nil, 0, fmt.Errorf("codearts: %s %s", code, msg)
+		return nil, 0, fmt.Errorf("codearts: %s %s%s", code, msg, reqIDSuffix)
 	}
 	// 正常流：把 peek 到的字节原样接回去（一个字节都不能丢）。
 	return io.MultiReader(bytes.NewReader(peeked), resp.Body), 0, nil

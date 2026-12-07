@@ -22,7 +22,12 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/config"
 )
 
 // zcodeBalanceBucket is one `data.balances[]` entry.
@@ -229,16 +234,238 @@ func (m *Manager) FetchZcodeCaptchaConfig(ctx context.Context, cred *ZcodeCreden
 	return zcodeCaptchaConfig{Region: captcha.Region, Prefix: captcha.Prefix, SceneID: captcha.SceneID}
 }
 
-// FetchZcodeModels fetches the upstream model catalog (builtinModels is an
-// OBJECT keyed by ordinal strings — an Array.isArray test yields a false
-// "0 models"). Returns nil when the fetch fails or the catalog is empty.
+// zcodeIsSafeCDNURL 仅放行 https 协议下的 z.ai 及其子域（SSRF 防护，ref 22f3b3eb）。
+func zcodeIsSafeCDNURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "z.ai" || strings.HasSuffix(host, ".z.ai")
+}
+
+// FetchZcodeModels fetches the upstream model catalog using 4.1.2 version gate
+// and merges the optional CDN `builtin_provider_config_json` list (where GLM-5.4
+// is published, ref c11dd030/22f3b3eb/3b854201).
 func (m *Manager) FetchZcodeModels(ctx context.Context, cred *ZcodeCredential) []zcodeRemoteModel {
-	endpoint := zcodeClientConfigsURL + "?app_version=" + url.QueryEscape(cred.zcodeAppVersion()) + "&platform=unknown"
+	ver := cred.zcodeGatedAppVersionAt(zcodeModelCatalogMinAppVersion)
+	endpoint := zcodeClientConfigsURL + "?app_version=" + url.QueryEscape(ver) + "&platform=unknown"
 	status, raw, err := m.zcodeGet(ctx, cred, endpoint, nil)
 	if err != nil || status < 200 || status >= 300 {
 		return nil
 	}
-	return zcodeParseModels(raw)
+	models := zcodeParseModels(raw)
+	// 并读 data.configs.builtin_provider_config_json 指向的 CDN 清单（SSRF 白名单）。
+	var cfgWrap struct {
+		Data *struct {
+			Configs *struct {
+				BuiltinProviderConfigJSON string `json:"builtin_provider_config_json"`
+			} `json:"configs"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &cfgWrap) == nil && cfgWrap.Data != nil && cfgWrap.Data.Configs != nil {
+		cdnURL := strings.TrimSpace(cfgWrap.Data.Configs.BuiltinProviderConfigJSON)
+		if zcodeIsSafeCDNURL(cdnURL) {
+			if cdnModels := m.zcodeFetchCDNModels(ctx, cdnURL); len(cdnModels) > 0 {
+				seen := map[string]bool{}
+				for _, item := range models {
+					seen[strings.ToLower(item.ID)] = true
+				}
+				for _, cm := range cdnModels {
+					if !seen[strings.ToLower(cm.ID)] {
+						seen[strings.ToLower(cm.ID)] = true
+						models = append(models, cm)
+					}
+				}
+				sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+			}
+		}
+	}
+	return models
+}
+
+// zcodeFetchCDNModels 解析 z.ai CDN 托管的 builtin_provider_config_json 模型列表。
+func (m *Manager) zcodeFetchCDNModels(ctx context.Context, cdnURL string) []zcodeRemoteModel {
+	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, http.MethodGet, cdnURL, nil)
+	if err != nil {
+		return nil
+	}
+	resp, err := m.zcodeClientFor().Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return nil
+	}
+	return zcodeParseCDNModels(raw)
+}
+
+// zcodeParseCDNModels 从 CDN provider config JSON 提取模型条目，并对 GLM-5.4 校准实测能力值。
+func zcodeParseCDNModels(raw []byte) []zcodeRemoteModel {
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil
+	}
+	var out []zcodeRemoteModel
+	seen := map[string]bool{}
+	collect := func(id, name string, ctxWin, maxOut int, vision bool) {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[strings.ToLower(id)] {
+			return
+		}
+		seen[strings.ToLower(id)] = true
+		if name == "" {
+			name = id
+		}
+		// GLM-5.4 官方客户端实测校准（ref 3b854201，GitHub #222）
+		if strings.EqualFold(id, "glm-5.4") {
+			if ctxWin <= 0 {
+				ctxWin = 524288
+			}
+			if maxOut <= 0 {
+				maxOut = 131072
+			}
+			vision = true
+		}
+		if ctxWin <= 0 {
+			ctxWin = 200000
+		}
+		if maxOut <= 0 {
+			maxOut = 32768
+		}
+		out = append(out, zcodeRemoteModel{
+			ID:            id,
+			Name:          name,
+			ContextWindow: ctxWin,
+			MaxTokens:     maxOut,
+			SupportsImage: vision,
+			Levels:        []string{"low", "high", "max"},
+			DefaultLevel:  "max",
+		})
+	}
+	var walk func(v any)
+	walk = func(v any) {
+		switch t := v.(type) {
+		case []any:
+			for _, item := range t {
+				walk(item)
+			}
+		case map[string]any:
+			if id, _ := t["modelId"].(string); id != "" {
+				name, _ := t["name"].(string)
+				cw, _ := t["contextWindow"].(float64)
+				mo, _ := t["maxCompletionTokens"].(float64)
+				if mo <= 0 {
+					mo, _ = t["maxTokens"].(float64)
+				}
+				vis := false
+				if caps, ok := t["capabilities"].(map[string]any); ok {
+					vis, _ = caps["vision"].(bool)
+				}
+				collect(id, name, int(cw), int(mo), vis)
+				return
+			}
+			for _, child := range t {
+				walk(child)
+			}
+		}
+	}
+	walk(doc)
+	return out
+}
+
+// ── ZCode 远端模型目录进程内缓存（R12，接入 Product.ModelsFor） ──
+
+var zcodeCatalogCache = struct {
+	mu       sync.Mutex
+	models   ModelTable
+	fetched  time.Time
+	failed   bool
+	inflight bool
+}{}
+
+// InvalidateZcodeCatalogCache 清空 ZCode 远端模型目录缓存。
+func InvalidateZcodeCatalogCache() {
+	zcodeCatalogCache.mu.Lock()
+	zcodeCatalogCache.models = nil
+	zcodeCatalogCache.fetched = time.Time{}
+	zcodeCatalogCache.failed = false
+	zcodeCatalogCache.mu.Unlock()
+}
+
+// ZcodeModelsFor 是挂在 Product.ModelsFor 的动态目录入口（远端优先，离线回落静态兜底表）。
+func ZcodeModelsFor(m *Manager) ModelTable {
+	if m == nil {
+		return zcodeFallbackModels()
+	}
+	zcodeCatalogCache.mu.Lock()
+	now := time.Now()
+	if len(zcodeCatalogCache.models) > 0 && now.Sub(zcodeCatalogCache.fetched) < 10*time.Minute {
+		out := zcodeCatalogCache.models
+		zcodeCatalogCache.mu.Unlock()
+		return out
+	}
+	if zcodeCatalogCache.failed && now.Sub(zcodeCatalogCache.fetched) < 30*time.Second {
+		zcodeCatalogCache.mu.Unlock()
+		return zcodeFallbackModels()
+	}
+	if zcodeCatalogCache.inflight {
+		zcodeCatalogCache.mu.Unlock()
+		return zcodeFallbackModels()
+	}
+	var cred *ZcodeCredential
+	for _, acc := range m.Accounts("zcode") {
+		if !acc.Enabled {
+			continue
+		}
+		if c, err := m.zcodeCredentialFor(acc.ID); err == nil && c.usable() {
+			cred = c
+			break
+		}
+	}
+	if cred == nil {
+		zcodeCatalogCache.mu.Unlock()
+		return zcodeFallbackModels()
+	}
+	zcodeCatalogCache.inflight = true
+	zcodeCatalogCache.mu.Unlock()
+
+	remote := m.FetchZcodeModels(context.Background(), cred)
+	var table ModelTable
+	for _, rm := range remote {
+		note := fmt.Sprintf("ctx %d; max %d", rm.ContextWindow, rm.MaxTokens)
+		if rm.SupportsImage {
+			note += "; vision"
+		}
+		if len(rm.Levels) > 0 {
+			note += "; efforts " + strings.Join(rm.Levels, "/")
+		}
+		table = append(table, config.ModelDef{
+			ID:        rm.ID,
+			Alias:     rm.Name,
+			QuotaType: "limited",
+			Note:      note,
+		})
+	}
+	zcodeCatalogCache.mu.Lock()
+	zcodeCatalogCache.inflight = false
+	zcodeCatalogCache.fetched = time.Now()
+	zcodeCatalogCache.failed = len(table) == 0
+	if len(table) > 0 {
+		zcodeCatalogCache.models = table
+	}
+	zcodeCatalogCache.mu.Unlock()
+	if len(table) > 0 {
+		return table
+	}
+	return zcodeFallbackModels()
 }
 
 // zcodeParseModels is the pure parse step.
@@ -483,21 +710,37 @@ func (m *Manager) ClaimZcodePlan(ctx context.Context, cred *ZcodeCredential, pla
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var parsed struct {
-		Code    *float64 `json:"code"`
-		Msg     string   `json:"msg"`
-		Message string   `json:"message"`
+		Code    json.RawMessage `json:"code"`
+		Msg     string          `json:"msg"`
+		Message string          `json:"message"`
 	}
 	outcome := &zcodeClaimOutcome{PlanID: planID, HTTPStatus: resp.StatusCode}
 	if err := json.Unmarshal(raw, &parsed); err == nil {
-		if parsed.Code != nil {
-			outcome.Code = int(*parsed.Code)
+		if len(parsed.Code) > 0 {
+			var num float64
+			var str string
+			if json.Unmarshal(parsed.Code, &num) == nil {
+				outcome.Code = int(num)
+			} else if json.Unmarshal(parsed.Code, &str) == nil {
+				if n, nerr := strconv.Atoi(strings.TrimSpace(str)); nerr == nil {
+					outcome.Code = n
+				}
+			}
 		}
 		outcome.Message = parsed.Msg
 		if outcome.Message == "" {
 			outcome.Message = parsed.Message
 		}
 	} else {
-		outcome.Message = string(raw)
+		trimmed := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(strings.ToLower(trimmed), "<!doctype") || strings.HasPrefix(strings.ToLower(trimmed), "<html") {
+			outcome.Message = fmt.Sprintf("上游返回 HTML 风控/网关页（HTTP %d）", resp.StatusCode)
+		} else {
+			outcome.Message = trimmed
+		}
+	}
+	if outcome.Code == 0 && strings.Contains(strings.ToLower(outcome.Message), "unusual activity") {
+		outcome.Code = 3012
 	}
 	// 1003 = 已领取过（幂等成功，不是错误）。
 	outcome.AlreadyClaimed = outcome.Code == 1003
@@ -523,6 +766,8 @@ func zcodeDescribeClaimCode(code int) string {
 		return "名额用完"
 	case 3007:
 		return "captcha 校验失败（param 无效或已用）"
+	case 3012:
+		return "触发风控拦截（3012 unusual activity），请检查版本门控或稍后再试"
 	default:
 		return fmt.Sprintf("未知业务码 %d", code)
 	}

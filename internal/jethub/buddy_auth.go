@@ -4,11 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 )
+
+const (
+	// buddyRefreshLead 到期前 1 小时进入续期窗口（对齐 ref REFRESH_LEAD_MS）。
+	buddyRefreshLead = time.Hour
+	// buddyKeepAliveMaxIdle 保活续期窗口：距上次签发满 7 天主动续期一次，
+	// 避免 access_token TTL 为 28~60 天时 refresh_token 闲置过期触发 12153（ref issue #124）。
+	buddyKeepAliveMaxIdle = 7 * 24 * time.Hour
+)
+
+func init() {
+	RegisterRefreshRunner("buddy", func(ctx context.Context, m *Manager) {
+		m.RefreshAllBuddy(ctx)
+	})
+}
 
 // Buddy login + silent renewal (ref buddy-oauth.ts runBuddyLoginFlow /
 // refreshToken). One loop per product; the product config drives every
@@ -152,8 +166,62 @@ func (m *Manager) CompleteBuddyLoginFromJSON(accountID string, credentialJSON []
 	return nil
 }
 
+// buddyShouldRefreshNow 判断某 buddy/workbuddy 凭据此刻是否应主动续期：
+//  1. 距 access_token 到期不足 1 小时（或已过期/无法解析到期时刻）；
+//  2. 距上次签发（JWT iat）已满 7 天（保活腿，防止 refresh_token 闲置报废 12153）。
+func buddyShouldRefreshNow(cred *BuddyCredential, nowMs int64) bool {
+	if cred == nil {
+		return false
+	}
+	exp := buddyTokenExpiryMs(cred)
+	if exp <= 0 || exp-nowMs <= buddyRefreshLead.Milliseconds() {
+		return true
+	}
+	if iat := jwtIssuedAtMs(cred.AccessToken); iat > 0 && nowMs-iat >= buddyKeepAliveMaxIdle.Milliseconds() {
+		return true
+	}
+	return false
+}
+
+// buddyPostRefreshRaw 发送刷新请求并返回状态码、原始响应体与解析后的 JSON（若有）。
+func buddyPostRefreshRaw(ctx context.Context, client *http.Client, targetURL string, headers map[string]string) (int, []byte, map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, strReader(""))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	var parsed map[string]any
+	_ = json.Unmarshal(raw, &parsed)
+	return resp.StatusCode, raw, parsed, nil
+}
+
+// buddyLoadCredential 读取并解析某账号当前持久化的 BuddyCredential。
+func (m *Manager) buddyLoadCredential(acc *Account) (*BuddyCredential, error) {
+	raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
+	if !ok {
+		return nil, nil
+	}
+	var cred BuddyCredential
+	if err := jsonUnmarshal(raw, &cred); err != nil {
+		return nil, fmt.Errorf("jethub: parse buddy credential %s: %w", acc.ID, err)
+	}
+	return &cred, nil
+}
+
 // RefreshBuddyAccount renews one buddy-family credential via
-// auth/token/refresh with the product identity headers.
+// auth/token/refresh with per-(provider, ref) serialization lock,
+// in-lock re-read, and structured terminal failure classification (12153 etc.).
 func (m *Manager) RefreshBuddyAccount(ctx context.Context, provider, accountID string) error {
 	p, ok := BuddyProducts()[provider]
 	if !ok {
@@ -163,18 +231,22 @@ func (m *Manager) RefreshBuddyAccount(ctx context.Context, provider, accountID s
 	if !ok {
 		return ErrNotFound
 	}
-	raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
-	if !ok {
-		return fmt.Errorf("jethub: credential missing for %s", accountID)
+	// per-(provider, credentialRef) 串行锁：防止并发续期竞争同一枚 refresh_token。
+	mu := m.refreshLockFor(acc.Provider, acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cred, err := m.buddyLoadCredential(&acc)
+	if err != nil {
+		return err
 	}
-	var cred BuddyCredential
-	if err := jsonUnmarshal(raw, &cred); err != nil {
-		return fmt.Errorf("jethub: parse buddy credential %s: %w", accountID, err)
+	if cred == nil {
+		return fmt.Errorf("jethub: credential missing for %s", accountID)
 	}
 	if cred.RefreshToken == "" {
 		return ErrRefreshTokenExpired
 	}
-	url := p.Endpoint + buddyAuthRefreshPath
+	targetURL := p.Endpoint + buddyAuthRefreshPath
 	headers := map[string]string{
 		buddyHeaderDomain:        p.APIDomain,
 		"User-Agent":             p.UserAgent,
@@ -186,40 +258,106 @@ func (m *Manager) RefreshBuddyAccount(ctx context.Context, provider, accountID s
 		headers[buddyHeaderEnterpriseID] = cred.EnterpriseID
 		headers[buddyHeaderTenantID] = cred.EnterpriseID
 	}
-	status, body, err := buddyPostJSON(ctx, m.httpClient(p.ID), url, headers, "")
+	status, rawBody, body, err := buddyPostRefreshRaw(ctx, m.httpClient(p.ID), targetURL, headers)
 	if err != nil {
+		// 传输层失败（证书/DNS/超时/断连）绝不判为终态失效。
+		if isRefreshTransportError(err) {
+			return fmt.Errorf("jethub: buddy refresh transport error: %w", err)
+		}
 		return fmt.Errorf("jethub: buddy refresh network error: %w", err)
 	}
 	if status != http.StatusOK {
-		code := bodyCode(body)
-		message := bodyMessage(body)
-		lower := strings.ToLower(message)
-		expired := status == 401 || status == 403 || code == 401 || code == 403 ||
-			strings.Contains(lower, "expired") || strings.Contains(lower, "invalid")
-		if expired {
-			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+		// 结构化终态判定：只认 OAuth invalid_grant 与腾讯明确终态码（如 12153），
+		// 不再用宽泛 expired/invalid 或裸 401/5xx 永久标死健康账号。
+		if isTerminalRefreshHTTP(status, rawBody,
+			"12153", "invalid_refresh_token", "refresh_token_expired", "refresh token is invalid") {
+			// 标死前重读一次：若 refresh_token 已被他处换新，不作废账号。
+			if latest, rerr := m.buddyLoadCredential(&acc); rerr == nil && latest != nil &&
+				latest.RefreshToken != "" && latest.RefreshToken != cred.RefreshToken {
+				return nil
+			}
+			if acc.Refreshable {
+				_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+			}
 			return ErrRefreshTokenExpired
 		}
-		return fmt.Errorf("jethub: buddy 刷新 token HTTP %d code=%d: %s", status, code, message)
+		return fmt.Errorf("jethub: buddy 刷新 token HTTP %d code=%d: %s", status, bodyCode(body), firstNonEmpty(bodyMessage(body), jsonStringField(body, "msg")))
 	}
 	data := bodyData(body)
 	if data == nil {
 		return fmt.Errorf("jethub: buddy refresh response missing data")
 	}
 	token := ParseBuddyTokenData(data)
-	refreshed := cred // merge: keep user/account fields, swap tokens
+	refreshed := *cred // merge: keep user/account fields, swap tokens
 	refreshed.AccessToken = token.AccessToken
 	refreshed.RefreshToken = token.RefreshToken
 	refreshed.ExpiresAt = token.ExpiresAt
 	refreshed.RefreshExpireAt = token.RefreshExpireAt
 	refreshed.TokenType = token.TokenType
 	refreshed.Scope = token.Scope
-	refreshed.Domain = token.Domain
+	if token.Domain != "" {
+		refreshed.Domain = token.Domain
+	}
 	credJSON, err := json.Marshal(&refreshed)
 	if err != nil {
 		return err
 	}
 	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, buddyTokenExpiryMs(&refreshed), refreshed.RefreshToken != "")
+}
+
+// RefreshAllBuddy 周期性续期 buddy 与 workbuddy 全部账号（含停用账号）。
+//
+// 不再以账号池的 acc.Refreshable 作为单向门禁：每轮读本地凭据材料自动对账，
+// 凭据含 refresh_token 即自动把误标的 refreshable=false 自愈回 true；
+// 到期前 1h 或距签发满 7 天触发续期保活。单账号失败仅打日志，不中断循环。
+func (m *Manager) RefreshAllBuddy(ctx context.Context) {
+	nowMs := nowMillis()
+	for _, provider := range []string{"buddy", "workbuddy"} {
+		for _, acc := range m.Accounts(provider) {
+			if ctx.Err() != nil {
+				return
+			}
+			cred, err := m.buddyLoadCredential(&acc)
+			if err != nil {
+				if m.logger != nil {
+					m.logger.Warn("[jethub] %s 账号 %s 凭据解析失败: %v", provider, acc.ID, err)
+				}
+				if acc.Refreshable {
+					_ = m.UpdateAccount(acc.ID, func(a *Account) { a.Refreshable = false })
+				}
+				continue
+			}
+			wantRefreshable := cred != nil && cred.RefreshToken != ""
+			expMs := int64(0)
+			if cred != nil {
+				expMs = buddyTokenExpiryMs(cred)
+			}
+			// 自愈对账：仅在字段发生变化时落盘。
+			if acc.Refreshable != wantRefreshable || (expMs > 0 && absDiffInt64(acc.ExpiresAt, expMs) > 1000) {
+				_ = m.UpdateAccount(acc.ID, func(a *Account) {
+					a.Refreshable = wantRefreshable
+					if expMs > 0 {
+						a.ExpiresAt = expMs
+					}
+				})
+			}
+			if !wantRefreshable || !buddyShouldRefreshNow(cred, nowMs) {
+				continue
+			}
+			if err := m.RefreshBuddyAccount(ctx, provider, acc.ID); err != nil {
+				if m.logger != nil {
+					m.logger.Warn("[jethub] %s 账号 %s 续期失败: %v", provider, acc.ID, err)
+				}
+			}
+		}
+	}
+}
+
+func absDiffInt64(a, b int64) int64 {
+	if a > b {
+		return a - b
+	}
+	return b - a
 }
 
 // urlQueryEscape keeps encoding semantics close to the plugin (values are

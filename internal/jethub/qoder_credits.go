@@ -203,6 +203,11 @@ func (m *Manager) QoderBalance(ctx context.Context, provider, accountID string) 
 			}
 		}
 	}
+	// 企业版账号（userType="enterprise" 且 displayMode="qoder"）：额度只在 orgResourcePackage，
+	// 无 total 字段而是 cap；cap 缺失或 <=0 时用 used+remaining 兜底；available===false 标 Active:false。
+	if pkg := qoderOrgResourcePackage(usage["orgResourcePackage"]); pkg != nil {
+		out.Packages = append(out.Packages, *pkg)
+	}
 	if len(out.Packages) == 0 {
 		return nil, fmt.Errorf("jethub: 余额响应无任何包（形状与预期不符）")
 	}
@@ -213,6 +218,80 @@ func (m *Manager) QoderBalance(ctx context.Context, provider, accountID string) 
 	out.Total = roundCredits(total)
 	out.IsCredit = true
 	return out, nil
+}
+
+// qoderOrgResourcePackage 解析企业账号的 orgResourcePackage（ref qoder-credits.ts）。
+// 至少要有 cap 或 remaining 才视为合法包；cap <= 0 时用 max(0, used+remaining) 兜底，
+// 避免产出 "remaining / 0" 的假分母；available 显式为 false 时标 Active: false。
+func qoderOrgResourcePackage(raw any) *CreditPackage {
+	entry, ok := raw.(map[string]any)
+	if !ok || entry == nil {
+		return nil
+	}
+	capVal, hasCap := qoderReadFloat(entry, "cap")
+	remVal, hasRem := qoderReadFloat(entry, "remaining")
+	if !hasCap && !hasRem {
+		return nil
+	}
+	usedVal, _ := qoderReadFloat(entry, "used")
+	if usedVal < 0 {
+		usedVal = 0
+	}
+	if remVal < 0 {
+		remVal = 0
+	}
+	total := 0.0
+	if hasCap && capVal > 0 {
+		total = capVal
+	} else {
+		total = usedVal + remVal
+		if total < 0 {
+			total = 0
+		}
+	}
+	if !hasRem {
+		remVal = total - usedVal
+		if remVal < 0 {
+			remVal = 0
+		}
+	}
+	active := true
+	if avail, ok := entry["available"].(bool); ok && !avail {
+		active = false
+	}
+	return &CreditPackage{
+		Name:      "企业资源包",
+		Unit:      firstNonEmpty(jsonStringField(entry, "unit"), "credits"),
+		Remaining: remVal,
+		Total:     total,
+		Used:      usedVal,
+		Active:    active,
+	}
+}
+
+// qoderReadFloat 读取有限数字字段（兼容 float64 与数字字符串），区分「缺失」与「0」。
+func qoderReadFloat(entry map[string]any, key string) (float64, bool) {
+	v, exists := entry[key]
+	if !exists || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case float64:
+		if isInf(n) {
+			return 0, false
+		}
+		return n, true
+	case string:
+		s := strings.TrimSpace(n)
+		if s == "" {
+			return 0, false
+		}
+		var f float64
+		if _, err := fmt.Sscanf(s, "%f", &f); err == nil && !isInf(f) {
+			return f, true
+		}
+	}
+	return 0, false
 }
 
 // qoderToPackage converts one quota object (remaining clamp ≥0; missing
@@ -383,6 +462,7 @@ func (m *Manager) ClaimQoderDailyCheckin(ctx context.Context, provider, accountI
 	}
 	total := 0.0
 	firstError := ""
+	firstAlreadyClaimed := ""
 	for _, target := range targets {
 		outcome := m.claimQoderCampaign(ctx, cred, provider, target.CampaignID)
 		switch outcome.Kind {
@@ -391,6 +471,10 @@ func (m *Manager) ClaimQoderDailyCheckin(ctx context.Context, provider, accountI
 		case "failed":
 			if firstError == "" {
 				firstError = outcome.Message
+			}
+		case "already-claimed":
+			if firstAlreadyClaimed == "" && outcome.Message != "" {
+				firstAlreadyClaimed = outcome.Message
 			}
 		}
 	}
@@ -410,26 +494,53 @@ func (m *Manager) ClaimQoderDailyCheckin(ctx context.Context, provider, accountI
 	if !refreshedToday {
 		return &ClaimOutcome{Kind: "inactive", Message: NotRefreshedYetHint, CoversToday: boolPtr(false)}, nil
 	}
-	return &ClaimOutcome{Kind: "already-claimed", Message: "今天已领取"}, nil
+	msg := firstAlreadyClaimed
+	if msg == "" {
+		msg = "今天已领取"
+	}
+	return &ClaimOutcome{Kind: "already-claimed", Message: msg}, nil
 }
 
 // claimQoderCampaign claims ONE campaign: body = empty string, idempotence =
-// replayed:true.
+// replayed:true. 优先识别上游设备锁 SAME_PERSON_ALREADY_CLAIMED（status=BLOCKED），
+// 归为 already-claimed 并给出可读中文文案（不再误导用户重登）。
 func (m *Manager) claimQoderCampaign(ctx context.Context, cred *QoderCredential, provider, campaignID string) *ClaimOutcome {
 	body, err := m.qoderEnvelopeRequest(ctx, cred, qoderProduct(provider), http.MethodPost,
 		qoderCampaignsPath+"/"+url.PathEscape(campaignID)+"/claim", "")
 	if err != nil {
 		return &ClaimOutcome{Kind: "failed", Message: err.Error()}
 	}
-	if body["replayed"] == true {
+	// 上游若把结果包了一层 data，顶层无 status 时下钻一层（ref parseClaimResult）。
+	root := body
+	if jsonStringField(body, "status") == "" {
+		if inner, ok := body["data"].(map[string]any); ok && inner != nil {
+			root = inner
+		}
+	}
+	failureCode := strings.TrimSpace(firstNonEmpty(
+		jsonStringField(root, "failureCode"),
+		jsonStringField(root, "failure_code"),
+	))
+	// failureCode 必须先于 replayed / status 判断：设备锁响应可能同时带 status=BLOCKED 或 replayed。
+	if strings.EqualFold(failureCode, "SAME_PERSON_ALREADY_CLAIMED") {
+		return &ClaimOutcome{
+			Kind:    "already-claimed",
+			Message: "同一设备今日已由其它 Qoder 账号领取（上游设备锁），换设备或明日再试",
+		}
+	}
+	if root["replayed"] == true {
 		return &ClaimOutcome{Kind: "already-claimed", Message: "今天已领取"}
 	}
-	status := jsonStringField(body, "status")
+	status := jsonStringField(root, "status")
 	if status != "" && status != "CLAIMED" {
-		return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("领取未成功（status=%s）", status)}
+		suffix := ""
+		if failureCode != "" {
+			suffix = fmt.Sprintf("，failureCode=%s", failureCode)
+		}
+		return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("领取未成功（status=%s）%s", status, suffix)}
 	}
 	amount := 0.0
-	if benefit, ok := body["benefit"].(map[string]any); ok {
+	if benefit, ok := root["benefit"].(map[string]any); ok {
 		amount = jsonNumberField(benefit, "amount")
 	}
 	return &ClaimOutcome{Kind: "claimed", Credit: amount}
@@ -492,8 +603,8 @@ func (m *Manager) SubmitQoderDeviceLogin(ctx context.Context, provider, accountI
 		return err
 	}
 	cred := BuildQoderCredential(payload, machineID, "")
-	// 登录成功后补一次 userinfo 拿真实名字（设备码响应从不带 user_name）。
-	if nickname := m.FetchQoderUserNickname(ctx, cred); nickname != "" {
+	// 登录成功后补一次对应站点的 userinfo 拿真实名字（设备码响应从不带 user_name）。
+	if nickname := m.FetchQoderUserNicknameFor(ctx, provider, cred); nickname != "" {
 		cred.Nickname = nickname
 	}
 	return m.CompleteQoderLogin(provider, accountID, cred)
@@ -520,10 +631,39 @@ func (m *Manager) CompleteQoderLogin(provider, accountID string, cred *QoderCred
 	return nil
 }
 
+// qoderRefreshLeadMS：距过期不足 1 小时时由后台调度器提前续期（对齐上游 QoderAuth.refreshAll）。
+const qoderRefreshLeadMS = int64(time.Hour / time.Millisecond)
+
+// shouldRefreshQoder 判断某份 qoder 凭据是否已进入提前续期窗口。
+func shouldRefreshQoder(cred *QoderCredential, nowMs int64) bool {
+	if cred == nil || !QoderRefreshable(cred) {
+		return false
+	}
+	exp := QoderExpiresAtMs(cred)
+	if exp <= 0 {
+		return false
+	}
+	return nowMs >= exp-qoderRefreshLeadMS
+}
+
 // RefreshQoderAccount renews (machine_id required in the body; the machine/
-// uid/nickname fields survive).
+// uid/nickname fields survive). 使用 per-(provider, ref) 串行锁与结构化终态判据，
+// 严禁把 5xx/429/网络抖动误判为 Refreshable=false。
 func (m *Manager) RefreshQoderAccount(ctx context.Context, provider, accountID string) error {
 	acc, ok := m.FindAccount(accountID)
+	if !ok {
+		return ErrNotFound
+	}
+	p := qoderProduct(provider)
+	if p == nil {
+		return fmt.Errorf("jethub: unknown qoder product %q", provider)
+	}
+	mu := m.refreshLockFor(acc.Provider, acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// 锁内重读最新账号与凭据，防止并发续期重复消费同一 refresh_token。
+	acc, ok = m.FindAccount(accountID)
 	if !ok {
 		return ErrNotFound
 	}
@@ -538,7 +678,8 @@ func (m *Manager) RefreshQoderAccount(ctx context.Context, provider, accountID s
 	if !QoderRefreshable(&cred) {
 		return ErrRefreshTokenExpired
 	}
-	p := qoderProduct(provider)
+	oldRefreshToken := cred.RefreshToken
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		p.OpenAPIBase+qoderRefreshPath, strReader(QoderRefreshBody(&cred)))
 	if err != nil {
@@ -546,21 +687,33 @@ func (m *Manager) RefreshQoderAccount(ctx context.Context, provider, accountID s
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", p.UserAgentPrefix+"/1.0.0")
 	tctx, cancel := context.WithTimeout(ctx, qoderCreditsTimeout)
 	defer cancel()
 	req = req.WithContext(tctx)
 	resp, err := m.httpClient(p.ID).Do(req)
 	if err != nil {
+		// 传输层失败绝不可判终态。
 		return fmt.Errorf("jethub: qoder refresh 网络失败：%w", err)
 	}
 	defer resp.Body.Close()
 	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if isTerminalRefreshHTTP(resp.StatusCode, rawBody, "invalid_refresh_token", "refresh_token_expired", "token_expired") {
+			// 标死前复核凭据是否已被他处换新。
+			if latestRaw, ok2 := m.Credential(acc.Provider, acc.CredentialRef); ok2 {
+				var latest QoderCredential
+				if jsonUnmarshal(latestRaw, &latest) == nil && latest.RefreshToken != "" && latest.RefreshToken != oldRefreshToken {
+					return nil
+				}
+			}
+			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+			return ErrRefreshTokenExpired
+		}
+		return fmt.Errorf("jethub: qoder 续期失败（HTTP %d）", resp.StatusCode)
+	}
 	var payload map[string]any
 	_ = json.Unmarshal(rawBody, &payload)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
-		return ErrRefreshTokenExpired
-	}
 	parsed := parseQoderTokenPayload(payload)
 	if parsed.AccessToken == "" {
 		return fmt.Errorf("jethub: qoder 续期响应缺少 token")
@@ -571,6 +724,57 @@ func (m *Manager) RefreshQoderAccount(ctx context.Context, provider, accountID s
 		return err
 	}
 	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, QoderExpiresAtMs(refreshed), QoderRefreshable(refreshed))
+}
+
+// RefreshAllQoder 批量续期 qoder 与 qodercn 所有可续期账号（含已停用账号，
+// 停用不影响凭据保鲜）；未到期账号顺带对账 ExpiresAt。单账号失败不中断循环。
+func (m *Manager) RefreshAllQoder(ctx context.Context) {
+	now := nowMillis()
+	for _, provider := range []string{"qoder", "qodercn"} {
+		for _, acc := range m.Accounts(provider) {
+			if ctx.Err() != nil {
+				return
+			}
+			if !acc.Refreshable {
+				continue
+			}
+			raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
+			if !ok {
+				continue
+			}
+			var cred QoderCredential
+			if err := jsonUnmarshal(raw, &cred); err != nil {
+				continue
+			}
+			if !QoderRefreshable(&cred) {
+				_ = m.UpdateAccount(acc.ID, func(a *Account) { a.Refreshable = false })
+				continue
+			}
+			if !shouldRefreshQoder(&cred, now) {
+				// 有效期对账：池值与凭据不一致时回写。
+				if actual := QoderExpiresAtMs(&cred); actual > 0 && absInt64(acc.ExpiresAt-actual) > 1000 {
+					_ = m.UpdateAccount(acc.ID, func(a *Account) { a.ExpiresAt = actual })
+				}
+				continue
+			}
+			if err := m.RefreshQoderAccount(ctx, provider, acc.ID); err != nil && m.logger != nil {
+				m.logger.Warn("[jethub] %s 账号 %s 续期失败: %v", provider, acc.ID, err)
+			}
+		}
+	}
+}
+
+func absInt64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func init() {
+	RegisterRefreshRunner("qoder", func(ctx context.Context, m *Manager) {
+		m.RefreshAllQoder(ctx)
+	})
 }
 
 // interface guard.

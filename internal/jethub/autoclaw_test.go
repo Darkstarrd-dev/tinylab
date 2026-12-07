@@ -13,14 +13,16 @@ import (
 
 func TestAutoclawFallbackModels(t *testing.T) {
 	models := autoclawFallbackModels()
-	if len(models) != 4 {
-		t.Fatalf("expected 4 fallback models, got %d", len(models))
+	if len(models) != 6 {
+		t.Fatalf("expected 6 fallback models, got %d", len(models))
 	}
 	expected := map[string]string{
-		"zai_glm-5.3-flash": "GLM-5.3 Flash (AutoClaw)",
-		"zaicoding_glm-5.3": "GLM-5.3 (AutoClaw)",
-		"zai_auto":          "Auto (AutoClaw)",
-		"zai_auto-fast":     "Auto-Fast (AutoClaw)",
+		"zai_glm-5.3-flash":       "GLM-5.3 Flash (AutoClaw)",
+		"zaicoding_glm-5.3":       "GLM-5.3 (AutoClaw)",
+		"zai_auto":                "Auto (AutoClaw)",
+		"zai_auto-fast":           "Auto-Fast (AutoClaw)",
+		"zai_glm-x-preview":       "GLM-X Preview (AutoClaw)",
+		"zai_glm-5.3-flashx-legal": "GLM-5.3 FlashX-Legal (AutoClaw)",
 	}
 	for _, m := range models {
 		wantName, ok := expected[m.ID]

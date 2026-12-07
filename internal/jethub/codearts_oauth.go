@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -120,13 +122,18 @@ func KeyPairFromStoredJwk(jwk DpopPrivateJwk) (*ecdsa.PrivateKey, error) {
 	return priv, nil
 }
 
+// codeartsDpopIatBackoffSec 是 DPoP JWT `iat` 相对本机时钟的回退秒数（对齐 ref oauth.ts
+// DPOP_IAT_SKEW_BACKOFF_SECONDS = 60）：防止本机时钟略快于华为 STS 时触发
+// STS5.1804 "DPoP proof issued in the future"。
+const codeartsDpopIatBackoffSec = 60
+
 // SignDpopJws signs a dpop+jwt JWS with the ES256 private key. Claims are
 // htm/htu/iat/jti; the protected header carries alg/typ/jwk (public part).
 func SignDpopJws(priv *ecdsa.PrivateKey, htm, htu string) (string, error) {
 	if priv == nil {
 		return "", errors.New("jethub: nil dpop key")
 	}
-	now := time.Now().Unix()
+	now := time.Now().Unix() - codeartsDpopIatBackoffSec
 	jtiRaw := make([]byte, 32)
 	if _, err := rand.Read(jtiRaw); err != nil {
 		return "", fmt.Errorf("jethub: jti rand: %w", err)
@@ -215,18 +222,25 @@ type CodeArtsTokenResponse struct {
 // 标死、重启也不自愈；当普通失败的代价只是下一轮再试一次 HTTP 请求。
 var ErrRefreshTokenExpired = errors.New("jethub: refresh token expired")
 
+// codeartsRefreshUsedRe 匹配华为 STS 一次性 refresh_token 已被消费的英文文案
+// （如 `STS5.1806 invalid refresh token: 'the refresh token has been used'`）。
+var codeartsRefreshUsedRe = regexp.MustCompile(`(?i)refresh\s*token\s+has\s+been\s+used`)
+
 // ClassifyTokenError maps a token endpoint failure to the terminal
 // RefreshTokenExpired error or a transient error (decision from ref oauth.ts).
 func ClassifyTokenError(resp *CodeArtsTokenResponse) error {
 	if resp == nil {
 		return errors.New("jethub: token request failed")
 	}
-	msg := fmt.Sprintf("jethub: token request failed: %s %s", resp.Error, resp.ErrorCode)
+	msg := fmt.Sprintf("jethub: token request failed: %s %s %s", resp.Error, resp.ErrorCode, resp.ErrorMsg)
 	if resp.Error == "invalid_grant" ||
-		contains(resp.ErrorCode, "ExpiredRefreshToken") {
+		strings.Contains(resp.ErrorCode, "ExpiredRefreshToken") ||
+		strings.Contains(resp.ErrorCode, "STS5.1806") ||
+		codeartsRefreshUsedRe.MatchString(resp.ErrorMsg) ||
+		codeartsRefreshUsedRe.MatchString(resp.Error) {
 		return ErrRefreshTokenExpired
 	}
-	return errors.New(msg)
+	return errors.New(strings.TrimSpace(msg))
 }
 
 func contains(s, sub string) bool {

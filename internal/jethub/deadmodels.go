@@ -66,16 +66,21 @@ const deadModelTTLEnv = "TINYLAB_DEAD_MODEL_TTL_DAYS"
 // ⚠️ 全部要求「model」与「不存在」语义**同现**，不接受泛词：
 // `unsupported` / `invalid` 单独出现**不算**（可能是参数错而非模型下架）。
 var deadModelGonePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)\bmodel_not_found\b`),
 	regexp.MustCompile(`(?i)model\s+not\s+found`),
-	regexp.MustCompile(`(?i)model\b[^.!?]{0,24}\bnot\s+(?:found|exist|available|supported)`),
+	// 允许模型 ID 含点号/斜杠/冒号/横杠（如 deepseek-v4.1-flash、deepseek-ai/DeepSeek-V4.1-Flash）；
+	// 刻意移除 not available / not supported，避免把套餐/地区不支持误判为模型下架。
+	regexp.MustCompile(`(?i)model\b[^!?\r\n]{0,64}\bnot\s+(?:found|exist)`),
 	regexp.MustCompile(`(?i)(?:unknown|no\s+such|nonexistent)\s+model`),
-	regexp.MustCompile(`(?i)model[^.!?]{0,16}(?:does\s*not|doesn'?t)\s+exist`),
+	regexp.MustCompile(`(?i)model[^!?\r\n]{0,64}(?:does\s*not|doesn'?t)\s+exist`),
+	// ModelScope 下架实测文案（ref 75edcef0）
+	regexp.MustCompile(`(?i)\bhas\s+no\s+provider\s+supported\b`),
 	// ⚠️ 窗口要够宽：`模型 deepseek-v4.1-flash-x 不存在` 里，「模型」与「不存在」
 	// 之间隔着一整个 id（实测 12+ 字符）。
 	// ⚠️ **不收 `不可用`**：账号/额度类报错也这么说（「所有账号均不可用」），
 	// 收它会把账号问题误记成模型下架。
-	regexp.MustCompile(`模型[^，。；;!?]{0,32}(?:不存在|未找到|未上线|已下线|已下架)`),
-	regexp.MustCompile(`(?i)model[^.!?]{0,24}(?:不存在|未找到|已下线|已下架)`),
+	regexp.MustCompile(`模型[^，。；;!?\r\n]{0,64}(?:不存在|未找到|未上线|已下线|已下架)`),
+	regexp.MustCompile(`(?i)model[^!?\r\n]{0,64}(?:不存在|未找到|已下线|已下架)`),
 }
 
 // deadModelNotGonePatterns are the exclusion criteria: 命中则**不记**。

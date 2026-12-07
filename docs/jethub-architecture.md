@@ -1,13 +1,13 @@
 # Free Hub (jethub) 架构
 
-> **最后核对：** 2026-10-30（**R11 模型目录校准（报障驱动）**：codearts 静态表按上游 master `3f0f48c`/`d1386ef` 的 2026-10-27 真机全表校准——补 `deepseek-v4.1-flash-1017`（与父 id **独立注册**、ctx 1048576，不得当日期后缀裁掉）+ `kimi-k3`，删实测 404 的 `GLM-5`/`glm-5.3-flash`/`deepseek-v4-pro`，保留 `GLM-5.1`/`deepseek-v4-flash`；回归 `TestCodeartsModelTableMatchesMeasuredCatalog`。其余渠道模型列表经核对无漂移（动态渠道由远端目录覆盖，modelscope/codely/cline 已在 R10 对齐）。上游 master 已推进到 `6fa7472`（新增 Magicrew provider 等 38 commits），本轮**未推进 pin**、未分诊。过程叙述见 docs/changelog/jethub-architecture.md。）
+> **最后核对：** 2026-12-08（**R12 全量上游同步与移植全面审核，pin `58b94521`，provider 19 → 26 家**：① 底座新增 `tool_schema.go`/`refresh_helper.go`/`cap_pow.go`/`cdp_capture.go`/`permanent_lock.go`（`PermanentLocks` 真落地选号/桥接过滤）、`balances` 6 路并发与 `codely` 补齐、统一目录与续期注册表；② 既有 19 家全部补齐远端目录/流内拦截/串行续期与协议修复（含 Trae SOLO→OpenAI 桥、ZCode 4.0+4.1.2+CDN GLM-5.4、ModelScope cn/intl+魔粒签到、OpenCode `/inference`+12 官方工具、Raccoon `/authorize`+真实每日签到等）；③ 新增 7 家渠道（`autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`）；④ 修复 `jethub.js` 8 项缺陷并清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 死代码。过程叙述见 `docs/changelog/jethub-architecture.md`。）
 > **R1 上游同步落地（2026-10-02，dsh-codearts-auth @ `e06283c` / 分支 `7dd3422`）：** codearts 4004.200 去 `maas_type` 同 Key 重试一次（§6.4，ref 3bf2be7）+ 输出上限收敛 65536（§6.4，ref 916c647/da0a2ad）+ 续期终态判据/refreshable 镜像/per-credential 串行/30min 调度器（§3.7，ref cf5edab）；qoder 每日活动 10:00（UTC+8）刷新窗口（§6.6，ref 1b65a5c）；minimax tool 孤儿剔除与 assistant/结果配对不变量（§6.1，ref c74e0c2）；cline 静态表并入 models.dev 18 条（§6.3，ref caf675e）；**新增 OpenCode Zen provider**（apikey 登录模式 §3.8 + 协议要点 §6.5，ref 分支 7dd3422；匿名通道已真机验证 200）。上游同步流程与 R1 待办勾销见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md)。
 >
 > **R2 落地（2026-10-02）：新增 ZCode provider（智谱 z.ai 免费额度通道）** —— 13 个 provider。Anthropic Messages 协议桥 + 3012 准入身份块/日期块（逐字内置、sha256 锁死）+ 官方 CLI 设备授权登录 + token 桶余额 + 本地载体页 captcha 的每日领取；真机验证：登录 init / 余额 / 目录 / 推理 200（无 3012）见 §6.7。⚠️ **R4-1（2026-10-05）删除了「导入官方客户端凭据」旁路**（安全/正确性/一致性三条理由见 §6.7）。上游同步中该 provider 原判「不搬」（captcha 依赖桌面窗口）—— R2 重估的依据与差异记录见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md) §6 R2。
 >
 > **R3 上游同步落地（2026-10-04，dsh-codearts-auth @ `ff5e37d`）：** ① codearts `InferHub.4291.200` 额度用尽判据（**不可重试**，`BillingLockError` 锁 key+model 至 UTC+8 当日 24:00）+ `429` 排队判据锚定为独立数字（裸子串会把 `4291` 误判成排队 → 30 分钟静默重试零输出，§6.4，ref 784210d/ae0c9b0）；② cline 删除已下线的 `cline-free/gemini-3.8-flash`（免费清单 5→4，ref 51d6093）；③ **新增 Gemini Code Assist provider（第 14 家，§6.8）**——OAuth 浏览器回调登录 + 双层信封协议桥 + sandbox 配额窗口（ref e061b21 族）。zcode 双通道+zai 渠道经用户决定**不搬**（同步文档 §5）；`zcode-identity.ts` 未变（已核实）。分诊明细见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md) §6 R3。
 >
-> Free Hub 是 DeepSeek Harness 插件 `dsh-codearts-auth`（上游 14 个第三方 LLM provider 的账号池 + Web 管理面板，TS/React）的 TinyLab 原生移植：产品名 **Free Hub**，内部包前缀沿用 `jethub`，**本端覆盖 19 家**（gemini 已于 R5 移除，见 §6.8）。只读参考副本位于 `ref/deepseek-harness-codearts`（**禁止手工编辑**；每份移植实现的语义权威）。
+> Free Hub 是 DeepSeek Harness 插件 `dsh-codearts-auth`（上游第三方 LLM provider 的账号池 + Web 管理面板，TS/React）的 TinyLab 原生移植：产品名 **Free Hub**，内部包前缀沿用 `jethub`，**本端覆盖 26 家**（R12 新增 `autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`；gemini 已于 R5 移除，见 §6.8）。只读参考副本位于 `ref/deepseek-harness-codearts`（**禁止手工编辑**；每份移植实现的语义权威）。
 >
 > **变更维护清单（改动时必须同步本文）：**
 > - 新增/修改 provider 适配（登录/续期/签名头族/模型表）→ §6 矩阵 + `internal/jethub/` 对应文件；**登录流必须走 §3.2 的独立 context + SettleAndCleanup 约束 + `httpClient(provider)` 代理分派**
@@ -48,9 +48,9 @@
 
 | 部分 | 位置 | 说明 |
 |---|---|---|
-| 核心 | `internal/jethub/` | 账号/凭据存储、账号池、registry 桥接、19 provider 适配、WASM 桥、备份、**渠道级余额合计（§6.9）** |
-| API | `internal/api/jethub/` | `/api/jethub/*` RPC（§10.28 PROJECT_MAP）：providers（含能力位）/prefix/accounts/models（单/批量/恢复默认）+ ratelimits retest/reset + permanent-lock + 每 provider login/status/refresh/claim/balance + **`/balances` 渠道级合计（§6.9）** + backup export/import；**每个 `<provider>/status` 都必须同时服务两种语义**（带 `loginId`=登录流轮询 `{done,success,error}`，不带=账号快照，§3.6）；**另有两条挂在鉴权组之外的公开端点**（`GET /api/jethub/login-page`[`/status`]，扫码登录页的数据源，§3.4） |
-| 前端 | `web/static/jethub.js` + `style-jethub.css` | Free Hub 管理界面（vanilla JS，无框架），入口嵌在 Settings 页、main 区内嵌布局（§3）；行为测试 `web/jethub.test.js`（20 项）；扫码登录页 `free-hub-login.html` + `raccoon-qr.js`（测试 `web/raccoon-qr.test.js`，§3.4） |
+| 核心 | `internal/jethub/` | 账号/凭据存储、桥接、26 provider 适配（含通用工具清洗/Cap PoW/CDP 捕获/永久锁过滤/统一目录与续期注册表）、WASM 桥、备份、**渠道级余额合计（§6.9）** |
+| API | `internal/api/jethub/` | `/api/jethub/*` RPC（§10.28 PROJECT_MAP）：providers（含能力位）/prefix/accounts/models（单/批量/恢复默认/强制刷新）+ ratelimits retest/reset + permanent-lock + 每 provider login（含 `login/browser` CDP 捕获）/status/refresh/claim/onboarding/balance + **`/balances` 渠道级 6 路并发合计（§6.9）** + backup export/import；**每个 `<provider>/status` 都必须同时服务两种语义**（带 `loginId`=登录流轮询 `{done,success,error}`，不带=账号快照，§3.6）；**另有公开端点**（`GET /api/jethub/login-page`[`/status`] 及 zcode 载体页，§3.4） |
+| 前端 | `web/static/jethub.js` + `style-jethub.css` | Free Hub 管理界面（vanilla JS，无框架），入口嵌在 Settings 页、main 区内嵌布局（§3）；支持 `url`/`sms`/`qr`/`apikey`/`browser` 多模登录与全部 26 渠道；行为测试 `web/jethub.test.js`（31 项）；扫码登录页 `free-hub-login.html` + `raccoon-qr.js`（测试 `web/raccoon-qr.test.js`，§3.4） |
 | 跨边界错误 | `internal/upstreamerr/` | `QueueRetryError`/`BillingLockError`（proxy 与 jethub 各自 import 的中性叶子包） |
 | 装配 | `internal/app/app.go` | Manager/Bridge 构造、`RestoreBridges` 启动重桥、augmenter 注入 proxy Handler |
 

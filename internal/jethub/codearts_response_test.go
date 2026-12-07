@@ -51,6 +51,8 @@ func TestCodeartsSSERateLimitRetriesSameKey(t *testing.T) {
 // ⇒ 显式失败并带上错误码与文案（不与真实失败互相掩盖）。
 func TestCodeartsBenefitNotFoundDropsHeaderOnce(t *testing.T) {
 	m := newCodeartsTestManager(t)
+	setCodeArtsBenefitModels([]string{"deepseek-v4.1-flash"})
+	t.Cleanup(func() { setCodeArtsBenefitModels(nil) })
 	body := `data:{"error_code":"InferHub.4004.200","error_msg":"benefit not found","details":[{"error_code":"InferHub.4004.200","error_msg":"modelId: deepseek-v4.1-flash"}]}` + "\n\n"
 
 	first := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
@@ -250,5 +252,110 @@ func TestCodearts429BoundaryAnchoring(t *testing.T) {
 		if matches(code) {
 			t.Errorf("%q must NOT match the queue regex (429 is a standalone number)", code)
 		}
+	}
+}
+
+// TestCodeartsCreditExhaustedTM1050AndChinese: TM.00001050（含数字边界防误中 TM.000010051 /
+// TM.000010501）与中文「积分已耗尽/额度用尽/余额不足」均返回 BillingLockError{Until: NextUtc8DayStartMs}。
+func TestCodeartsCreditExhaustedTM1050AndChinese(t *testing.T) {
+	m := newCodeartsTestManager(t)
+	cases := []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"400 TM.00001050", 400, `{"error_code":"TM.00001050","error_msg":"您的积分已耗尽，请关注活动积分领取活动"}`},
+		{"200 SSE TM.00001050", 200, "data:{\"error_code\":\"TM.00001050\",\"error_msg\":\"您的积分已耗尽\"}\n\n"},
+		{"中文积分已耗尽", 400, `{"error_code":"OTHER","error_msg":"当前账户积分已耗尽"}`},
+		{"中文额度用尽", 400, `{"error_code":"OTHER","error_msg":"模型额度已用尽"}`},
+		{"中文余额不足", 400, `{"error_code":"OTHER","error_msg":"账户余额不足，请充值"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := codeartsResp(tc.status, tc.body)
+			resp.Header.Set("x-request-id", "req-credit-1")
+			_, retryMs, err := m.codeartsInterceptResponse(nil, resp, "glm-5.3", true)
+			if retryMs != 0 {
+				t.Fatalf("credit exhaustion must not queue-retry, got %dms", retryMs)
+			}
+			var ble *upstreamerr.BillingLockError
+			if !errors.As(err, &ble) {
+				t.Fatalf("expected BillingLockError, got %T: %v", err, err)
+			}
+			if ble.Until.Before(time.Now()) {
+				t.Fatalf("Until must be in the future: %v", ble.Until)
+			}
+			if !strings.Contains(ble.Reason, "req-credit-1") {
+				t.Fatalf("x-request-id must be included in reason: %q", ble.Reason)
+			}
+		})
+	}
+
+	// 反例：TM.000010051 / TM.000010501 / 实名认证 绝不得误判为积分耗尽。
+	if isCodeArtsCreditExhausted("TM.000010051", "您当前无权调用该模型") {
+		t.Fatal("TM.000010051 must NOT match TM.00001050")
+	}
+	if isCodeArtsCreditExhausted("TM.000010501", "other error") {
+		t.Fatal("TM.000010501 must NOT match TM.00001050 (numeric boundary)")
+	}
+	if isCodeArtsCreditExhausted("OTHER", "您的余额不足，请先完成实名认证后重试") {
+		t.Fatal("real-name verification message must NOT be treated as credit exhaustion")
+	}
+}
+
+// TestCodeartsNonCredentialBusinessCodes: 单列 TM.00000001（WAF 拒发）、
+// TM.00001041（HTTP 403 并发上限）、TM.000010051（模型未开通），并提取 x-request-id。
+func TestCodeartsNonCredentialBusinessCodes(t *testing.T) {
+	m := newCodeartsTestManager(t)
+	cases := []struct {
+		name      string
+		status    int
+		body      string
+		wantParts []string
+	}{
+		{
+			name:      "403 TM.00000001 WAF",
+			status:    403,
+			body:      `{"error_code":"TM.00000001","error_msg":"网络繁忙，请稍后重试"}`,
+			wantParts: []string{"TM.00000001", "WAF", "req-waf-99", "glm-5.3"},
+		},
+		{
+			name:      "403 TM.00001041 concurrency",
+			status:    403,
+			body:      `{"error_code":"TM.00001041","error_msg":"并发会话数已达上限"}`,
+			wantParts: []string{"TM.00001041", "并发上限", "req-waf-99", "glm-5.3"},
+		},
+		{
+			name:      "403 TM.000010051 tenant not enabled",
+			status:    403,
+			body:      `{"error_code":"TM.000010051","error_msg":"您当前无权调用该模型"}`,
+			wantParts: []string{"TM.000010051", "未在本租户开通", "req-waf-99", "glm-5.3"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := codeartsResp(tc.status, tc.body)
+			resp.Header.Set("X-Request-Id", "req-waf-99")
+			_, retryMs, err := m.codeartsInterceptResponse(nil, resp, "glm-5.3", true)
+			if retryMs != 0 {
+				t.Fatalf("unexpected retryMs=%d", retryMs)
+			}
+			if err == nil {
+				t.Fatal("expected explicit error")
+			}
+			var ble *upstreamerr.BillingLockError
+			if errors.As(err, &ble) {
+				t.Fatalf("must NOT classify as BillingLockError: %v", err)
+			}
+			for _, part := range tc.wantParts {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("error %q missing %q", err.Error(), part)
+				}
+			}
+		})
+	}
+	// 数字边界防误中 TM.000000011
+	if codeartsHasBusinessCode(`{"error_code":"TM.000000011"}`, codeartsGatewayBusyCode) {
+		t.Fatal("TM.00000001 must NOT match TM.000000011")
 	}
 }

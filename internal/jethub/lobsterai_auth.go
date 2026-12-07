@@ -6,9 +6,18 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 )
+
+// lobsteraiRefreshLeadMs 是后台批量续期的提前窗口（距过期不足 1 小时才刷，
+// 对齐 ref lobsterai-auth.ts REFRESH_LEAD_MS）。
+const lobsteraiRefreshLeadMs = 60 * 60 * 1000
+
+func init() {
+	RegisterRefreshRunner("lobsterai", func(ctx context.Context, m *Manager) {
+		m.RefreshAllLobsterai(ctx)
+	})
+}
 
 // LobsterAI login + silent renewal (ref lobsterai-oauth.ts). Local callback
 // server on 127.0.0.1 random port; the callback handler completes the
@@ -51,7 +60,9 @@ func (m *Manager) exchangeLobsteraiAuthCode(ctx context.Context, code string, se
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	tctx, cancel := context.WithTimeout(ctx, lobsteraiRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, http.MethodPost,
 		lobsteraiProduct.Endpoint+lobsteraiExchangePath, strReader(string(data)))
 	if err != nil {
 		return nil, err
@@ -59,11 +70,7 @@ func (m *Manager) exchangeLobsteraiAuthCode(ctx context.Context, code string, se
 	for k, v := range lobsteraiAnonymousHeaders() {
 		req.Header.Set(k, v)
 	}
-	tctx, cancel := context.WithTimeout(ctx, lobsteraiRequestTimeout)
-	defer cancel()
 	resp, err := m.httpClient("lobsterai").Do(req)
-	_ = tctx
-	_ = cancel
 	if err != nil {
 		return nil, fmt.Errorf("LobsterAI exchange 网络失败：%w", err)
 	}
@@ -106,7 +113,9 @@ func (m *Manager) lobsteraiRefreshOnce(ctx context.Context, cred *LobsteraiCrede
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	tctx, cancel := context.WithTimeout(ctx, lobsteraiRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, http.MethodPost,
 		lobsteraiProduct.Endpoint+lobsteraiRefreshPath, strReader(string(data)))
 	if err != nil {
 		return nil, err
@@ -123,18 +132,19 @@ func (m *Manager) lobsteraiRefreshOnce(ctx context.Context, cred *LobsteraiCrede
 	if err != nil {
 		return nil, err
 	}
+	// 终态判定统一走 isTerminalRefreshHTTP(status, body, "40100", "40101")，
+	// 严禁使用宽泛 expired/invalid 子串匹配（避免代理/证书/临时抖动误标死账号）。
+	if isTerminalRefreshHTTP(resp.StatusCode, raw, "40100", "40101") {
+		return nil, ErrRefreshTokenExpired
+	}
 	var parsed map[string]any
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return nil, ErrRefreshTokenExpired
-		}
 		return nil, fmt.Errorf("LobsterAI refresh 响应不是 JSON（HTTP %d）", resp.StatusCode)
 	}
-	envData, _, envMsg, ok := lobsteraiEnvelope(parsed)
+	envData, envCode, envMsg, ok := lobsteraiEnvelope(parsed)
 	if !ok {
-		// 终态判定：refresh_token 失效（401/403 或 message 含 expired/invalid）。
-		lower := strings.ToLower(envMsg)
-		if strings.Contains(lower, "expired") || strings.Contains(lower, "invalid") {
+		// LobsterAI 网关有时以 HTTP 200 包裹业务终态码 40100/40101。
+		if envCode == 40100 || envCode == 40101 {
 			return nil, ErrRefreshTokenExpired
 		}
 		return nil, fmt.Errorf("LobsterAI refresh 失败：%s", envMsg)
@@ -234,12 +244,17 @@ func (m *Manager) CompleteLobsteraiLogin(accountID string, cred *LobsteraiCreden
 }
 
 // RefreshLobsteraiAccount renews one lobsterai credential with the stored
-// identity body. Terminal failure marks the account non-refreshable.
+// identity body. Uses per-(provider, credentialRef) lock + locked re-read +
+// structured terminal classification (40100/40101 / invalid_grant).
 func (m *Manager) RefreshLobsteraiAccount(ctx context.Context, accountID string) error {
 	acc, ok := m.FindAccount(accountID)
 	if !ok {
 		return ErrNotFound
 	}
+	mu := m.refreshLockFor("lobsterai", acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
 	raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
 	if !ok {
 		return fmt.Errorf("jethub: credential missing for %s", accountID)
@@ -254,6 +269,13 @@ func (m *Manager) RefreshLobsteraiAccount(ctx context.Context, accountID string)
 	refreshed, err := m.lobsteraiRefreshOnce(ctx, &cred, lobsteraiProduct.ClientVersion)
 	if err != nil {
 		if err == ErrRefreshTokenExpired {
+			// 判终态前先重读：若他处已轮换出新 refresh_token，不作废账号。
+			if latestRaw, exists := m.Credential(acc.Provider, acc.CredentialRef); exists {
+				var latest LobsteraiCredential
+				if jsonUnmarshal(latestRaw, &latest) == nil && latest.RefreshToken != "" && latest.RefreshToken != cred.RefreshToken {
+					return nil
+				}
+			}
 			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
 		}
 		return err
@@ -263,4 +285,29 @@ func (m *Manager) RefreshLobsteraiAccount(ctx context.Context, accountID string)
 		return err
 	}
 	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, lobsteraiCredentialExpiresAtMs(refreshed), refreshed.RefreshToken != "")
+}
+
+// RefreshAllLobsterai 批量续期全部可续期的 LobsterAI 账号（含已停用账号，仅距过期不足 1 小时才刷新）。
+func (m *Manager) RefreshAllLobsterai(ctx context.Context) {
+	now := nowMillis()
+	for _, acc := range m.Accounts("lobsterai") {
+		if ctx.Err() != nil {
+			return
+		}
+		if !acc.Refreshable {
+			continue
+		}
+		exp := acc.ExpiresAt
+		if exp == 0 {
+			if cred, err := m.lobsteraiCredentialFor(acc.ID); err == nil {
+				exp = lobsteraiCredentialExpiresAtMs(cred)
+			}
+		}
+		if exp > 0 && now+lobsteraiRefreshLeadMs < exp {
+			continue
+		}
+		if err := m.RefreshLobsteraiAccount(ctx, acc.ID); err != nil && m.logger != nil {
+			m.logger.Warn("[jethub] lobsterai 账号 %s 后台续期失败：%v", acc.ID, err)
+		}
+	}
 }

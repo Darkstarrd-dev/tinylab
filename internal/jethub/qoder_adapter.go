@@ -109,6 +109,10 @@ func (m *Manager) Customize(r *http.Request, body []byte, providerID, keyID, ups
 	if provider == "accio" {
 		return m.accioCustomize(r, body, provider, keyID, upstreamModel)
 	}
+	// R12: modelscope 支持单 provider 账号级站点（cn → .cn / intl → .ai），按账号解析 URL。
+	if provider == "modelscope" {
+		return m.modelscopeCustomize(r, body, provider, keyID, upstreamModel)
+	}
 	// 显式声明的完整推理端点（见 Product.InferURL 的注释：整族 404/405 缺陷）。
 	if full, declared := m.inferURLFor(provider); declared {
 		// ⚠️ 让**签名类** augmenter 看到上游 URL：代理交给 augmenter 的是客户端
@@ -169,6 +173,7 @@ func (m *Manager) qoderCustomize(r *http.Request, body []byte, provider, account
 		MaxTokens:       inputs.MaxTokens,
 		ReasoningEffort: inputs.ReasoningEffort,
 		IsVl:            meta.Vl,
+		SessionType:     qoderSessionTypeFor(meta),
 		ContextWindow:   meta.Ctx,
 		MaxInputTokens:  meta.Ctx,
 		DisplayName:     qoderModelDisplayName(provider, upstreamModel),
@@ -188,10 +193,21 @@ func (m *Manager) qoderCustomize(r *http.Request, body []byte, provider, account
 	for k, v := range prepared.Headers {
 		r.Header.Set(k, v)
 	}
+	// 补官方请求层的形态头 Cosy-MachineOS（只补缺失，不碰签名头；ref qoder-align.ts）。
+	qoderAlignHeaders(r)
 	if r.Header.Get("Content-Type") == "" {
 		r.Header.Set("Content-Type", "application/json")
 	}
 	return prepared.URL, []byte(prepared.Body), nil
+}
+
+// qoderSessionTypeFor 仅对桌面 app 专属模型（HungerG/hmodel）切 session_type=app，
+// 普通模型继续走 CLI 身份（空串 → 默认 qodercli）。ref a5db68ea/0aea4305。
+func qoderSessionTypeFor(meta qoderModelMeta) string {
+	if meta.AppOnly {
+		return "app"
+	}
+	return ""
 }
 
 // qoderModelDisplayName resolves the display name for model_config
@@ -232,6 +248,29 @@ func (m *Manager) InterceptResponse(clientReq *http.Request, resp *http.Response
 		// CodeArts 用 HTTP 200 + 流内 `error_code` 表达限流/排队/权益错误
 		// （用户实测：客户端只看到空回复）。见 codearts_response.go。
 		return m.codeartsInterceptResponse(clientReq, resp, upstreamModel, isStream)
+	}
+	// R12：以下五家此前没有响应侧拦截（HTTP 200 + 流内错误帧会被当成功空流吞掉）。
+	switch provider {
+	case "trae":
+		// SOLO 私有 SSE → OpenAI chunk；流内 4001/4027 确定性失败、4006/1005 额度锁。
+		return m.traeInterceptResponse(resp, upstreamModel, isStream)
+	case "lobsterai":
+		return m.lobsteraiInterceptResponse(resp, upstreamModel, isStream)
+	case "cline":
+		// cline 的 429 不发 Retry-After，解禁时长在正文 `Try again in 19h 39m`。
+		return m.clineInterceptResponse(resp, upstreamModel)
+	case "loomy":
+		return m.loomyInterceptResponse(resp, upstreamModel, isStream)
+	case "raccoon":
+		return m.raccoonInterceptResponse(resp, upstreamModel, isStream)
+	case "qiniu":
+		return m.qiniuInterceptResponse(resp, upstreamModel, isStream)
+	case "baizhi":
+		return m.baizhiInterceptResponse(clientReq, resp, upstreamModel, isStream)
+	case "monkeycode", "monkeycodeintl":
+		return m.monkeycodeInterceptResponse(clientReq, resp, upstreamModel, isStream)
+	case "magicrew", "magicrewintl":
+		return m.magicrewInterceptResponse(resp, keyID, upstreamModel, isStream)
 	}
 	if provider == "opencode" {
 		// opencode：额度错误带 401/403 也必须按**响应体语义**分类（状态码会

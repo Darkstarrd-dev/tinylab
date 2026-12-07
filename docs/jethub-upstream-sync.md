@@ -4,7 +4,9 @@
 >
 > **上游：** `ref/deepseek-harness-codearts`（gitignored 只读副本，允许 `git fetch`/`git checkout` 同步操作，**禁止手工编辑**），origin `https://gitee.com/iJetLi/deepseek-harness-codearts.git`。
 >
-> **当前 pin：** `9ffd65e`（2026-10-26，R10 分诊与实施完成 —— 分支 `fix/modelscope-dated-snapshot` tip，含 master `301f6bc` 之后 66 commits；前序 pin：R7 `b0940ca`、R6 `bca0d8c`、R5 `e73cd2f`、R4 `2e8bb86`、R3 `ff5e37d`、R1/R2 `e06283c`、初版 `cecf376`——**pin 只影响后续同步的判据来源，已移植实现的语义不随 pin 移动**）。
+> **当前 pin：** `58b94521`（2026-12-08，R12 全量上游同步 + 移植全面审核落地 —— `origin/master` 612 非 merge commits，覆盖 `9ffd65e..58b94521`；前序 pin：R10 `9ffd65e`、R7 `b0940ca`、R6 `bca0d8c`、R5 `e73cd2f`、R4 `2e8bb86`、R3 `ff5e37d`、R1/R2 `e06283c`、初版 `cecf376`——**pin 只影响后续同步的判据来源，已移植实现的语义不随 pin 移动**）。
+>
+> **本轮侦察与落地（2026-12-08，R12）：** `9ffd65e` → `58b94521`（723 commits / 612 非 merge commits）+ 对既有 19 家 Free Hub 移植做全维度深度审核。完成 **7 波次全量落地**：底座加固（`tool_schema.go`、`refresh_helper.go`、`cap_pow.go`、`cdp_capture.go`、`permanent_lock.go` 真落地、`balances` 6 路并发、探针/死模型/备份/传输层修复）、既有 19 家全量补齐远端目录/响应拦截/续期调度与关键协议修复（含 CodeArts/Buddy/WorkBuddy/Trae SOLO/LobsterAI/Cline/Qoder/Loomy/Raccoon/Accio/OfficeAce/Codely/ZCode 4.0+4.1.2/AutoClaw/MiniMax/ModelScope cn+intl+签到/OpenCode `/inference`+12 官方内置工具）、**新增 7 家渠道**（`autoclawintl`、`qiniu`、`baizhi`、`monkeycode`、`monkeycodeintl`、`magicrew`、`magicrewintl`，总数 **19 → 26 家**）、前端 8 项 Bug 修复与死代码清理。不搬项（`marvis`/`agnescode*`/`doubao`/`today*`/`astudio` 复核/DSH 宿主专属）记入 §5。
 >
 > **本轮侦察（2026-10-29，R10）：** master `b0940ca` → `301f6bc`（87 commits / 110 文件 / +15.5k）+ 分支 `fix/modelscope-dated-snapshot` `301f6bc` → `9ffd65e`（66 commits / src +8.6k）。主题：**Codely（Unity 团结引擎）新渠道**、**ZCode 官方 3.16.3 身份块/18 头/405 风控**、codearts 图片与窗口、qoder 免费模型锁与错误分表、minimax 登录身份、trae 流内错误、cline 默认输出预算、ModelScope 日期快照、记账/credit-expiry 口径。**可搬已实施**：R10-1 ZCode 405 簇、R10-2 Codely provider、R10-3 codearts 窗口、R10-4 cline 预算、R10-5 modelscope 快照、R10-6 对齐确认（raccoon/autoclaw）。未实施项与 commit 锚点见 §6 R10。
 >
@@ -150,7 +152,14 @@ git log --oneline <pin>..origin/<branch>                         # 分支单独�
 | R10：minimax 登录强制重登 URL / 续期身份继承 / 登录昵称 | `889769c` / `2278f89` / `cb6ee35` | ① 本端登录已有「浏览器 × 会话模式」（§3.9），新建账号可选独立配置目录 ⇒ 旧会话复用问题已有等价手段；forcedLoginUrl 是更好的默认，但需要新增一个无 cookie 的上游请求与登录页两跳，未实施。② 本端 `MinimaxCredential` **没有** `user_id`/`nickname` 字段（登录从不查 `/v1/api/user/info`）⇒ 续期覆盖不会丢身份（无身份可丢），但也没有同账号去重。③ 昵称属展示增强，未实施。**待办**：若用户报「同一账号可无限建卡」或「卡片只有内部 id」，按 `cb6ee35` + `889769c` 补身份查询、凭据 `user_id`、续期继承与建号去重 |
 | R10：trae 流内 `event:error` 结构化分类 / 多 tool_call 图片排序 | `63a5c3f` / `0cb0140` | ① 流内错误分类（4001/4006/1005）本端无 trae 响应拦截器，SSE 错误帧原样透传（HTTP 200 已发出）；补它需要新写 trae SSE 解析层。② 图片排序缺陷源于上游把「工具结果内嵌图片」抽成 user 消息并插在 `role:tool` 之前 —— 本端 `transformToSOLOBody` **不做图片抽取**，tool 消息形状原样保留 ⇒ **结构免疫**（不是已修，是没有该路径） |
 | R10：credit-expiry / aggregate-expiry 分档与单渠道折算口径 | `301f6bc` / `458ec4e` / `ea3ff34` / `a67d439` / `3ff5163` / `9b9dd45` | 上游是**面板端**聚合（三档合计=total、独立池不进分档、`deductionEndTime` 用 `Number()`）。本端合计在 `balance_summary.go`（按单位分组求和）与前端 `__jethubSplitByExpiry` 各自实现，语义接近但未逐条对齐；改动会同时影响 Monitor 与卡片两处读数，需单独一轮带数据验证。**已确认对齐**：raccoon 图片「默认支持 + 纯文本黑名单」本端 R9 即此形态（`3ff5163` 是对同一结论的再次确认） |
-## 6. 待办与实施记录（R1：`cecf376` → `e06283c`；R2：ZCode 重估；R3：→ `ff5e37d`；R4：→ `2e8bb86`；R5：→ `e73cd2f`）
+| **R12 新增不搬：Marvis（`marvis`）** | `58b94521` 前多条实测（2026-11-18 起） | 腾讯 QIMEI `uskey` 硬门禁 24/24 全 403，上游已实质死亡（判据 ③ 无实际收益） |
+| **R12 新增不搬：AgnesCode（`agnescode` / `agnescodeintl`）** | `src/agnescode-*.ts` | 仅支持读取本机桌面端 DPAPI 加密会话，无独立登录路径，违背硬判据 1 与 R4-1 安全红线 |
+| **R12 新增不搬：Doubao（`doubao`）** | `src/doubao-*.ts` | 签到强依赖 163KB 混淆 JS SDK `bdms` + 私有三行帧协议，扫码已删仅粘 Cookie，维护代价极高 |
+| **R12 新增不搬：Today（`today` / `todayintl`）** | `src/today-*.ts` | 非标准异步轮询 + 全局切模型竞态 + 无原生 tools/vision + 仅 3 模型 8K 输出 |
+| **R12 复核维持不搬：AStudio（`astudio`）** | 2026-11-30 删除唯一网页 `configs` 路径 | 彻底钉死本地 Electron 磁盘文件 + Responses 私有协议，维持 R7 不搬结论 |
+| **R12 新增不搬：DSH 宿主专属功能簇** | `subagent`（53 commits）、DSH 胶囊 `rotationStartTier`、`openai-gateway`、`token-ledger`、`analyzeImage`/DSML/图片离线折叠 | 强绑定 DSH 宿主/cordis/React 面板；TinyLab 本体即代理网关 |
+| **R12 有意限制：OpenCode 免费通道 Bun TLS JA4 指纹** | 上游 `utls` 伪装路线 | 按用户决策不引入外部 `refraction-networking/utls` 依赖；仅升级 `/inference` 基址、UA `opencode/latest/2.1.1/cli`、官方 `<env>` + 12 内置工具 + `dsh_` 别名与 410 判死 |
+## 6. 待办与实施记录（R1：`cecf376` → `e06283c`；R2：ZCode 重估；R3：→ `ff5e37d`；R4：→ `2e8bb86`；R5：→ `e73cd2f`；R12：→ `58b94521`）
 
 > 分诊记录（2026-10-02）：31 个触 `src/` 的提交逐条归类；merge 提交 `4ce4a6e`（= `0ca8256` 族）/`4a62e84`（= cline 面板族）已展开核对。未深读的提交均为面板 / 测试 / 文档 / zcode 类，归 §5。每条 R1 在实施时先读对应 ref 文件与上游测试，再动手。
 >
@@ -575,6 +584,16 @@ Codely 的 401 预检换号作为已知差异记录在架构 §6.17。
 > ⚠️ 本端 codearts 无远端目录，列表变更需**重启/重新 SyncKeys** 后才会出现在桥接
 > Provider 的 `/v1/models`。
 
+## R12（2026-12-08，pin `9ffd65e` → `58b94521`：全量上游同步 + Free Hub 移植深度审计与 7 家新渠道落地）
+
+> **范围**：上游 `9ffd65e..58b94521`（723 commits / 612 非 merge commits）+ 全量 19 家既有渠道移植核查 + 7 家新渠道（总数 **19 → 26 家**）。
+> **用户决策**：① 全面推进底座+既有 19 家补齐+第一/二梯队 7 家新渠道；② 复用 `chromedp` 独立 profile 捕获 Cookie/`localStorage`（同时保留手填兜底）；③ OpenCode 不引入 `utls` 依赖；④ `PermanentLocks` 真落地选号/桥接过滤。
+
+- [x] **R12-1 底座与公共组件加固**：`tool_schema.go`、`refresh_helper.go`、`cap_pow.go`、`cdp_capture.go`、`permanent_lock.go`（真落地 `Bridge.SyncKeys`）；修复 `ClearModelRateLimits` 保留 `__*` 键、`balances` 6 路并发+补 `codely`、`deadmodels.go` 收窄词表、`probe.go` 接拦截器与 system 注入、`sessions.go` HTTP/1.1 纪律、`backup.go` 双向兼容、`manager.go` 补 6 字段与精准单渠道失效、`codearts_refresh.go` 15s 错峰+统一调度框架。
+- [x] **R12-2 既有 19 家深度补齐与远端目录**：10 家补齐远端目录（`codearts`/`buddy`/`workbuddy`/`trae`/`lobsterai`/`cline`/`qoder`/`qodercn`/`zcode`/`minimax`/`minimaxintl`/`modelscope`/`opencode`）；5 家补齐响应拦截与 Trae SOLO→OpenAI 双向桥；修复 Accio panic、Qoder 昵称写死、AutoClaw 毫秒溢出、Codely 402 连坐、OfficeAce 一次性 RT 落盘顺序、ZCode 4.0 身份块与流式 peek 丢帧、MiniMax 307 地理分流、Raccoon `/authorize`+真实每日签到、WorkBuddy `HasCredits`+41000、ModelScope cn/intl+魔粒签到、OpenCode `/inference`+12 官方工具。
+- [x] **R12-3 新增 7 家渠道（19 → 26 家）**：第一梯队 `autoclawintl`、`qiniu`、`baizhi`；第二梯队 `monkeycode`、`monkeycodeintl`、`magicrew`、`magicrewintl`（全链路后端、API 路由、能力位/状态/Key/端点契约守卫与前端多模登录弹窗）。
+- [x] **R12-4 前端 UI 修复与死代码清理**：修复 `web/static/jethub.js` 8 项缺陷（L1178 `provider` 未定义、`__jethubSplitByExpiry` 排除过期包、批量全选遵守搜索过滤、停用账号可签到、`jethubClaimAll` 排除 `zcode` 且按 `outcome.kind` 统计+刷新余额、新增刷新模型/复制链接按钮、全渠道 `browser`+`apikey` 双模弹窗、删号显示昵称）+ `i18n.js` en/cn 同步 + 清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 零引用死代码。
+
 ## 7. 轮次日志
 | 轮次 | 日期 | pin 前 → 后 | 范围 | 结论 |
 |---|---|---|---|---|
@@ -589,3 +608,4 @@ Codely 的 401 预检换号作为已知差异记录在架构 §6.17。
 | R9 | 2026-10-23 | `b0940ca`（不变） | **报障驱动补做**：Raccoon 远端模型目录落地（`DeepSeek-V4.1-Flash-1017` 缺失）；无新 pin（上游早已有远端目录，本端只搬了静态兜底表） | 新增 `internal/jethub/raccoon_models.go`（复用 `raccoonRequest` 的 `GET /api/web/llm/v2/model_catalog`、`code==0` 信封、只取 `type==='chat'` 组、**id 在 `name` 字段**、显式 `visible:false` 剔除、去重保序；`raccoonMultiplier` **缺失传 -1**；图片默认支持不看 `tags.vision`，纯文本按基础 id 剥 `-\d{4}$`；缓存 10min/30s/并发去重/无凭据不打上游/兜底不缓存 + `RaccoonModelsFor`）；`products.go` 接线 `ModelsFor`；**静态兜底表刻意不加 `-1017`**；新增 `raccoon_models_test.go`（12 例，含 `-1017` 回归）+ 三处反向验证；文档同步架构 §6.3/§6.3.2、PROJECT_MAP §13n/§24/最后核对、本文档 R1-8 追加重写。**`go vet` 干净 + 全量 `go test ./...` 全绿**；无账号真机验证（目录拉取需 raccoon 真实凭据）。raccoon 路由不依赖模型表 ⇒ 修复只影响列表可见性 |
 | R10 | 2026-10-29 | `b0940ca` → `9ffd65e`（master `301f6bc` + 分支 66 commits） | master 87 commits / 110 文件 / +15.5k + 分支 66 commits / src +8.6k；**R10-1 ZCode 405 簇 + R10-2 Codely 新 provider + R10-3 codearts 窗口 + R10-4 cline 预算 + R10-5 modelscope 快照 + R10-6 对齐确认**；未实施 6 类归 §5 | **ZCode**：身份块 2856→2590 重提取、system 恒 3 块 + 调用方 system 入 messages、18 头 + 版本门控、405 硬停、flash 并发 500ms、营销投放领取（confirm 回报 + 额度求和 + preview entitlements）。**Codely（第 19 家）**：设备码登录、refresh 不轮换、每请求换发 sk- key + HMAC（LF/pathname）、model-status 目录、逐桶积分、两步签到、402 日锁。**codearts** 窗口表订正；**cline** 默认预算 131072 + 新免费模型；**modelscope** 改 `-1017`；raccoon/autoclaw 确认对齐。验证：`go vet ./internal/jethub ./internal/api/jethub` 干净 + `go test ./internal/jethub ./internal/api/jethub` 全绿 + `node --test web/jethub.test.js` 全绿；Codely/ZCode 新语义均无真机账号验证（判据以单测 + ref 实测记录为准） |
 | R11 | 2026-10-30 | `9ffd65e`（不变；master 已到 `6fa7472`，未推进 pin） | **报障驱动补做**：codearts 模型表按上游 2026-10-27 真机全表校准补 `deepseek-v4.1-flash-1017` + `kimi-k3`、删 3 条 404；全渠道模型列表核对（其余无漂移）；发现 master 新增 38 commits（Magicrew provider 等）留待下轮 | `codeartsModels` 11 → 10 条（与 ref `DEFAULT_MODELS` 一致），`-1017` ctx 1048576；新增 `TestCodeartsModelTableMatchesMeasuredCatalog`；展示名对账同步；文档架构 §6.4 + 同步文档 R11。`go build ./...` 干净 + `go test ./internal/jethub ./internal/api/jethub` 全绿。⚠️ 静态表变更需重启/重新 SyncKeys 才进 `/v1/models` |
+| R12 | 2026-12-08 | `9ffd65e` → `58b94521` | master 723 commits（612 非 merge）全量同步 + Free Hub 全维度移植审核；**R12-1 底座加固 + R12-2 既有 19 家补齐 + R12-3 新增 7 家（`autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`）+ R12-4 前端 UI 修复与死代码清理**；`marvis`/`agnescode*`/`doubao`/`today*`/`astudio` 与 DSH 宿主项入 §5 | 渠道总数 **19 → 26 家**；底座补齐 `tool_schema`/`refresh_helper`/`cap_pow`/`cdp_capture`/`permanent_lock` 真落地与统一目录/续期注册表；19 家既有渠道全部补齐远端目录/流内拦截/续期调度与协议修复；新增 7 家渠道完整落地后端、API、路由/能力守卫与前端双模登录弹窗；清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 死代码。验证：`go build ./...` + `go vet ./...` + 全量 `go test ./...` + `node web/jethub.test.js`（31 项）+ `monitor-quota-balance.test.js` + `raccoon-qr.test.js` 全绿 |

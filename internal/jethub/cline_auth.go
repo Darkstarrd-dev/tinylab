@@ -7,10 +7,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
+
+// clineRefreshLeadMs 是 Cline 短寿命 token（约 1 小时）后台续期的提前窗口：
+// 到期前 15 分钟提前刷新。
+const clineRefreshLeadMs = 15 * 60 * 1000
+
+func init() {
+	RegisterRefreshRunner("cline", func(ctx context.Context, m *Manager) {
+		m.RefreshAllCline(ctx)
+	})
+}
 
 // Cline login + renewal + balance (ref cline-oauth.ts / cline-auth.ts /
 // cline-credits.ts).
@@ -323,12 +334,17 @@ func (m *Manager) CompleteClineLogin(accountID string, cred *ClineCredential) er
 }
 
 // RefreshClineAccount renews via /api/v1/auth/refresh (camelCase body).
-// Terminal failure marks the account non-refreshable.
+// 加 per-(provider, credentialRef) 串行锁 + 锁内重读 + isTerminalRefreshHTTP，
+// 严禁把 5xx/429/408/瞬态错误直接写死 Refreshable=false。
 func (m *Manager) RefreshClineAccount(ctx context.Context, accountID string) error {
 	acc, ok := m.FindAccount(accountID)
 	if !ok {
 		return ErrNotFound
 	}
+	mu := m.refreshLockFor("cline", acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
 	raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
 	if !ok {
 		return fmt.Errorf("jethub: credential missing for %s", accountID)
@@ -340,18 +356,18 @@ func (m *Manager) RefreshClineAccount(ctx context.Context, accountID string) err
 	if cred.RefreshToken == "" {
 		return ErrRefreshTokenExpired
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+	tctx, cancel := context.WithTimeout(ctx, clineHTTPTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tctx, http.MethodPost,
 		clineProduct.APIBase+clineRefreshPath, strReader(ClineRefreshBody(&cred)))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 	for k, v := range clineProduct.ClientHeaders {
 		req.Header.Set(k, v)
 	}
-	tctx, cancel := context.WithTimeout(ctx, clineHTTPTimeout)
-	defer cancel()
-	req = req.WithContext(tctx)
 	resp, err := m.httpClient("cline").Do(req)
 	if err != nil {
 		return fmt.Errorf("Cline refresh 网络失败：%w", err)
@@ -361,8 +377,18 @@ func (m *Manager) RefreshClineAccount(ctx context.Context, accountID string) err
 	var payload map[string]any
 	_ = json.Unmarshal(rawBody, &payload)
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
-		return ErrRefreshTokenExpired
+		if isTerminalRefreshHTTP(resp.StatusCode, rawBody) {
+			// 判终态前重读：若他处已轮换出新 refresh_token，不作废账号。
+			if latestRaw, exists := m.Credential(acc.Provider, acc.CredentialRef); exists {
+				var latest ClineCredential
+				if jsonUnmarshal(latestRaw, &latest) == nil && latest.RefreshToken != "" && latest.RefreshToken != cred.RefreshToken {
+					return nil
+				}
+			}
+			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+			return ErrRefreshTokenExpired
+		}
+		return fmt.Errorf("Cline：续期失败（HTTP %d）%s", resp.StatusCode, errorDetailOf(payload))
 	}
 	parsed := parseClineTokenPayload(payload)
 	if parsed.AccessToken == "" {
@@ -374,6 +400,35 @@ func (m *Manager) RefreshClineAccount(ctx context.Context, accountID string) err
 		return err
 	}
 	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, clineExpiresAtMs(refreshed), refreshed.RefreshToken != "")
+}
+
+// RefreshAllCline 批量续期全部可续期的 Cline 账号（含已停用账号；1h 短寿命，
+// 到期前 15 分钟提前刷新）。
+func (m *Manager) RefreshAllCline(ctx context.Context) {
+	now := nowMillis()
+	for _, acc := range m.Accounts("cline") {
+		if ctx.Err() != nil {
+			return
+		}
+		if !acc.Refreshable {
+			continue
+		}
+		exp := acc.ExpiresAt
+		if exp == 0 {
+			if raw, ok := m.Credential(acc.Provider, acc.CredentialRef); ok {
+				var cred ClineCredential
+				if jsonUnmarshal(raw, &cred) == nil {
+					exp = clineExpiresAtMs(&cred)
+				}
+			}
+		}
+		if exp > 0 && now+clineRefreshLeadMs < exp {
+			continue
+		}
+		if err := m.RefreshClineAccount(ctx, acc.ID); err != nil && m.logger != nil {
+			m.logger.Warn("[jethub] cline 账号 %s 后台续期失败：%v", acc.ID, err)
+		}
+	}
 }
 
 // ClineBalance queries /api/v1/users/{accountId}/balance (accountId, NOT the
@@ -473,6 +528,32 @@ var clineDefaultMaxTokens = map[string]int{
 	"cline-free/minimax-m3.1-flash":         131072,
 }
 
+// clineSnapshotSuffixRe 匹配带日历意义的日期快照后缀（对齐 ref cline-models-dev.ts）：
+//   - 4 位 MMDD（如 -1017）
+//   - 8 位 YYYYMMDD（如 -20241022）
+// 不匹配 -4096 / -2024 / -v2 / -1399 等非日期数字，避免误剥模型尺寸或版本号。
+var clineSnapshotSuffixRe = regexp.MustCompile(`-(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])|(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$`)
+
+// stripClineSnapshotSuffix 剥除模型 ID 末尾的合法日期快照后缀；无合法后缀原样返回。
+func stripClineSnapshotSuffix(id string) string {
+	return clineSnapshotSuffixRe.ReplaceAllString(id, "")
+}
+
+// clineDefaultMaxTokensFor 查询模型默认输出预算：先精确命中，未命中时按
+// stripClineSnapshotSuffix 剥除日期快照后缀回退查表。
+func clineDefaultMaxTokensFor(model string) (int, bool) {
+	if v, ok := clineDefaultMaxTokens[model]; ok {
+		return v, true
+	}
+	base := stripClineSnapshotSuffix(model)
+	if base != model {
+		if v, ok := clineDefaultMaxTokens[base]; ok {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
 // clineApplyDefaultMaxTokens fills `max_tokens` when the caller did not send
 // one (and `max_completion_tokens` is absent too). Byte-identical passthrough
 // for every other model / already-budgeted request.
@@ -480,7 +561,8 @@ func clineApplyDefaultMaxTokens(body []byte, model string) []byte {
 	if len(body) == 0 {
 		return body
 	}
-	if _, ok := clineDefaultMaxTokens[model]; !ok {
+	limit, ok := clineDefaultMaxTokensFor(model)
+	if !ok {
 		return body
 	}
 	var payload map[string]any
@@ -493,7 +575,7 @@ func clineApplyDefaultMaxTokens(body []byte, model string) []byte {
 	if _, has := payload["max_completion_tokens"]; has {
 		return body
 	}
-	payload["max_tokens"] = clineDefaultMaxTokens[model]
+	payload["max_tokens"] = limit
 	updated, err := json.Marshal(payload)
 	if err != nil {
 		return body

@@ -393,12 +393,13 @@ function __jethubAccountCard(provider, a) {
     buttons += '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubRetestHelp')) + '" onclick="jethubRetest(\'' + pid + '\', \'' + aid + '\')">' + escapeHtml(t('freeHubRetest')) + '</button>';
     buttons += '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubResetHelp')) + '" onclick="jethubReset(\'' + pid + '\', \'' + aid + '\')">' + escapeHtml(t('freeHubReset')) + '</button>';
   }
-  if (provider.hasCredits && a.enabled && a.hasCredential) {
+  // 停用账号仅退出自动选号，仍必须支持签到攒积分与领取一次性任务（ref 铁律）。
+  if (provider.hasCredits && a.hasCredential) {
     buttons += '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubClaimHelp')) + '" onclick="jethubClaim(\'' + pid + '\', \'' + aid + '\')">' + escapeHtml(__jethubClaimLabel(provider)) + '</button>';
   }
   // 一次性任务端点（原版 onboardingTasks）。只在**另有**每日签到的渠道上出现
   // （见后端 claimKind / supportsOnboardingTasks 的注释）：与每日签到是两件事。
-  if (provider.supportsOnboardingTasks && a.enabled && a.hasCredential) {
+  if (provider.supportsOnboardingTasks && a.hasCredential) {
     buttons += '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubOnboardingHelp')) + '" onclick="jethubClaimOnboarding(\'' + pid + '\', \'' + aid + '\')">' + escapeHtml(t('freeHubOnboarding')) + '</button>';
   }
   // 出口代理 + 指纹轮换（仅 opencode：**两种独立的「账号分离」手段**）。
@@ -683,8 +684,10 @@ function __jethubSplitByExpiry(packages, windowDays, now) {
     if (!pkg || pkg.active !== true) return;
     var remaining = Number(pkg.remaining);
     if (!isFinite(remaining) || remaining <= 0) return;
-    var end = Number(pkg.deductionEndTime);
-    var known = isFinite(end) && end > 0;
+    var end = __jethubPackageExpiryMs(pkg);
+    var known = end !== null && isFinite(end) && end > 0;
+    // 已过期包不得计入可用临时积分（对齐 ref 7a567d44）。
+    if (known && end <= now) return;
     if (known && end - now < windowMs) expiring += remaining;
     else permanent += remaining;
   });
@@ -793,17 +796,23 @@ function __jethubSanitizeId(s) {
 
 // ---------- action row: claim all / retest / reset / lock ----------
 
-// jethubClaimAllProvider: 一键领取当前 provider 全部已启用账号的每日签到积分。
+// jethubClaimAllProvider: 一键领取当前 provider 全部有凭据账号（含已停用账号）的每日签到积分。
 async function jethubClaimAllProvider(providerId) {
-  var accounts = __jethubState.accounts.filter(function(a) { return a.enabled && a.hasCredential; });
+  var accounts = __jethubState.accounts.filter(function(a) { return a.hasCredential; });
   if (accounts.length === 0) { toast(t('freeHubNoAccounts'), 'warning'); return; }
   __jethubSetNotice({ tone: 'info', text: t('freeHubClaimRunning') });
   var ok = 0, fail = 0, details = [];
   for (var i = 0; i < accounts.length; i++) {
     var a = accounts[i];
     try {
-      await apiPost('/jethub/' + encodeURIComponent(providerId) + '/claim', { accountId: a.id });
-      ok++;
+      var res = await apiPost('/jethub/' + encodeURIComponent(providerId) + '/claim', { accountId: a.id });
+      var outcome = (res && res.outcome) || {};
+      if (outcome.kind === 'failed') {
+        fail++;
+        details.push((a.nickname || a.id) + ': ' + (outcome.message || 'failed'));
+      } else {
+        ok++;
+      }
     } catch (e) {
       fail++;
       details.push((a.nickname || a.id) + ': ' + e.message);
@@ -1125,7 +1134,10 @@ function __jethubLoginWaitingModal(providerId, created) {
       '<div class="modal-title">' + escapeHtml(t('freeHubLoginTitle')) + '</div>' +
       '<div class="modal-body" style="margin-top:12px;">' +
         '<div class="free-hub-hint">' + escapeHtml(t('freeHubLoginHint')) + '</div>' +
-        '<button type="button" class="btn btn-sm" id="free-hub-login-reopen" style="margin-top:8px">' + escapeHtml(t('freeHubLoginReopen')) + '</button>' +
+        '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+          '<button type="button" class="btn btn-sm" id="free-hub-login-reopen">' + escapeHtml(t('freeHubLoginReopen')) + '</button>' +
+          '<button type="button" class="btn btn-sm" id="free-hub-login-copy">' + escapeHtml(t('freeHubLoginCopyLink')) + '</button>' +
+        '</div>' +
         '<a class="free-hub-login-link" href="' + escapeAttr(created.loginUrl || '') + '" target="_blank" rel="noopener">' + escapeHtml(t('freeHubLoginOpen')) + '</a>' +
         '<div id="free-hub-login-status" class="free-hub-hint">' + escapeHtml(t('freeHubLoginWaiting')) + '</div>' +
       '</div>' +
@@ -1153,6 +1165,12 @@ function __jethubLoginWaitingModal(providerId, created) {
       if (r && r.error) toast(t('failed', [r.error]), 'error');
     }).catch(function(e) { toast(t('failed', [e.message]), 'error'); });
   };
+  var copyBtn = document.getElementById('free-hub-login-copy');
+  if (copyBtn) {
+    copyBtn.onclick = function() {
+      if (typeof copyToClipboard === 'function' && created.loginUrl) copyToClipboard(created.loginUrl);
+    };
+  }
   // 轮询结束（成功/失败/会话已回收）都要收尾：停 timer + 关弹窗 + 刷新列表。
   var finish = function(toastText, tone) {
     if (__jethubState.pollTimer) { clearInterval(__jethubState.pollTimer); __jethubState.pollTimer = null; }
@@ -1175,7 +1193,8 @@ function __jethubLoginWaitingModal(providerId, created) {
             if (m && m.models) {
               __jethubState.models = m.models;
               var modelsSec = document.getElementById('free-hub-models-section');
-              if (modelsSec) modelsSec.innerHTML = __jethubModelsSection(provider);
+              var currentProvider = __jethubState.providers.find(function(p) { return p.id === providerId; });
+              if (modelsSec && currentProvider) modelsSec.innerHTML = __jethubModelsSection(currentProvider);
             }
           }).catch(function() {});
         } else {
@@ -1248,18 +1267,56 @@ function __jethubSmsModal(providerId, accountId) {
   };
 }
 
-// apikey 登录模式（opencode）：粘贴 Zen API Key；或添加匿名通道（无需 Key，
-// 仅免费模型）。⚠️ 端点与其它 provider 的 `/jethub/{provider}/login` 同形，
-// 只是 body 语义不同（无 loginId ⇒ 不需要弹窗轮询）。
+// apikey / browser 双模登录弹窗：覆盖 opencode / modelscope / qiniu / baizhi /
+// monkeycode / monkeycodeintl / magicrew / magicrewintl。
 function __jethubApiKeyModal(providerId) {
   var overlay = document.getElementById('modal-overlay');
   if (!overlay) return;
+  var provider = __jethubState.providers.find(function(p) { return p.id === providerId; }) || { id: providerId, displayName: providerId, loginModes: [] };
+  var hasBrowser = (provider.loginModes || []).indexOf('browser') !== -1;
+  var isMagicrew = providerId === 'magicrew' || providerId === 'magicrewintl';
+  var isMonkeycode = providerId === 'monkeycode' || providerId === 'monkeycodeintl';
+  var isBaizhi = providerId === 'baizhi';
+  var isModelscope = providerId === 'modelscope';
+  var title = providerId === 'opencode'
+    ? t('freeHubApiKeyTitle')
+    : t('freeHubApiKeyGenericTitle', [provider.displayName || providerId]);
+  var hint = providerId === 'opencode'
+    ? t('freeHubApiKeyHint')
+    : (hasBrowser ? t('freeHubBrowserLoginHint') : t('freeHubApiKeyGenericHint'));
+
+  var extraFields = '';
+  if (isModelscope) {
+    extraFields +=
+      '<label class="free-hub-hint" style="display:block;margin-top:8px">' + escapeHtml(t('freeHubModelscopeRegionLabel')) + '</label>' +
+      '<select class="input" id="free-hub-apikey-region" style="width:100%;margin-top:4px">' +
+        '<option value="cn">' + escapeHtml(t('freeHubModelscopeRegionCN')) + '</option>' +
+        '<option value="intl">' + escapeHtml(t('freeHubModelscopeRegionIntl')) + '</option>' +
+      '</select>';
+  }
+  if (isMonkeycode) {
+    extraFields +=
+      '<input type="text" class="input" id="free-hub-apikey-secret" placeholder="' + escapeAttr(t('freeHubSigningSecretPlaceholder')) + '" style="width:100%;margin-top:8px">';
+  }
+  if (isBaizhi || isMonkeycode) {
+    extraFields +=
+      '<input type="text" class="input" id="free-hub-apikey-cookie" placeholder="' + escapeAttr(t('freeHubSessionCookiePlaceholder')) + '" style="width:100%;margin-top:8px">';
+  }
+  if (isMagicrew) {
+    extraFields +=
+      '<input type="text" class="input" id="free-hub-apikey-org" placeholder="' + escapeAttr(t('freeHubMagicrewOrgPlaceholder')) + '" style="width:100%;margin-top:8px">';
+  }
+
   overlay.innerHTML =
     '<div class="modal" style="max-width:480px;">' +
-      '<div class="modal-title">' + escapeHtml(t('freeHubApiKeyTitle')) + '</div>' +
+      '<div class="modal-title">' + escapeHtml(title) + '</div>' +
       '<div class="modal-body" style="margin-top:12px;">' +
-        '<div class="free-hub-hint">' + escapeHtml(t('freeHubApiKeyHint')) + '</div>' +
-        '<input type="text" class="input" id="free-hub-apikey" placeholder="' + escapeAttr(t('freeHubApiKeyPlaceholder')) + '" style="width:100%;margin-top:8px">' +
+        '<div class="free-hub-hint">' + escapeHtml(hint) + '</div>' +
+        (hasBrowser
+          ? '<button type="button" class="btn btn-primary" id="free-hub-browser-login" style="width:100%;margin-top:10px">' + escapeHtml(t('freeHubBrowserLoginBtn')) + '</button>'
+          : '') +
+        '<input type="text" class="input" id="free-hub-apikey" placeholder="' + escapeAttr(isMagicrew ? t('freeHubMagicrewJwtPlaceholder') : t('freeHubApiKeyPlaceholder')) + '" style="width:100%;margin-top:10px">' +
+        extraFields +
         '<input type="text" class="input" id="free-hub-apikey-nick" placeholder="' + escapeAttr(t('freeHubApiKeyNickname')) + '" style="width:100%;margin-top:8px">' +
         (providerId === 'opencode'
           ? '<div class="free-hub-hint" style="margin-top:12px">' + escapeHtml(t('freeHubAnonHint')) + '</div>' +
@@ -1283,8 +1340,37 @@ function __jethubApiKeyModal(providerId) {
   document.getElementById('free-hub-apikey-submit').onclick = function() {
     var key = document.getElementById('free-hub-apikey').value.trim();
     if (!key) { toast(t('failed', [t('freeHubApiKeyEmpty')]), 'error'); return; }
-    submit({ apiKey: key, nickname: document.getElementById('free-hub-apikey-nick').value.trim() });
+    var nick = document.getElementById('free-hub-apikey-nick').value.trim();
+    if (isMagicrew) {
+      var orgEl = document.getElementById('free-hub-apikey-org');
+      submit({ jwt: key, organizationCode: orgEl ? orgEl.value.trim() : '', nickname: nick });
+      return;
+    }
+    var body = { apiKey: key, nickname: nick };
+    if (isModelscope) {
+      var regEl = document.getElementById('free-hub-apikey-region');
+      if (regEl) body.region = regEl.value;
+    }
+    if (isMonkeycode) {
+      var secEl = document.getElementById('free-hub-apikey-secret');
+      body.signingSecret = secEl ? secEl.value.trim() : '';
+    }
+    if (isBaizhi || isMonkeycode) {
+      var ckEl = document.getElementById('free-hub-apikey-cookie');
+      if (ckEl && ckEl.value.trim()) body.sessionCookie = ckEl.value.trim();
+    }
+    submit(body);
   };
+  var browserBtn = document.getElementById('free-hub-browser-login');
+  if (browserBtn) {
+    browserBtn.onclick = async function() {
+      try {
+        var created = await apiPost('/jethub/' + encodeURIComponent(providerId) + '/login/browser', {});
+        if (created && created.error) { toast(t('failed', [created.error]), 'error'); return; }
+        __jethubLoginWaitingModal(providerId, created);
+      } catch (e) { toast(t('failed', [e.message]), 'error'); }
+    };
+  }
   var anonAdd = document.getElementById('free-hub-anon-add');
   if (anonAdd) {
     anonAdd.onclick = function() { submit({ anonymous: true }); };
@@ -1310,7 +1396,9 @@ async function jethubToggleAccount(accountId) {
 }
 
 async function jethubDeleteAccount(accountId) {
-  if (!(await confirmModal(accountId))) return;
+  var acc = __jethubState.accounts.find(function(a) { return a.id === accountId; });
+  var label = (acc && acc.nickname && acc.nickname !== accountId) ? (acc.nickname + ' (' + accountId + ')') : accountId;
+  if (!(await confirmModal(label))) return;
   try {
     await apiDelete('/jethub/accounts/' + encodeURIComponent(accountId));
     jethubSelect(__jethubState.selected);
@@ -1333,6 +1421,7 @@ function __jethubModelsSection(provider) {
   var html =
     '<div class="free-hub-models-head">' +
       '<span class="free-hub-section-title">' + escapeHtml(t('freeHubModelsTitle')) + ' (' + models.length + ')</span>' +
+      '<button type="button" class="btn btn-sm" onclick="jethubRefreshModels(\'' + pid + '\')">' + escapeHtml(t('freeHubRefreshModels')) + '</button>' +
       '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubModelsHint')) + '" onclick="jethubRestoreDefaultModels(\'' + pid + '\')">' + escapeHtml(t('freeHubRestoreDefaults')) + '</button>' +
       '<button type="button" class="btn btn-sm" id="free-hub-batch-btn" onclick="jethubToggleBatchMode()">' + escapeHtml(t('freeHubBatchManage')) + '</button>' +
     '</div>' +
@@ -1424,25 +1513,48 @@ function jethubBatchToggle(modelId) {
   if (provider) __jethubRenderBatchBar(provider);
 }
 
+function __jethubVisibleModels() {
+  var filterEl = document.getElementById('free-hub-model-filter');
+  var filter = ((filterEl && filterEl.value) || __jethubState.modelFilter || '').trim().toLowerCase();
+  if (!filter) return __jethubState.models;
+  return __jethubState.models.filter(function(m) {
+    return String(m.id || '').toLowerCase().indexOf(filter) !== -1;
+  });
+}
+
 function jethubBatchSelectAll() {
-  var models = __jethubState.models;
-  var allSelected = models.length > 0 && models.every(function(m) { return __jethubState.modelSelected[m.id]; });
-  __jethubState.modelSelected = {};
-  if (!allSelected) {
-    models.forEach(function(m) { __jethubState.modelSelected[m.id] = true; });
+  var visible = __jethubVisibleModels();
+  var allSelected = visible.length > 0 && visible.every(function(m) { return __jethubState.modelSelected[m.id]; });
+  if (allSelected) {
+    visible.forEach(function(m) { delete __jethubState.modelSelected[m.id]; });
+  } else {
+    visible.forEach(function(m) { __jethubState.modelSelected[m.id] = true; });
   }
   __jethubRerenderModels();
+  if (__jethubState.modelFilter) jethubModelFilter(__jethubState.modelFilter);
 }
 
 function jethubModelFilter(value) {
+  __jethubState.modelFilter = value || '';
   var filter = (value || '').trim().toLowerCase();
-  var rows = document.querySelectorAll('#free-hub-model-list [data-mid]');
+  var rows = (document && document.querySelectorAll) ? document.querySelectorAll('#free-hub-model-list [data-mid]') : [];
   for (var i = 0; i < rows.length; i++) {
     var mid = (rows[i].getAttribute('data-mid') || '').toLowerCase();
     rows[i].style.display = (!filter || mid.indexOf(filter) !== -1) ? '' : 'none';
   }
   var input = document.getElementById('free-hub-model-filter');
-  if (input && filter && input.value !== value) input.value = value;
+  if (input && input.value !== (value || '')) input.value = value || '';
+}
+
+async function jethubRefreshModels(providerId) {
+  try {
+    var d = await apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1');
+    if (d && d.models) __jethubState.models = d.models;
+    __jethubRerenderModels();
+    toast(t('freeHubModelsRefreshed'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
 }
 
 async function jethubSetModelHidden(providerId, modelId, hidden) {
@@ -1505,10 +1617,20 @@ async function jethubClaim(providerId, accountId) {
     if (outcome.message) {
       var tone = outcome.kind === 'failed' ? 'error' : (outcome.kind === 'claimed' ? 'success' : 'info');
       toast(outcome.message, tone);
+      var curP = __jethubState.providers.find(function(p) { return p.id === providerId; });
+      if (outcome.kind !== 'failed' && curP && curP.hasBalance && __jethubState.selected === providerId) {
+        __jethubState.creditsLoading = false;
+        __jethubLoadCredits(curP);
+      }
       return;
     }
     var granted = (outcome.claimed !== undefined ? outcome.claimed : outcome.claimResults) || outcome.status;
     toast(t('freeHubClaimOk', [typeof granted === 'object' ? JSON.stringify(granted).slice(0, 120) : String(granted || t('freeHubClaimNone'))]), 'success');
+    var curP2 = __jethubState.providers.find(function(p) { return p.id === providerId; });
+    if (curP2 && curP2.hasBalance && __jethubState.selected === providerId) {
+      __jethubState.creditsLoading = false;
+      __jethubLoadCredits(curP2);
+    }
   } catch (e) {
     var msg = (e && e.message) || '';
     toast(/already|claimed|已领|幂等|alreadyProcessed/i.test(msg) ? t('freeHubClaimNone') : t('failed', [msg]), 'error');
@@ -1522,11 +1644,13 @@ async function jethubClaimOnboarding(providerId, accountId) {
   __jethubSetNotice({ tone: 'info', text: t('freeHubClaimRunning') });
   try {
     var data = await apiPost('/jethub/' + encodeURIComponent(providerId) + '/onboarding/claim', { accountId: accountId });
-    var claimed = (data && (data.claimed || data.claimedTasks)) || [];
-    var earned = data && data.earned;
+    var resObj = (data && data.result) || data || {};
+    var claimedVal = resObj.claimed !== undefined ? resObj.claimed : resObj.claimedTasks;
+    var claimedCount = Array.isArray(claimedVal) ? claimedVal.length : (Number(claimedVal) || 0);
+    var earned = resObj.earned;
     __jethubSetNotice({
       tone: 'success',
-      text: t('freeHubOnboardingDone', [String(claimed.length || 0), String(earned === undefined ? 0 : earned)]),
+      text: t('freeHubOnboardingDone', [String(claimedCount), String(earned === undefined ? 0 : earned)]),
     });
   } catch (e) {
     __jethubSetNotice({ tone: 'error', text: t('failed', [e.message]) });
@@ -1568,25 +1692,41 @@ async function jethubRotateFingerprint(accountId) {
 
 // ---------- header claim-all (kept from P4) ----------
 
+// jethubClaimAll: 顶栏一键全部签到。
+// 跳过高代价/一次性渠道（zcode 需拉起浏览器过阿里验证码；claimKind==='onboarding' 为一次性任务），
+// 且不因账号停用而跳过（停用只影响选号，用户需照常签到攒积分）。
+var JETHUB_CLAIM_ALL_EXCLUDE = { zcode: true };
+
 async function jethubClaimAll() {
   toast(t('freeHubCheckinRunning'));
   var ok = 0, fail = 0;
   for (var i = 0; i < __jethubState.providers.length; i++) {
     var p = __jethubState.providers[i];
-    if (!p.hasCredits) continue;
+    if (!p.hasCredits || p.claimKind === 'onboarding' || JETHUB_CLAIM_ALL_EXCLUDE[p.id]) continue;
     var accounts = [];
     try {
       var data = await apiGet('/jethub/providers/' + encodeURIComponent(p.id) + '/accounts');
-      accounts = (data.accounts || []).filter(function(a) { return a.enabled && a.hasCredential; });
+      accounts = (data.accounts || []).filter(function(a) { return a.hasCredential; });
     } catch (e) { continue; }
     for (var j = 0; j < accounts.length; j++) {
       try {
-        await apiPost('/jethub/' + encodeURIComponent(p.id) + '/claim', { accountId: accounts[j].id });
-        ok++;
-      } catch (e) { fail++; } // already-claimed surfaces as an error on some providers — counted as failed but harmless
+        var res = await apiPost('/jethub/' + encodeURIComponent(p.id) + '/claim', { accountId: accounts[j].id });
+        var outcome = (res && res.outcome) || {};
+        if (outcome.kind === 'failed') fail++;
+        else ok++;
+      } catch (e) {
+        var msg = (e && e.message) || '';
+        if (/already|claimed|已领|幂等|alreadyProcessed/i.test(msg)) ok++;
+        else fail++;
+      }
     }
   }
   toast(t('freeHubCheckinDone', [String(ok), String(fail)]), fail > 0 ? 'error' : 'success');
+  var activeProvider = __jethubState.providers.find(function(p) { return p.id === __jethubState.selected; });
+  if (activeProvider && activeProvider.hasBalance) {
+    __jethubState.creditsLoading = false;
+    await __jethubLoadCredits(activeProvider);
+  }
 }
 
 // ---------- backup / restore (original Jet Hub format, §1.5) ----------

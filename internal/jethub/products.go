@@ -70,6 +70,9 @@ func RegisterDefaultProducts(b *Bridge) {
 		// 上游地址再调 augmenter，签名才算的是上游路径（ref 签的是上游 URL）。
 		InferURL: codeartsBaseURL + "/chat/completions",
 		Models:   codeartsModels,
+		// 远端目录（builtin + gateway/config，R12）：静态表只在离线/失败时顶替，
+		// 并同时产出 benefit 模型集合供 augmenter 判是否带 maas_type。
+		ModelsFor: CodeArtsModelsFor,
 	})
 	for _, provider := range []string{"buddy", "workbuddy"} {
 		p := BuddyProducts()[provider]
@@ -81,6 +84,8 @@ func RegisterDefaultProducts(b *Bridge) {
 			// （buddyChatPath；此前该常量零调用，出站 URL 被拼成 /v1/… → 404）。
 			InferURL: p.Endpoint + buddyChatPath,
 			Models:   buddyFallbackModels(provider),
+			// 远端目录（/console/enterprises/.../models ∪ /v3/config，R12）。
+			ModelsFor: BuddyModelsFor(provider),
 		})
 	}
 	// P3.2: lobsterai (chat base = apiBase + /api/proxy/v1).
@@ -89,8 +94,9 @@ func RegisterDefaultProducts(b *Bridge) {
 		DisplayName: "LobsterAI (有道)",
 		BaseURL:     lobsteraiProduct.Endpoint,
 		// ref lobsterai-adapter.ts：`${apiBase}/api/proxy/v1/chat/completions`。
-		InferURL: lobsteraiProduct.Endpoint + lobsteraiChatPath,
-		Models:   lobsteraiFallbackModels(),
+		InferURL:  lobsteraiProduct.Endpoint + lobsteraiChatPath,
+		Models:    lobsteraiFallbackModels(),
+		ModelsFor: LobsteraiModelsFor, // R12：远端目录（订阅闸门 + 限免窗口）
 	})
 	// P3.3: trae (agent host for chat, ug host for credits; three-host split).
 	b.RegisterProduct(Product{
@@ -105,6 +111,9 @@ func RegisterDefaultProducts(b *Bridge) {
 		// OpenAI 客户端，需要时再补响应桥。
 		InferURL: traeAgentHost + traeChatPath,
 		Models:   traeFallbackModels(),
+		// R12：远端目录同时产出「模型→通道」表（发错通道流内必 4001）；
+		// SOLO→OpenAI 响应桥见 traeInterceptResponse（qoder_adapter.go 分派）。
+		ModelsFor: TraeModelsFor,
 	})
 	// P3.3.2: cline (OpenAI-compatible, no conversion).
 	b.RegisterProduct(Product{
@@ -112,8 +121,9 @@ func RegisterDefaultProducts(b *Bridge) {
 		DisplayName: "Cline (Free Hub)",
 		BaseURL:     clineProduct.APIBase,
 		// ref cline-product.ts：CLINE_CHAT_PATH = `/api/v1/chat/completions`。
-		InferURL: clineProduct.APIBase + clineChatPath,
-		Models:   clineFallbackModels(),
+		InferURL:  clineProduct.APIBase + clineChatPath,
+		Models:    clineFallbackModels(),
+		ModelsFor: ClineModelsFor, // R12：recommended-models 免费集合 + /api/v1/models
 	})
 	// P3.3.3: raccoon (chat base = xiaohuanxiong.com, OpenAI-compatible SSE
 	// + extra_body.thinking dialect).
@@ -159,8 +169,9 @@ func RegisterDefaultProducts(b *Bridge) {
 		// `/mavis/api/v1/llm/v1/messages`。⚠️ 必须显式声明：该 base 以
 		// `/v1/messages` 结尾，urlutil 会把它当端点后缀**剥掉**，拼出
 		// `…/mavis/api/v1/llm/chat/completions`（用户实测 404）。
-		InferURL: minimaxInferURL(),
-		Models:   minimaxFallbackModels(),
+		InferURL:  minimaxInferURL(),
+		Models:    minimaxFallbackModels(),
+		ModelsFor: MinimaxModelsFor("minimax"),
 	})
 	// R7-1: minimaxintl (MiniMax Code 国际版; Anthropic Messages protocol).
 	b.RegisterProduct(Product{
@@ -169,14 +180,16 @@ func RegisterDefaultProducts(b *Bridge) {
 		BaseURL:     minimaxIntlProduct.APIHost,
 		InferURL:    MinimaxInferURLFor("minimaxintl"),
 		Models:      minimaxFallbackModels(),
+		ModelsFor:   MinimaxModelsFor("minimaxintl"),
 	})
-	// R7-2: modelscope (ModelScope 魔搭; OpenAI compatible chat).
+	// R7-2 / R12: modelscope (ModelScope 魔搭; 支持 cn/intl 账号级站点 + 远端目录 + 每日签到).
 	b.RegisterProduct(Product{
 		Provider:    "modelscope",
 		DisplayName: "ModelScope (魔搭)",
 		BaseURL:     modelscopeBaseURL,
 		InferURL:    modelscopeBaseURL + modelscopeChatPath,
 		Models:      modelscopeFallbackModels(),
+		ModelsFor:   ModelscopeModelsFor,
 	})
 	// R7-3: autoclaw (AutoClaw 智谱清言桌面端; OpenAI compatible chat with dynamic sign).
 	b.RegisterProduct(Product{
@@ -186,6 +199,55 @@ func RegisterDefaultProducts(b *Bridge) {
 		InferURL:    autoclawAPIBase + autoclawChatPath,
 		Models:      autoclawFallbackModels(),
 	})
+	// R12: autoclawintl (AutoClaw 国际版; Z.ai OAuth + 国际站推理基址).
+	b.RegisterProduct(Product{
+		Provider:    "autoclawintl",
+		DisplayName: "AutoClaw (国际版)",
+		BaseURL:     autoclawIntlAPIBase,
+		InferURL:    autoclawIntlAPIBase + autoclawChatPath,
+		Models:      autoclawFallbackModels(),
+	})
+	// R12: qiniu (七牛云 AI; OpenAI 兼容 + 远端 /v1/models 目录).
+	b.RegisterProduct(Product{
+		Provider:    "qiniu",
+		DisplayName: "Qiniu (七牛云) (Free Hub)",
+		BaseURL:     qiniuBaseURL,
+		InferURL:    qiniuBaseURL + qiniuChatPath,
+		Models:      qiniuFallbackModels(),
+		ModelsFor:   QiniuModelsFor,
+	})
+	// R12: baizhi (百智云; Anthropic Messages 协议 + 远端目录 + 逐模型 max_tokens 夹取).
+	b.RegisterProduct(Product{
+		Provider:    "baizhi",
+		DisplayName: "百智云 (Free Hub)",
+		BaseURL:     baizhiBaseURL,
+		InferURL:    baizhiBaseURL + baizhiMessagesPath,
+		Models:      baizhiFallbackModels(),
+		ModelsFor:   BaizhiModelsFor,
+	})
+	// R12: monkeycode + monkeycodeintl (Anthropic Messages + HMAC-SHA256 Prompt 签名; 9 条静态表).
+	for _, provider := range []string{"monkeycode", "monkeycodeintl"} {
+		mp := monkeycodeProductFor(provider)
+		b.RegisterProduct(Product{
+			Provider:    provider,
+			DisplayName: mp.DisplayName + " (Free Hub)",
+			BaseURL:     mp.GatewayBaseURL,
+			InferURL:    mp.GatewayBaseURL + monkeycodeGatewayMessagesPath,
+			Models:      monkeycodeFallbackModels(),
+		})
+	}
+	// R12: magicrew + magicrewintl (超级麦吉 / MagiCrew; OpenAI 兼容 + 远端目录 + 真实 Chrome UA).
+	for _, provider := range []string{"magicrew", "magicrewintl"} {
+		mp := magicrewProductFor(provider)
+		b.RegisterProduct(Product{
+			Provider:    provider,
+			DisplayName: mp.DisplayName + " (Free Hub)",
+			BaseURL:     mp.Host,
+			InferURL:    mp.Host + magicrewChatPath,
+			Models:      magicrewFallbackModels(),
+			ModelsFor:   MagicrewModelsFor(provider),
+		})
+	}
 	// P3.4: qoder + qodercn (encrypted inference via the embedded WASM;
 	// BaseURL = the encrypted-infer host — a DIFFERENT host from the public
 	// api2-v2 endpoint). ⚠️ 不设 InferURL：完整 URL（含查询串）由 WASM 算出。
@@ -200,6 +262,8 @@ func RegisterDefaultProducts(b *Bridge) {
 			DisplayName: p.DisplayName + " (Free Hub)",
 			BaseURL:     p.EncryptedInferBase,
 			Models:      models,
+			// R12：chat ∪ app 两场景合并目录（HungerG/hmodel 仅 app 场景）。
+			ModelsFor: QoderModelsFor(provider),
 		})
 	}
 	// R1-7: opencode (OpenCode Zen; ref branch feat/opencode-provider @ 7dd3422).
@@ -212,6 +276,7 @@ func RegisterDefaultProducts(b *Bridge) {
 		// ref opencode-product.ts：chatPath = `/v1/chat/completions`。
 		InferURL:     opencodeBaseURL + opencodeChatPath,
 		Models:       opencodeModels,
+		ModelsFor:    OpencodeModelsFor,
 		AnonymousKey: opencodeAnonymousKey,
 		ModelFilter:  opencodeVisibleModels,
 	})
@@ -222,8 +287,9 @@ func RegisterDefaultProducts(b *Bridge) {
 		Provider:    "zcode",
 		DisplayName: "ZCode (智谱)",
 		BaseURL:     zcodeOrigin,
-		InferURL:    zcodePlanMessagesURL,
-		Models:      zcodeFallbackModels(),
+		InferURL:  zcodePlanMessagesURL,
+		Models:    zcodeFallbackModels(),
+		ModelsFor: ZcodeModelsFor, // R12：4.1.2 远端目录 + CDN GLM-5.4 并读
 	})
 	// R6: OfficeAce — the outbound URL is per-account (`maasBaseUrl` from the
 	// credential, 华为按账号下发专属网关), so the Customize branch
@@ -282,6 +348,13 @@ func (m *Manager) RegisterProviderAugmenters() {
 	m.SetAugmenter("opencode", m.opencodeAugment)
 	m.SetAugmenter("modelscope", m.modelscopeAugment)
 	m.SetAugmenter("autoclaw", m.autoclawAugment)
+	m.SetAugmenter("autoclawintl", m.autoclawAugment)
+	m.SetAugmenter("qiniu", m.qiniuAugment)
+	m.SetAugmenter("baizhi", m.baizhiAugment)
+	m.SetAugmenter("monkeycode", m.monkeycodeAugment)
+	m.SetAugmenter("monkeycodeintl", m.monkeycodeAugment)
+	m.SetAugmenter("magicrew", m.magicrewAugment)
+	m.SetAugmenter("magicrewintl", m.magicrewAugment)
 	m.SetAugmenter("zcode", m.zcodeAugment)
 	m.SetAugmenter("officeace", m.OfficeaceAugmentHook())
 	m.SetAugmenter("codely", m.codelyAugment)

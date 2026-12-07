@@ -10,18 +10,23 @@ import (
 	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
 
+// CodeArtsUserAgent 是官方 CodeArts Agent IDE 内核的出站 User-Agent
+// （对齐 ref llm-adapter.ts CODEARTS_USER_AGENT；华为 WAF 按 UA 首 product token 拒发 403 TM.00000001）。
+const CodeArtsUserAgent = "codearts/1.0.0-1147257973136832"
+
 // codeartsMaxOutputCap is the upstream-verified output ceiling for the capped
-// models (ref 916c647 / da0a2ad 实测 2026-10-01，R5 由 5334547 扩集合):
+// models (ref 916c647 / da0a2ad 实测 2026-10-01，R5 由 5334547 扩集合，并补入
+// deepseek-v4.1-flash-1017):
 // deepseek-v4-flash、deepseek-v4-pro、GLM-5.2、glm-5.3-flash、
-// deepseek-v4.1-flash 都会拒绝 128000（INVALID_REQUEST），65536 可用。
-// 其它模型不动。
+// deepseek-v4.1-flash、deepseek-v4.1-flash-1017 都会拒绝 128000（INVALID_REQUEST），
+// 65536 可用。其它模型不动。
 const codeartsMaxOutputCap = 65536
 
 // codeartsCappedModel reports whether the model is subject to the output cap.
 func codeartsCappedModel(model string) bool {
 	switch model {
 	case "GLM-5.2", "deepseek-v4-flash", "deepseek-v4-pro",
-		"glm-5.3-flash", "deepseek-v4.1-flash":
+		"glm-5.3-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017":
 		return true
 	}
 	return false
@@ -56,19 +61,11 @@ func codeartsClampMaxTokens(body []byte, model string) []byte {
 	return out
 }
 
-// CodeArts benefit-model fallback set (ref src/models.ts
-// CODEARTS_BENEFIT_FALLBACK). Requests for these models must carry
-// maas_type: benefit inside the SDK-HMAC signature.
-var codeartsBenefitFallback = map[string]bool{
-	"glm-5.3-flash":       true,
-	"deepseek-v4.1-flash": true,
-}
-
-// isCodeArtsBenefitModel is the static decision used by the augmenter. The
-// dynamic gateway/config cache lands with P2 hardening if needed; the
-// fallback covers the models registered in codeartsModels.
+// isCodeArtsBenefitModel 查询远端 gateway/config 拉取并缓存的 benefit 模型集合
+// （默认空集，不再硬编码静态兜底表，避免上游把模型改常规通道后盲带 maas_type: benefit 触发 4004.200）。
+// 具体缓存与读取见 codearts_models.go。
 func isCodeArtsBenefitModel(model string) bool {
-	return codeartsBenefitFallback[model]
+	return isCodeArtsBenefitModelCached(model)
 }
 
 // CodeArtsAugmentHook returns the provider-specific augment function wired at
@@ -110,6 +107,7 @@ func (m *Manager) codeartsAugment(r *http.Request, body []byte, providerID, keyI
 	// request identity for Huawei APIG) + attribution headers.
 	ApplySignedHeaders(r.Header.Set, signed)
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("User-Agent", CodeArtsUserAgent)
 	r.Header.Set("Chat-Id", chatSessionID(keyID))
 	r.Header.Set("Session-Id", chatSessionID(keyID))
 	r.Header.Set("lang", "en")

@@ -37,11 +37,14 @@ package jethub
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -325,6 +328,170 @@ func (m *Manager) FetchRaccoonAccountInfo(ctx context.Context, cred *RaccoonCred
 		jsonStringField(user, "phone")
 }
 
+// --- IAM 令牌识别与业务会话懒确认（对齐 ref/src/raccoon-iam-confirm.ts） ---
+
+const raccoonIAMConfirmTimeout = 15 * time.Second
+
+// raccoonIAMConfirmedCache 按 access_token 去重记忆已确认成功的令牌（续期换新 token 自动重新确认）。
+var raccoonIAMConfirmedCache = struct {
+	mu     sync.RWMutex
+	tokens map[string]struct{}
+}{
+	tokens: map[string]struct{}{},
+}
+
+// ResetRaccoonIAMConfirmCacheForTest 清空 IAM 确认去重缓存（仅供单测隔离）。
+func ResetRaccoonIAMConfirmCacheForTest() {
+	raccoonIAMConfirmedCache.mu.Lock()
+	defer raccoonIAMConfirmedCache.mu.Unlock()
+	raccoonIAMConfirmedCache.tokens = map[string]struct{}{}
+}
+
+func raccoonMarkIAMConfirmed(token string) {
+	if token == "" {
+		return
+	}
+	raccoonIAMConfirmedCache.mu.Lock()
+	raccoonIAMConfirmedCache.tokens[token] = struct{}{}
+	raccoonIAMConfirmedCache.mu.Unlock()
+}
+
+func raccoonIsIAMConfirmed(token string) bool {
+	if token == "" {
+		return false
+	}
+	raccoonIAMConfirmedCache.mu.RLock()
+	_, ok := raccoonIAMConfirmedCache.tokens[token]
+	raccoonIAMConfirmedCache.mu.RUnlock()
+	return ok
+}
+
+// decodeRaccoonJWTPayload 解码 JWT payload（仅解析不验签），供 IAM 判据使用。
+func decodeRaccoonJWTPayload(token string) map[string]any {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil
+	}
+	return payload
+}
+
+// isRaccoonIAMToken 判断令牌是否为 IAM 形态（JWT iss 以 "/iam" 结尾，ref raccoon-authorize.ts）。
+func isRaccoonIAMToken(token string) bool {
+	payload := decodeRaccoonJWTPayload(token)
+	if payload == nil {
+		return false
+	}
+	iss, ok := payload["iss"].(string)
+	return ok && strings.HasSuffix(iss, "/iam")
+}
+
+// raccoonIAMIssuerFor 返回给定网关基址对应的期望 IAM issuer（裸 host + "/iam"，无 scheme）。
+func raccoonIAMIssuerFor(apiBase string) string {
+	u, err := url.Parse(apiBase)
+	if err != nil || u.Host == "" {
+		return "xiaohuanxiong.com/iam"
+	}
+	return u.Host + "/iam"
+}
+
+// raccoonIAMTokenIsValid 校验 IAM 令牌三要素：iss 严格等值、sub 非空、exp 位于未来。
+func raccoonIAMTokenIsValid(token, issuer string) bool {
+	payload := decodeRaccoonJWTPayload(token)
+	if payload == nil {
+		return false
+	}
+	iss, _ := payload["iss"].(string)
+	sub, _ := payload["sub"].(string)
+	exp, ok := payload["exp"].(float64)
+	if !ok || isInf(exp) {
+		return false
+	}
+	return iss == issuer && strings.TrimSpace(sub) != "" && exp > float64(nowMillis())/1000.0
+}
+
+// raccoonConfirmResponseOK fail-closed 严格校验 iam/confirm 响应：
+// 必须显式包含 `"code"` 键且等于数字 `0`（缺失 / null / 字符串 / 非 0 一律判失败）。
+func raccoonConfirmResponseOK(status int, raw []byte) bool {
+	if status < 200 || status >= 300 {
+		return false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil || payload == nil {
+		return false
+	}
+	rawCode, exists := payload["code"]
+	if !exists || rawCode == nil {
+		return false
+	}
+	codeNum, ok := rawCode.(float64)
+	return ok && codeNum == 0
+}
+
+// ensureRaccoonIAMConfirmed 懒确认 IAM 业务会话（按 access_token 去重、15s 超时、fail-closed）：
+//   - 非 IAM 令牌直接返回 true（无需确认，不发多余请求）；
+//   - 已缓存的 access_token 直接返回 true；
+//   - 仅在 HTTP 2xx 且 JSON 响应显式包含 `"code": 0` 时写入去重缓存并返回 true；
+//   - 失败/超时不抛错、不写缓存，返回 false（由后续业务请求上报更准确的 200901）。
+func (m *Manager) ensureRaccoonIAMConfirmed(ctx context.Context, cred *RaccoonCredential) bool {
+	if cred == nil {
+		return false
+	}
+	token := strings.TrimSpace(cred.AccessToken)
+	if token == "" {
+		return false
+	}
+	if !isRaccoonIAMToken(token) {
+		return true
+	}
+	if raccoonIsIAMConfirmed(token) {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tctx, cancel := context.WithTimeout(ctx, raccoonIAMConfirmTimeout)
+	defer cancel()
+
+	endpoint := raccoonAPIBase + raccoonAuthPrefix + raccoonIAMConfirmPath
+	req, err := http.NewRequestWithContext(tctx, http.MethodPost, endpoint, strings.NewReader("{}"))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Org-Code", cred.OfficeIdentity)
+	req.Header.Set("X-Raccoon-Language", "zh")
+	req.Header.Set("X-Client-Platform", raccoonClientPlatform)
+	req.Header.Set("X-Client-Version", raccoonClientVersion)
+	if cred.DeviceID != "" {
+		req.Header.Set("X-Client-Device-ID", cred.DeviceID)
+	}
+
+	resp, err := m.httpClient("raccoon").Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return false
+	}
+	if !raccoonConfirmResponseOK(resp.StatusCode, raw) {
+		return false
+	}
+	raccoonMarkIAMConfirmed(token)
+	return true
+}
+
 // ConfirmRaccoonIAM 向小浣熊业务网关确认 IAM 会话（`POST /api/web/auth/v1/iam/confirm`）。
 //
 // ⚠️ 小浣熊架构硬约束：通过 IAM 登录（微信扫码或短信）签发的 access_token，在访问业务接口
@@ -335,8 +502,14 @@ func (m *Manager) ConfirmRaccoonIAM(ctx context.Context, token string) error {
 	if token == "" {
 		return fmt.Errorf("jethub: raccoon confirm token empty")
 	}
-	url := raccoonAPIBase + raccoonAuthPrefix + raccoonIAMConfirmPath
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tctx, cancel := context.WithTimeout(ctx, raccoonIAMConfirmTimeout)
+	defer cancel()
+
+	endpoint := raccoonAPIBase + raccoonAuthPrefix + raccoonIAMConfirmPath
+	req, err := http.NewRequestWithContext(tctx, http.MethodPost, endpoint, strings.NewReader("{}"))
 	if err != nil {
 		return err
 	}
@@ -359,9 +532,13 @@ func (m *Manager) ConfirmRaccoonIAM(ctx context.Context, token string) error {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return fmt.Errorf("jethub: raccoon iam confirm json decode: %w", err)
 	}
-	env := parseRaccoonEnvelope(payload, resp.StatusCode)
-	if env.Code != 0 {
-		return env.err("IAM 会话确认失败")
+	if !raccoonConfirmResponseOK(resp.StatusCode, raw) {
+		env := parseRaccoonEnvelope(payload, resp.StatusCode)
+		if env.Code != 0 {
+			return env.err("IAM 会话确认失败")
+		}
+		return fmt.Errorf("jethub: raccoon iam confirm 响应缺少合法 code=0（HTTP %d）", resp.StatusCode)
 	}
+	raccoonMarkIAMConfirmed(token)
 	return nil
 }

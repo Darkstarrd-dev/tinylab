@@ -109,13 +109,22 @@ func (m *Manager) httpClient(provider string) *http.Client {
 // 实例），故既有路径的行为与性能都不变。
 // ⚠️ 非法代理串**忽略并回落**（用户手输的值不该让账号变成不可用）—— 与
 // proxy.keyProxyClientsFor 的判据一致。
+func isValidProxyScheme(scheme string) bool {
+	switch strings.ToLower(strings.TrimSpace(scheme)) {
+	case "http", "https":
+		return true
+	default:
+		return false
+	}
+}
+
 func (m *Manager) httpClientForAccount(provider, accountID string) *http.Client {
 	raw := m.accountProxy(accountID)
 	if raw == "" {
 		return m.httpClient(provider)
 	}
 	pu, err := url.Parse(raw)
-	if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https") {
+	if err != nil || pu.Host == "" || !isValidProxyScheme(pu.Scheme) {
 		return m.httpClient(provider)
 	}
 	m.keyProxyMu.Lock()
@@ -123,9 +132,9 @@ func (m *Manager) httpClientForAccount(provider, accountID string) *http.Client 
 	if c, ok := m.keyProxyClients[raw]; ok {
 		return c
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = func(*http.Request) (*url.URL, error) { return pu, nil }
-	c := &http.Client{Transport: tr, Timeout: 60 * time.Second}
+	// 复用 newJethubTransport(pu) 保持 HTTP/1.1 纪律（禁止 ALPN 协商 h2 引发中间层异常），
+	// 超时与 sharedClients 统一为 30s。
+	c := &http.Client{Transport: newJethubTransport(pu), Timeout: 30 * time.Second}
 	if m.keyProxyClients == nil {
 		m.keyProxyClients = map[string]*http.Client{}
 	}
@@ -154,7 +163,7 @@ func (m *Manager) SetAccountProxy(accountID, raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
 		pu, err := url.Parse(raw)
-		if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https") {
+		if err != nil || pu.Host == "" || !isValidProxyScheme(pu.Scheme) {
 			return fmt.Errorf("jethub: 代理地址必须是 http(s)://host:port 形式，收到 %q", raw)
 		}
 	}

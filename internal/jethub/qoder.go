@@ -38,6 +38,16 @@ var qoderClientMetadata = map[string]string{
 	"business_type": "agent", "scene": "assistant",
 }
 
+// qoderAppClientMetadata 是官方桌面 app 身份（10/app/app/app），仅用于
+// app-only 模型（如 HungerG / hmodel）的远端目录探测与推理；普通模型继续使用 CLI 身份。
+var qoderAppClientMetadata = map[string]string{
+	"client_type": "10", "business_product": "app",
+	"business_type": "app", "scene": "app",
+}
+
+// qoderAppSessionType 是 app-only 模型推理时的 session_type（普通模型沿用 qodercli）。
+const qoderAppSessionType = "app"
+
 // randIntn returns a non-negative random int < n.
 func randIntn(n int) int {
 	if n <= 1 {
@@ -316,29 +326,44 @@ func (m *Manager) PollQoderDeviceToken(ctx context.Context, provider string, ses
 	return nil, fmt.Errorf("登录等待已超时，请重新发起登录")
 }
 
-// FetchQoderUserNickname: GET /api/v1/userinfo `name` — the ONLY reliable
-// nickname source (device-code responses never carry user_name; 4 accounts
-// verified). Failure → "" (never fails the login; caller falls back to the
-// account id).
-func (m *Manager) FetchQoderUserNickname(ctx context.Context, cred *QoderCredential) string {
+// FetchQoderUserNicknameFor 从对应站点（qoder / qodercn）的
+// GET /api/v1/userinfo 拉取 `name`（设备码响应从不带 user_name）。
+// 必须按 provider 取各自的 OpenAPIBase 与 httpClient，避免 qodercn 误打国际站。
+func (m *Manager) FetchQoderUserNicknameFor(ctx context.Context, provider string, cred *QoderCredential) string {
+	if cred == nil {
+		return ""
+	}
+	p := qoderProduct(provider)
+	if p == nil {
+		p = qoderProducts["qoder"]
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		qoderProducts["qoder"].OpenAPIBase+qoderUserinfoPath, nil)
+		p.OpenAPIBase+qoderUserinfoPath, nil)
 	if err != nil {
 		return ""
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+QoderBearerToken(cred))
-	resp, err := m.httpClient("qoder").Do(req)
+	resp, err := m.httpClient(p.ID).Do(req)
 	if err != nil {
 		return ""
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var body map[string]any
 	if json.Unmarshal(raw, &body) != nil {
 		return ""
 	}
 	return strings.TrimSpace(jsonStringField(body, "name"))
+}
+
+// FetchQoderUserNickname 兼容旧签名，默认查询 qoder 国际站昵称；
+// 新调用点应使用 FetchQoderUserNicknameFor(ctx, provider, cred)。
+func (m *Manager) FetchQoderUserNickname(ctx context.Context, cred *QoderCredential) string {
+	return m.FetchQoderUserNicknameFor(ctx, "qoder", cred)
 }
 
 // QoderRandomMachineID generates the plugin-persisted random machine id

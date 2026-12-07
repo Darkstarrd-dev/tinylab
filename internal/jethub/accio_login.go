@@ -172,6 +172,9 @@ func accioFillIdentity(ctx context.Context, cred *AccioCredential) {
 	}
 	cred.UserID = info.UserID
 	cred.AccioID = info.UserID
+	if info.RouteRegion != "" {
+		cred.RouteRegion = info.RouteRegion
+	}
 	if info.UserName != "" {
 		cred.Nickname = info.UserName
 	}

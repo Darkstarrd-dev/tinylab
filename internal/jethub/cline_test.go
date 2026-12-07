@@ -3,10 +3,17 @@ package jethub
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
 
 // --- workos: 前缀（本 provider 最容易踩的坑：剥掉即 401，文案误导为版本旧） ---
@@ -565,4 +572,177 @@ func firstClineAccount(t *testing.T, m *Manager) string {
 		t.Fatal("no seeded cline account")
 	}
 	return accounts[0].ID
+}
+
+// --- RefreshClineAccount：终态 vs 非终态 + RefreshAllCline 15min 提前窗口 ---
+
+func TestRefreshClineAccountNonTerminalKeepsRefreshable(t *testing.T) {
+	m := newSeedClineManager(t)
+	accID := firstClineAccount(t, m)
+
+	// 502 / 429 绝不可写死 Refreshable=false
+	for _, status := range []int{http.StatusBadGateway, http.StatusTooManyRequests} {
+		srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			w.Write([]byte(`{"error":"temporary"}`))
+		})
+		restoreClineAPIBase(t, srv.URL)
+		err := m.RefreshClineAccount(context.Background(), accID)
+		if err == nil || errors.Is(err, ErrRefreshTokenExpired) {
+			t.Fatalf("HTTP %d must be non-terminal, got %v", status, err)
+		}
+		if acc, _ := m.FindAccount(accID); !acc.Refreshable {
+			t.Fatalf("HTTP %d must NOT mark Refreshable=false", status)
+		}
+		srv.Close()
+	}
+
+	// 400 + invalid_grant 终态标记 Refreshable=false
+	srv400 := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid_grant"}`))
+	})
+	restoreClineAPIBase(t, srv400.URL)
+	if err := m.RefreshClineAccount(context.Background(), accID); !errors.Is(err, ErrRefreshTokenExpired) {
+		t.Fatalf("invalid_grant must yield ErrRefreshTokenExpired, got %v", err)
+	}
+	if acc, _ := m.FindAccount(accID); acc.Refreshable {
+		t.Fatal("invalid_grant must mark Refreshable=false")
+	}
+}
+
+func TestRefreshAllClineLeadWindow(t *testing.T) {
+	m := newTestManager(t).m
+	idSoon, refSoon := NewAccountID("cline")
+	idFar, refFar := NewAccountID("cline")
+	_ = m.AddAccount(Account{ID: idSoon, Provider: "cline", Enabled: true, CredentialRef: refSoon})
+	_ = m.AddAccount(Account{ID: idFar, Provider: "cline", Enabled: true, CredentialRef: refFar})
+
+	soonExp := nowMillis() + 10*60*1000 // 10 分钟后过期（< 15min 提前窗）
+	farExp := nowMillis() + 45*60*1000  // 45 分钟后过期（> 15min 提前窗）
+	dSoon, _ := json.Marshal(&ClineCredential{AccessToken: "workos:s", RefreshToken: "rt-soon", ExpireTime: soonExp})
+	dFar, _ := json.Marshal(&ClineCredential{AccessToken: "workos:f", RefreshToken: "rt-far", ExpireTime: farExp})
+	_ = m.SetCredential("cline", refSoon, dSoon, soonExp, true)
+	_ = m.SetCredential("cline", refFar, dFar, farExp, true)
+
+	var refreshedTokens []string
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		refreshedTokens = append(refreshedTokens, body["refreshToken"])
+		w.Write([]byte(`{"success":true,"data":{"accessToken":"workos:new","refreshToken":"rt-new","expiresAt":` +
+			strconv.FormatInt(nowMillis()+3600*1000, 10) + `}}`))
+	})
+	restoreClineAPIBase(t, srv.URL)
+
+	m.RefreshAllCline(context.Background())
+	if len(refreshedTokens) != 1 || refreshedTokens[0] != "rt-soon" {
+		t.Fatalf("expected only near-expiry account refreshed, got %v", refreshedTokens)
+	}
+}
+
+// --- clineInterceptResponse：429 Try again in Xh Ym / INFERENCE_CAP_ERROR ---
+
+func TestClineInterceptResponse429(t *testing.T) {
+	m := &Manager{}
+
+	// 1. 429 + INFERENCE_CAP_ERROR + Try again in 19h 39m
+	before := time.Now()
+	resp := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{},
+		Body: io.NopCloser(strings.NewReader(
+			`{"error":{"code":"INFERENCE_CAP_ERROR","message":"Error 429: Daily free limit reached on model deepseek/deepseek-v4.1-flash. Try again in 19h 39m"}}`,
+		)),
+	}
+	_, _, err := m.clineInterceptResponse(resp, "cline-free/deepseek-v4.1-flash")
+	after := time.Now()
+	var ble *upstreamerr.BillingLockError
+	if !errors.As(err, &ble) {
+		t.Fatalf("expected BillingLockError, got %T (%v)", err, err)
+	}
+	wantDur := 19*time.Hour + 39*time.Minute
+	if ble.Until.Before(before.Add(wantDur-time.Second)) || ble.Until.After(after.Add(wantDur+time.Second)) {
+		t.Fatalf("Until = %v, want ~now+19h39m", ble.Until)
+	}
+
+	// 2. 精确时长解析：2 minutes 30 seconds 不双算 minutes 中的 m
+	if ms, ok := parseClineWaitMs("2 minutes 30 seconds"); !ok || ms != 150_000 {
+		t.Fatalf("parseClineWaitMs(2 minutes 30 seconds) = (%d, %v), want (150000, true)", ms, ok)
+	}
+
+	// 3. 普通 429 无匹配 → 正文还回 resp.Body
+	plainBody := `{"error":"rate limit exceeded"}`
+	respPlain := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader(plainBody)),
+	}
+	r, _, err := m.clineInterceptResponse(respPlain, "cline-pass/qwen3.8-max")
+	if err != nil || r != nil {
+		t.Fatalf("unmatched 429 must pass through, got r=%v err=%v", r, err)
+	}
+	gotBody, _ := io.ReadAll(respPlain.Body)
+	if string(gotBody) != plainBody {
+		t.Fatalf("body must be restored on unmatched 429, got %q", string(gotBody))
+	}
+}
+
+// --- ClineModelsFor 动态目录 ---
+
+func TestClineModelsForCatalog(t *testing.T) {
+	InvalidateClineCatalogCache()
+	t.Cleanup(InvalidateClineCatalogCache)
+
+	m := newSeedClineManager(t)
+	var recHits, modelHits atomic.Int32
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case clineRecommendedModelsPath:
+			recHits.Add(1)
+			w.Write([]byte(`{
+				"free":[{"id":"cline-free/mimo-v2.6-flash","name":"MiMo-V2.6-Flash"}],
+				"recommended":[{"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4"}],
+				"clinePass":[{"id":"cline-pass/qwen3.8-max","name":"Qwen3.8 Max"}]
+			}`))
+		case clineModelsPath:
+			modelHits.Add(1)
+			w.Write([]byte(`{"data":[{"id":"openai/gpt-5"},{"id":"nvidia/llama:free"}]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	restoreClineAPIBase(t, srv.URL)
+
+	models := ClineModelsFor(m)
+	if len(models) < 5 {
+		t.Fatalf("expected merged models, got %+v", models)
+	}
+	// 免费模型必须排在最前且带 " · 免费"
+	if models[0].ID != "cline-free/mimo-v2.6-flash" || models[0].QuotaType != "unlimited" || !strings.HasSuffix(models[0].Alias, " · 免费") {
+		t.Fatalf("first model must be remote free model: %+v", models[0])
+	}
+	byID := map[string]string{}
+	qtByID := map[string]string{}
+	for _, md := range models {
+		byID[md.ID] = md.Alias
+		qtByID[md.ID] = md.QuotaType
+	}
+	// clinePass 不是免费
+	if qtByID["cline-pass/qwen3.8-max"] != "limited" || strings.Contains(byID["cline-pass/qwen3.8-max"], "免费") {
+		t.Fatalf("clinePass must not be marked free: alias=%q qt=%q", byID["cline-pass/qwen3.8-max"], qtByID["cline-pass/qwen3.8-max"])
+	}
+	// 已下架的兜底免费模型（不在远端返回里）应被过滤
+	if _, exists := byID["stealth/space-bunny-alpha"]; exists {
+		t.Fatal("delisted fallback free model must be dropped when remote recommended-models succeeds")
+	}
+	// /models 的 :free 条目标免费
+	if qtByID["nvidia/llama:free"] != "unlimited" {
+		t.Fatalf(":free model must be unlimited, got %q", qtByID["nvidia/llama:free"])
+	}
+	// 第二次命中缓存
+	_ = ClineModelsFor(m)
+	if recHits.Load() != 1 || modelHits.Load() != 1 {
+		t.Fatalf("expected cached catalog, recHits=%d modelHits=%d", recHits.Load(), modelHits.Load())
+	}
 }

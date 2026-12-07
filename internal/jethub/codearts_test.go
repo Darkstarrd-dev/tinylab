@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // --- P2.1: PKCE / DPoP ---
@@ -83,14 +84,33 @@ func TestDpopJwkRoundTrip(t *testing.T) {
 	if err != nil || len(sig) != 64 {
 		t.Fatalf("ES256 signature must be 64 raw bytes: %d %v", len(sig), err)
 	}
+	// iat 必须回退约 60 秒（防本机时钟偏快触发 STS5.1804）。
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims map[string]any
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		t.Fatal(err)
+	}
+	iat := int64(claims["iat"].(float64))
+	wantIat := time.Now().Unix() - codeartsDpopIatBackoffSec
+	if diff := iat - wantIat; diff < -5 || diff > 5 {
+		t.Fatalf("dpop iat = %d, want around %d (now-60s)", iat, wantIat)
+	}
 }
 
 func TestClassifyTokenErrorTerminal(t *testing.T) {
-	// invalid_grant 恒为终态；ExpiredRefreshToken 也是。
-	for _, code := range []string{"", "ExpiredRefreshToken"} {
-		resp := &CodeArtsTokenResponse{Error: "invalid_grant", ErrorCode: code}
+	// invalid_grant / ExpiredRefreshToken / STS5.1806 / "refresh token has been used" 均为终态。
+	terminalCases := []*CodeArtsTokenResponse{
+		{Error: "invalid_grant", ErrorCode: ""},
+		{Error: "invalid_grant", ErrorCode: "ExpiredRefreshToken"},
+		{Error: "", ErrorCode: "STS5.1806", ErrorMsg: "invalid refresh token"},
+		{Error: "bad_request", ErrorCode: "STS5.9999", ErrorMsg: "Invalid: The Refresh Token Has Been Used"},
+	}
+	for _, resp := range terminalCases {
 		if err := ClassifyTokenError(resp); err != ErrRefreshTokenExpired {
-			t.Fatalf("invalid_grant (%s) must be terminal, got %v", code, err)
+			t.Fatalf("terminal error misclassified (%+v), got %v", resp, err)
 		}
 	}
 	// ⚠️ InvalidDPoPHeader 不是终态（ref cf5edab）：它只说明**这一次** DPoP proof
@@ -137,6 +157,30 @@ func TestSignHuaweiRequestStructure(t *testing.T) {
 	}
 }
 
+func TestCanonicalQueryOfSortingAndEncoding(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"?offset=0&limit=100", "limit=100&offset=0"},
+		{"offset=0&limit=100", "limit=100&offset=0"},
+		{"b=2&a=1&b=1", "a=1&b=1&b=2"},
+		{"flag", "flag="},
+		{"q=hello%20world&a=x+y", "a=x%2By&q=hello%20world"},
+		{"z=100%25&a=bad%ZZ", "a=bad%25ZZ&z=100%25"},
+	}
+	for _, tc := range cases {
+		if got := canonicalQueryOf(tc.in); got != tc.want {
+			t.Errorf("canonicalQueryOf(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	// 相同参数不同 wire 顺序，签名结果一致（同一秒内大概率同 dateStamp，直接验证 canonicalQueryOf 等价）。
+	if canonicalQueryOf("offset=0&limit=100") != canonicalQueryOf("limit=100&offset=0") {
+		t.Fatal("parameter order must not affect canonical query")
+	}
+}
+
 // --- P2.4 augment ---
 
 func newAugmentTestManager(t *testing.T) *Manager {
@@ -161,21 +205,36 @@ func newAugmentTestManager(t *testing.T) *Manager {
 
 func TestCodeArtsAugmentSignsAndInjectsBenefit(t *testing.T) {
 	m := newAugmentTestManager(t)
-	// keyID must be the seeded account id (the augmenter resolves credentials
-	// by account id, mirroring rotation's SelectedKey.Key.ID).
 	accID := firstCodeArtsAccount(t, m)
-	req, _ := http.NewRequest(http.MethodPost, "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions", nil)
 
-	// Benefit model → maas_type present.
-	out, err := m.Augment(req, []byte(`{"model":"deepseek-v4.1-flash"}`), "jethub-codearts", accID, "deepseek-v4.1-flash")
+	// 1. 默认（未拉取远端 benefit 集合）：不得盲带 maas_type: benefit，且必须强制覆盖官方 UA。
+	setCodeArtsBenefitModels(nil)
+	t.Cleanup(func() { setCodeArtsBenefitModels(nil) })
+
+	reqDefault, _ := http.NewRequest(http.MethodPost, "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions", nil)
+	reqDefault.Header.Set("User-Agent", "custom-client/9.9")
+	out, err := m.Augment(reqDefault, []byte(`{"model":"deepseek-v4.1-flash"}`), "jethub-codearts", accID, "deepseek-v4.1-flash")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(out) != `{"model":"deepseek-v4.1-flash"}` {
 		t.Fatal("body must pass through unchanged")
 	}
+	if reqDefault.Header.Get("maas_type") != "" {
+		t.Fatalf("default empty benefit set must NOT inject maas_type, got %q", reqDefault.Header.Get("maas_type"))
+	}
+	if gotUA := reqDefault.Header.Get("User-Agent"); gotUA != CodeArtsUserAgent {
+		t.Fatalf("User-Agent = %q, want %q", gotUA, CodeArtsUserAgent)
+	}
+
+	// 2. 远端确认 benefit 集合后：命中模型带 maas_type: benefit，未命中不带。
+	setCodeArtsBenefitModels([]string{"glm-5.3-flash"})
+	req, _ := http.NewRequest(http.MethodPost, "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions", nil)
+	if _, err := m.Augment(req, []byte(`{"model":"glm-5.3-flash"}`), "jethub-codearts", accID, "glm-5.3-flash"); err != nil {
+		t.Fatal(err)
+	}
 	if req.Header.Get("maas_type") != "benefit" {
-		t.Fatalf("maas_type: benefit required for benefit models, got %v", req.Header)
+		t.Fatalf("maas_type: benefit required for cached benefit models, got %v", req.Header)
 	}
 	if !strings.HasPrefix(req.Header.Get("Authorization"), "SDK-HMAC-SHA256 Access=AKTEST") {
 		t.Fatalf("Authorization must be the SDK signature: %q", req.Header.Get("Authorization"))
@@ -194,6 +253,20 @@ func TestCodeArtsAugmentSignsAndInjectsBenefit(t *testing.T) {
 	}
 	if req2.Header.Get("maas_type") != "" {
 		t.Fatal("maas_type must NOT be set for non-benefit models")
+	}
+
+	// 3. deepseek-v4.1-flash-1017 必须钳位 max_tokens / max_completion_tokens 至 65536。
+	reqCap, _ := http.NewRequest(http.MethodPost, "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions", nil)
+	cappedOut, err := m.Augment(reqCap, []byte(`{"model":"deepseek-v4.1-flash-1017","max_tokens":128000,"max_completion_tokens":131072}`), "jethub-codearts", accID, "deepseek-v4.1-flash-1017")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cappedDoc map[string]any
+	if err := json.Unmarshal(cappedOut, &cappedDoc); err != nil {
+		t.Fatal(err)
+	}
+	if cappedDoc["max_tokens"].(float64) != 65536 || cappedDoc["max_completion_tokens"].(float64) != 65536 {
+		t.Fatalf("deepseek-v4.1-flash-1017 must clamp max_tokens to 65536, got %s", cappedOut)
 	}
 }
 
@@ -355,6 +428,107 @@ func TestClaimCodeArtsDailyTokenAccountInactive(t *testing.T) {
 	}
 	if outcome.Kind != "inactive" {
 		t.Fatalf("token account must be inactive: %+v", outcome)
+	}
+}
+
+func TestClaimCodeArtsDailyCode40001AlreadyClaimed(t *testing.T) {
+	m := newAugmentTestManager(t)
+	snap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "statistics/plugin"):
+			w.Write([]byte(`{"package":{"is_credit_package":true},"metrics":[]}`))
+		case strings.Contains(r.URL.Path, "/v1/ops/delivery"):
+			w.Write([]byte(`{"code":0,"data":{"items":[{"campaignId":1,"type":"USER_LOGIN","claimable":true,"status":"ENTRY","benefitAmount":1000}]}}`))
+		case strings.Contains(r.URL.Path, "/v1/ops/claim"):
+			w.Write([]byte(`{"code":40001,"message":"尚未到达权益刷新时间，暂时无法领取","data":null}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer snap.Close()
+	oldSnap := codeartsSnapBase
+	setSnapBase(snap.URL)
+	t.Cleanup(func() { codeartsSnapBase = oldSnap })
+
+	acc, _ := m.FindAccount(firstCodeArtsAccount(t, m))
+	outcome, err := m.ClaimCodeArtsDaily(context.Background(), acc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Kind != "already-claimed" {
+		t.Fatalf("business code 40001 must map to already-claimed, got %+v", outcome)
+	}
+}
+
+func TestCodeArtsBalanceEndDateOnBasicPackageOnly(t *testing.T) {
+	m := newAugmentTestManager(t)
+	snap := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{
+			"end_date":"2026-10-27",
+			"package":{"is_credit_package":true},
+			"metrics":[
+				{"name":"usageTotalPackageCredit","package_credit_remain":2500,"package_credit_amount":3000,"package_credit_used":500},
+				{"name":"usageBasicPackageCredit","package_credit_remain":500,"package_credit_amount":1000,"package_credit_used":500},
+				{"name":"usageBonusPackageCredit","package_credit_remain":2000,"package_credit_amount":2000,"package_credit_used":0}
+			]
+		}`))
+	}))
+	defer snap.Close()
+	oldSnap := codeartsSnapBase
+	setSnapBase(snap.URL)
+	t.Cleanup(func() { codeartsSnapBase = oldSnap })
+
+	bal, err := m.CodeArtsBalance(context.Background(), firstCodeArtsAccount(t, m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEnd, _ := time.Parse("2006-01-02", "2026-10-27")
+	wantEndMs := wantEnd.UTC().UnixMilli()
+	if bal.Total != 2500 || len(bal.Packages) != 2 {
+		t.Fatalf("unexpected balance: %+v", bal)
+	}
+	for _, pkg := range bal.Packages {
+		if pkg.Name == "usageBasicPackageCredit" {
+			if pkg.DeductionEndTime != wantEndMs {
+				t.Fatalf("basic package DeductionEndTime = %d, want %d", pkg.DeductionEndTime, wantEndMs)
+			}
+		} else {
+			if pkg.DeductionEndTime != 0 {
+				t.Fatalf("bonus package must NOT inherit end_date, got %d", pkg.DeductionEndTime)
+			}
+		}
+	}
+}
+
+func TestClaimCodeArtsBenefit(t *testing.T) {
+	m := newAugmentTestManager(t)
+	var gotPath, gotLang, gotAuth string
+	var callCount int
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		gotPath = r.URL.Path
+		gotLang = r.Header.Get("X-Language")
+		gotAuth = r.Header.Get("Authorization")
+		if callCount == 1 {
+			w.Write([]byte(`{"error_code":"0000","error_msg":"success"}`))
+			return
+		}
+		w.Write([]byte(`{"error_code":"4001","error_msg":"already ended"}`))
+	}))
+	defer gw.Close()
+	oldGW := codeartsOpengwBase
+	setOpengwBase(gw.URL)
+	t.Cleanup(func() { codeartsOpengwBase = oldGW })
+
+	accID := firstCodeArtsAccount(t, m)
+	if err := m.ClaimCodeArtsBenefit(context.Background(), accID); err != nil {
+		t.Fatalf("expected benefit claim success, got %v", err)
+	}
+	if gotPath != codeartsBenefitClaimPath || gotLang != "zh-cn" || !strings.HasPrefix(gotAuth, "SDK-HMAC-SHA256") {
+		t.Fatalf("unexpected benefit claim request: path=%q lang=%q auth=%q", gotPath, gotLang, gotAuth)
+	}
+	if err := m.ClaimCodeArtsBenefit(context.Background(), accID); err == nil {
+		t.Fatal("non-0000 error_code must fail ClaimCodeArtsBenefit")
 	}
 }
 

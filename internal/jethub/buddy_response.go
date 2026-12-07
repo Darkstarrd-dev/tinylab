@@ -33,6 +33,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,7 +43,122 @@ import (
 
 // buddyModelSaturationCode is the Tencent gateway's model-saturation business
 // code (HTTP 429). ⚠️ **不得**并进任何「账号额度」判据：两者动作相反。
-const buddyModelSaturationCode = 14003
+const (
+	buddyModelSaturationCode = 14003
+	// buddyAccountRestrictedCode 是腾讯网关账号级安全策略拦截/受限业务码（第五族 11140）。
+	buddyAccountRestrictedCode = 11140
+	// buddyInvalidParamsCode 是参数非法业务码（11133；仅当 msg 为 Invalid request parameters
+	// 时指示会话历史工具调用配对损坏）。
+	buddyInvalidParamsCode = 11133
+)
+
+var (
+	buddyCode11133Re               = regexp.MustCompile(`\b11133\b`)
+	buddyInvalidRequestParamsMsgRe = regexp.MustCompile(`(?i)invalid\s+request\s+parameters`)
+)
+
+// buddyExtractBusinessCode 从 JSON 响应体中提取整型业务码（兼容数字与字符串形态）。
+func buddyExtractBusinessCode(body string) (int, bool) {
+	var probe struct {
+		Code json.RawMessage `json:"code"`
+	}
+	if err := json.Unmarshal([]byte(body), &probe); err != nil || len(probe.Code) == 0 {
+		return 0, false
+	}
+	var num float64
+	if json.Unmarshal(probe.Code, &num) == nil {
+		return int(num), true
+	}
+	var str string
+	if json.Unmarshal(probe.Code, &str) == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(str)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// buddyExtractDisplayText 从腾讯网关错误体提取面向用户的本地化提示文案：
+// displayMsg.zh → displayMsg.en → displayTips.zh → displayTips.en → msg。
+// 第五族 11140（账号受限）报文通常只有 displayTips.zh、没有 displayMsg。
+func buddyExtractDisplayText(body string) string {
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(body), &doc); err != nil || doc == nil {
+		return ""
+	}
+	pickLocalized := func(key string) string {
+		m, ok := doc[key].(map[string]any)
+		if !ok || m == nil {
+			return ""
+		}
+		if zh, ok := m["zh"].(string); ok && strings.TrimSpace(zh) != "" {
+			return strings.TrimSpace(zh)
+		}
+		if en, ok := m["en"].(string); ok && strings.TrimSpace(en) != "" {
+			return strings.TrimSpace(en)
+		}
+		return ""
+	}
+	if s := pickLocalized("displayMsg"); s != "" {
+		return s
+	}
+	if s := pickLocalized("displayTips"); s != "" {
+		return s
+	}
+	if msg, ok := doc["msg"].(string); ok && strings.TrimSpace(msg) != "" {
+		return strings.TrimSpace(msg)
+	}
+	return ""
+}
+
+// buddyUnescapeGatewayJSON 还原 Go json.Marshal 对 < > & 的 HTML 转义序列。
+func buddyUnescapeGatewayJSON(body string) string {
+	if !strings.Contains(body, `\u00`) {
+		return body
+	}
+	r := strings.NewReplacer(
+		`\u003c`, "<", `\u003C`, "<",
+		`\u003e`, ">", `\u003E`, ">",
+		`\u0026`, "&",
+	)
+	return r.Replace(body)
+}
+
+// buddyIsAccountRestricted 判断是否为第五族 11140（账号安全策略受限）并提取可读原因。
+// 严格锚定 code == 11140，避免误命中 11128 渠道校验或其他业务码。
+func buddyIsAccountRestricted(status int, body string) (string, bool) {
+	if status > 0 && status < 400 {
+		return "", false
+	}
+	if body == "" {
+		return "", false
+	}
+	code, ok := buddyExtractBusinessCode(body)
+	if !ok || code != buddyAccountRestrictedCode {
+		return "", false
+	}
+	detail := buddyExtractDisplayText(body)
+	if detail == "" {
+		detail = "账号存在异常行为，已被限制使用"
+	}
+	return detail, true
+}
+
+// buddyIsCorruptToolHistory11133 判断是否为 HTTP 400 + code 11133 + "Invalid request parameters"
+// （ref buddy-adapter.ts historyCorruptFailure，GitHub #213）：仅匹配该特定子原因，
+// 不泛化到 reasoning_effort 非法（model_param_invalid）等其它 11133 报文。
+func buddyIsCorruptToolHistory11133(status int, body string) bool {
+	if status != http.StatusBadRequest || body == "" {
+		return false
+	}
+	text := buddyUnescapeGatewayJSON(body)
+	code, hasCode := buddyExtractBusinessCode(text)
+	codeMatched := (hasCode && code == buddyInvalidParamsCode) || (!hasCode && buddyCode11133Re.MatchString(text))
+	if !codeMatched {
+		return false
+	}
+	return buddyInvalidRequestParamsMsgRe.MatchString(text)
+}
 
 // buddySaturationRetryAfter is the first backoff for a saturated model
 // (ref 29a42ea: 2s → 4s linear, always the same credential).
@@ -108,20 +225,32 @@ func (m *Manager) buddyInterceptResponse(resp *http.Response, upstreamModel stri
 		return nil, 0, nil // 读不出正文 → 交给通用分类，不猜
 	}
 	body := string(raw)
-	if !buddyIsModelSaturation(resp.StatusCode, body) {
-		// 非饱和错误：把正文还回 resp.Body，让通用分类照常处理
-		// （6004 额度限流的换号 + 标记行为**不得**回退）。
-		resp.Body = io.NopCloser(bytes.NewReader(raw))
-		return nil, 0, nil
+	if buddyIsModelSaturation(resp.StatusCode, body) {
+		_ = resp.Body.Close()
+		model := upstreamModel
+		if model == "" {
+			model = "该模型"
+		}
+		return nil, 0, &upstreamerr.ModelSaturationError{
+			RetryAfter: buddySaturationRetryAfter,
+			Reason: fmt.Sprintf("模型 %s 当前请求量饱和（与账号额度无关）——请换模型或稍后重试",
+				model),
+		}
 	}
-	_ = resp.Body.Close()
-	model := upstreamModel
-	if model == "" {
-		model = "该模型"
+	// 第五族 11140（账号受限）：提取 displayTips.zh / displayMsg.zh 返回清晰原因。
+	if detail, ok := buddyIsAccountRestricted(resp.StatusCode, body); ok {
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("buddy: 账号受限（code=%d）：%s（请切换/添加其它账号或检查该账号状态）",
+			buddyAccountRestrictedCode, detail)
 	}
-	return nil, 0, &upstreamerr.ModelSaturationError{
-		RetryAfter: buddySaturationRetryAfter,
-		Reason: fmt.Sprintf("模型 %s 当前请求量饱和（与账号额度无关）——请换模型或稍后重试",
-			model),
+	// 11133 + Invalid request parameters：会话历史工具调用配对损坏，给出可行动文案。
+	if buddyIsCorruptToolHistory11133(resp.StatusCode, body) {
+		_ = resp.Body.Close()
+		return nil, 0, fmt.Errorf("buddy: 会话历史里的工具调用配对已损坏（code=%d Invalid request parameters，工具结果找不到对应的调用），本轮请求被上游拒绝；请新建会话后重试，改配置或换账号均无效",
+			buddyInvalidParamsCode)
 	}
+	// 其它错误：把正文还回 resp.Body，让通用分类照常处理
+	// （6004 额度限流的换号 + 标记行为不得回退）。
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	return nil, 0, nil
 }

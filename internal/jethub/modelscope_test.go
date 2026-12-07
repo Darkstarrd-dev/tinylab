@@ -11,8 +11,8 @@ import (
 
 func TestModelscopeFallbackModels(t *testing.T) {
 	models := modelscopeFallbackModels()
-	if len(models) != 36 {
-		t.Fatalf("expected 36 fallback models, got %d", len(models))
+	if len(models) != 31 {
+		t.Fatalf("expected 31 fallback models (5 retired removed), got %d", len(models))
 	}
 	foundDeepseek := false
 	foundQwen := false

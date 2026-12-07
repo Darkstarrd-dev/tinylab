@@ -304,6 +304,13 @@ type officeaceTokenResponse struct {
 // proof (htm=POST, htu=TOKEN_URL; no `ath` — correct per RFC 9449 when no
 // access token exists yet, ref §1). Failures carry the real body (cline 教训).
 func officeaceTokenRequest(ctx context.Context, form map[string]string, priv *ecdsa.PrivateKey) (*officeaceTokenResponse, error) {
+	return officeaceTokenRequestWithClient(ctx, callbackClient, form, priv)
+}
+
+func officeaceTokenRequestWithClient(ctx context.Context, client *http.Client, form map[string]string, priv *ecdsa.PrivateKey) (*officeaceTokenResponse, error) {
+	if client == nil {
+		client = callbackClient
+	}
 	dpop, err := SignDpopJws(priv, "POST", officeaceSTSURL)
 	if err != nil {
 		return nil, err
@@ -320,7 +327,7 @@ func officeaceTokenRequest(ctx context.Context, form map[string]string, priv *ec
 	}
 	req.Header.Set("DPoP", dpop)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := callbackClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("officeace: STS 请求网络错误：%w", err)
 	}

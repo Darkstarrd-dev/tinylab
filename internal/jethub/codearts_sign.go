@@ -34,10 +34,7 @@ func SignHuaweiRequest(ak, sk, securityToken, method, rawURL string, body []byte
 	if !strings.HasSuffix(uri, "/") {
 		uri += "/"
 	}
-	query := strings.TrimPrefix(u.RawQuery, "")
-	if query == "" {
-		query = strings.TrimPrefix(u.RawQuery, "?")
-	}
+	query := canonicalQueryOf(u.RawQuery)
 	dateStamp := time.Now().UTC().Format("20060102T150405Z")
 	bodyHash := sha256Hex(body)
 
@@ -92,4 +89,79 @@ func ApplySignedHeaders(set func(key, val string), signed map[string]string) {
 		}
 		set(k, v)
 	}
+}
+
+// canonicalQueryOf 将 URL query 规范化为按 key 字典序（同 key 按 value 字典序）
+// 排序且经 RFC/encodeURIComponent 口径编码的 canonical query（对齐 ref src/sign.ts）。
+// 仅影响签名侧 canonical request，不改写实际出站 URL。
+func canonicalQueryOf(rawQuery string) string {
+	raw := strings.TrimPrefix(rawQuery, "?")
+	if raw == "" {
+		return ""
+	}
+	type kv struct{ k, v string }
+	parts := strings.Split(raw, "&")
+	pairs := make([]kv, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		var k, v string
+		if eq := strings.IndexByte(part, '='); eq == -1 {
+			k = part
+			v = ""
+		} else {
+			k = part[:eq]
+			v = part[eq+1:]
+		}
+		pairs = append(pairs, kv{
+			k: safeDecodeURIComponent(k),
+			v: safeDecodeURIComponent(v),
+		})
+	}
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].k != pairs[j].k {
+			return pairs[i].k < pairs[j].k
+		}
+		return pairs[i].v < pairs[j].v
+	})
+	encoded := make([]string, len(pairs))
+	for i, p := range pairs {
+		encoded[i] = encodeURIComponent(p.k) + "=" + encodeURIComponent(p.v)
+	}
+	return strings.Join(encoded, "&")
+}
+
+// safeDecodeURIComponent 仅解码 %XX（绝不把 '+' 解成空格，对齐 JS decodeURIComponent）；
+// 畸形百分号序列原样返回不报错。
+func safeDecodeURIComponent(s string) string {
+	if !strings.ContainsRune(s, '%') {
+		return s
+	}
+	dec, err := url.PathUnescape(s)
+	if err != nil {
+		return s
+	}
+	return dec
+}
+
+// encodeURIComponent 对齐 JS encodeURIComponent：保留 A-Za-z0-9_.!~*'()-，其余字节编码为大写 %XX。
+func encodeURIComponent(s string) string {
+	const hexChars = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '!' || c == '~' || c == '*' || c == '\'' || c == '(' || c == ')' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexChars[c>>4])
+			b.WriteByte(hexChars[c&0x0f])
+		}
+	}
+	return b.String()
 }

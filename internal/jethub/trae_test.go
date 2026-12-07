@@ -1,12 +1,20 @@
 package jethub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
 
 // --- SOLO body 转换（OpenAI → SOLO 协议改写） ---
@@ -384,4 +392,468 @@ func restoreTraeOAuthHost(t *testing.T, mockURL string) {
 	old := traeOAuthHost
 	traeOAuthHost = mockURL
 	t.Cleanup(func() { traeOAuthHost = old })
+}
+
+func restoreTraeAgentHost(t *testing.T, mockURL string) {
+	t.Helper()
+	old := traeAgentHost
+	traeAgentHost = mockURL
+	t.Cleanup(func() { traeAgentHost = old })
+}
+
+func restoreTraeUGHost(t *testing.T, mockURL string) {
+	t.Helper()
+	old := traeUGHost
+	traeUGHost = mockURL
+	t.Cleanup(func() { traeUGHost = old })
+}
+
+// --- session_id 注入与工具 Schema 清洗（修复 2001 / 4027 / #221） ---
+
+func TestTransformToSOLOBodySessionID(t *testing.T) {
+	// 1. 优先保留调用方 body 已有 session_id
+	b1, err := transformToSOLOBody(map[string]any{
+		"model":      "glm-5.2",
+		"session_id": "caller-sid-1",
+	}, "solo_work_lite", "derived-sid-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b1["session_id"] != "caller-sid-1" {
+		t.Fatalf("caller session_id must win, got %v", b1["session_id"])
+	}
+
+	// 2. 其次采用传入会话派生 id
+	b2, err := transformToSOLOBody(map[string]any{
+		"model": "glm-5.2",
+	}, "solo_work_lite", "derived-sid-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2["session_id"] != "derived-sid-2" {
+		t.Fatalf("supplied sessionID must be used, got %v", b2["session_id"])
+	}
+
+	// 3. 均缺失时自动生成随机 UUID
+	b3, err := transformToSOLOBody(map[string]any{"model": "glm-5.2"}, "solo_work_lite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, _ := b3["session_id"].(string)
+	if len(sid) < 32 || !strings.Contains(sid, "-") {
+		t.Fatalf("fallback session_id must be UUID-like, got %q", sid)
+	}
+}
+
+func TestNormalizeTraeToolsSanitizeAndForceObject(t *testing.T) {
+	body, err := transformToSOLOBody(map[string]any{
+		"model": "glm-5.2",
+		"tools": []any{
+			// 缺 parameters → 必须补 object schema（防 4027）
+			map[string]any{"type": "function", "function": map[string]any{"name": "no_params"}},
+			// 根级 array → 必须强转为 object schema（防 4027）
+			map[string]any{"type": "function", "function": map[string]any{
+				"name":       "arr_root",
+				"parameters": map[string]any{"type": "array"},
+			}},
+			// GitHub #221 裸属性表 → 搬运进 properties 并提升 required
+			map[string]any{"type": "function", "function": map[string]any{
+				"name": "bare_props",
+				"parameters": map[string]any{
+					"url": map[string]any{"type": "string", "required": true},
+				},
+			}},
+		},
+	}, "solo_work_lite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := body["tools"].([]any)
+	check := func(idx int) map[string]any {
+		fn := tools[idx].(map[string]any)["function"].(map[string]any)
+		raw, ok := fn["parameters"].(string)
+		if !ok {
+			t.Fatalf("tool[%d] parameters must be JSON string, got %T", idx, fn["parameters"])
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+			t.Fatalf("tool[%d] parameters invalid JSON: %v", idx, err)
+		}
+		if parsed["type"] != "object" {
+			t.Fatalf("tool[%d] root type = %v, want object", idx, parsed["type"])
+		}
+		return parsed
+	}
+	_ = check(0)
+	_ = check(1)
+	bare := check(2)
+	props, ok := bare["properties"].(map[string]any)
+	if !ok || props["url"] == nil {
+		t.Fatalf("GitHub #221 bare prop map not lifted into properties: %+v", bare)
+	}
+	req, _ := bare["required"].([]any)
+	if len(req) != 1 || req[0] != "url" {
+		t.Fatalf("GitHub #221 required:true not lifted: %+v", bare)
+	}
+}
+
+// --- latin1ToUTF8 双编码昵称修复 ---
+
+func TestLatin1ToUTF8DoubleEncodedCJK(t *testing.T) {
+	// 构造真正的双编码：把 "用户测试" 的 UTF-8 字节逐字节当 Latin-1 码点拼成字符串
+	orig := "用户测试"
+	var runes []rune
+	for _, b := range []byte(orig) {
+		runes = append(runes, rune(b))
+	}
+	mojibake := string(runes)
+	if mojibake == orig {
+		t.Fatal("test setup error: mojibake must differ from orig")
+	}
+	if got := latin1ToUTF8(mojibake); got != orig {
+		t.Fatalf("latin1ToUTF8(%q) = %q, want %q", mojibake, got, orig)
+	}
+	if got := fixNicknameMojibake(mojibake, "123456"); got != orig {
+		t.Fatalf("fixNicknameMojibake(%q) = %q, want %q", mojibake, got, orig)
+	}
+	// 纯 ASCII 与正常中文保持不变
+	if got := latin1ToUTF8("alice_01"); got != "alice_01" {
+		t.Fatalf("ASCII altered: %q", got)
+	}
+	if got := latin1ToUTF8("正常中文"); got != "正常中文" {
+		t.Fatalf("clean CJK altered: %q", got)
+	}
+}
+
+// --- traeInterceptResponse：流式转换 / 非流式聚合 / 流内错误分类 ---
+
+func TestTraeInterceptResponseStreamSuccess(t *testing.T) {
+	soloSSE := strings.Join([]string{
+		"event: metadata",
+		`data: {"request_id":"r1"}`,
+		"",
+		"event: output",
+		`data: {"response":"你好","reasoning_content":"想一下"}`,
+		"",
+		"event: output",
+		`data: {"tool_calls":[{"index":0,"id":"call_1","type":"function","function_call":{"name":"bash","arguments":"{\"cmd\":\"ls\"}","namespace":"ns"}}]}`,
+		"",
+		"event: token_usage",
+		`data: {"input_tokens":12,"output_tokens":8}`,
+		"",
+		"event: done",
+		`data: {"finish_reason":"stop"}`,
+		"",
+	}, "\n")
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(soloSSE)),
+	}
+	m := &Manager{}
+	reader, retryMs, err := m.traeInterceptResponse(resp, "glm-5.2", true)
+	if err != nil || retryMs != 0 || reader == nil {
+		t.Fatalf("unexpected intercept result: reader=%v retryMs=%d err=%v", reader, retryMs, err)
+	}
+	outBytes, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(outBytes)
+	for _, want := range []string{
+		`"object":"chat.completion.chunk"`,
+		`"role":"assistant"`,
+		`"content":"你好"`,
+		`"reasoning_content":"想一下"`,
+		`"function":{"arguments":"{\"cmd\":\"ls\"}","name":"bash"}`,
+		`"prompt_tokens":12`,
+		`"completion_tokens":8`,
+		`"finish_reason":"tool_calls"`,
+		"data: [DONE]\n\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("converted SSE missing %q\nfull:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `"namespace"`) {
+		t.Fatalf("SOLO namespace must be stripped: %s", out)
+	}
+}
+
+func TestTraeInterceptResponseNonStreamAggregate(t *testing.T) {
+	soloSSE := strings.Join([]string{
+		"event: output",
+		`data: {"response":"hello "}`,
+		"",
+		"event: output",
+		`data: {"response":"world","reasoning_content":"ok"}`,
+		"",
+		"event: token_usage",
+		`data: {"input_tokens":5,"output_tokens":3}`,
+		"",
+		"event: done",
+		`data: {"finish_reason":"stop"}`,
+		"",
+	}, "\n")
+	resp := &http.Response{
+		StatusCode:    http.StatusOK,
+		Header:        http.Header{"Content-Length": []string{"999"}},
+		ContentLength: 999,
+		Body:          io.NopCloser(strings.NewReader(soloSSE)),
+	}
+	m := &Manager{}
+	reader, _, err := m.traeInterceptResponse(resp, "glm-5.2", false)
+	if err != nil || reader == nil {
+		t.Fatalf("non-stream intercept failed: reader=%v err=%v", reader, err)
+	}
+	if resp.Header.Get("Content-Length") != "" || resp.ContentLength != -1 {
+		t.Fatalf("Content-Length must be cleared, header=%q len=%d", resp.Header.Get("Content-Length"), resp.ContentLength)
+	}
+	raw, _ := io.ReadAll(reader)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("non-stream body not valid JSON: %v (%s)", err, string(raw))
+	}
+	if doc["object"] != "chat.completion" || doc["model"] != "glm-5.2" {
+		t.Fatalf("unexpected completion envelope: %+v", doc)
+	}
+	msg := doc["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)
+	if msg["content"] != "hello world" || msg["reasoning_content"] != "ok" {
+		t.Fatalf("aggregated message wrong: %+v", msg)
+	}
+}
+
+func TestTraeInterceptResponseStreamErrorClassification(t *testing.T) {
+	m := &Manager{}
+
+	// 4001 与 4027 → 确定性错误（改写 HTTP 400，不可重试）
+	for _, code := range []int{4001, 4027} {
+		body := "event: metadata\ndata: {}\n\nevent: error\ndata: {\"code\":" +
+			strconv.Itoa(code) + ",\"message\":\"bad param\"}\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		reader, retryMs, err := m.traeInterceptResponse(resp, "glm-5.2", true)
+		if err != nil || retryMs != 0 || reader != nil {
+			t.Fatalf("code=%d should rewrite to 400 client error, got reader=%v retry=%d err=%v", code, reader, retryMs, err)
+		}
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("code=%d status = %d, want 400", code, resp.StatusCode)
+		}
+		rewritten, _ := io.ReadAll(resp.Body)
+		if !strings.Contains(string(rewritten), "bad param") {
+			t.Fatalf("code=%d rewritten body missing reason: %s", code, string(rewritten))
+		}
+	}
+
+	// 4006 / 1005 / 4008 → BillingLockError{Until: NextUtc8DayStartMs}
+	for _, code := range []string{"4006", "1005", "4008"} {
+		body := "event: error\ndata: {\"code\":" + code + ",\"message\":\"quota limit\"}\n\n"
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		_, _, err := m.traeInterceptResponse(resp, "glm-5.2", true)
+		var ble *upstreamerr.BillingLockError
+		if !errors.As(err, &ble) {
+			t.Fatalf("code=%s must yield BillingLockError, got %T (%v)", code, err, err)
+		}
+		if ble.Until.IsZero() {
+			t.Fatalf("code=%s BillingLockError.Until must be set", code)
+		}
+	}
+
+	// 其余错误码 → 透出真实错误码与文案
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("event: error\ndata: {\"code\":5099,\"message\":\"upstream boom\"}\n\n")),
+	}
+	_, _, err := m.traeInterceptResponse(resp, "glm-5.2", true)
+	if err == nil || !strings.Contains(err.Error(), "5099") || !strings.Contains(err.Error(), "upstream boom") {
+		t.Fatalf("other error must surface real code & message, got %v", err)
+	}
+}
+
+// --- ClaimTraeDaily：完整客户端头 + 从持久化代次起跑 ---
+
+func TestClaimTraeDailyCheckinHeadersAndPersistedGeneration(t *testing.T) {
+	m := newTestManager(t).m
+	id, ref := NewAccountID("trae")
+	_ = m.AddAccount(Account{
+		ID: id, Provider: "trae", Enabled: true, CredentialRef: ref,
+		TraeCheckinDeviceGeneration: 2,
+	})
+	cred := &TraeCredential{AccessToken: "tok", RefreshToken: "rt", UID: "uid-42", DeviceID: "devbase"}
+	data, _ := json.Marshal(cred)
+	_ = m.SetCredential("trae", ref, data, 1, true)
+
+	baseDev := traeCheckinHeaders(cred, cred.UID)["X-Device-Id"]
+	wantGen2 := DeriveCheckinDeviceID(baseDev, 2)
+	wantGen3 := DeriveCheckinDeviceID(baseDev, 3)
+
+	var gotDevIDs []string
+	var calls int
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("X-Market-Client-Id") == "" || r.Header.Get("X-Lscbd-Aid") == "" {
+			t.Errorf("ClaimTraeDaily must use traeCheckinHeaders, got headers=%v", r.Header)
+		}
+		gotDevIDs = append(gotDevIDs, r.Header.Get("X-Device-Id"))
+		if calls == 1 {
+			w.Write([]byte(`{"code":9074,"message":"too many users"}`))
+			return
+		}
+		w.Write([]byte(`{"code":0,"data":{"credit":150}}`))
+	})
+	restoreTraeUGHost(t, srv.URL)
+
+	outcome, err := m.ClaimTraeDaily(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Kind != "claimed" || outcome.Credit != 150 {
+		t.Fatalf("unexpected claim outcome: %+v", outcome)
+	}
+	if len(gotDevIDs) != 2 || gotDevIDs[0] != wantGen2 || gotDevIDs[1] != wantGen3 {
+		t.Fatalf("device generation sequence = %v, want [%s, %s]", gotDevIDs, wantGen2, wantGen3)
+	}
+	acc, _ := m.FindAccount(id)
+	if acc.TraeCheckinDeviceGeneration != 3 {
+		t.Fatalf("persisted generation = %d, want 3", acc.TraeCheckinDeviceGeneration)
+	}
+}
+
+// --- RefreshTraeAccount 终态/瞬态判据与 RefreshAllTrae ---
+
+func TestRefreshTraeAccountTerminalVsTransient(t *testing.T) {
+	m := newTestManager(t).m
+	id, ref := NewAccountID("trae")
+	_ = m.AddAccount(Account{ID: id, Provider: "trae", Enabled: true, CredentialRef: ref})
+	cred := &TraeCredential{AccessToken: "tok", RefreshToken: "rt-1", UID: "u1"}
+	data, _ := json.Marshal(cred)
+	_ = m.SetCredential("trae", ref, data, nowMillis()+10*60*1000, true)
+
+	// 502 瞬态错误不能标死 Refreshable
+	srv502 := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		w.Write([]byte(`{"error":"upstream timeout"}`))
+	})
+	restoreTraeOAuthHost(t, srv502.URL)
+	if err := m.RefreshTraeAccount(context.Background(), id); err == nil || errors.Is(err, ErrRefreshTokenExpired) {
+		t.Fatalf("502 must be non-terminal error, got %v", err)
+	}
+	if acc, _ := m.FindAccount(id); !acc.Refreshable {
+		t.Fatal("502 must NOT mark Refreshable=false")
+	}
+
+	// 400 + invalid_grant 终态标记 Refreshable=false
+	srv400 := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		w.Write([]byte(`{"error":"invalid_grant"}`))
+	})
+	restoreTraeOAuthHost(t, srv400.URL)
+	if err := m.RefreshTraeAccount(context.Background(), id); !errors.Is(err, ErrRefreshTokenExpired) {
+		t.Fatalf("invalid_grant must yield ErrRefreshTokenExpired, got %v", err)
+	}
+	if acc, _ := m.FindAccount(id); acc.Refreshable {
+		t.Fatal("invalid_grant must mark Refreshable=false")
+	}
+}
+
+// --- TraeModelsFor 动态目录 + traeAugment 真实通道路由 ---
+
+func TestTraeModelsForAndChannelRouting(t *testing.T) {
+	InvalidateTraeCatalogCache()
+	t.Cleanup(InvalidateTraeCatalogCache)
+
+	m := newTestManager(t).m
+	// 无账号时离线回落静态兜底表（且不缓存）
+	if fb := TraeModelsFor(m); len(fb) != len(traeFallbackModels()) {
+		t.Fatalf("offline fallback len = %d, want %d", len(fb), len(traeFallbackModels()))
+	}
+
+	id, ref := NewAccountID("trae")
+	_ = m.AddAccount(Account{ID: id, Provider: "trae", Enabled: true, CredentialRef: ref})
+	cred := &TraeCredential{AccessToken: "tok", RefreshToken: "rt", UID: "u1", MachineID: "m1", DeviceID: "d1"}
+	data, _ := json.Marshal(cred)
+	_ = m.SetCredential("trae", ref, data, time.Now().Add(2*time.Hour).UnixMilli(), true)
+
+	var hits atomic.Int32
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if !strings.HasSuffix(r.URL.Path, traeBatchModelsPath) {
+			w.WriteHeader(404)
+			return
+		}
+		w.Write([]byte(`{"function_configs":[
+			{"function":"chat","config_info_list":[
+				{"config_name":"non-callable","usage":"chat_completion","config_switch":true,"display_config":{"display_name":"Bad"}}
+			]},
+			{"function":"solo_coder","config_info_list":[
+				{"config_name":"minimax-m2.7","usage":"chat_completion","config_switch":true,"is_invisible_to_user":false,
+				 "display_config":{"display_name":"MiniMax M2.7"},
+				 "display_contact_config":"{\"consumption_rate\":{\"enable\":true,\"data\":{\"rate\":0.2}}}",
+				 "context_window_tokens":{"dev":200000}},
+				{"config_name":"hidden-agent","usage":"chat_completion","config_switch":true,"is_invisible_to_user":true,
+				 "display_config":{"display_name":"Hidden"}}
+			]},
+			{"function":"solo_agent","config_info_list":[
+				{"config_name":"free-promo","usage":"chat_completion","config_switch":true,
+				 "display_config":{"display_name":"Free Promo"},
+				 "display_contact_config":"{\"consumption_rate\":{\"enable\":true,\"data\":{\"rate\":0}}}"}
+			]}
+		]}`))
+	})
+	restoreTraeAgentHost(t, srv.URL)
+
+	models := TraeModelsFor(m)
+	if len(models) != 2 {
+		t.Fatalf("expected 2 callable visible models, got %+v", models)
+	}
+	// 第二次走缓存
+	_ = TraeModelsFor(m)
+	if hits.Load() != 1 {
+		t.Fatalf("catalog should be cached, hits=%d", hits.Load())
+	}
+	byID := map[string]string{}
+	for _, md := range models {
+		byID[md.ID] = md.Alias
+	}
+	if byID["minimax-m2.7"] != "MiniMax M2.7 · x0.2" {
+		t.Fatalf("minimax-m2.7 alias wrong: %q", byID["minimax-m2.7"])
+	}
+	if byID["free-promo"] != "Free Promo · 免费" {
+		t.Fatalf("free-promo alias wrong: %q", byID["free-promo"])
+	}
+
+	// 验证 traeAugment 路由到真实通道 solo_coder 而非硬编码 solo_work_lite
+	req, _ := http.NewRequest(http.MethodPost, "https://example.test/chat", nil)
+	out, err := m.traeAugment(req, []byte(`{"model":"minimax-m2.7","messages":[{"role":"user","content":"hi"}]}`), "jethub-trae", id, "minimax-m2.7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var solo map[string]any
+	_ = json.Unmarshal(out, &solo)
+	if solo["function"] != "solo_coder" {
+		t.Fatalf("traeAugment function = %v, want solo_coder", solo["function"])
+	}
+	if sid, _ := solo["session_id"].(string); sid == "" {
+		t.Fatal("traeAugment must inject session_id")
+	}
+
+	// 未知模型仍回落 solo_work_lite
+	out2, err := m.traeAugment(req, []byte(`{"model":"unknown-model","messages":[]}`), "jethub-trae", id, "unknown-model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var solo2 map[string]any
+	_ = json.Unmarshal(out2, &solo2)
+	if solo2["function"] != "solo_work_lite" {
+		t.Fatalf("unknown model function = %v, want solo_work_lite", solo2["function"])
+	}
+	_ = bytes.NewReader
 }

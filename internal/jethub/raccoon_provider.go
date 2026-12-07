@@ -3,6 +3,7 @@ package jethub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -315,10 +316,19 @@ func (m *Manager) SubmitRaccoonSmsLogin(ctx context.Context, accountID, phone, s
 	return m.CompleteRaccoonLogin(accountID, cred)
 }
 
-// RefreshRaccoonAccount renews one stored credential (terminal on
-// 登录态已过期).
+// RefreshRaccoonAccount renews one stored credential (per-ref 串行锁 + 锁内重读 +
+// 结构化终态判据 ErrRefreshTokenExpired，严禁中文文案匹配与误杀 5xx/429)。
 func (m *Manager) RefreshRaccoonAccount(ctx context.Context, accountID string) error {
 	acc, ok := m.FindAccount(accountID)
+	if !ok {
+		return ErrNotFound
+	}
+	mu := m.refreshLockFor("raccoon", acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// 锁内重读最新账号与凭据，防止并发续期竞争同一 refresh_token。
+	acc, ok = m.FindAccount(accountID)
 	if !ok {
 		return ErrNotFound
 	}
@@ -333,9 +343,18 @@ func (m *Manager) RefreshRaccoonAccount(ctx context.Context, accountID string) e
 	if !RaccoonRefreshable(&cred) {
 		return ErrRefreshTokenExpired
 	}
+	oldRefreshToken := cred.RefreshToken
+
 	refreshed, err := m.RefreshRaccoonCredential(ctx, &cred)
 	if err != nil {
-		if strings.Contains(err.Error(), "请重新登录") {
+		if errors.Is(err, ErrRefreshTokenExpired) {
+			// 标死前复核是否已被并发他处换新。
+			if latestRaw, ok2 := m.Credential(acc.Provider, acc.CredentialRef); ok2 {
+				var latest RaccoonCredential
+				if jsonUnmarshal(latestRaw, &latest) == nil && latest.RefreshToken != "" && latest.RefreshToken != oldRefreshToken {
+					return nil
+				}
+			}
 			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
 			return ErrRefreshTokenExpired
 		}
@@ -345,7 +364,53 @@ func (m *Manager) RefreshRaccoonAccount(ctx context.Context, accountID string) e
 	if err != nil {
 		return err
 	}
-	return m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, RaccoonExpiresAtMs(refreshed), RaccoonRefreshable(refreshed))
+	if err := m.SetCredential(acc.Provider, acc.CredentialRef, credJSON, RaccoonExpiresAtMs(refreshed), RaccoonRefreshable(refreshed)); err != nil {
+		return err
+	}
+	// 续期换新 token 后立即触发 IAM 业务会话懒确认（按新 token 去重）。
+	m.ensureRaccoonIAMConfirmed(ctx, refreshed)
+	return nil
+}
+
+// RefreshAllRaccoon 批量续期 raccoon 所有可续期账号（包含已停用账号；按总寿命 20%
+// 提前续期，夹在 30min..7d；未到期账号顺带对账 ExpiresAt）。单账号失败不中断循环。
+func (m *Manager) RefreshAllRaccoon(ctx context.Context) {
+	now := nowMillis()
+	for _, acc := range m.Accounts("raccoon") {
+		if ctx.Err() != nil {
+			return
+		}
+		if !acc.Refreshable {
+			continue
+		}
+		raw, ok := m.Credential(acc.Provider, acc.CredentialRef)
+		if !ok {
+			continue
+		}
+		var cred RaccoonCredential
+		if err := jsonUnmarshal(raw, &cred); err != nil {
+			continue
+		}
+		if !RaccoonRefreshable(&cred) {
+			_ = m.UpdateAccount(acc.ID, func(a *Account) { a.Refreshable = false })
+			continue
+		}
+		if !shouldRefreshRaccoon(&cred, now) {
+			if actual := RaccoonExpiresAtMs(&cred); actual > 0 && absInt64(acc.ExpiresAt-actual) > 1000 {
+				_ = m.UpdateAccount(acc.ID, func(a *Account) { a.ExpiresAt = actual })
+			}
+			continue
+		}
+		if err := m.RefreshRaccoonAccount(ctx, acc.ID); err != nil && m.logger != nil {
+			m.logger.Warn("[jethub] raccoon 账号 %s 续期失败: %v", acc.ID, err)
+		}
+	}
+}
+
+func init() {
+	RegisterRefreshRunner("raccoon", func(ctx context.Context, m *Manager) {
+		m.RefreshAllRaccoon(ctx)
+	})
 }
 
 // RaccoonBalance GET /points/v1/balance (read-only; safe to call when
@@ -365,6 +430,7 @@ func (m *Manager) RaccoonBalance(ctx context.Context, accountID string) (*Credit
 	if err != nil {
 		return nil, err
 	}
+	m.ensureRaccoonIAMConfirmed(ctx, cred)
 	env, err := m.raccoonRequest(ctx, cred, http.MethodGet,
 		raccoonAPIBase+raccoonBalancePath, "")
 	if err != nil {
@@ -425,6 +491,201 @@ func raccoonPointsField(data map[string]any, key string) (float64, bool) {
 	return value, true
 }
 
+const (
+	raccoonLoginRewardDefaultPoints = 3000.0
+	raccoonLoginRewardEventName     = "桌面端登录奖励"
+	raccoonDailyGrantBizType        = "daily_grant"
+	raccoonDailyGrantEventName      = "每日积分发放"
+)
+
+// raccoonNowMs 供每日签到日期判据注入测试时钟。
+var raccoonNowMs = nowMillis
+
+// raccoonUTC8Date 将 UTC 毫秒时间戳经算术平移转为 UTC+8 的 YYYY-MM-DD（不依赖本机时区）。
+func raccoonUTC8Date(nowMs int64) string {
+	return time.UnixMilli(nowMs + 8*3600*1000).UTC().Format("2006-01-02")
+}
+
+// raccoonBillItem 表示 v2 收入账单的一条记录。
+type raccoonBillItem struct {
+	BizType   string
+	EventName string
+	Points    float64
+	CreatedAt string
+}
+
+// fetchRaccoonIncomeBills 调用 GET /api/web/points/v2/bills?paging.limit=100&type=income。
+// ⚠️ 必须走 v2 + type=income（v1 前 50 条常被消耗记录占满导致 reward_grant 零命中）；
+// 形状不对（items 非数组）返回错误而不是空数组。
+func (m *Manager) fetchRaccoonIncomeBills(ctx context.Context, cred *RaccoonCredential) ([]raccoonBillItem, error) {
+	env, err := m.raccoonRequest(ctx, cred, http.MethodGet,
+		raccoonAPIBase+raccoonBillsV2Path, "")
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != 0 || env.Data == nil {
+		return nil, env.err("账单查询失败")
+	}
+	rawItems, ok := env.Data["items"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("raccoon: 账单响应缺少 items 数组")
+	}
+	items := make([]raccoonBillItem, 0, len(rawItems))
+	for _, raw := range rawItems {
+		entry, ok := raw.(map[string]any)
+		if !ok || entry == nil {
+			continue
+		}
+		// points 读不出时记 0，不丢整行（存在即证明发放过）。
+		pts, _ := raccoonPointsField(entry, "points")
+		items = append(items, raccoonBillItem{
+			BizType:   jsonStringField(entry, "biz_type"),
+			EventName: jsonStringField(entry, "event_name"),
+			Points:    pts,
+			CreatedAt: jsonStringField(entry, "created_at"),
+		})
+	}
+	return items, nil
+}
+
+type raccoonDailyPopup struct {
+	DisplayName string
+	Points      float64
+	ExpireAt    string
+}
+
+type raccoonDailyGrantTrigger struct {
+	Toast  string
+	Popups []raccoonDailyPopup
+}
+
+// triggerRaccoonDailyGrant 调用 GET /api/web/office/v3/setting_info 触发每日积分结算（按天幂等）。
+func (m *Manager) triggerRaccoonDailyGrant(ctx context.Context, cred *RaccoonCredential) (*raccoonDailyGrantTrigger, error) {
+	env, err := m.raccoonRequest(ctx, cred, http.MethodGet,
+		raccoonAPIBase+raccoonSettingInfoPath, "")
+	if err != nil {
+		return nil, err
+	}
+	if env.Code != 0 {
+		return nil, env.err("每日积分结算失败")
+	}
+	out := &raccoonDailyGrantTrigger{}
+	if env.Data != nil {
+		out.Toast = jsonStringField(env.Data, "point_grant_toast")
+		if rawPopups, ok := env.Data["point_grant_popups"].([]any); ok {
+			for _, p := range rawPopups {
+				rec, ok2 := p.(map[string]any)
+				if !ok2 || rec == nil {
+					continue
+				}
+				pts, _ := raccoonPointsField(rec, "points")
+				out.Popups = append(out.Popups, raccoonDailyPopup{
+					DisplayName: firstNonEmpty(jsonStringField(rec, "display_name"), "积分发放"),
+					Points:      pts,
+					ExpireAt:    jsonStringField(rec, "expire_at"),
+				})
+			}
+		}
+	}
+	return out, nil
+}
+
+// fetchRaccoonTodayDailyGrants 从 v2 收入账单汇总今日（UTC+8）到账的 daily_grant 记录。
+func (m *Manager) fetchRaccoonTodayDailyGrants(ctx context.Context, cred *RaccoonCredential, nowMs int64) (float64, []string, bool) {
+	items, err := m.fetchRaccoonIncomeBills(ctx, cred)
+	if err != nil {
+		return 0, nil, false
+	}
+	today := raccoonUTC8Date(nowMs)
+	total := 0.0
+	var details []string
+	for _, item := range items {
+		if item.BizType != raccoonDailyGrantBizType || item.Points <= 0 {
+			continue
+		}
+		stamp := parseISOTime(item.CreatedAt)
+		if stamp <= 0 {
+			continue
+		}
+		if raccoonUTC8Date(stamp) != today {
+			continue
+		}
+		total += item.Points
+		if len(details) < 3 {
+			name := firstNonEmpty(item.EventName, raccoonDailyGrantEventName)
+			details = append(details, fmt.Sprintf("%s+%g", name, item.Points))
+		}
+	}
+	return roundCredits(total), details, true
+}
+
+// ClaimRaccoonDaily 触发 Raccoon 每日签到（GET /api/web/office/v3/setting_info，按天幂等），
+// 并结合余额前后差 + v2 收入账单确认实际到账，对齐 ref/src/raccoon-credits.ts::claimRaccoonDailyCheckin。
+func (m *Manager) ClaimRaccoonDaily(ctx context.Context, accountID string) (*ClaimOutcome, error) {
+	cred, err := m.raccoonCredentialFor(accountID)
+	if err != nil {
+		return &ClaimOutcome{Kind: "failed", Message: err.Error()}, nil
+	}
+	before, _ := m.RaccoonBalance(ctx, accountID)
+	triggered, trigErr := m.triggerRaccoonDailyGrant(ctx, cred)
+	if trigErr != nil {
+		return &ClaimOutcome{Kind: "failed", Message: trigErr.Error(), CoversToday: boolPtr(true)}, nil
+	}
+	after, _ := m.RaccoonBalance(ctx, accountID)
+	todayTotal, todayDetails, billOK := m.fetchRaccoonTodayDailyGrants(ctx, cred, raccoonNowMs())
+
+	if before != nil && after != nil {
+		gained := roundCredits(after.Total - before.Total)
+		if gained > 0 {
+			credit := gained
+			msg := ""
+			if billOK && todayTotal > 0 {
+				credit = todayTotal
+			} else {
+				msg = fmt.Sprintf("余额增加 %g，但账单里今天的每日积分合计为 0 —— 该金额可能包含同期其它入账（登录奖励 / 充值），签到日额以余额实际到账为准", gained)
+			}
+			return &ClaimOutcome{
+				Kind:        "claimed",
+				Credit:      credit,
+				Message:     msg,
+				CoversToday: boolPtr(true),
+			}, nil
+		}
+	}
+	if billOK && todayTotal > 0 {
+		return &ClaimOutcome{
+			Kind:        "already-claimed",
+			Message:     fmt.Sprintf("今日每日积分已到账 %g（%s）", todayTotal, strings.Join(todayDetails, "，")),
+			CoversToday: boolPtr(true),
+		}, nil
+	}
+
+	popupPoints := 0.0
+	for _, p := range triggered.Popups {
+		popupPoints += p.Points
+	}
+	hasEvidence := popupPoints > 0 || triggered.Toast != ""
+	msg := triggered.Toast
+	if msg == "" {
+		if popupPoints > 0 {
+			msg = fmt.Sprintf("今日每日积分已发放 %g（账单同步有延迟，稍后可在余额看到）", popupPoints)
+		} else {
+			msg = "每日积分结算已触发，但余额与账单都读不到，无法确认是否到账（稍后自动重试）"
+		}
+	}
+	return &ClaimOutcome{
+		Kind:        "already-claimed",
+		Message:     msg,
+		CoversToday: boolPtr(hasEvidence),
+	}, nil
+}
+
+// ClaimRaccoonOnboarding 领取 Raccoon 一次性新手奖励（桌面端登录奖励 3000 积分，幂等一次性）。
+// 独立于每日签到 ClaimRaccoonDaily（对齐 loomy 同款双按钮模式）。
+func (m *Manager) ClaimRaccoonOnboarding(ctx context.Context, accountID string) (*ClaimOutcome, error) {
+	return m.ClaimRaccoonLoginReward(ctx, accountID)
+}
+
 // ClaimRaccoonLoginReward claims the desktop login reward. ⚠️ NOT a daily
 // check-in: measured idempotent-once (`granted:false` on repeat, still
 // HTTP 200) — the judgement is `granted === true`.
@@ -442,12 +703,22 @@ func (m *Manager) ClaimRaccoonLoginReward(ctx context.Context, accountID string)
 		return nil, env.err("登录奖励领取失败")
 	}
 	if env.Data["granted"] != true {
-		return &ClaimOutcome{Kind: "already-claimed", Message: "登录奖励已领取（幂等一次性，非每日签到）"}, nil
+		return &ClaimOutcome{Kind: "already-claimed", Message: "该账号已领取过桌面端登录奖励（每号一次）"}, nil
 	}
-	return &ClaimOutcome{Kind: "claimed", Credit: jsonNumberField(env.Data, "points")}, nil
+	pts := 0.0
+	if popup, ok := env.Data["popup"].(map[string]any); ok && popup != nil {
+		pts = jsonNumberField(popup, "points")
+	}
+	if pts <= 0 {
+		pts = jsonNumberField(env.Data, "points")
+	}
+	if pts <= 0 {
+		pts = raccoonLoginRewardDefaultPoints
+	}
+	return &ClaimOutcome{Kind: "claimed", Credit: pts}, nil
 }
 
-// RaccoonOnboardingClaimed checks the bills for the login reward record.
+// RaccoonOnboardingClaimed checks the v2 income bills for the login reward record.
 // ⚠️ Judgement requires biz_type === 'reward_grant' AND event_name ===
 // '桌面端登录奖励' — the newcomer pack is ALSO reward_grant; counting it
 // would show "already claimed" for brand-new users.
@@ -456,31 +727,23 @@ func (m *Manager) RaccoonOnboardingClaimed(ctx context.Context, accountID string
 	if err != nil {
 		return false, err
 	}
-	env, err := m.raccoonRequest(ctx, cred, http.MethodGet,
-		raccoonAPIBase+raccoonPointsPrefix+"/bills", "")
+	items, err := m.fetchRaccoonIncomeBills(ctx, cred)
 	if err != nil {
 		return false, err
 	}
-	if env.Code != 0 || env.Data == nil {
-		return false, env.err("账单查询失败")
-	}
-	items, _ := env.Data["items"].([]any)
 	for _, item := range items {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if jsonStringField(entry, "biz_type") == "reward_grant" &&
-			strings.Contains(jsonStringField(entry, "event_name"), "桌面端登录奖励") {
+		if item.BizType == "reward_grant" &&
+			strings.Contains(item.EventName, raccoonLoginRewardEventName) {
 			return true, nil
 		}
 	}
 	return false, nil
 }
 
-// raccoonAugment: standard OpenAI-compatible + standard SSE; the ONLY body
-// change is `extra_body.thinking` when an effort is supplied (Anthropic-style
-// object). Model display names carry the multiplier.
+// raccoonAugment: standard OpenAI-compatible + standard SSE:
+//   - 懒确认 IAM 业务会话（ensureRaccoonIAMConfirmed）；
+//   - max_tokens / max_completion_tokens > 65536 硬夹到 65536（未超限时保持字节透传）；
+//   - reasoning_effort 映射到 extra_body.thinking。
 func (m *Manager) raccoonAugment(r *http.Request, body []byte, providerID, keyID, upstreamModel string) ([]byte, error) {
 	acc, ok := m.FindAccount(keyID)
 	if !ok || acc.Provider != "raccoon" {
@@ -497,10 +760,21 @@ func (m *Manager) raccoonAugment(r *http.Request, body []byte, providerID, keyID
 	if cred.AccessToken == "" {
 		return nil, errCredentialMissing(keyID)
 	}
-	// effort 由 proxy 透传的 body reasoning_effort 映射到 extra_body.thinking
-	//（raccoon 不认 reasoning_effort 顶层字段）。
+	// IAM 业务会话懒确认（按 access_token 去重；非 IAM 令牌零网络开销）。
+	m.ensureRaccoonIAMConfirmed(r.Context(), &cred)
+
 	var parsed map[string]any
-	if err := json.Unmarshal(body, &parsed); err == nil {
+	if err := json.Unmarshal(body, &parsed); err == nil && parsed != nil {
+		changed := false
+		// 上游网关硬校验上限：max_tokens / max_completion_tokens <= 65536（issue IKS1L5）。
+		for _, field := range []string{"max_tokens", "max_completion_tokens"} {
+			if f, ok := parsed[field].(float64); ok && f > raccoonMaxOutputTokens {
+				parsed[field] = raccoonMaxOutputTokens
+				changed = true
+			}
+		}
+		// effort 由 proxy 透传的 body reasoning_effort 映射到 extra_body.thinking
+		//（raccoon 不认 reasoning_effort 顶层字段）。
 		if effort, ok := parsed["reasoning_effort"].(string); ok {
 			if extra := RaccoonThinkingExtraBody(effort); extra != nil {
 				extraBody, _ := parsed["extra_body"].(map[string]any)
@@ -512,16 +786,16 @@ func (m *Manager) raccoonAugment(r *http.Request, body []byte, providerID, keyID
 				}
 				parsed["extra_body"] = extraBody
 				delete(parsed, "reasoning_effort")
-				if nb, err := json.Marshal(parsed); err == nil {
-					body = nb
-				}
+				changed = true
+			}
+		}
+		if changed {
+			if nb, err := json.Marshal(parsed); err == nil {
+				body = nb
 			}
 		}
 	}
-	_ = cred
 	// raccoonHeaders: Bearer + X-Org-Code + language/platform.
-	req2 := *r
-	_ = req2
 	r.Header.Set("Authorization", "Bearer "+cred.AccessToken)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "text/event-stream, application/json")

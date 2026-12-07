@@ -166,14 +166,14 @@ func TestClearModelRateLimits(t *testing.T) {
 	if err := m.UpdateModelRateLimit(id2, "GLM-5", 456); err != nil {
 		t.Fatal(err)
 	}
-	// 单账号重置：__ 键不计入清除数，且被一并移除。
+	// 单账号重置：__ 内部记账键不计入清除数且必须保留（否则重置限流会抹掉 trae 签到代次）。
 	cleared, err := b.ResetRateLimits("codearts", accID)
 	if err != nil || cleared.ClearedCount != 1 {
 		t.Fatalf("single-account reset: %d %v", cleared.ClearedCount, err)
 	}
 	acc, _ := m.FindAccount(accID)
-	if len(acc.ModelRateLimits) != 0 {
-		t.Fatalf("bookkeeping key must be cleared too: %v", acc.ModelRateLimits)
+	if len(acc.ModelRateLimits) != 1 || acc.ModelRateLimits["__trae_checkin_gen__"] != 2 {
+		t.Fatalf("bookkeeping key must be preserved while model limit cleared: %v", acc.ModelRateLimits)
 	}
 	acc2, _ := m.FindAccount(id2)
 	if len(acc2.ModelRateLimits) != 1 {

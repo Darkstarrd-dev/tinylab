@@ -156,9 +156,9 @@ func (m *Manager) zcodeInterceptResponse(clientReq *http.Request, resp *http.Res
 		model = "zcode"
 	}
 	anthropicEntry := minimaxIsAnthropicEntry(clientEntryPathOf(clientReq))
-	// 原生 Anthropic 流式：字节级透传（上游就是 Anthropic SSE）。
+	// 原生 Anthropic 流式：字节级透传（必须返回含 peeked 的 src，否则开头 SSE 帧永久丢失！）。
 	if anthropicEntry && isStream {
-		return nil, 0, nil
+		return src, 0, nil
 	}
 	if isStream {
 		return newMinimaxSSEReader(src, !anthropicEntry, model), 0, nil
@@ -181,6 +181,13 @@ func (m *Manager) zcodeClassifyErrorResponse(resp *http.Response, keyID, upstrea
 	// 恢复 body：透传路径（5xx / 其余 429 / 401）仍要把它交给代理。
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 
+	// 统一检查序（ref 5faa477d）：HTML 风控页 / 3012 短路 1005/3009/3007，
+	// 防止 logid 或 plan_id 末尾偶含 1005 被误判成额度耗尽去换号。
+	if zcodeIsRiskBlocked(text) && !zcodeLooksLikeESAPage(text) {
+		if out, retryMs, handled, err := m.zcodeHandleBusinessCode("3012", resp, keyID, upstreamModel); handled {
+			return out, retryMs, err
+		}
+	}
 	if code := zcodeBusinessCodeOf(text); code != "" {
 		if out, retryMs, handled, err := m.zcodeHandleBusinessCode(code, resp, keyID, upstreamModel); handled {
 			return out, retryMs, err

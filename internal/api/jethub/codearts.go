@@ -18,6 +18,7 @@ func (h *Handler) RegisterCodeArts(r chi.Router) {
 	r.Get("/codearts/status", h.codeartsStatus)
 	r.Post("/codearts/refresh", h.codeartsRefresh)
 	r.Post("/codearts/claim", h.codeartsClaim)
+	r.Post("/codearts/benefit/claim", h.codeartsBenefitClaim)
 	r.Get("/codearts/balance", h.codeartsBalance)
 }
 
@@ -115,6 +116,23 @@ func (h *Handler) codeartsClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+}
+
+// codeartsBenefitClaim POST /api/jethub/codearts/benefit/claim {accountId} —
+// claims the time-limited benefit package (idempotent opengw /api/v1/benefit/claim).
+func (h *Handler) codeartsBenefitClaim(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		AccountID string `json:"accountId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.AccountID == "" {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "accountId required")
+		return
+	}
+	if err := h.d.Manager.ClaimCodeArtsBenefit(r.Context(), req.AccountID); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // codeartsBalance GET /api/jethub/codearts/balance?accountId= — credit

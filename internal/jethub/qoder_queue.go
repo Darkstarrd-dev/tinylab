@@ -17,6 +17,8 @@ import (
 const (
 	QueueBusinessCode   = "10605"
 	BillingBusinessCode = "110"
+	// QueueMinDelayMS 为服务端返回 0ms 排队延迟时的最小安全退避间隔，避免 0ms 忙重试烧光配额。
+	QueueMinDelayMS = 500
 	// QueueMaxDelay caps ONE queue wait at 10s (user rule: <10s follows the
 	// server, ≥10s clamps — avoids a 30s UI freeze that cannot be told apart
 	// from a hang).
@@ -44,13 +46,13 @@ type QueueInfo struct {
 	HasDelay          bool
 }
 
-// IsBillingBusinessCode: string or number encoding.
+// IsBillingBusinessCode: string or number encoding (110 / 112).
 func IsBillingBusinessCode(code any) bool {
 	if s, ok := code.(string); ok {
-		return s == BillingBusinessCode
+		return s == BillingBusinessCode || s == "112"
 	}
 	if f, ok := code.(float64); ok {
-		return f == 110
+		return f == 110 || f == 112
 	}
 	return false
 }
@@ -59,7 +61,7 @@ func IsBillingBusinessCode(code any) bool {
 // is NOT hardcoded client-side — the server can change it). ⚠️ Keywords are
 // deliberately NARROW: balance/quota catch-alls would misfire on ordinary
 // model prose discussing balances.
-var billingErrorRe = regexp.MustCompile(`(?i)billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error`)
+var billingErrorRe = regexp.MustCompile(`(?i)billing\s+daily\s+count\s+exceeded|daily\s+count\s+exceeded|billing_error|"pricingUrl"\s*:`)
 
 func LooksLikeBillingError(text string) bool { return billingErrorRe.MatchString(text) }
 
@@ -198,9 +200,8 @@ func isInf(f float64) bool { return f != f || f > 1e308 || f < -1e308 }
 
 // QueueDelayMS computes the wait for one queue round (ms); nil ⇒ caller
 // backoff. Priority: retry_after_ms → retryAfterMs → retryAfterSeconds×1000,
-// then clamp to QueueMaxDelayMS. ⚠️ ILLEGAL values are IGNORED, not treated
-// as 0 (0 would burn the chance in a busy loop — client W7c() fails on
-// non-finite/negative).
+// then clamp to [QueueMinDelayMS, QueueMaxDelayMS]. ⚠️ ILLEGAL values are IGNORED;
+// 服务端明确返回 0 时抬升至 QueueMinDelayMS（500ms）避免 0ms 忙重试。
 func QueueDelayMS(info *QueueInfo) (int64, bool) {
 	if info == nil {
 		return 0, false
@@ -213,6 +214,9 @@ func QueueDelayMS(info *QueueInfo) (int64, bool) {
 	}
 	if raw < 0 {
 		return 0, false
+	}
+	if raw == 0 {
+		raw = QueueMinDelayMS
 	}
 	if raw > QueueMaxDelayMS {
 		raw = QueueMaxDelayMS

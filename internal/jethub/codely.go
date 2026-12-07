@@ -132,14 +132,34 @@ func decodeCodelyJWTExpMs(token string) int64 {
 	return int64(exp) * 1000
 }
 
+func init() {
+	RegisterRefreshRunner(codelyProviderID, func(ctx context.Context, m *Manager) {
+		m.RefreshAllCodely(ctx)
+	})
+}
+
+const codelyRefreshLead = time.Hour
+
 // RefreshCodelyAccount renews the access token via POST /auth/refresh.
 // ⚠️ ref refresh_token 不轮换（连续三次返回同值）；缺省时沿用旧值。
+// 接入 per-ref 串行锁与结构化终态判据：5xx/429/网络抖动绝不写死 Refreshable=false。
 func (m *Manager) RefreshCodelyAccount(ctx context.Context, accountID string) error {
+	acc, ok := m.FindAccount(accountID)
+	if !ok || acc.Provider != codelyProviderID {
+		return ErrNotFound
+	}
+	mu := m.refreshLockFor(codelyProviderID, acc.CredentialRef)
+	mu.Lock()
+	defer mu.Unlock()
+
 	cred, err := m.codelyCredentialFor(accountID)
 	if err != nil {
 		return err
 	}
 	if cred.RefreshToken == "" {
+		if acc.Refreshable {
+			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+		}
 		return ErrRefreshTokenExpired
 	}
 	body, _ := json.Marshal(map[string]string{"refresh_token": cred.RefreshToken})
@@ -148,8 +168,14 @@ func (m *Manager) RefreshCodelyAccount(ctx context.Context, accountID string) er
 		return fmt.Errorf("Codely refresh 网络失败：%w", err)
 	}
 	if status < 200 || status >= 300 || payload == nil {
-		_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
-		return ErrRefreshTokenExpired
+		rawResp, _ := json.Marshal(payload)
+		if isTerminalRefreshHTTP(status, rawResp, "invalid_token", "refresh_token_expired") {
+			if acc.Refreshable {
+				_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
+			}
+			return ErrRefreshTokenExpired
+		}
+		return fmt.Errorf("Codely refresh 暂时失败（HTTP %d）", status)
 	}
 	access, _ := payload["access_token"].(string)
 	if access == "" {
@@ -167,10 +193,36 @@ func (m *Manager) RefreshCodelyAccount(ctx context.Context, accountID string) er
 		Nickname:     cred.Nickname,
 	}
 	raw, _ := json.Marshal(next)
-	if err := m.SetCredential(codelyProviderID, m.credentialRefOf(accountID), raw, codelyExpiresAtMs(next), true); err != nil {
+	if err := m.SetCredential(codelyProviderID, acc.CredentialRef, raw, codelyExpiresAtMs(next), true); err != nil {
 		return err
 	}
 	return nil
+}
+
+// RefreshAllCodely 周期性对账并续期即将过期的 Codely 账号（不按 enabled 过滤，
+// 去掉 refreshable 单向门，凭据材料齐全时自动自愈）。
+func (m *Manager) RefreshAllCodely(ctx context.Context) {
+	now := nowMillis()
+	for _, acc := range m.Accounts(codelyProviderID) {
+		cred, err := m.codelyCredentialFor(acc.ID)
+		if err != nil || cred == nil {
+			continue
+		}
+		want := cred.RefreshToken != ""
+		if acc.Refreshable != want {
+			_ = m.UpdateAccount(acc.ID, func(a *Account) { a.Refreshable = want })
+		}
+		if !want {
+			continue
+		}
+		exp := codelyExpiresAtMs(cred)
+		if exp > 0 && exp-now > codelyRefreshLead.Milliseconds() {
+			continue
+		}
+		if err := m.RefreshCodelyAccount(ctx, acc.ID); err != nil && m.logger != nil {
+			m.logger.Warn("[jethub] codely 账号 %s 续期失败: %v", acc.ID, err)
+		}
+	}
 }
 
 // codelyISOFromJWT renders the JWT exp as an ISO timestamp ("" = unknown).

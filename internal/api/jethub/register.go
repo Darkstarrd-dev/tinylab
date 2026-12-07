@@ -97,10 +97,16 @@ func (h *Handler) Register(r chi.Router) {
 		h.RegisterAccio(r)
 		// R7-2: modelscope flows (pasted API key / balance).
 		h.RegisterModelscope(r)
-		// R7-3: autoclaw flows (SMS login / balance / claim / refresh).
+		// R7-3 / R12: autoclaw (CN SMS) + autoclawintl (Intl Z.ai OAuth).
 		h.RegisterAutoclaw(r)
 		// R10: codely flows (device-code login / refresh / balance / check-in).
 		h.RegisterCodely(r)
+		// R12: qiniu (pasted API key) + baizhi (API key / CDP browser + balance + PoW checkin).
+		h.RegisterQiniu(r)
+		h.RegisterBaizhi(r)
+		// R12: monkeycode/monkeycodeintl + magicrew/magicrewintl (CDP browser / manual + balance + checkin).
+		h.RegisterMonkeycode(r)
+		h.RegisterMagicrew(r)
 		// P4.9: backup export/import (original-format payload; the browser
 		// adds/removes the PBKDF2+AES-GCM encrypted shell).
 		r.Get("/backup/export", h.backupExport)
@@ -182,26 +188,24 @@ type providerDTO struct {
 // onboardingTaskProviders mirrors the original CREDITS_CAPABILITIES.onboardingTasks
 // set (ref credits-capabilities.js)：**一次性**奖励渠道。
 var onboardingTaskProviders = map[string]bool{
-	"loomy": true, "raccoon": true,
+	"loomy": true, "raccoon": true, "magicrew": true,
 }
 
 // claimKindOf mirrors the original split between dailyCheckin and
 // onboardingTasks: a provider whose ONLY claim endpoint is a one-time reward
 // must not be labelled as a daily check-in.
 func claimKindOf(provider string) string {
-	// raccoon 的「每日 300 积分」由**服务端按日自动发放**（账单里
-	// `biz_type: daily_grant`），**没有可选调用的签到端点** —— 它登记在
-	// onboardingTasks 上，故这里如实标成一次性。
-	if provider == "raccoon" {
-		return "onboarding"
-	}
+	// R12：raccoon 已接通真实每日签到（`GET /api/web/office/v3/setting_info`，
+	// 跨日首次调用 +300，ref 04cb045d），一次性登录奖励降为独立「新手任务」按钮
+	// （与 loomy 同型）。此前把它标成 onboarding 是因为本端只搬了一次性端点。
 	return "daily"
 }
 
 // permanentLockProviders mirrors the original PERMANENT_LOCK_PROVIDERS set
 // (ref src/jet-hub-rpc.ts): only these have two separable credit pools.
 var permanentLockProviders = map[string]bool{
-	"loomy": true, "buddy": true, "workbuddy": true,
+	"loomy": true, "buddy": true, "workbuddy": true, "baizhi": true,
+	"magicrew": true, "magicrewintl": true,
 }
 
 // rateLimitExemptProviders mirrors the original RATE_LIMIT_CAPABILITIES — the
@@ -461,23 +465,20 @@ func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
 	// Runtime-verified dead models (R5, ref f8748fa): 静态兜底表是编译期快照，
 	// 上游下架模型时它不会自己变 —— 实证记录过的模型不再播报。
 	gone := h.d.Manager.DeadModels(provider)
-	// 强制刷新：当请求 ?refresh=1 时清空远端缓存并重新拉取（对齐上游 catalog.refresh 机制）
+	// 强制刷新：当请求 ?refresh=1 时通过统一注册表清空远端缓存并重新拉取
 	if r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true" {
-		switch provider {
-		case "raccoon":
-			corejethub.InvalidateRaccoonCatalogCache()
-		case "loomy":
-			corejethub.InvalidateLoomyCatalogCache()
-		case "accio":
-			corejethub.InvalidateAccioCatalogCache()
-		}
+		corejethub.InvalidateCatalogCache(provider)
 		_ = h.d.Bridge.SyncKeys(provider)
 	}
-	// Dynamic model source wins (accio: remote catalog with offline fallback);
+	// Dynamic model source wins (remote catalog with offline fallback);
 	// the static product snapshot is the default.
 	models := prod.Models
 	if prod.ModelsFor != nil {
 		models = prod.ModelsFor(h.d.Manager)
+	}
+	// 与 Bridge.SyncKeys 保持一致：执行渠道可见性过滤（如 opencode 匿名态隐藏付费模型）。
+	if prod.ModelFilter != nil {
+		models = prod.ModelFilter(h.d.Manager, provider, models)
 	}
 	type modelEntry struct {
 		ID       string `json:"id"`
@@ -775,6 +776,10 @@ func (h *Handler) setPermanentLock(w http.ResponseWriter, r *http.Request) {
 	if err := h.d.Manager.SetPermanentLocked(provider, *req.Locked); err != nil {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// 永久积分锁已真实介入 Bridge.SyncKeys 选号过滤，切换后立刻同步桥接 Keys。
+	if h.d.Bridge != nil {
+		_ = h.d.Bridge.SyncKeys(provider)
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "locked": *req.Locked})
 }

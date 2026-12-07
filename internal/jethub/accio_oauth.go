@@ -122,6 +122,7 @@ func accioTokenRequest(ctx context.Context, path string, payload map[string]any)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", accioUserAgent)
 	resp, err := callbackClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("accio: %s 请求网络错误：%w", path, err)

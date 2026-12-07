@@ -42,6 +42,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -82,15 +83,32 @@ const (
 // ⚠️ 不随官方升级整体抬高 —— 推理路径的既有实测结论都是在 3.14.3 上取的).
 const zcodeAppVersionFallback = "3.14.3"
 
-// zcodeVersionGatedMinAppVersion is the minimum version the official client
-// requires for the version-gated paths (ref ZCODE_VERSION_GATED_MIN_APP_VERSION).
-// 营销投放查询与领取低于它会被静默降级（投放为空 / 1004 no permission）。
-const zcodeVersionGatedMinAppVersion = "3.16.3"
+// zcodeVersionGatedMinAppVersion / zcodeInferenceMinAppVersion / zcodeModelCatalogMinAppVersion
+// 对齐上游 ref zcode-upstream.ts（2026-11~12 实测拆分三档门控）：
+//   - 推理与营销门控：4.0.0（与 4.0 代身份块必须同代配对，否则 405+3012 / 营销空）；
+//   - 模型目录接口：4.1.2（低版本拉不到 GLM-5.4 CDN 入口）。
+const (
+	zcodeInferenceMinAppVersion    = "4.0.0"
+	zcodeVersionGatedMinAppVersion = "4.0.0"
+	zcodeModelCatalogMinAppVersion = "4.1.2"
+)
 
-// zcodeStableSessionID is the process-level pseudo session id (ref
-// ZCODE_STABLE_SESSION_ID): official client has one per conversation; we have no
-// conversation layer, so one per process is closer to reality than per request.
-var zcodeStableSessionID = zcodeNewDeviceMid()
+// zcodeSessionIDs 按 device_mid 隔离 X-Session-Id（ref zcode-upstream.ts:247-257），
+// 防止同进程内多个 ZCode 账号共用同一个 session id 被风控关联。
+var zcodeSessionIDs sync.Map
+
+func zcodeSessionIDFor(deviceMid string) string {
+	key := strings.TrimSpace(deviceMid)
+	if key == "" {
+		key = "_default"
+	}
+	if v, ok := zcodeSessionIDs.Load(key); ok {
+		return v.(string)
+	}
+	fresh := zcodeNewDeviceMid()
+	actual, _ := zcodeSessionIDs.LoadOrStore(key, fresh)
+	return actual.(string)
+}
 
 // zcodeCaptchaFallback is the built-in captcha config, used when the remote
 // config cannot be fetched (ref ZCODE_CAPTCHA_FALLBACK; config-fetch failure
@@ -152,20 +170,22 @@ func (c *ZcodeCredential) zcodeAppVersion() string {
 	return zcodeAppVersionFallback
 }
 
-// zcodeGatedAppVersion is the version used in **headers** (ref
-// zcodeVersionGatedAppVersion): max(clean credential version, 3.16.3).
-//
-// 只抬不降 —— 用户若在更新的官方客户端上登录（凭据写着 3.17.x），用他自己的
-// 版本号。⚠️ 不改凭据本身（那会让推理路径的既有实测结论一起作废）。
-func (c *ZcodeCredential) zcodeGatedAppVersion() string {
+// zcodeGatedAppVersionAt 返回 max(clean credential version, minVersion)。
+func (c *ZcodeCredential) zcodeGatedAppVersionAt(minVersion string) string {
 	version := c.zcodeAppVersion()
 	if version == zcodeAppVersionFallback {
-		return zcodeVersionGatedMinAppVersion
+		return minVersion
 	}
-	if zcodeCompareAppVersion(version, zcodeVersionGatedMinAppVersion) < 0 {
-		return zcodeVersionGatedMinAppVersion
+	if zcodeCompareAppVersion(version, minVersion) < 0 {
+		return minVersion
 	}
 	return version
+}
+
+// zcodeGatedAppVersion is the version used in **headers** (ref
+// zcodeVersionGatedAppVersion): max(clean credential version, 4.0.0).
+func (c *ZcodeCredential) zcodeGatedAppVersion() string {
+	return c.zcodeGatedAppVersionAt(zcodeVersionGatedMinAppVersion)
 }
 
 // zcodeValidAppVersion mirrors ref ZCODE_APP_VERSION_PATTERN:
@@ -259,7 +279,7 @@ func zcodeHeaders(cred *ZcodeCredential, withJSON bool, captcha *zcodeCaptchaPar
 		"X-Os-Category":        osCategory,
 		"X-Os-Version":         osVersion,
 		"X-ZCode-Agent":        "glm",
-		"X-Session-Id":         zcodeStableSessionID,
+		"X-Session-Id":         zcodeSessionIDFor(cred.DeviceMid),
 		"X-ZCode-Session-Type": "other",
 		"X-Request-Id":         zcodeNewDeviceMid(),
 		"X-ZCode-Trace-Id":     zcodeNewDeviceMid(),
@@ -344,15 +364,24 @@ func firstN(s string, n int) string {
 // `output_config.effort` when the requested level is declared here.
 var zcodeModelLevels = []string{"low", "high", "max"}
 
-// zcodeModelSupportsImage mirrors the catalog: only GLM-5.3-Flash has
-// `capabilities.vision === true` (GLM-5.3's capabilities object is empty).
-var zcodeModelSupportsImage = map[string]bool{"GLM-5.3-Flash": true}
+// zcodeModelSupportsImage mirrors the catalog: GLM-5.3-Flash 与 GLM-5.4 具备视觉能力。
+var zcodeModelSupportsImage = map[string]bool{
+	"GLM-5.3-Flash": true,
+	"GLM-5.4":       true,
+}
 
-// zcodeFallbackModels is the static catalog. ⚠️ 上游清单里还有 GLM-5-Turbo /
-// GLM-5.2，但两者在 Start Plan 下实测返回空响应（0/3 vs GLM-5.3 的 3/3），
-// 故**不列出** —— 列一个用不了的模型比不列更糟（ref 同款结论）。
+// zcodeKnownEffortModels 登记已知支持 low/high/max 推理档位的模型（不区分大小写）。
+var zcodeKnownEffortModels = map[string]bool{
+	"glm-5.3-flash": true,
+	"glm-5.3":       true,
+	"glm-5.4":       true,
+}
+
+// zcodeFallbackModels is the static catalog（含 2026-12-06 官方实测 GLM-5.4：
+// 512K ctx / 128K max / vision / low·high·max，ref 3b854201）。
 func zcodeFallbackModels() ModelTable {
 	return ModelTable{
+		{ID: "GLM-5.4", QuotaType: "limited", Note: "ctx 524288; max 131072; vision; efforts low/high/max"},
 		{ID: "GLM-5.3-Flash", QuotaType: "limited", Note: "ctx 1000000; 1M tokens; vision"},
 		{ID: "GLM-5.3", QuotaType: "limited", Note: "ctx 1000000; 1M tokens"},
 	}
@@ -364,14 +393,7 @@ func zcodeModelDeclaresEffort(model, effort string) bool {
 	if effort == "" {
 		return false
 	}
-	known := false
-	for _, md := range zcodeFallbackModels() {
-		if md.ID == model {
-			known = true
-			break
-		}
-	}
-	if !known {
+	if !zcodeKnownEffortModels[strings.ToLower(strings.TrimSpace(model))] {
 		return false
 	}
 	for _, level := range zcodeModelLevels {
@@ -392,6 +414,7 @@ func init() {
 		}
 		return c.ZcodeJWT, nil
 	})
+	RegisterCatalogInvalidator("zcode", InvalidateZcodeCatalogCache)
 }
 
 // zcodeOpenURL opens a URL with the platform browser (thin wrapper so the

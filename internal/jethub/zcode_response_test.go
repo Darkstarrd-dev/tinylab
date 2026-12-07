@@ -286,8 +286,12 @@ func TestZcodeInterceptAnthropicStreamPassesThrough(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, "https://localhost/v1/messages", nil)
 	resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(minimaxReasoningSSE)), Header: http.Header{}}
 	out, _, err := m.zcodeInterceptResponse(req, resp, accountID, "GLM-5.3", true)
-	if err != nil || out != nil {
-		t.Fatalf("native Anthropic streaming must pass through untouched (out=%v err=%v)", out, err)
+	if err != nil || out == nil {
+		t.Fatalf("native Anthropic streaming must return stitched reader preserving peeked frame (out=%v err=%v)", out, err)
+	}
+	got, _ := io.ReadAll(out)
+	if string(got) != minimaxReasoningSSE {
+		t.Fatalf("native Anthropic streaming lost peeked bytes: got len=%d want len=%d", len(got), len(minimaxReasoningSSE))
 	}
 }
 

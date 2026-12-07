@@ -33,6 +33,19 @@ var codelyCatalogCache = struct {
 	inflight bool
 }{}
 
+func init() {
+	RegisterCatalogInvalidator(codelyProviderID, InvalidateCodelyCatalogCache)
+}
+
+// InvalidateCodelyCatalogCache clears the in-memory Codely remote catalog cache.
+func InvalidateCodelyCatalogCache() {
+	codelyCatalogCache.Lock()
+	codelyCatalogCache.models = nil
+	codelyCatalogCache.fetched = time.Time{}
+	codelyCatalogCache.failed = false
+	codelyCatalogCache.Unlock()
+}
+
 // codelyParseModelStatus is the pure parse step: models[].modelGroup, deduped
 // in remote order. Model ids are kept verbatim (no invented display names).
 func codelyParseModelStatus(raw []byte) []string {

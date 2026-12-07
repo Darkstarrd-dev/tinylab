@@ -39,7 +39,7 @@ type ProviderMeta struct {
 var defaultProviders = []ProviderMeta{
 	{ID: "codearts", DisplayName: "CodeArts Agent", Description: "华为云 CodeArts", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	{ID: "buddy", DisplayName: "CodeBuddy", Description: "腾讯 CodeBuddy（中国版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
-	{ID: "workbuddy", DisplayName: "WorkBuddy", Description: "腾讯 WorkBuddy（国际版）", HasBalance: true, LoginModes: []string{"url"}},
+	{ID: "workbuddy", DisplayName: "WorkBuddy", Description: "腾讯 WorkBuddy（国际版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	{ID: "lobsterai", DisplayName: "LobsterAI", Description: "有道 LobsterAI", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	{ID: "qoder", DisplayName: "Qoder", Description: "阿里系 Qoder（国际版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	{ID: "qodercn", DisplayName: "Qoder 中国版", Description: "阿里系 Qoder（中国版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
@@ -75,12 +75,24 @@ var defaultProviders = []ProviderMeta{
 	// body（头上放 Bearer 恒 200+流内 402）；额度只读（credit 计，无签到）。
 	{ID: "accio", DisplayName: "Accio (阿里)", Description: "阿里 Accio Work（阿里云 AI 门户）", HasCredits: false, HasBalance: true, LoginModes: []string{"url"}},
 	// R7-2: ModelScope 魔搭社区 — API Key 凭据，OpenAI 兼容推理端点，魔粒余额端点。
-	{ID: "modelscope", DisplayName: "ModelScope (魔搭)", Description: "阿里达摩院魔搭社区（API Key 凭据）", HasBalance: true, LoginModes: []string{"apikey"}},
+	{ID: "modelscope", DisplayName: "ModelScope (魔搭)", Description: "阿里达摩院魔搭社区（API Key 凭据，支持中国/国际站）", HasCredits: true, HasBalance: true, LoginModes: []string{"apikey"}},
 	// R7-3: AutoClaw (智谱清言桌面端) — 手机号短信登录，动态 MD5 签名，积分钱包余额，每日签到。
 	{ID: "autoclaw", DisplayName: "AutoClaw (智谱)", Description: "智谱清言桌面端（手机号短信登录）", HasCredits: true, HasBalance: true, LoginModes: []string{"sms"}},
+	// R12: AutoClaw 国际版 — Z.ai OAuth 回调登录（固定白名单端口 + Connection: close），共用推理与钱包协议。
+	{ID: "autoclawintl", DisplayName: "AutoClaw (国际版)", Description: "智谱清言国际版（Z.ai OAuth 登录）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	// R10: Codely（Unity 团结引擎）— 自有设备码轮询登录；推理先换发 sk- CLI key
 	// 再做 HMAC 签名。额度以积分计（usage/summary），每日签到走 points/check-in。
 	{ID: "codely", DisplayName: "Codely (Unity)", Description: "Unity 团结引擎（设备码登录 + HMAC 签名推理）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
+	// R12: Qiniu（七牛云 AI）— 长期静态 API Key，OpenAI 兼容推理 + 免鉴权远端目录（无余额/签到端点）。
+	{ID: "qiniu", DisplayName: "Qiniu (七牛云)", Description: "七牛云 AI 大模型推理（静态 API Key）", HasCredits: false, HasBalance: false, LoginModes: []string{"apikey"}},
+	// R12: BaiZhiCloud（百智云）— Anthropic Messages 推理 + 控制台 Cookie 积分钱包 & 每日 Cap PoW 签到。
+	{ID: "baizhi", DisplayName: "百智云", Description: "百智云大模型商店（Anthropic 协议；浏览器捕获或 API Key）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	// R12: MonkeyCode（国内/国际站）— Anthropic Messages + HMAC-SHA256 Prompt 签名；Cookie 查钱包与每日 Cap PoW 签到。
+	{ID: "monkeycode", DisplayName: "MonkeyCode", Description: "MonkeyCode 中国版（Anthropic 协议 + Prompt 签名）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	{ID: "monkeycodeintl", DisplayName: "MonkeyCode 国际版", Description: "MonkeyCode 国际版（Anthropic 协议 + Prompt 签名）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	// R12: Magicrew（超级麦吉 / MagiCrew 国际版）— OpenAI 兼容 + 2h 网关密钥串行续期 + 多包到期余额 + 每日登录积分。
+	{ID: "magicrew", DisplayName: "超级麦吉", Description: "超级麦吉中国版（letsmagic.cn；每日 +200 积分 + 新人任务）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	{ID: "magicrewintl", DisplayName: "MagiCrew", Description: "MagiCrew 国际版（magicrew.ai；每日 +50 积分）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
 }
 
 // Providers returns the static provider metadata list (a copy).
@@ -122,12 +134,16 @@ type accountEntry struct {
 	// 用户点「轮换指纹」时 +1 即可整体换一份新的 project id。
 	OpencodeFingerprintGeneration int `json:"opencodeFingerprintGeneration,omitempty"`
 	// OpencodeProxy is the account's egress proxy (ref
-	// ProviderAccountEntry.opencodeProxy)。
-	//
-	// ⚠️ 本端**仅原样保留**（备份双向兼容：原版导出的条目带这个字段，丢掉就是
-	// 静默的数据损失），尚未接线 —— 本端没有 per-account 出口，出站走 provider
-	// 级的 Use Proxy 开关（见 docs/jethub-upstream-sync.md §5 的有意差异条目）。
+	// ProviderAccountEntry.opencodeProxy)，已接入 per-key transport（§3.10）。
 	OpencodeProxy string `json:"opencodeProxy,omitempty"`
+	// 以下 6 个字段对齐上游 ProviderAccountEntry（src/types.ts:52-241），确保
+	// 备份导入/导出双向无损透传，同时支持封禁态展示与渠道级账号代理。
+	PolicyBlockedAtMs           int64  `json:"policyBlockedAtMs,omitempty"`
+	PolicyBlockedMessage        string `json:"policyBlockedMessage,omitempty"`
+	TraeCheckinDeviceGeneration int    `json:"traeCheckinDeviceGeneration,omitempty"`
+	GeminiProxy                 string `json:"geminiProxy,omitempty"`
+	QoderProxy                  string `json:"qoderProxy,omitempty"`
+	MinimaxIntlProxy            string `json:"minimaxIntlProxy,omitempty"`
 }
 
 // accountsFile is the persisted shape of accounts.json: account index +
@@ -170,10 +186,15 @@ type Account struct {
 	RotationOrder int `json:"rotationOrder"`
 
 	// OpencodeFingerprintGeneration / OpencodeProxy are the per-account opencode
-	// dimensions (ref ProviderAccountEntry 的同名字段)：指纹代次可轮换，
-	// 出口代理原样保留（尚未接线，见 accountEntry 的注释）。
+	// dimensions (ref ProviderAccountEntry 的同名字段)：指纹代次可轮换，出口代理已接线。
 	OpencodeFingerprintGeneration int    `json:"opencodeFingerprintGeneration,omitempty"`
 	OpencodeProxy                 string `json:"opencodeProxy,omitempty"`
+	PolicyBlockedAtMs             int64  `json:"policyBlockedAtMs,omitempty"`
+	PolicyBlockedMessage          string `json:"policyBlockedMessage,omitempty"`
+	TraeCheckinDeviceGeneration   int    `json:"traeCheckinDeviceGeneration,omitempty"`
+	GeminiProxy                   string `json:"geminiProxy,omitempty"`
+	QoderProxy                    string `json:"qoderProxy,omitempty"`
+	MinimaxIntlProxy              string `json:"minimaxIntlProxy,omitempty"`
 	// Anonymous marks the provider's anonymous channel (opencode 的 `public`).
 	// 面板据此打「匿名」标签并解释「额度按出口 IP 计」。
 	//
@@ -254,6 +275,10 @@ type Manager struct {
 	// "1 success N invalid_grant" — serialize per ref with a re-read inside
 	// the lock (accio_refresh.go).
 	accioRefreshLocks sync.Map
+
+	// refreshLocks 为全渠道通用的 per-(provider, credentialRef) 续期串行锁，
+	// 防止并发刷新消费同一枚一次性 refresh_token。
+	refreshLocks sync.Map
 
 	// sharedClients lazily-built outbound clients (direct + proxy-routed).
 	sharedClients jethubClients
@@ -628,9 +653,8 @@ func (m *Manager) ReorderAccounts(provider string, ids []string) error {
 // AddAccount appends a new account entry (login flows call this after
 // generating the id/credentialRef pair).
 func (m *Manager) AddAccount(a Account) error {
-	// 账号集变化 ⇒ 渠道级余额合计（Monitor 用）失效。⚠️ 必须在取状态锁**之前**
-	// 调用：balanceMu 与 m.mu 不得嵌套获取（见 InvalidateBalanceSummary 的锁序注释）。
-	InvalidateBalanceSummary("")
+	// 账号集变化 ⇒ 仅使该渠道的余额合计失效（锁序：balanceMu 不得在 m.mu 内获取）。
+	InvalidateBalanceSummary(a.Provider)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Idempotent guard: duplicate ids are rejected.
@@ -690,19 +714,24 @@ var ErrNotFound = fmt.Errorf("jethub: account not found")
 
 // UpdateAccount patches nickname/enabled/expiresAt/refreshable of an account.
 func (m *Manager) UpdateAccount(id string, patch func(*Account)) error {
-	// enabled 开关直接改变「哪些账号参与余额合计」⇒ 合计失效（锁序同 AddAccount）。
-	InvalidateBalanceSummary("")
+	var provider string
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for i := range m.accounts.Accounts {
 		if m.accounts.Accounts[i].ID != id {
 			continue
 		}
+		provider = m.accounts.Accounts[i].Provider
 		a := m.accounts.Accounts[i].toAccount()
 		patch(&a)
 		m.accounts.Accounts[i] = accountEntryFromAccount(a)
-		return m.saveAccountsLocked()
+		err := m.saveAccountsLocked()
+		m.mu.Unlock()
+		if err == nil && provider != "" {
+			InvalidateBalanceSummary(provider)
+		}
+		return err
 	}
+	m.mu.Unlock()
 	return ErrNotFound
 }
 
@@ -722,29 +751,32 @@ func (m *Manager) DeleteAccount(id string) error {
 
 // deleteAccountEntry is the locked half of DeleteAccount.
 func (m *Manager) deleteAccountEntry(id string) error {
-	// 账号集变化 ⇒ 余额合计失效（同 AddAccount 的锁序要求）。
-	InvalidateBalanceSummary("")
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	for i, a := range m.accounts.Accounts {
 		if a.ID != id {
 			continue
 		}
+		provider := a.Provider
 		if perProvider, ok := m.credentials[a.Provider]; ok {
 			delete(perProvider, a.CredentialRef)
 		}
 		m.accounts.Accounts = append(m.accounts.Accounts[:i], m.accounts.Accounts[i+1:]...)
-		return m.saveAccountsLocked()
+		err := m.saveAccountsLocked()
+		m.mu.Unlock()
+		if err == nil && provider != "" {
+			InvalidateBalanceSummary(provider)
+		}
+		return err
 	}
+	m.mu.Unlock()
 	return ErrNotFound
 }
 
 // SetCredential stores the credential JSON for an account ref and refreshes
 // the account's expiresAt/refreshable display fields.
 func (m *Manager) SetCredential(provider, credentialRef string, credentialJSON []byte, expiresAt int64, refreshable bool) error {
-	// 新凭据 = 该账号第一次「查得到余额」（登录流程先落账号、后落凭据）⇒ 合计
-	// 失效，让 Monitor 立刻显示读数而不是等满 120s（锁序同 AddAccount）。
-	InvalidateBalanceSummary("")
+	// 新凭据 = 该账号第一次「查得到余额」⇒ 仅使该渠道合计失效（锁序同 AddAccount）。
+	InvalidateBalanceSummary(provider)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.credentials[provider] == nil {
@@ -889,10 +921,13 @@ func (m *Manager) ClearModelRateLimits(provider, accountID string) (int, error) 
 		}
 		for modelID := range e.ModelRateLimits {
 			if !isBookkeepingRateLimitKey(modelID) {
+				delete(e.ModelRateLimits, modelID)
 				cleared++
 			}
 		}
-		e.ModelRateLimits = nil
+		if len(e.ModelRateLimits) == 0 {
+			e.ModelRateLimits = nil
+		}
 	}
 	if cleared == 0 {
 		return 0, nil
@@ -994,6 +1029,12 @@ func (e accountEntry) toAccount() Account {
 		Refreshable: e.Refreshable, ModelRateLimits: e.ModelRateLimits,
 		OpencodeFingerprintGeneration: e.OpencodeFingerprintGeneration,
 		OpencodeProxy:                 e.OpencodeProxy,
+		PolicyBlockedAtMs:             e.PolicyBlockedAtMs,
+		PolicyBlockedMessage:          e.PolicyBlockedMessage,
+		TraeCheckinDeviceGeneration:   e.TraeCheckinDeviceGeneration,
+		GeminiProxy:                   e.GeminiProxy,
+		QoderProxy:                    e.QoderProxy,
+		MinimaxIntlProxy:              e.MinimaxIntlProxy,
 	}
 }
 
@@ -1005,5 +1046,11 @@ func accountEntryFromAccount(a Account) accountEntry {
 		Refreshable: a.Refreshable, ModelRateLimits: a.ModelRateLimits,
 		OpencodeFingerprintGeneration: a.OpencodeFingerprintGeneration,
 		OpencodeProxy:                 a.OpencodeProxy,
+		PolicyBlockedAtMs:             a.PolicyBlockedAtMs,
+		PolicyBlockedMessage:          a.PolicyBlockedMessage,
+		TraeCheckinDeviceGeneration:   a.TraeCheckinDeviceGeneration,
+		GeminiProxy:                   a.GeminiProxy,
+		QoderProxy:                    a.QoderProxy,
+		MinimaxIntlProxy:              a.MinimaxIntlProxy,
 	}
 }

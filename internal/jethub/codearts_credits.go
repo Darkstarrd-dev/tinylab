@@ -7,17 +7,22 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
+	"time"
 )
 
 // CodeArts snap-access ops endpoints (1:1 from ref codearts-credits.ts).
 const (
-	codeartsOpsDeliveryPath = "/v1/ops/delivery?channel=IDE"
-	codeartsOpsClaimPath    = "/v1/ops/claim"
-	codeartsOpsConfirmPath  = "/v1/ops/confirm"
-	codeartsPackageInfoPath = "/snap-manager/v1/statistics/plugin"
+	codeartsOpsDeliveryPath  = "/v1/ops/delivery?channel=IDE"
+	codeartsOpsClaimPath     = "/v1/ops/claim"
+	codeartsOpsConfirmPath   = "/v1/ops/confirm"
+	codeartsPackageInfoPath  = "/snap-manager/v1/statistics/plugin"
+	codeartsBenefitClaimPath = "/api/v1/benefit/claim"
 	// Daily check-in activity type (USER_LOGIN only; invite/newcomer/student
 	// activities are not daily check-ins).
 	codeartsDailyLoginType = "USER_LOGIN"
+	// codeartsAlreadyClaimedCode 是重复领取每日签到时的服务端幂等业务码（ref codearts-credits.ts）。
+	codeartsAlreadyClaimedCode = 40001
 )
 
 // codeartsSnapBase is the snap-access gateway base URL shared by the
@@ -27,6 +32,12 @@ var codeartsSnapBase = func() string { return "https://snap-access.cn-north-4.my
 
 // setSnapBase overrides the snap-access base (test hook).
 func setSnapBase(u string) { codeartsSnapBase = func() string { return u } }
+
+// codeartsOpengwBase 是华为 opengw 网关基址（benefit 领取 + gateway/config 目录共用）。
+var codeartsOpengwBase = func() string { return "https://opengw.developer.huaweicloud.com" }
+
+// setOpengwBase overrides the opengw base (test hook).
+func setOpengwBase(u string) { codeartsOpengwBase = func() string { return u } }
 
 // CreditBalance is the provider-agnostic balance snapshot for the UI.
 type CreditBalance struct {
@@ -120,8 +131,9 @@ func (m *Manager) codeartsSignedGet(ctx context.Context, cred *CodeArtsCredentia
 	return out, nil
 }
 
-// codeartsSignedPost performs a signed POST with a JSON body.
-func (m *Manager) codeartsSignedPost(ctx context.Context, cred *CodeArtsCredential, url, body string) (map[string]any, error) {
+// codeartsSignedPost performs a signed POST with a JSON body and optional
+// unsigned headers appended AFTER signing (never inside canonical headers).
+func (m *Manager) codeartsSignedPost(ctx context.Context, cred *CodeArtsCredential, url, body string, extraUnsigned ...map[string]string) (map[string]any, error) {
 	signed, err := SignHuaweiRequest(cred.AccessKeyID, cred.SecretAccessKey, cred.SecurityToken, "POST", url, []byte(body), nil)
 	if err != nil {
 		return nil, err
@@ -132,6 +144,11 @@ func (m *Manager) codeartsSignedPost(ctx context.Context, cred *CodeArtsCredenti
 	}
 	ApplySignedHeaders(req.Header.Set, signed)
 	req.Header.Set("Content-Type", "application/json")
+	for _, extra := range extraUnsigned {
+		for k, v := range extra {
+			req.Header.Set(k, v)
+		}
+	}
 	resp, err := m.httpClient("codearts").Do(req)
 	if err != nil {
 		return nil, err
@@ -151,41 +168,53 @@ func (m *Manager) codeartsSignedPost(ctx context.Context, cred *CodeArtsCredenti
 	return out, nil
 }
 
-// codeartsAccountInfo queries the package info endpoint and reports whether
-// the account is credit-billed (the precondition for daily claims).
-func (m *Manager) codeartsAccountInfo(ctx context.Context, cred *CodeArtsCredential) (isCredit, isToken bool, metrics any, err error) {
+// codeartsAccountInfo queries the package info endpoint and returns account
+// package flags, metrics slice, and top-level end_date raw value.
+func (m *Manager) codeartsAccountInfo(ctx context.Context, cred *CodeArtsCredential) (isCredit, isToken bool, metrics any, endDateRaw any, err error) {
 	data, err := m.codeartsSignedGet(ctx, cred, codeartsSnapBase()+codeartsPackageInfoPath, map[string]string{
 		"Agent-Type": "PromptCenter", // appended AFTER signing (never inside)
 		"X-Language": "zh-cn",
 	})
 	if err != nil {
-		return false, false, nil, err
+		return false, false, nil, nil, err
 	}
 	pkg, _ := data["package"].(map[string]any)
 	isCredit = boolOf(pkg["is_credit_package"])
 	isToken = boolOf(pkg["is_token_package"])
-	return isCredit, isToken, data["metrics"], nil
+	return isCredit, isToken, data["metrics"], data["end_date"], nil
+}
+
+// codeartsEnvelopeCode 从 ops 信封响应中读取整型业务码（兼容数字与数字字符串）；无 code 字段返回 (0, false)。
+func codeartsEnvelopeCode(doc map[string]any) (int, bool) {
+	if doc == nil {
+		return 0, false
+	}
+	v, ok := doc["code"]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch t := v.(type) {
+	case float64:
+		return int(t), true
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
 // ClaimCodeArtsDaily executes the full daily check-in flow for one account:
-// 1) account-type gate; 2) activity list; 3) claimable check; 4) claim;
-// 5) confirm when the response carries an id. The precheck is the only
-// idempotence guard (the protocol has no idempotency key).
+// 1) account-type info; 2) activity list; 3) claimable check; 4) claim (40001 → already-claimed);
+// 5) confirm when the response carries an id.
 func (m *Manager) ClaimCodeArtsDaily(ctx context.Context, accountID string) (*ClaimOutcome, error) {
 	cred, err := m.credentialForAccount("codearts", accountID)
 	if err != nil {
 		return nil, err
 	}
-	isCredit, isToken, _, err := m.codeartsAccountInfo(ctx, cred)
+	isCredit, isToken, _, _, err := m.codeartsAccountInfo(ctx, cred)
 	if err != nil {
 		return nil, fmt.Errorf("账户信息查询失败：%v", err)
-	}
-	if !isCredit {
-		msg := "非积分计费账户，不在积分活动范围"
-		if isToken {
-			msg = "Token 计费账户，不在积分活动范围"
-		}
-		return &ClaimOutcome{Kind: "inactive", Message: msg}, nil
 	}
 
 	activities, err := m.codeartsSignedGet(ctx, cred, codeartsSnapBase()+codeartsOpsDeliveryPath, map[string]string{
@@ -195,7 +224,10 @@ func (m *Manager) ClaimCodeArtsDaily(ctx context.Context, accountID string) (*Cl
 	if err != nil {
 		return nil, fmt.Errorf("活动列表查询失败：%v", err)
 	}
-	items, _ := activities["data"].(map[string]any)["items"].([]any)
+	var items []any
+	if dataMap, _ := activities["data"].(map[string]any); dataMap != nil {
+		items, _ = dataMap["items"].([]any)
+	}
 	var daily map[string]any
 	for _, it := range items {
 		item, ok := it.(map[string]any)
@@ -206,6 +238,13 @@ func (m *Manager) ClaimCodeArtsDaily(ctx context.Context, accountID string) (*Cl
 		break
 	}
 	if daily == nil {
+		if !isCredit {
+			msg := "非积分计费账户，不在积分活动范围"
+			if isToken {
+				msg = "Token 计费账户，不在积分活动范围"
+			}
+			return &ClaimOutcome{Kind: "inactive", Message: msg}, nil
+		}
 		return &ClaimOutcome{Kind: "inactive", Message: "未找到每日签到活动"}, nil
 	}
 	if !boolOf(daily["claimable"]) {
@@ -220,20 +259,106 @@ func (m *Manager) ClaimCodeArtsDaily(ctx context.Context, accountID string) (*Cl
 		return &ClaimOutcome{Kind: "failed", Message: "活动缺少 campaignId，无法领取"}, nil
 	}
 
+	snapExtras := map[string]string{
+		"Agent-Type": "PromptCenter",
+		"X-Language": "zh-cn",
+	}
 	claimBody := fmt.Sprintf(`{"campaignId":%q,"channel":"IDE"}`, campaignID)
-	claimResult, err := m.codeartsSignedPost(ctx, cred, codeartsSnapBase()+codeartsOpsClaimPath, claimBody)
+	claimResult, err := m.codeartsSignedPost(ctx, cred, codeartsSnapBase()+codeartsOpsClaimPath, claimBody, snapExtras)
 	if err != nil {
+		// 非 2xx 下若响应体仍带业务码 40001，同样判为 already-claimed。
+		if he, ok := err.(*HTTPError); ok {
+			var errDoc map[string]any
+			if json.Unmarshal([]byte(he.Body), &errDoc) == nil {
+				if code, has := codeartsEnvelopeCode(errDoc); has && code == codeartsAlreadyClaimedCode {
+					return &ClaimOutcome{Kind: "already-claimed", Message: "今天已领取"}, nil
+				}
+			}
+		}
 		return nil, err
+	}
+	if code, has := codeartsEnvelopeCode(claimResult); has && code != 0 {
+		if code == codeartsAlreadyClaimedCode {
+			return &ClaimOutcome{Kind: "already-claimed", Message: "今天已领取"}, nil
+		}
+		msg := firstNonEmpty(strOf(claimResult["message"]), strOf(claimResult["msg"]), fmt.Sprintf("业务码 %d", code))
+		return &ClaimOutcome{Kind: "failed", Message: msg}, nil
 	}
 	// Confirm when the server requires it (benefit.id != null); a confirm
 	// failure does NOT fail the claim (credits are already pending).
 	if dataMap, _ := claimResult["data"].(map[string]any); dataMap != nil {
 		if _, hasID := dataMap["id"]; hasID && dataMap["id"] != nil {
 			confirmBody := fmt.Sprintf(`{"campaignId":%q}`, campaignID)
-			_, _ = m.codeartsSignedPost(ctx, cred, codeartsSnapBase()+codeartsOpsConfirmPath, confirmBody)
+			_, _ = m.codeartsSignedPost(ctx, cred, codeartsSnapBase()+codeartsOpsConfirmPath, confirmBody, snapExtras)
 		}
 	}
 	return &ClaimOutcome{Kind: "claimed", Credit: claimCreditOf(claimResult, daily)}, nil
+}
+
+// ClaimCodeArtsBenefit 领取 CodeArts 限时福利包（opengw POST /api/v1/benefit/claim，幂等）。
+// 对齐 ref codearts-credits.ts claimCodeArtsBenefit：成功判据为 HTTP 2xx 且 error_code == "0000"。
+// X-Language 在签名后追加（不参与 SDK-HMAC-SHA256 签名计算）。
+func (m *Manager) ClaimCodeArtsBenefit(ctx context.Context, accountID string) error {
+	cred, err := m.credentialForAccount("codearts", accountID)
+	if err != nil {
+		return err
+	}
+	url := codeartsOpengwBase() + codeartsBenefitClaimPath
+	resp, err := m.codeartsSignedPost(ctx, cred, url, "{}", map[string]string{
+		"X-Language": "zh-cn",
+	})
+	if err != nil {
+		return fmt.Errorf("jethub: codearts benefit claim failed: %w", err)
+	}
+	if errCode := strOf(resp["error_code"]); errCode != "0000" {
+		errMsg := firstNonEmpty(strOf(resp["error_msg"]), strOf(resp["message"]), "unknown error")
+		return fmt.Errorf("jethub: codearts benefit claim rejected (error_code=%q): %s", errCode, errMsg)
+	}
+	return nil
+}
+
+// parseCodeArtsEndDateMs 解析 statistics/plugin 顶层 end_date 为毫秒时间戳：
+// 支持纯日期 YYYY-MM-DD（按 UTC 00:00:00，对齐 JS Date.parse）、RFC3339 / 常见日期时间、
+// 以及秒/毫秒数字时间戳；解析不出返回 0（未知 ⇒ 归长期桶）。
+func parseCodeArtsEndDateMs(raw any) int64 {
+	switch v := raw.(type) {
+	case float64:
+		if v <= 0 {
+			return 0
+		}
+		n := int64(v)
+		if n > 1_000_000_000_000 {
+			return n
+		}
+		return n * 1000
+	case string:
+		s := strings.TrimSpace(v)
+		if s == "" {
+			return 0
+		}
+		if isAllDigits(s) {
+			n := parsePositiveInt(s)
+			if n <= 0 {
+				return 0
+			}
+			if n > 1_000_000_000_000 {
+				return n
+			}
+			return n * 1000
+		}
+		for _, layout := range []string{
+			time.RFC3339,
+			time.RFC3339Nano,
+			"2006-01-02T15:04:05",
+			"2006-01-02 15:04:05",
+			"2006-01-02",
+		} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.UTC().UnixMilli()
+			}
+		}
+	}
+	return 0
 }
 
 // CodeArtsBalance queries the credit balance for the UI.
@@ -242,10 +367,11 @@ func (m *Manager) CodeArtsBalance(ctx context.Context, accountID string) (*Credi
 	if err != nil {
 		return nil, err
 	}
-	_, _, metrics, err := m.codeartsAccountInfo(ctx, cred)
+	_, _, metrics, endDateRaw, err := m.codeartsAccountInfo(ctx, cred)
 	if err != nil {
 		return nil, err
 	}
+	packageEndMs := parseCodeArtsEndDateMs(endDateRaw)
 	out := &CreditBalance{Packages: []CreditPackage{}}
 	items, _ := metrics.([]any)
 	var total float64
@@ -270,9 +396,20 @@ func (m *Manager) CodeArtsBalance(ctx context.Context, accountID string) (*Credi
 		if amount <= 0 && remain <= 0 {
 			continue
 		}
-		out.Packages = append(out.Packages, CreditPackage{
-			Name: name, Remaining: remain, Total: amount, Used: numOf(item["package_credit_used"]),
-		})
+		pkg := CreditPackage{
+			Name:      name,
+			Unit:      "credit",
+			Remaining: remain,
+			Total:     amount,
+			Used:      numOf(item["package_credit_used"]),
+			Active:    true,
+		}
+		// 仅基础积分包随套餐周期（顶层 end_date）到期；赠送包与按需包不套用套餐周期。
+		if name == "usageBasicPackageCredit" && packageEndMs > 0 {
+			pkg.DeductionEndTime = packageEndMs
+			pkg.ExpiresAt = time.UnixMilli(packageEndMs).UTC().Format(time.RFC3339)
+		}
+		out.Packages = append(out.Packages, pkg)
 	}
 	if !saw {
 		return nil, fmt.Errorf("jethub: 账户无积分口径")

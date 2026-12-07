@@ -15,6 +15,7 @@ package jethub
 import (
 	"context"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
@@ -45,16 +46,35 @@ func (h *Handler) providerBalances(w http.ResponseWriter, r *http.Request) {
 	if h.d.Manager != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), balanceSummaryTimeout)
 		defer cancel()
+		// 有限并发（6 路）：避免某个慢上游把排在后面的渠道饿死在 30s 总预算里。
+		const maxConcurrency = 6
+		sem := make(chan struct{}, maxConcurrency)
+		var mu sync.Mutex
+		var wg sync.WaitGroup
 		for _, meta := range corejethub.Providers() {
 			if !meta.HasBalance {
 				continue
 			}
-			sum, err := h.d.Manager.BalanceSummaryOf(ctx, meta.ID)
-			if err != nil || sum == nil || len(sum.Groups) == 0 {
-				continue
-			}
-			out[meta.ID] = sum
+			pid := meta.ID
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				sum, err := h.d.Manager.BalanceSummaryOf(ctx, pid)
+				if err != nil || sum == nil || len(sum.Groups) == 0 {
+					return
+				}
+				mu.Lock()
+				out[pid] = sum
+				mu.Unlock()
+			}()
 		}
+		wg.Wait()
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"balances": out})
 }
