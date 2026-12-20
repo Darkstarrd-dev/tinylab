@@ -17,23 +17,27 @@ import (
 // handling. ⚠️ The business code lives at base_resp.status_code (NOT code),
 // and `invalid timezone_id` also arrives as HTTP 200 — status-only reading
 // would treat it as success. Never throws (batch callers count by kind).
+// The second return is the **raw response body** — callers that need JSON
+// key order (the remote model catalog) must parse from it; encoding/json
+// maps drop insertion order.
 //
 // ⚠️ 签到两个端点**不走这里**：必须用 buildMinimaxSignedSigninRequest 的
 // 官方签名形态（裸 Bearer 会被上游「假成功」骗过，见 minimax_signin.go）。
-func (m *Manager) minimaxEnvelope(ctx context.Context, provider string, cred *MinimaxCredential, method, url, body string) (map[string]any, int64, string, bool) {
+func (m *Manager) minimaxEnvelope(ctx context.Context, provider string, cred *MinimaxCredential, method, url, body string) (map[string]any, []byte, int64, string, bool) {
 	return m.minimaxDoJSON(ctx, provider, method, url, body, minimaxHeaders(cred, body != ""))
 }
 
 // minimaxDoJSON executes a business request with the given headers and
 // applies the base_resp.status_code envelope handling. Shared by the plain
 // Bearer path (minimaxEnvelope) and the signed signin path.
-func (m *Manager) minimaxDoJSON(ctx context.Context, provider, method, url, body string, headers map[string]string) (map[string]any, int64, string, bool) {
+// raw 为原始响应体（成功与业务码非零路径都返回；传输/解析失败为 nil）。
+func (m *Manager) minimaxDoJSON(ctx context.Context, provider, method, url, body string, headers map[string]string) (map[string]any, []byte, int64, string, bool) {
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if body != "" {
 		req, err = http.NewRequestWithContext(ctx, method, url, strReader(body))
 	}
 	if err != nil {
-		return nil, -1, err.Error(), false
+		return nil, nil, -1, err.Error(), false
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
@@ -65,22 +69,22 @@ func (m *Manager) minimaxDoJSON(ctx context.Context, provider, method, url, body
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, -1, err.Error(), false
+		return nil, nil, -1, err.Error(), false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusPermanentRedirect || resp.StatusCode == http.StatusFound {
 		loc := resp.Header.Get("Location")
 		if provider == "minimaxintl" && strings.Contains(strings.ToLower(loc), "minimaxi.com") {
-			return nil, int64(resp.StatusCode), "MiniMax 国际版被地理分流重定向至国内站（307），请开启该渠道 Use Proxy 或切换非大陆出口后重试", false
+			return nil, nil, int64(resp.StatusCode), "MiniMax 国际版被地理分流重定向至国内站（307），请开启该渠道 Use Proxy 或切换非大陆出口后重试", false
 		}
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	var payload map[string]any
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return nil, int64(resp.StatusCode), fmt.Sprintf("凭据已失效（HTTP %d），请重新登录该账号", resp.StatusCode), false
+			return nil, nil, int64(resp.StatusCode), fmt.Sprintf("凭据已失效（HTTP %d），请重新登录该账号", resp.StatusCode), false
 		}
-		return nil, int64(resp.StatusCode), fmt.Sprintf("服务端返回了非 JSON 响应（HTTP %d）", resp.StatusCode), false
+		return nil, nil, int64(resp.StatusCode), fmt.Sprintf("服务端返回了非 JSON 响应（HTTP %d）", resp.StatusCode), false
 	}
 	baseResp, _ := payload["base_resp"].(map[string]any)
 	if baseResp == nil {
@@ -89,9 +93,9 @@ func (m *Manager) minimaxDoJSON(ctx context.Context, provider, method, url, body
 	statusCode := jsonNumberField(baseResp, "status_code")
 	statusMsg := jsonStringField(baseResp, "status_msg")
 	if statusCode != 0 {
-		return payload, int64(statusCode), firstNonEmpty(statusMsg, fmt.Sprintf("业务错误 %v", statusCode)), false
+		return payload, raw, int64(statusCode), firstNonEmpty(statusMsg, fmt.Sprintf("业务错误 %v", statusCode)), false
 	}
-	return payload, 0, "", true
+	return payload, raw, 0, "", true
 }
 
 // unwrapEnvelopeData: signin/status & signin/claim are enveloped (data key),
@@ -290,7 +294,7 @@ func (m *Manager) MinimaxSigninStatus(ctx context.Context, accountID, timezoneID
 	if err != nil {
 		return nil, err
 	}
-	payload, code, msg, ok := m.minimaxDoJSON(ctx, acc.Provider, http.MethodGet, signed.URL, "", signed.Headers)
+	payload, _, code, msg, ok := m.minimaxDoJSON(ctx, acc.Provider, http.MethodGet, signed.URL, "", signed.Headers)
 	if !ok {
 		return nil, fmt.Errorf("minimax: %s", minimaxSigninErrMsg(code, msg))
 	}
@@ -320,7 +324,7 @@ func (m *Manager) ClaimMinimaxDaily(ctx context.Context, accountID, timezoneID s
 	if err != nil {
 		return &ClaimOutcome{Kind: "failed", Message: err.Error()}, nil
 	}
-	payload, code, msg, ok := m.minimaxDoJSON(ctx, acc.Provider, http.MethodPost, signed.URL, "{}", signed.Headers)
+	payload, _, code, msg, ok := m.minimaxDoJSON(ctx, acc.Provider, http.MethodPost, signed.URL, "{}", signed.Headers)
 	if !ok {
 		return &ClaimOutcome{Kind: "failed", Message: minimaxSigninErrMsg(code, msg)}, nil
 	}
@@ -365,10 +369,10 @@ func (m *Manager) MinimaxBalance(ctx context.Context, accountID string) (*Credit
 	cfg := MinimaxConfigFor(acc.Provider)
 	// ref a95ac6d6 / d12448ae：credit/details 默认仅返回前 20 个包，必须带 ?page_size=100；
 	// 若带参失败则回退裸 URL，防止上游收紧参数时整体不可用。
-	payload, code, msg, ok := m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
+	payload, _, code, msg, ok := m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
 		cfg.APIHost+minimaxCreditDetails+"?page_size=100", "")
 	if !ok {
-		payload, code, msg, ok = m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
+		payload, _, code, msg, ok = m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
 			cfg.APIHost+minimaxCreditDetails, "")
 	}
 	if !ok {

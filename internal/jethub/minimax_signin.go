@@ -270,7 +270,7 @@ func (m *Manager) fetchMinimaxUserIdentity(ctx context.Context, provider string,
 	defer cancel()
 	// 只需 Bearer（不需要签到那套签名头）；走 minimaxDoJSON 复用国际站
 	// 307 保凭据重定向策略。业务码非零也照常返回 payload，交给纯函数判定。
-	payload, _, _, _ := m.minimaxDoJSON(tctx, provider, http.MethodGet, u, "", minimaxHeaders(cred, false))
+	payload, _, _, _, _ := m.minimaxDoJSON(tctx, provider, http.MethodGet, u, "", minimaxHeaders(cred, false))
 	if payload == nil {
 		return nil
 	}
