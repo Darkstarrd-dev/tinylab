@@ -184,6 +184,14 @@ func TestParseMinimaxRemoteModelsShapeEdges(t *testing.T) {
 	if len(got) != 1 || got[0].ID != "MiniMax-M2.7" {
 		t.Fatalf("edge entries wrong: %+v", got)
 	}
+	// 重复 key（非法 JSON 的容错）：去重保留首条（TS Object.entries 天然去重）。
+	dupPayload := `{"providers": [{"providerId": "minimax", "config": {"models": {
+		"MiniMax-M4": {"name": "First"},
+		"MiniMax-M4": {"name": "Second"}
+	}}}]}`
+	if got := parseMinimaxRemoteModels([]byte(dupPayload)); len(got) != 1 || got[0].Alias != "First" {
+		t.Fatalf("duplicate keys must dedupe to first entry: %+v", got)
+	}
 }
 
 // TestMinimaxModelsForRealShapeAndWarnLog 端到端锚定：

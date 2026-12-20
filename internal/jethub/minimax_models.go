@@ -70,6 +70,7 @@ type minimaxRemoteCatalog struct {
 	keys       []string         // config.models 的 key 序（模型长名 id）
 	vals       []map[string]any // 解码后的 config.models 条目，与 keys 平行
 	order      []string         // config.model_order（nil = 缺省）
+	seen       map[string]bool  // 扫描期去重（重复 key 容错）
 }
 
 // skipJSONValue 跳过 dec 当前位置的下一个完整 JSON 值。
@@ -273,9 +274,18 @@ func scanMinimaxModelsObject(dec *json.Decoder, cat *minimaxRemoteCatalog) error
 		if err := dec.Decode(&rawVal); err != nil {
 			return err
 		}
+		// ⚠️ 必须先消费 value 再跳过：解码器位置停在 value 起点，
+		// 提前 continue 会让后续 Token() 读到 value 的碎片、流失步。
 		if id == "" {
 			continue
 		}
+		if cat.seen == nil {
+			cat.seen = map[string]bool{}
+		}
+		if cat.seen[id] {
+			continue // 重复 key（非法 JSON 的容错）：TS Object.entries 天然去重
+		}
+		cat.seen[id] = true
 		var val map[string]any
 		if err := json.Unmarshal(rawVal, &val); err != nil {
 			continue // 条目非对象：跳过该条（上游同口径）
