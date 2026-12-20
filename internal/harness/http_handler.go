@@ -12,6 +12,8 @@ package harness
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -57,6 +59,9 @@ func (s *Service) mount(r chi.Router) {
 			r.Get("/schema", s.handleSchema)
 			r.Get("/availability", s.handleAvailability)
 			r.Get("/freehub", s.handleFreeHub)
+			r.Get("/freehub/balance", s.handleFreeHubBalance)
+			r.Post("/freehub/claim", s.handleFreeHubClaim)
+			r.Post("/freehub/claim-all", s.handleFreeHubClaimAll)
 			r.Get("/providers", s.handleProviderList)
 			r.Post("/providers", s.handleProviderCreate)
 			r.Get("/providers/{id}", s.handleProviderGet)
@@ -112,6 +117,23 @@ func decodeHarnessJSON(w http.ResponseWriter, r *http.Request, target any, maxMB
 
 func boolQuery(q string) bool { return q == "true" || q == "1" || q == "yes" }
 
+// decodeHarnessJSONOptional 解析请求体并容忍空 body（claim-all 的零参
+// 便利入口：{} 与空体等价；其余非法 JSON 仍 422）。
+func decodeHarnessJSONOptional(w http.ResponseWriter, r *http.Request, target any, maxMB int) *APIError {
+	if maxMB <= 0 {
+		maxMB = 1
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(maxMB)<<20)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(target); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return NewAPIError(ErrCodeValidation, "invalid JSON body: "+err.Error())
+	}
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // A. 可用性与 FreeHub
 // ---------------------------------------------------------------------------
@@ -127,6 +149,51 @@ func (s *Service) handleAvailability(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleFreeHub(w http.ResponseWriter, r *http.Request) {
 	data, apiErr := s.FreeHubList()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// handleFreeHubBalance GET /api/harness/freehub/balance?providerId=（省略 =
+// 全部已启用且有余额数据面的渠道）。
+func (s *Service) handleFreeHubBalance(w http.ResponseWriter, r *http.Request) {
+	var req FreeHubBalanceRequest
+	req.ProviderID = r.URL.Query().Get("providerId")
+	data, apiErr := s.FreeHubBalance(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// handleFreeHubClaim POST /api/harness/freehub/claim {providerId, accountId?,
+// includeOnboardingTasks?, dryRun?}。
+func (s *Service) handleFreeHubClaim(w http.ResponseWriter, r *http.Request) {
+	var req FreeHubClaimRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.FreeHubClaim(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// handleFreeHubClaimAll POST /api/harness/freehub/claim-all {dryRun?,
+// includeOnboardingTasks?}（空 body 合法）。
+func (s *Service) handleFreeHubClaimAll(w http.ResponseWriter, r *http.Request) {
+	var req FreeHubClaimAllRequest
+	if err := decodeHarnessJSONOptional(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.FreeHubClaimAll(req)
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return

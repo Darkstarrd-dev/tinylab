@@ -83,6 +83,26 @@ type FreeHubView interface {
 	// 枚举路径用它复核注册表里的 jethub- provider，防 SyncKeys 异步 hook 的
 	// 毫秒级旧数据窗口（禁用后注册表短暂残留）。
 	JethubEnabled(providerID string) bool
+	// --- claim/余额数据面（harness claim/credit 轮；类型见 freehub_credit.go，
+	// app 层 freeHubView 桥接 internal/jethub——本包绝不 import jethub，
+	// AccountView 绝不含凭据材料）---
+	// ProviderClaimMeta 返回渠道 claim 能力元数据 + 账号清单（false = 未知
+	// jethub 产品）。
+	ProviderClaimMeta(providerID string) (ClaimMeta, bool)
+	// ProviderBalanceSummary 返回渠道级余额聚合（manager BalanceSummaryOf，
+	// 120s/15s TTL 缓存口径）。
+	ProviderBalanceSummary(providerID string) (BalanceSummaryView, error)
+	// ClaimDaily 执行单账号每日 claim（与 web handler 同一套 core 函数；
+	// includeOnboarding 附加一次性新人任务子结果）。真领到时桥接层负责
+	// 渠道级余额缓存失效副作用。
+	ClaimDaily(providerID, accountID string, includeOnboarding bool) (ClaimOutcomeView, error)
+	// AccountBalance 查询单账号余额（活查询、无缓存——领后快照必走它，
+	// 快照值不得是领前缓存）。
+	AccountBalance(providerID, accountID string) (BalanceView, error)
+	// RecordClaimSnapshot 持久化领后快照（同账号覆盖写）。
+	RecordClaimSnapshot(snap ClaimSnapshotView) error
+	// LastClaimSnapshots 返回渠道全部账号的最近一次真领到快照（At 降序）。
+	LastClaimSnapshots(providerID string) []ClaimSnapshotView
 }
 
 // Deps 是 Service 的依赖束。
@@ -3755,6 +3775,24 @@ func (s *Service) CallTool(name string, arguments map[string]any) (any, *APIErro
 		return s.AvailabilityOverview()
 	case "freehub_list":
 		return s.FreeHubList()
+	case "freehub_balance":
+		var req FreeHubBalanceRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.FreeHubBalance(req)
+	case "freehub_claim":
+		var req FreeHubClaimRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.FreeHubClaim(req)
+	case "freehub_claim_all":
+		var req FreeHubClaimAllRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.FreeHubClaimAll(req)
 	case "provider_list":
 		return s.ProviderList()
 	case "provider_get":

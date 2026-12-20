@@ -10,9 +10,11 @@ package harness
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -411,12 +413,42 @@ type fakeFreeHub struct {
 	mu             sync.Mutex
 	jethubReady    map[string]bool
 	jethubDisabled map[string]bool
+	// claim/余额数据面（harness claim/credit 轮）：可注入元数据/聚合/队列
+	// 结果/余额/快照错误，并记录 ClaimDaily 调用序列与落盘快照。
+	metas       map[string]ClaimMeta
+	summaries   map[string]BalanceSummaryView
+	summaryErrs map[string]error
+	claimQueue  map[string][]fakeClaimEntry
+	balances    map[string]BalanceView
+	balanceErrs map[string]error
+	recorded    []ClaimSnapshotView
+	recordErr   error
+	claimCalls  []fakeClaimCall
+}
+
+// fakeClaimEntry 是一次排队的 ClaimDaily 结果。
+type fakeClaimEntry struct {
+	view ClaimOutcomeView
+	err  error
+}
+
+// fakeClaimCall 记录一次 ClaimDaily 调用。
+type fakeClaimCall struct {
+	ProviderID        string
+	AccountID         string
+	IncludeOnboarding bool
 }
 
 func newFakeFreeHub() *fakeFreeHub {
 	return &fakeFreeHub{
 		jethubReady:    make(map[string]bool),
 		jethubDisabled: make(map[string]bool),
+		metas:          make(map[string]ClaimMeta),
+		summaries:      make(map[string]BalanceSummaryView),
+		summaryErrs:    make(map[string]error),
+		claimQueue:     make(map[string][]fakeClaimEntry),
+		balances:       make(map[string]BalanceView),
+		balanceErrs:    make(map[string]error),
 	}
 }
 
@@ -447,6 +479,119 @@ func (f *fakeFreeHub) JethubReady(providerID string) (bool, string) {
 		return true, ""
 	}
 	return false, "jethub not ready (fake)"
+}
+
+// --- claim/余额数据面注入与记录（harness claim/credit 轮）---
+
+// SetClaimMeta 注入渠道 claim 元数据（未注入的 providerID → ok=false）。
+func (f *fakeFreeHub) SetClaimMeta(providerID string, meta ClaimMeta) {
+	f.mu.Lock()
+	f.metas[providerID] = meta
+	f.mu.Unlock()
+}
+
+// SetBalanceSummary 注入渠道级余额聚合读数（err 非 nil = 聚合失败）。
+func (f *fakeFreeHub) SetBalanceSummary(providerID string, sum BalanceSummaryView, err error) {
+	f.mu.Lock()
+	f.summaries[providerID] = sum
+	f.summaryErrs[providerID] = err
+	f.mu.Unlock()
+}
+
+// QueueClaim 按调用顺序追加一个 ClaimDaily 结果；队列耗尽后 ClaimDaily 返回
+// 错误——测试恰好排队预期调用次数即可同时验证调用次数。
+func (f *fakeFreeHub) QueueClaim(accountID string, view ClaimOutcomeView, err error) {
+	f.mu.Lock()
+	f.claimQueue[accountID] = append(f.claimQueue[accountID], fakeClaimEntry{view: view, err: err})
+	f.mu.Unlock()
+}
+
+// SetAccountBalance 注入单账号余额读数（err 非 nil = 查询失败）。
+func (f *fakeFreeHub) SetAccountBalance(accountID string, bal BalanceView, err error) {
+	f.mu.Lock()
+	f.balances[accountID] = bal
+	f.balanceErrs[accountID] = err
+	f.mu.Unlock()
+}
+
+// SetRecordSnapshotErr 让 RecordClaimSnapshot 失败（快照落盘降级测试）。
+func (f *fakeFreeHub) SetRecordSnapshotErr(err error) {
+	f.mu.Lock()
+	f.recordErr = err
+	f.mu.Unlock()
+}
+
+// ClaimCalls 返回 ClaimDaily 调用序列副本（dryRun 零调用断言）。
+func (f *fakeFreeHub) ClaimCalls() []fakeClaimCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]fakeClaimCall(nil), f.claimCalls...)
+}
+
+// RecordedSnapshots 返回 RecordClaimSnapshot 落盘快照副本。
+func (f *fakeFreeHub) RecordedSnapshots() []ClaimSnapshotView {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ClaimSnapshotView(nil), f.recorded...)
+}
+
+func (f *fakeFreeHub) ProviderClaimMeta(providerID string) (ClaimMeta, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	m, ok := f.metas[providerID]
+	return m, ok
+}
+
+func (f *fakeFreeHub) ProviderBalanceSummary(providerID string) (BalanceSummaryView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.summaries[providerID], f.summaryErrs[providerID]
+}
+
+func (f *fakeFreeHub) ClaimDaily(providerID, accountID string, includeOnboarding bool) (ClaimOutcomeView, error) {
+	f.mu.Lock()
+	f.claimCalls = append(f.claimCalls, fakeClaimCall{ProviderID: providerID, AccountID: accountID, IncludeOnboarding: includeOnboarding})
+	q := f.claimQueue[accountID]
+	if len(q) == 0 {
+		f.mu.Unlock()
+		return ClaimOutcomeView{}, fmt.Errorf("fake: no queued claim for account %s", accountID)
+	}
+	f.claimQueue[accountID] = q[1:]
+	entry := q[0]
+	f.mu.Unlock()
+	return entry.view, entry.err
+}
+
+func (f *fakeFreeHub) AccountBalance(providerID, accountID string) (BalanceView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if b, ok := f.balances[accountID]; ok {
+		return b, f.balanceErrs[accountID]
+	}
+	return BalanceView{}, fmt.Errorf("fake: no balance configured for account %s", accountID)
+}
+
+func (f *fakeFreeHub) RecordClaimSnapshot(snap ClaimSnapshotView) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.recordErr != nil {
+		return f.recordErr
+	}
+	f.recorded = append(f.recorded, snap)
+	return nil
+}
+
+func (f *fakeFreeHub) LastClaimSnapshots(providerID string) []ClaimSnapshotView {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []ClaimSnapshotView
+	for _, s := range f.recorded {
+		if s.Provider == providerID {
+			out = append(out, s)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At > out[j].At })
+	return out
 }
 
 // ---------------------------------------------------------------------------

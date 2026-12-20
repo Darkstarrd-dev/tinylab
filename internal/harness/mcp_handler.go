@@ -209,7 +209,7 @@ func (s *Service) mcpInitialize(req *mcpRequest) *mcpResponse {
 			"name":    "tinylab-harness",
 			"version": Version,
 		},
-		"instructions": "TinyLab AI-friendly availability & management port. 18 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
+		"instructions": "TinyLab AI-friendly availability & management port. 21 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
 	})
 }
 
