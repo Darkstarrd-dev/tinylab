@@ -45,6 +45,11 @@ type retryState struct {
 	// saturationRetries counts ModelSaturationError resends (model-level
 	// backpressure, e.g. buddy 14003). Wait + same key, never a key lock.
 	saturationRetries int
+	// pinned 标记本次 forwardWithRetry 处于进程内钉选模式（Harness 按
+	// keyId 探活/测速）：错误处理路径据此跳过一切冷却/配额锁/排除写入，
+	// 绝不污染生产冷却态。正常路径由 pinnedFinalize 提前接管，此标志是
+	// handleNetworkError/handle429/handleUpstreamError 的纵深防御。
+	pinned bool
 }
 
 // requestHeaders safely extracts request headers, returning nil when the
@@ -117,6 +122,11 @@ func (h *Handler) logRequest(sel *rotation.SelectedKey, logLabel, providerName, 
 }
 
 func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, model string, err error, state *retryState, reqID string, reqBody []byte, reqHeaders http.Header, upstreamURL string, originalModel, sessionKey string) {
+	if state.pinned {
+		// 钉选探测：网络错误不写冷却/排除状态（pinnedFinalize 已接管终态，
+		// 此处为纵深防御）。
+		return
+	}
 	tag := reqLogTag(reqID, sessionKey)
 	h.logger.Error("[%s] upstream error: %v", tag, err)
 	h.logger.Warn("[%s] %s: 网络错误（%v）→ 退避后切换", tag, sel.Key.Name, err)
@@ -129,6 +139,11 @@ func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, mode
 
 // handle429 processes HTTP 429 responses. Distinguishes daily quota locks from temporary rate limits.
 func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, providerID, model string, startTime time.Time, state *retryState, r *http.Request, reqID string, reqBody []byte, upstreamURL string, originalModel, sessionKey string) {
+	if state.pinned {
+		// 钉选探测：429 不写冷却/日配额锁/排除状态（pinnedFinalize 已接管）。
+		resp.Body.Close()
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		h.logger.Warn("failed to read upstream 429 body: %v", err)
@@ -344,6 +359,13 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 // next key. For 5xx errors, applies a short backoff (500ms-5s) before the next
 // retry to avoid hammering the upstream (P3.14).
 func (h *Handler) handleUpstreamError(w http.ResponseWriter, resp *http.Response, sel *rotation.SelectedKey, providerID, model string, state *retryState, r *http.Request, reqID string, reqBody []byte, upstreamURL string, startTime time.Time, originalModel, sessionKey string) bool {
+	if state.pinned {
+		// 钉选探测：上游 4xx/5xx 不写冷却/余额锁/排除状态，也不透传给客户端
+		// （pinnedFinalize 已把原始响应交回调用方）。返回 false 让循环走
+		// outcomeRetry，钉选分支会将其终止为单次尝试。
+		resp.Body.Close()
+		return false
+	}
 	tag := reqLogTag(reqID, sessionKey)
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {

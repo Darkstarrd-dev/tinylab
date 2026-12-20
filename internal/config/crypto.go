@@ -76,6 +76,14 @@ func Decrypt(keyBase64, ciphertextBase64 string) (string, error) {
 // returned so Save fails instead of silently writing plaintext keys to disk.
 func encryptKeysCopy(cfg *Config) (*Config, error) {
 	cp := *cfg
+	// harness.token 与 API key 同受静态加密保护（enc: 前缀，Load 时解密）。
+	if cfg.Harness.Token != "" && !strings.HasPrefix(cfg.Harness.Token, "enc:") {
+		encrypted, err := Encrypt(cfg.Security.EncryptionKey, cfg.Harness.Token)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt harness token: %w", err)
+		}
+		cp.Harness.Token = "enc:" + encrypted
+	}
 	cp.Providers = make([]Provider, len(cfg.Providers))
 	for i := range cfg.Providers {
 		cp.Providers[i] = cfg.Providers[i]

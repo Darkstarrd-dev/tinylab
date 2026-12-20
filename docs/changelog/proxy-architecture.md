@@ -1,3 +1,14 @@
+## 2026-12-20 — 媒体净化红线 + pinnedKeyID 钉选 + multipart 支持 + TraceSink（Harness 配套）
+
+- **范围**：AI 友好可用性管理端口（Harness）的 proxy 侧配套改动，安全红线第 4 条落地。
+- **`media_redact.go`（新增）**：统一媒体净化器。`RedactBodyForTrace(body, contentType)` 分层：二进制 content-type（image/video/audio/pdf）整体占位 `[redacted:<type> <n> bytes]`；JSON 先结构化遍历（Anthropic `source.data`、Google `inline_data.data`、`b64_json`、任意 `data:<mime>;base64,` URL——含 SSE 逐行扫描）再对残体正则扫荡（带引号超长 base64 ≥256 字符经 `looksLikeBase64Blob` 字符类启发式过滤，避免误伤重复文本/哈希）；multipart 文件部件占位；1 MiB 兜底截断。调用点：`recordUsage`（净化后写 RingBuffer → TraceSink → 落盘）、`writeRequestLog`（读盘侧独立净化兜底）。
+- **`pinned_key.go`（新增）**：`WithPinnedKey(ctx, keyID)` / `PinnedKeyFromContext`。Harness `key-test`/`keyId` 锁定经由此绕过轮转/冷却/排除，单次尝试不 failover；`forwardWithRetry` 检测 `retryState.pinned`，`handleNetworkError`/`handle429`/`handleUpstreamError` 钉选态直接返回不写生产冷却态；`errPinnedKeyNotFound` 终态 400（不重试）。
+- **`multipart.go`（新增）**：`/v1/images/edits` 等 multipart/form-data 端点——`multipartModelField` 字节级提取 `name="model"` 字段（用于可用性判定），`rewriteMultipartModelField` 重写模型值；`handleProxy` 对 multipart 跳过 JSON 解析（`parsed=nil` 原样转发）、不参与 Combo/QuickSlot 策略；`upstream.go` 默认分支透传客户端 Content-Type（含 boundary）。
+- **`trace_sink.go`（新增）**：`TraceSink` 接口 + `SetTraceSink`/`notifyTraceSink`（recover 兜底）。`recordUsage`/`recordNoKeyFailure` 在净化完成后把整条 `usage.Entry` 投递给 `internal/harness.TraceCache`（内存 0ms 读取面）；`TraceCallHeader`（`X-TinyLab-Trace-Call`）由 Harness 注入、proxy 记入 usage entry，实现调用↔Trace 关联。
+- **附带修复**：`internal/api/router.go` `apiDeps` 值捕获缺陷（`RestartFn`/`ServerCfgFn`/`UpstreamTimeoutFn`/`StateSaveFn` 冻成 nil）——改调用期闭包；该缺陷与本轮无关但阻塞热切换语义验证，一并修复并记录。
+- **测试**：`internal/harness/multimodal_trace_test.go`（SSE/图/视频/文生图/图像编辑 multipart/Combo/5 MiB base64 净化）、`internal/proxy` 既有套件全绿。
+
+
 ## 2026-10-06 — QuotaMonitor Provider 列余额读数（Free Hub 渠道级合计）
 
 - 需求（用户）：对齐 DSH 插件输入区徽标（`ZCode (智谱) • 94.54MToken`）——Monitor 页 QuotaMonitor 的

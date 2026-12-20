@@ -1,3 +1,14 @@
+## 2026-12-20 — Harness AI 友好可用性管理端口（MCP Streamable HTTP + /api/harness REST）
+
+- **范围**：主人批准的最终修订版设计方案落地（worktree `harness-mcp-api`，分支 `feat/harness-mcp-api`）。
+- **新增**：`internal/harness/`（types/auth/trace_store/service/http_handler/mcp_handler 六文件 + 5 验收测试套件）；`internal/proxy/{media_redact,pinned_key,multipart,trace_sink}.go`；`internal/app/{harness_server,harness_freehub}.go`；`internal/config/harness_persistence_test.go`；`docs/harness-architecture.md`。
+- **proxy 行为变化**：`recordUsage`/`writeRequestLog` 落盘前统一 `RedactBodyForTrace` 媒体净化；`forwardWithRetry` 识别 `WithPinnedKey` 钉选（单次尝试、`retryState.pinned` 守卫三个错误处理器不写冷却态、`errPinnedKeyNotFound` 终态 400）；`handleProxy` 支持 `/v1/images/edits` multipart（model 字段字节级重写、`parsed=nil` 原样转发、不参与 Combo/QuickSlot）；`upstream.go` 默认分支透传 multipart Content-Type；记录链路新增 `TraceSink` 回调。
+- **config 行为变化**：`Config.Harness` + `ModelDef.Capabilities`；`Save` 跳过 jethub/webhub 桥接 Provider 落盘（`stripBridgedProviders`）；`encryptKeysCopy` 加密 harness.token；`finalizeConfig` 回填/夹紧 harness 限额并解密 token。
+- **附带修复（值捕获缺陷）**：`internal/api/router.go` 的 `apiDeps` 对 `RestartFn/ServerCfgFn/UpstreamTimeoutFn/StateSaveFn` 原为 Routes() 期值捕获——app 在 Run 阶段才注入，值被冻成 nil（端口热切换/超时下发静默失效）；改为调用期闭包读取。Harness 的 `HarnessFn` 同模式接入。
+- **测试**：`go build ./...` 通过；`go test -race ./...` 全量通过（含 5 组新增 harness 套件 + config 红线回归；race 需 `CC=C:/msys64/ucrt64/bin/gcc.exe`——默认 CC 指向含空格路径的 cl.exe，cgo 无法执行）。
+- **文档**：PROJECT_MAP §2/§3/§7/§13s/§24 同步；config-registry-state-architecture 与 proxy-architecture「最后核对」行替换（旧行归档至各自 changelog）。
+
+
 ## 2026-12-08 — Free Hub R12 全量上游同步（pin `58b94521`）+ 移植审核 + 7 家新渠道（19 → 26 家）
 
 - **范围**：`ref/deepseek-harness-codearts` pin `9ffd65e` → `58b94521`（723 commits / 612 非 merge commits），并全量复核 Free Hub 底座、既有 19 家渠道与前端移植完整度。

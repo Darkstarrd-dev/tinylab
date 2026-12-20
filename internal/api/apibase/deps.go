@@ -65,6 +65,11 @@ type Deps struct {
 	// status cache invalidation). It may be nil when the archive runner is not
 	// wired (tests, minimal builds); the settings handler checks before calling.
 	ArchiveSettingsFn func(config.ArchiveConfig)
+	// HarnessFn is invoked after a harness settings PATCH to push the merged
+	// harness config to the running harness Service (token/readOnly/limits
+	// hot-apply; port changes start/stop the secondary server). Nil when the
+	// harness is not wired (tests); the settings handler checks before calling.
+	HarnessFn func(config.HarnessConfig)
 }
 
 // ArchiveRunner is the runtime surface the /api/archive handlers consume. It

@@ -329,6 +329,35 @@ func finalizeConfig(cfg *Config, raw []byte) *Config {
 	if cfg.Trace.MaxDiskMB == 0 {
 		cfg.Trace.MaxDiskMB = 500
 	}
+	// Harness 默认值：Port=0（复用主服务，无需求值）；invoke body 8 MiB、
+	// 探测/调用并发 8、SSE 流超时 120s（上限 300s）。越界值夹紧到安全区间。
+	if cfg.Harness.MaxInvokeBodyMB <= 0 {
+		cfg.Harness.MaxInvokeBodyMB = 8
+	} else if cfg.Harness.MaxInvokeBodyMB > 64 {
+		cfg.Harness.MaxInvokeBodyMB = 64
+	}
+	if cfg.Harness.MaxConcurrency <= 0 {
+		cfg.Harness.MaxConcurrency = 8
+	} else if cfg.Harness.MaxConcurrency > 64 {
+		cfg.Harness.MaxConcurrency = 64
+	}
+	if cfg.Harness.StreamTimeoutSec <= 0 {
+		cfg.Harness.StreamTimeoutSec = 120
+	} else if cfg.Harness.StreamTimeoutSec > 300 {
+		cfg.Harness.StreamTimeoutSec = 300
+	}
+	// harness.token 静态解密（enc: 前缀，与 API key 同链路）。解密失败时
+	// 置空令牌——passwordEnabled 场景下 Harness 会 fail-closed，绝不把
+	// 密文当作有效令牌比较。
+	if cfg.Security.PasswordEnabled && cfg.Security.EncryptionKey != "" &&
+		strings.HasPrefix(cfg.Harness.Token, "enc:") {
+		if dec, err := Decrypt(cfg.Security.EncryptionKey, strings.TrimPrefix(cfg.Harness.Token, "enc:")); err == nil {
+			cfg.Harness.Token = dec
+		} else {
+			fmt.Fprintf(os.Stderr, "[config] error: failed to decrypt harness token: %v; harness token disabled\n", err)
+			cfg.Harness.Token = ""
+		}
+	}
 	// GalleryExclude defaults. If the `galleryExclude:` section is absent from
 	// an older config.yaml, default Enabled to true (empty excludehash.txt still
 	// short-circuits with zero effect). When present, preserve explicit enabled: false.

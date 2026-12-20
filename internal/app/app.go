@@ -7,8 +7,11 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/api"
@@ -22,6 +25,7 @@ import (
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/download"
 	"github.com/tinylab/tinylab/internal/feature"
+	"github.com/tinylab/tinylab/internal/harness"
 	"github.com/tinylab/tinylab/internal/hotkey"
 	"github.com/tinylab/tinylab/internal/jethub"
 	"github.com/tinylab/tinylab/internal/petstate"
@@ -73,6 +77,20 @@ type App struct {
 	// webhubProfile is the persistent browser profile dir (login state lives
 	// here). Set alongside webhubManager.
 	webhubProfile string
+
+	// harnessService is the AI-friendly availability management port
+	// (MCP Streamable HTTP + /api/harness REST). Always constructed; the
+	// secondary listener (harnessSrv) exists only when harness.port > 0.
+	harnessService *harness.Service
+	// harnessSrv/harnessLn are the optional dedicated 127.0.0.1 listener
+	// (harness.port > 0). harnessPortCur tracks the desired port for
+	// settings-PATCH-driven start/stop/restart. harnessSaveMu serializes
+	// harness-originated config saves against each other.
+	harnessSrv     *http.Server
+	harnessLn      net.Listener
+	harnessPortCur int
+	harnessMu      sync.Mutex
+	harnessSaveMu  sync.Mutex
 
 	// shutdownCtx is cancelled by the API layer (POST /api/shutdown) and by the
 	// host loop, signalling the app to begin graceful shutdown.
@@ -342,6 +360,40 @@ func (a *App) buildComponents() error {
 	if a.webhubManager != nil && a.webhubBridge != nil {
 		a.apiRouter.SetWebHub(a.webhubManager, a.webhubBridge)
 	}
+	// Wire the Harness service (MCP + /api/harness) before Routes(). The
+	// FreeHub view bridges the jethub/webhub managers for readiness +
+	// read-only snapshots (nil managers degrade to 503 FREEHUB_NOT_READY).
+	a.harnessService = harness.NewService(harness.Deps{
+		Reg:          a.reg,
+		Selector:     a.selector,
+		ComboRes:     a.comboRes,
+		Proxy:        a.proxyHandler,
+		Usage:        a.usageBuf,
+		QuotaTracker: a.quotaTracker,
+		Logger:       a.logger,
+		SaveConfig: func(c *config.Config) error {
+			a.harnessSaveMu.Lock()
+			defer a.harnessSaveMu.Unlock()
+			return config.Save(a.configPath, c)
+		},
+		FreeHub: newFreeHubView(a.jethubManager, a.webhubManager),
+	})
+	a.harnessService.SetRuntimeConfig(harness.RuntimeConfig{
+		Token:            cfg.Harness.Token,
+		ReadOnly:         cfg.Harness.ReadOnly,
+		MaxInvokeBodyMB:  cfg.Harness.MaxInvokeBodyMB,
+		MaxConcurrency:   cfg.Harness.MaxConcurrency,
+		StreamTimeoutSec: cfg.Harness.StreamTimeoutSec,
+		Port:             cfg.Harness.Port,
+	})
+	a.apiRouter.SetHarness(a.harnessService)
+	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
+	// 次级 harness 监听端口（harness.port > 0）：独立 127.0.0.1 轻量
+	// HTTP server，仅挂载 /mcp + /api/harness/*（含端口冲突检测）。
+	if cfg.Harness.Port > 0 {
+		a.harnessPortCur = cfg.Harness.Port
+		a.startHarnessServer(cfg.Harness.Port)
+	}
 	// Wire the embedded games FS so POST /api/games/seed can materialize
 	// the staged example units on demand. The embed is read once at startup
 	// and never overwritten on disk (SeedGames skips existing dirs).
@@ -554,6 +606,9 @@ func (a *App) Shutdown(_ context.Context) error {
 		// Force-close: drop the listener and kill all active connections now.
 		a.sm.ForceClose()
 	}
+	// 次级 harness 端口服务：同样的 500ms 优雅关闭窗口（无泄漏：
+	// Shutdown 等待在途请求，Close 兜底 dropping）。
+	a.stopHarnessServer()
 	if a.proxyHandler != nil {
 		// Drain the buffered trace writer (F-10): pending JSONL lines are
 		// held up to traceFlushDebounce in memory; a clean exit must land

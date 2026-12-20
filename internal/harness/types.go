@@ -1,0 +1,643 @@
+// Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
+// Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
+// SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
+// Service。18 个工具/端点一一映射，另提供 GET /api/harness/schema
+// 自发现与 MCP Resources。
+//
+// 安全红线（违反即返工）：
+//  1. 任何接口/Trace 不返回明文 API Key（独立 KeyDTO，绝不复用
+//     internal/api/keys 的明文 KeyDTO）。
+//  2. FreeHub（JetHub + WebHub）写操作一律 403 FREEHUB_READ_ONLY；
+//     WebHub 未就绪 503 FREEHUB_NOT_READY，绝不自动弹窗启动浏览器。
+//  3. 多模态/二进制数据依赖 proxy.RedactBodyForTrace 在进入本包
+//     TraceCache 前完成净化（净化发生在 proxy 记录路径，见
+//     internal/proxy/media_redact.go）。
+package harness
+
+import (
+	"strings"
+
+	"github.com/tinylab/tinylab/internal/config"
+)
+
+// ---------------------------------------------------------------------------
+// 错误码与信封
+// ---------------------------------------------------------------------------
+
+// 统一错误码（REST HTTP 状态映射见 ErrCodeStatus）。
+const (
+	ErrCodeUnauthorized      = "UNAUTHORIZED"        // 401 Host/Origin/token 校验失败
+	ErrCodeAuthTokenRequired = "AUTH_TOKEN_REQUIRED" // 401 passwordEnabled 且未配置 token（fail-closed）
+	ErrCodeReadOnlyMode      = "READ_ONLY_MODE"      // 403 harness.readOnly 全局只读守卫
+	ErrCodeFreeHubReadOnly   = "FREEHUB_READ_ONLY"   // 403 FreeHub Provider 写操作拦截
+	ErrCodeNotFound          = "NOT_FOUND"           // 404
+	ErrCodeConflict          = "CONFLICT"            // 409
+	ErrCodeValidation        = "VALIDATION_ERROR"    // 422
+	ErrCodeFreeHubNotReady   = "FREEHUB_NOT_READY"   // 503 WebHub 浏览器会话未就绪等
+	ErrCodeRateLimited       = "RATE_LIMITED"        // 429 并发 semaphore 超限
+	ErrCodeNoAvailableKey    = "NO_AVAILABLE_KEY"    // 502 无可用 Key
+	ErrCodeUpstreamError     = "UPSTREAM_ERROR"      // 502 上游错误
+	ErrCodeUpstreamTimeout   = "UPSTREAM_TIMEOUT"    // 504 上游超时
+	ErrCodeInternal          = "INTERNAL_ERROR"      // 500
+)
+
+// ErrCodeStatus 是错误码 → HTTP 状态码映射。
+var ErrCodeStatus = map[string]int{
+	ErrCodeUnauthorized:      401,
+	ErrCodeAuthTokenRequired: 401,
+	ErrCodeReadOnlyMode:      403,
+	ErrCodeFreeHubReadOnly:   403,
+	ErrCodeNotFound:          404,
+	ErrCodeConflict:          409,
+	ErrCodeValidation:        422,
+	ErrCodeFreeHubNotReady:   503,
+	ErrCodeRateLimited:       429,
+	ErrCodeNoAvailableKey:    502,
+	ErrCodeUpstreamError:     502,
+	ErrCodeUpstreamTimeout:   504,
+	ErrCodeInternal:          500,
+}
+
+// APIError 是 Harness 统一业务错误（REST 信封 error 字段 / MCP
+// structuredContent.error 字段）。
+type APIError struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable"`
+	Details   any    `json:"details,omitempty"`
+}
+
+// Error 实现 error 接口。
+func (e *APIError) Error() string { return e.Code + ": " + e.Message }
+
+// NewAPIError 按错误码构造业务错误。
+func NewAPIError(code, message string) *APIError {
+	return &APIError{Code: code, Message: message, Retryable: code == ErrCodeRateLimited || code == ErrCodeUpstreamTimeout}
+}
+
+// WithDetails 附加错误细节（就地返回自身便于链式调用）。
+func (e *APIError) WithDetails(details any) *APIError { e.Details = details; return e }
+
+// WithRetryable 覆盖可重试标记。
+func (e *APIError) WithRetryable(retryable bool) *APIError { e.Retryable = retryable; return e }
+
+// Status 返回该错误对应的 HTTP 状态码。
+func (e *APIError) Status() int {
+	if st, ok := ErrCodeStatus[e.Code]; ok {
+		return st
+	}
+	return 500
+}
+
+// Envelope 是 REST 统一响应信封：成功 {"ok":true,"data":...}，
+// 失败 {"ok":false,"error":{code,message,retryable,details}}。
+type Envelope struct {
+	OK    bool      `json:"ok"`
+	Data  any       `json:"data,omitempty"`
+	Error *APIError `json:"error,omitempty"`
+}
+
+// ---------------------------------------------------------------------------
+// FreeHub 判定
+// ---------------------------------------------------------------------------
+
+// IsFreeHubProvider 统一识别 Free Hub 家族 Provider：JetHub
+// （APIType="jethub"，ID 前缀 jethub-）与 WebHub（APIType="webhub"，
+// ID 前缀 webhub-）。FreeHub Provider 的一切写操作被守卫拦截。
+func IsFreeHubProvider(p config.Provider) bool {
+	return p.APIType == "jethub" || p.APIType == "webhub" ||
+		strings.HasPrefix(p.ID, "jethub-") || strings.HasPrefix(p.ID, "webhub-")
+}
+
+// FreeHubKind 返回 Provider 的 FreeHub 家族（"jethub"/"webhub"/""）。
+func FreeHubKind(p config.Provider) string {
+	if p.APIType == "jethub" || strings.HasPrefix(p.ID, "jethub-") {
+		return "jethub"
+	}
+	if p.APIType == "webhub" || strings.HasPrefix(p.ID, "webhub-") {
+		return "webhub"
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------------------
+// 能力建模：原子能力标签 × modalityProfile × 协议（正交）
+// ---------------------------------------------------------------------------
+
+// 原子能力标签（ModelDef.Capabilities 合法值）。
+const (
+	CapText          = "text"
+	CapVision        = "vision"
+	CapVideo         = "video"
+	CapAudio         = "audio"
+	CapImageGenerate = "image-generate"
+	CapImageEdit     = "image-edit"
+	CapEmbedding     = "embedding"
+	CapReasoning     = "reasoning"
+	CapTools         = "tools"
+)
+
+// ValidCapabilities 是全部合法原子能力标签。
+var ValidCapabilities = []string{
+	CapText, CapVision, CapVideo, CapAudio,
+	CapImageGenerate, CapImageEdit, CapEmbedding,
+	CapReasoning, CapTools,
+}
+
+// 请求协议类型词表（与能力标签正交）。文本/多模态/向量协议来自
+// config 协议常量；图像协议以 "image:" 前缀呈现（对应 ModelDef.ImgProtocol）。
+const (
+	ProtoOpenAICompat    = config.ProtocolOpenAICompat
+	ProtoOpenAIResponses = config.ProtocolOpenAIResponses
+	ProtoAnthropic       = config.ProtocolAnthropic
+	ProtoGoogle          = config.ProtocolGoogle
+	ProtoOpenAIEmbedding = config.ProtocolOpenAIEmbedding
+
+	ProtoImageGpt        = "image:gpt"
+	ProtoImageXai        = "image:xai"
+	ProtoImageModelscope = "image:modelscope"
+	ProtoImageSensenova  = "image:sensenova"
+)
+
+// ProtocolVocabulary 是 schema 自发现暴露的完整协议词表。
+var ProtocolVocabulary = []string{
+	ProtoOpenAICompat, ProtoOpenAIResponses, ProtoAnthropic,
+	ProtoGoogle, ProtoOpenAIEmbedding,
+	ProtoImageGpt, ProtoImageXai, ProtoImageModelscope, ProtoImageSensenova,
+}
+
+// modalityProfile 快捷映射。
+const (
+	ProfileTextOnly          = "text-only"
+	ProfileTextImage         = "text+image"
+	ProfileTextImageVideo    = "text+image+video"
+	ProfileImageGenerate     = "image-generate"
+	ProfileImageEdit         = "image-edit"
+	ProfileImageGenerateEdit = "image-generate+edit"
+	ProfileEmbedding         = "embedding"
+)
+
+// ModalityProfileCapabilities 是 profile → 能力标签集合映射。
+var ModalityProfileCapabilities = map[string][]string{
+	ProfileTextOnly:          {CapText},
+	ProfileTextImage:         {CapText, CapVision},
+	ProfileTextImageVideo:    {CapText, CapVision, CapVideo},
+	ProfileImageGenerate:     {CapImageGenerate},
+	ProfileImageEdit:         {CapImageEdit},
+	ProfileImageGenerateEdit: {CapImageGenerate, CapImageEdit},
+	ProfileEmbedding:         {CapEmbedding},
+}
+
+// ModalityProfileKind 是 profile → 建议 ModelDef.Kind 映射。
+var ModalityProfileKind = map[string]string{
+	ProfileTextOnly:          "text",
+	ProfileTextImage:         "text",
+	ProfileTextImageVideo:    "text",
+	ProfileImageGenerate:     "image",
+	ProfileImageEdit:         "image",
+	ProfileImageGenerateEdit: "image",
+	ProfileEmbedding:         "embedding",
+}
+
+// ValidModalityProfiles 是全部合法 profile 名。
+var ValidModalityProfiles = []string{
+	ProfileTextOnly, ProfileTextImage, ProfileTextImageVideo,
+	ProfileImageGenerate, ProfileImageEdit, ProfileImageGenerateEdit,
+	ProfileEmbedding,
+}
+
+// CapabilitiesForProfile 把 modalityProfile 展开为能力标签集合；
+// profile 非法返回 ok=false。
+func CapabilitiesForProfile(profile string) (caps []string, kind string, ok bool) {
+	caps, ok = ModalityProfileCapabilities[profile]
+	if !ok {
+		return nil, "", false
+	}
+	return append([]string(nil), caps...), ModalityProfileKind[profile], true
+}
+
+// InferCapabilities 对模型做**只读**能力推断（capabilitySource）。
+// 显式声明了 Capabilities 时原样返回（source="explicit"）；否则按
+// Kind/ImgProtocol/Protocols/Note 关键词兜底推断（source="inferred"），
+// 绝不写回原配置。
+func InferCapabilities(m config.ModelDef) (caps []string, source string) {
+	if len(m.Capabilities) > 0 {
+		return append([]string(nil), m.Capabilities...), "explicit"
+	}
+	note := strings.ToLower(m.Note)
+	// 图像模型：Kind=image 或声明了 ImgProtocol。
+	if m.Kind == "image" || m.ImgProtocol != "" {
+		caps := []string{CapImageGenerate}
+		if containsAny(note, []string{"edit", "编辑", "图生图", "inpaint"}) {
+			caps = append(caps, CapImageEdit)
+		}
+		return caps, "inferred"
+	}
+	// 向量模型：探测协议集合含 openai-embedding。
+	for _, p := range m.Protocols {
+		if p == config.ProtocolOpenAIEmbedding {
+			return []string{CapEmbedding}, "inferred"
+		}
+	}
+	// 文本模型 + Note 关键词增强。
+	caps = []string{CapText}
+	if containsAny(note, []string{"vision", "视觉", "多模态", "multimodal", "图像理解", "image input", "ocr"}) {
+		caps = append(caps, CapVision)
+	}
+	if containsAny(note, []string{"video", "视频"}) {
+		caps = append(caps, CapVideo)
+	}
+	if containsAny(note, []string{"audio", "音频", "语音", "asr", "tts"}) {
+		caps = append(caps, CapAudio)
+	}
+	if containsAny(note, []string{"reasoning", "thinking", "推理", "深度思考"}) {
+		caps = append(caps, CapReasoning)
+	}
+	if containsAny(note, []string{"tool", "function calling", "function-calling", "工具调用", "函数调用"}) {
+		caps = append(caps, CapTools)
+	}
+	return caps, "inferred"
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// ProfileForCapabilities 反推最接近的 modalityProfile（展示用）；
+// 无匹配返回 ""。
+func ProfileForCapabilities(caps []string) string {
+	set := make(map[string]bool, len(caps))
+	for _, c := range caps {
+		set[c] = true
+	}
+	for _, profile := range ValidModalityProfiles {
+		want := ModalityProfileCapabilities[profile]
+		match := len(want) == len(caps)
+		for _, w := range want {
+			if !set[w] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return profile
+		}
+	}
+	return ""
+}
+
+// NormalizeProtocol 把 image:<p> 形式映射回 ModelDef.ImgProtocol 值。
+func NormalizeProtocol(proto string) string {
+	return strings.TrimPrefix(proto, "image:")
+}
+
+// ---------------------------------------------------------------------------
+// DTO（严禁明文字段）
+// ---------------------------------------------------------------------------
+
+// ProviderDTO 是 Provider 的只读/写入视图：不含任何 Key 明文，Keys 仅
+// 以 KeyMetaDTO 元数据呈现。
+type ProviderDTO struct {
+	ID               string       `json:"id"`
+	Name             string       `json:"name"`
+	Prefix           string       `json:"prefix"`
+	BaseURL          string       `json:"baseUrl"`
+	APIType          string       `json:"apiType"`
+	IsActive         bool         `json:"isActive"`
+	FreeHub          bool         `json:"freeHub"`
+	FreeHubKind      string       `json:"freeHubKind,omitempty"`
+	RotationStrategy string       `json:"rotationStrategy,omitempty"`
+	Keys             []KeyMetaDTO `json:"keys"`
+	Models           []ModelDTO   `json:"models,omitempty"`
+	ModelCount       int          `json:"modelCount"`
+	ActiveKeyCount   int          `json:"activeKeyCount"`
+	KeyCount         int          `json:"keyCount"`
+	AvailableModels  int          `json:"availableModelCount"`
+}
+
+// KeyMetaDTO 是 Key 的元数据视图：只含掩码与指纹，绝不含明文
+// （安全红线 1）。Fingerprint 为 sha256(key) 前 12 位，用于跨接口
+// 识别同一 Key 而不泄露内容。
+type KeyMetaDTO struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Account     string `json:"account,omitempty"`
+	Priority    int    `json:"priority"`
+	IsActive    bool   `json:"isActive"`
+	MaskedKey   string `json:"maskedKey"`
+	Fingerprint string `json:"fingerprint"`
+	KeyLength   int    `json:"keyLength"`
+	// 健康观测（来自 KeyRuntimeState，只读）。
+	InFlight     int        `json:"inFlight"`
+	BackoffLevel int        `json:"backoffLevel"`
+	LockedModels []LockInfo `json:"lockedModels,omitempty"`
+}
+
+// LockInfo 描述一个 Key 在某模型上的冷却/锁定状态。
+type LockInfo struct {
+	Model     string `json:"model"`
+	Status    string `json:"status"`
+	UnlocksAt string `json:"unlocksAt,omitempty"`
+	LastError string `json:"lastError,omitempty"`
+}
+
+// ModelDTO 是模型的完整视图：协议维度 + 能力维度正交呈现。
+type ModelDTO struct {
+	ID                  string   `json:"id"`
+	QuotaType           string   `json:"quotaType,omitempty"`
+	Alias               string   `json:"alias,omitempty"`
+	Note                string   `json:"note,omitempty"`
+	Kind                string   `json:"kind,omitempty"`
+	ImgProtocol         string   `json:"imgProtocol,omitempty"`
+	TextProtocol        string   `json:"textProtocol,omitempty"`
+	Protocols           []string `json:"protocols,omitempty"`
+	Capabilities        []string `json:"capabilities,omitempty"`
+	CapabilitySource    string   `json:"capabilitySource"` // "explicit" | "inferred"
+	ModalityProfile     string   `json:"modalityProfile,omitempty"`
+	ChatResponsesCompat bool     `json:"chatResponsesCompat,omitempty"`
+	ImgSizes            []string `json:"imgSizes,omitempty"`
+	Available           bool     `json:"available"`
+	ProviderID          string   `json:"providerId,omitempty"`
+	ProviderName        string   `json:"providerName,omitempty"`
+	CallName            string   `json:"callName"` // prefix/modelID 调用名
+}
+
+// ---------------------------------------------------------------------------
+// MCP 工具与资源元数据（tools/list、resources/list、schema 自发现共用）
+// ---------------------------------------------------------------------------
+
+// ToolREST 描述工具对应的 REST 端点（一一映射）。
+type ToolREST struct {
+	Method string `json:"method"`
+	Path   string `json:"path"`
+}
+
+// ToolMeta 是一个 Harness 工具的完整元数据。
+type ToolMeta struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+	REST        ToolREST       `json:"rest"`
+}
+
+// ResourceMeta 是一个 MCP Resource 的元数据。
+type ResourceMeta struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MimeType    string `json:"mimeType"`
+}
+
+// obj 构造 JSON Schema 对象（减少样板）。
+func obj(props map[string]any, required ...string) map[string]any {
+	s := map[string]any{"type": "object", "properties": props}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+func arr(items map[string]any) map[string]any {
+	return map[string]any{"type": "array", "items": items}
+}
+
+func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
+func integer(desc string) map[string]any {
+	return map[string]any{"type": "integer", "description": desc}
+}
+func boolean(desc string) map[string]any {
+	return map[string]any{"type": "boolean", "description": desc}
+}
+
+// HarnessTools 是 18 个核心工具的元数据表（顺序即文档顺序）。
+var HarnessTools = []ToolMeta{
+	{
+		Name:        "availability_overview",
+		Description: "全局可用性总览：每个 Provider 的 Key/模型计数、可用模型数、FreeHub 就绪状态与 Combo 摘要。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/availability"},
+	},
+	{
+		Name:        "freehub_list",
+		Description: "Free Hub（JetHub + WebHub）只读视图：桥接 Provider、前缀、模型清单、账号/浏览器会话就绪状态。绝不返回凭据。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/freehub"},
+	},
+	{
+		Name:        "provider_list",
+		Description: "列出全部 Provider（不含 Key 明文，Key 仅元数据）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/providers"},
+	},
+	{
+		Name:        "provider_get",
+		Description: "按 ID 获取单个 Provider 详情（含模型与 Key 元数据）。",
+		InputSchema: obj(map[string]any{"id": str("Provider ID")}, "id"),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/providers/{id}"},
+	},
+	{
+		Name:        "provider_create",
+		Description: "创建 Provider（FreeHub APIType 被 403 FREEHUB_READ_ONLY 拦截）。",
+		InputSchema: obj(map[string]any{
+			"name":             str("显示名"),
+			"prefix":           str("调用前缀（prefix/model）"),
+			"baseUrl":          str("上游 Base URL"),
+			"apiType":          str("openai | anthropic | nim | 空=openai 兼容"),
+			"isActive":         boolean("是否启用"),
+			"rotationStrategy": str("fill-first | round-robin | failover"),
+		}, "prefix", "baseUrl"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/providers"},
+	},
+	{
+		Name:        "provider_update",
+		Description: "更新 Provider 字段（FreeHub 写操作被拦截）。",
+		InputSchema: obj(map[string]any{"id": str("Provider ID")}, "id"),
+		REST:        ToolREST{Method: "PATCH", Path: "/api/harness/providers/{id}"},
+	},
+	{
+		Name:        "provider_delete",
+		Description: "删除 Provider（FreeHub 写操作被拦截；同步清理 Combo/QuickSlot 陈旧引用）。",
+		InputSchema: obj(map[string]any{"id": str("Provider ID")}, "id"),
+		REST:        ToolREST{Method: "DELETE", Path: "/api/harness/providers/{id}"},
+	},
+	{
+		Name:        "key_list",
+		Description: "列出 Provider 的 Key 元数据（掩码 + 指纹 + 健康状态，绝不含明文）。",
+		InputSchema: obj(map[string]any{"providerId": str("Provider ID")}, "providerId"),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/providers/{providerId}/keys"},
+	},
+	{
+		Name:        "key_add",
+		Description: "为普通 Provider 添加 Key（只写不读：响应仅回元数据）。FreeHub 拦截。",
+		InputSchema: obj(map[string]any{
+			"providerId": str("Provider ID"),
+			"key":        str("Key 明文（仅写入，永不回显）"),
+			"name":       str("显示名"),
+			"priority":   integer("优先级"),
+			"isActive":   boolean("是否启用"),
+			"account":    str("账号备注"),
+		}, "providerId", "key"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/providers/{providerId}/keys"},
+	},
+	{
+		Name:        "key_update",
+		Description: "更新 Key 元数据/轮换 Key 值（部分更新；FreeHub 拦截）。",
+		InputSchema: obj(map[string]any{
+			"providerId": str("Provider ID"),
+			"keyId":      str("Key ID"),
+		}, "providerId", "keyId"),
+		REST: ToolREST{Method: "PATCH", Path: "/api/harness/providers/{providerId}/keys/{keyId}"},
+	},
+	{
+		Name:        "key_delete",
+		Description: "删除/停用 Key，同步清理 Selector.manualPins 与 QuotaTracker（FreeHub 拦截）。",
+		InputSchema: obj(map[string]any{
+			"providerId": str("Provider ID"),
+			"keyId":      str("Key ID（缺省 + keyIds 数组 = 批量）"),
+			"keyIds":     arr(str("Key ID")),
+		}, "providerId"),
+		REST: ToolREST{Method: "DELETE", Path: "/api/harness/providers/{providerId}/keys/{keyId}"},
+	},
+	{
+		Name:        "model_list",
+		Description: "模型列表 + 多维筛选（providerId/managementMode/onlyAvailable/protocol/capability/modalityProfile/kind/quotaType/includeCombos）。",
+		InputSchema: obj(map[string]any{
+			"providerId":      str("按 Provider 过滤"),
+			"managementMode":  str("manual | freehub | all（缺省 all）"),
+			"onlyAvailable":   boolean("仅返回当前可用模型"),
+			"protocol":        str("协议过滤（openai-compat 等 / image:gpt 等）"),
+			"capability":      str("能力标签过滤（vision 等）"),
+			"modalityProfile": str("模态 profile 过滤"),
+			"kind":            str("Kind 过滤（text/image/embedding）"),
+			"quotaType":       str("配额类型过滤"),
+			"includeCombos":   boolean("附带 Combo 列表"),
+		}),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/models"},
+	},
+	{
+		Name:        "model_upsert",
+		Description: "创建或更新模型定义（capabilities 与 modalityProfile 正交写入；FreeHub 拦截）。",
+		InputSchema: obj(map[string]any{
+			"providerId":      str("Provider ID"),
+			"modelId":         str("模型 ID"),
+			"modalityProfile": str("写入时展开为 capabilities + kind"),
+			"capabilities":    arr(str("原子能力标签")),
+		}, "providerId", "modelId"),
+		REST: ToolREST{Method: "PUT", Path: "/api/harness/providers/{providerId}/models/{modelId}"},
+	},
+	{
+		Name:        "model_delete",
+		Description: "删除模型定义（FreeHub 拦截）。",
+		InputSchema: obj(map[string]any{
+			"providerId": str("Provider ID"),
+			"modelId":    str("模型 ID"),
+		}, "providerId", "modelId"),
+		REST: ToolREST{Method: "DELETE", Path: "/api/harness/providers/{providerId}/models/{modelId}"},
+	},
+	{
+		Name:        "model_probe",
+		Description: "探测：validate | key-test（pinnedKeyID 单次尝试不 failover，返回 recommendedAction 与 traceId）| protocol | capability（内置极小 PNG 探针）| fetch-models。",
+		InputSchema: obj(map[string]any{
+			"mode":       str("validate | key-test | protocol | capability | fetch-models"),
+			"providerId": str("Provider ID"),
+			"modelId":    str("模型 ID（key-test/protocol/capability 必填）"),
+			"keyId":      str("钉选 Key ID（key-test；缺省=全部活跃 Key 逐个钉选）"),
+			"keyIds":     arr(str("Key ID 列表")),
+			"capability": str("capability 模式的目标能力（vision/video/image-generate/image-edit/embedding/text）"),
+		}, "mode", "providerId"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/probe"},
+	},
+	{
+		Name:        "model_invoke",
+		Description: "全模态调用：text/multimodal/image-generate/image-edit/embedding；支持 keyId 钉选、REST SSE 实时流 + tinylab_trace 尾事件、includeTrace、includeMediaBase64。",
+		InputSchema: obj(map[string]any{
+			"model":              str("调用名（prefix/model 或 combo 名；与 providerId+modelId 二选一）"),
+			"providerId":         str("Provider ID"),
+			"modelId":            str("模型 ID"),
+			"kind":               str("text | multimodal | image-generate | image-edit | embedding（缺省自动推断）"),
+			"messages":           arr(map[string]any{"description": "OpenAI 形状消息（text/multimodal）"}),
+			"prompt":             str("文本提示（text/image-generate）"),
+			"input":              str("embedding 输入"),
+			"images":             arr(str("data: URL 或 base64（multimodal/image-edit）")),
+			"stream":             boolean("SSE 实时流"),
+			"keyId":              str("钉选 Key ID"),
+			"includeTrace":       boolean("响应附带 trace 记录"),
+			"includeMediaBase64": boolean("响应保留媒体 base64（默认净化）"),
+		}),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/invoke"},
+	},
+	{
+		Name:        "trace_list",
+		Description: "最近请求 Trace 列表（内存 TraceCache 优先，磁盘兜底）。",
+		InputSchema: obj(map[string]any{
+			"limit":    integer("条数上限（缺省 50）"),
+			"provider": str("按 Provider 过滤"),
+			"model":    str("按模型过滤"),
+			"status":   str("按状态过滤（success/error）"),
+			"q":        str("全文模糊匹配"),
+		}),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/traces"},
+	},
+	{
+		Name:        "trace_get",
+		Description: "单条 Trace 详情：内存 TraceCache 0ms 优先 + 磁盘 FlushTraces 兜底；format=structured | raw-jsonl | otlp-lite。",
+		InputSchema: obj(map[string]any{
+			"id":     str("Trace/请求 ID"),
+			"format": str("structured | raw-jsonl | otlp-lite（缺省 structured）"),
+		}, "id"),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/traces/{id}"},
+	},
+}
+
+// MCPResources 是 MCP resources/list 暴露的资源。
+var MCPResources = []ResourceMeta{
+	{URI: "tinylab://availability", Name: "availability", Description: "全局可用性总览（JSON）", MimeType: "application/json"},
+	{URI: "tinylab://freehub", Name: "freehub", Description: "Free Hub 只读视图（JSON）", MimeType: "application/json"},
+	{URI: "tinylab://providers", Name: "providers", Description: "Provider 列表（JSON，无 Key 明文）", MimeType: "application/json"},
+	{URI: "tinylab://models", Name: "models", Description: "模型列表（JSON，含能力/协议维度）", MimeType: "application/json"},
+	{URI: "tinylab://traces/recent", Name: "traces-recent", Description: "最近 Trace 列表（JSON）", MimeType: "application/json"},
+	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON）", MimeType: "application/json"},
+}
+
+// HarnessSchema 是 GET /api/harness/schema 自发现文档。
+type HarnessSchema struct {
+	Name             string              `json:"name"`
+	Version          string              `json:"version"`
+	Transport        map[string]any      `json:"transport"`
+	Tools            []ToolMeta          `json:"tools"`
+	Resources        []ResourceMeta      `json:"resources"`
+	ErrorCodes       []ErrorCodeDoc      `json:"errorCodes"`
+	Capabilities     []string            `json:"capabilities"`
+	ModalityProfiles map[string][]string `json:"modalityProfiles"`
+	Protocols        []string            `json:"protocols"`
+	Limits           map[string]any      `json:"limits"`
+}
+
+// ErrorCodeDoc 是一个错误码的文档条目。
+type ErrorCodeDoc struct {
+	Code    string `json:"code"`
+	Status  int    `json:"status"`
+	Message string `json:"message"`
+}
+
+// ErrorCodeDocs 是错误码文档表。
+var ErrorCodeDocs = []ErrorCodeDoc{
+	{ErrCodeUnauthorized, 401, "Host/Origin 非本机或 token 校验失败"},
+	{ErrCodeAuthTokenRequired, 401, "passwordEnabled 已开启但未配置 harness.token（fail-closed）"},
+	{ErrCodeReadOnlyMode, 403, "harness.readOnly 全局只读守卫拦截写操作"},
+	{ErrCodeFreeHubReadOnly, 403, "FreeHub（JetHub/WebHub）Provider 写操作一律拦截"},
+	{ErrCodeNotFound, 404, "目标资源不存在"},
+	{ErrCodeConflict, 409, "资源冲突（如重复 ID/前缀）"},
+	{ErrCodeValidation, 422, "请求参数校验失败"},
+	{ErrCodeFreeHubNotReady, 503, "WebHub 浏览器会话未就绪（绝不自动弹窗启动）"},
+	{ErrCodeRateLimited, 429, "探测/调用并发超限"},
+	{ErrCodeNoAvailableKey, 502, "无可用 Key"},
+	{ErrCodeUpstreamError, 502, "上游错误"},
+	{ErrCodeUpstreamTimeout, 504, "上游超时"},
+	{ErrCodeInternal, 500, "内部错误"},
+}

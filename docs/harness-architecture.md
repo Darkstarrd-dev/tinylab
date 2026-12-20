@@ -1,0 +1,98 @@
+# TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
+
+> **最后核对（2026-12-20，首版落地）：** `internal/harness/` 单核 Service 双协议暴露——MCP Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方 SDK）+ Harness REST API（`/api/harness/*`，18 工具一一映射 + `/schema` 自发现 + SSE 实时流）；独立鉴权（回环白名单 + Bearer token + 密码开启 fail-closed）；FreeHub 只读守卫；`pinnedKeyID` 按 Key 探活；内存 TraceCache + 磁盘兜底。详见下文与 PROJECT_MAP.md §13s。
+
+## 1. 范围与结论
+
+Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：把 Web UI 背后的可用性管理面（Provider/Key/Model CRUD、健康探测、全模态调用、Trace）以机器可读契约暴露，供外部 AI 编排系统直接操作 TinyLab 实例。
+
+- **单核双协议**：`internal/harness.Service` 是唯一实现；REST（`http.Handler`）与 MCP（JSON-RPC 2.0）都是它的薄外壳。
+- **零新增第三方依赖**：MCP Streamable HTTP 用标准库 `encoding/json` + `net/http` 实现（`mcp_handler.go`）。
+- **安全红线**（违反即返工级）：
+  1. 任何接口/Trace 不返回明文 API Key（DTO 只有掩码 + 8 位 SHA-256 指纹）；
+  2. FreeHub（JetHub/WebHub）写操作一律 `403 FREEHUB_READ_ONLY`；WebHub 未就绪 `503 FREEHUB_NOT_READY`，绝不弹窗启动浏览器；
+  3. `config.yaml` 落盘跳过 jethub/webhub 动态桥接 Provider（`config.stripBridgedProviders`）；
+  4. 多模态数据进入 RingBuffer/TraceCache/落盘前必经 `proxy.RedactBodyForTrace` 净化。
+
+## 2. 端口模式
+
+| 模式 | 条件 | 行为 |
+|---|---|---|
+| 复用主服务（默认） | `harness.port = 0` | `/mcp` + `/api/harness/*` 挂载在 chi 根（`router.go`，静态路由优先于 `/api` 挂载通配），跟随 `server.port` 热切换 |
+| 独立端口 | `harness.port > 0` | 次级 `http.Server` 强制 `127.0.0.1:<port>`（`app/harness_server.go`），接入 `resolvePortConflict`；`WriteTimeout=0`（SSE 由 handler context 超时控制）；`App.Shutdown` 500ms 优雅关闭 |
+
+## 3. 鉴权与防 DNS Rebinding（`auth.go`）
+
+独立于 Web UI Cookie/CSRF：
+
+1. **Host/Origin 回环白名单**：`Host` 必须为 `127.0.0.1[:port]`/`localhost[:port]`/`[::1][:port]`；`Origin` 存在时同理（scheme 任意，host 回环即可）。非回环 → `401 UNAUTHORIZED`。
+2. **token**：`harness.token != ""` → `Authorization: Bearer <token>` `subtle.ConstantTimeCompare` 校验；错误/缺失 → `401 UNAUTHORIZED`。
+3. **fail-closed**：`security.passwordEnabled == true && harness.token == ""` → `401 AUTH_TOKEN_REQUIRED`（密码开启而 token 未设时拒绝一切 Harness 访问，防止本地端口被同机其他进程利用）。
+4. 零配置：`passwordEnabled == false && token == ""` → 本机回环直连放行。
+5. token 静态加密（`config.encryptKeysCopy`，`enc:` 前缀）；`GET /api/settings` 仅回显 `hasToken: bool`。
+
+## 4. 能力建模（`types.go`，与协议正交）
+
+- **请求协议类型**（传输格式）：文本侧 `openai-compat`/`openai-responses`/`anthropic`/`google`/`openai-embedding`；图像侧 `image:gpt`/`image:xai`/`image:modelscope`/`image:sensenova`。
+- **原子能力标签**（功能）：`text`/`vision`/`video`/`audio`/`image-generate`/`image-edit`/`embedding`/`reasoning`/`tools`（`ModelDef.Capabilities`，`capabilities,omitempty`）。
+- **`modalityProfile` 快捷映射**（7 个）：`text-only`→[text]、`text+image`→[text,vision]、`text+image+video`→[text,vision,video]、`image-generate`→[image-generate]、`image-edit`→[image-edit]、`image-generate+edit`→[image-generate,image-edit]、`embedding`→[embedding]；写入时展开为标签，读取时归并。
+- **历史配置推断**：无 `Capabilities` 时 `InferCapabilities` 按 `Kind` + `Note` 关键词只读推断（`capabilitySource="inferred"`），不破坏原配置；显式声明 → `"explicit"`。
+
+## 5. 18 工具 / REST 端点
+
+统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 13 个：`UNAUTHORIZED`(401)/`AUTH_TOKEN_REQUIRED`(401)/`READ_ONLY_MODE`(403)/`FREEHUB_READ_ONLY`(403)/`NOT_FOUND`(404)/`CONFLICT`(409)/`VALIDATION_ERROR`(422)/`FREEHUB_NOT_READY`(503)/`RATE_LIMITED`(429)/`NO_AVAILABLE_KEY`(502)/`UPSTREAM_ERROR`(502)/`UPSTREAM_TIMEOUT`(504)/`INTERNAL_ERROR`(500)。
+
+| 组 | 工具 | REST |
+|---|---|---|
+| A 可用性 | `availability_overview` | `GET /api/harness/availability` |
+| A FreeHub | `freehub_list` | `GET /api/harness/freehub` |
+| B Provider | `provider_list/get/create/update/delete` | `GET/POST /api/harness/providers`、`GET/PATCH/DELETE /api/harness/providers/{id}` |
+| C Key | `key_list/add/update/delete` | `GET/POST /api/harness/providers/{pid}/keys`、`PATCH/DELETE .../keys/{kid}`（删除同步清理 `Selector.manualPins` + `QuotaTracker`） |
+| D Model | `model_list/upsert/delete` | `GET /api/harness/models`（providerId/managementMode/onlyAvailable/protocol/capability/modalityProfile/kind/quotaType/includeCombos 筛选）、`PUT/DELETE /api/harness/providers/{pid}/models/{mid}` |
+| E 探测/调用 | `model_probe`（validate/key-test/protocol/capability/fetch-models）、`model_invoke`（text/multimodal/image-generate/image-edit/embedding，keyId 锁定，SSE 流 + `tinylab_trace` 尾事件） | `POST /api/harness/probe`、`POST /api/harness/invoke` |
+| F Trace | `trace_list`、`trace_get`（structured/raw-jsonl/otlp-lite） | `GET /api/harness/traces`、`GET /api/harness/traces/{id}` |
+
+自发现：`GET /api/harness/schema`（工具/资源/错误码/能力词表全量 JSON）；MCP Resources：`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`。
+
+**资源控制**：CRUD/MCP body 1 MiB；invoke body `MaxInvokeBodyMB`（默认 8）；探测/调用共享 semaphore（`MaxConcurrency`，默认 8，超限 `429 RATE_LIMITED`）；SSE 经 `ResponseController.SetWriteDeadline(0)` 豁免 WriteTimeout，context 超时 `StreamTimeoutSec`（默认 120s，上限 300s）。
+
+## 6. FreeHub 只读守卫
+
+`IsFreeHubProvider(p)`：`APIType∈{jethub,webhub}` 或 ID 前缀 `jethub-`/`webhub-`。
+
+- 写操作（provider/key/model create/update/delete/upsert）→ `403 FREEHUB_READ_ONLY`（在 Service 层第一道拦截）。
+- 探测/调用：JetHub 经进程内 ProxyHandler 真实桥接；WebHub 就绪（`ResolveSite` 成功）走真实调用，未就绪 → `503 FREEHUB_NOT_READY`，**绝不启动浏览器**（webhub 缺陷 24 约束）。
+- `freehub_list` 只读视图：JetHub 账号池状态/余额摘要 + WebHub 站点就绪态 + 各自可用模型列表。
+
+## 7. pinnedKeyID 探活闭环（`proxy/pinned_key.go` + `service.go`）
+
+`key-test` / `keyId` 锁定经 `WithPinnedKey(ctx, keyID)` 注入：
+
+1. `forwardWithRetry` 检测 ctx 钉选 → 绕过轮转/冷却/排除直接取该 Key；
+2. 单次尝试不 failover；`retryState.pinned=true` 守卫 `handleNetworkError`/`handle429`/`handleUpstreamError` —— 钉选请求的失败**不写生产冷却态**（可选不污染）；
+3. `errPinnedKeyNotFound` 终态 400（Key 不存在/不属于该 Provider）；
+4. 结果映射 `recommendedAction: keep|cooldown_wait|disable|delete` + `traceId`（关联 TraceCache）。
+
+## 8. Trace 链路（`trace_store.go` + `proxy/trace_sink.go` + `media_redact.go`）
+
+- 生产面：`recordUsage`/`writeRequestLog` 落盘前统一 `RedactBodyForTrace`（二进制占位/JSON 结构化遍历/正则扫荡/multipart 占位/1 MiB 截断）——红线第 4 条。
+- 内存面：proxy 净化后把 `usage.Entry` 经 `TraceSink` 投递 `TraceCache`（有界环形，记录已在 proxy 侧净化，缓存不再二次净化）；callID 经 `X-TinyLab-Trace-Call` 关联，`WaitCall` 安静窗口提前收口。
+- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）；导出 structured/raw-jsonl/otlp-lite。
+
+## 9. MCP Streamable HTTP（`mcp_handler.go`）
+
+- `POST /mcp`：JSON-RPC 2.0 单条/批处理；通知返回 202；方法：`initialize`（协议版本 2025-03-26 + `Mcp-Session-Id` 下发）、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`；未知方法 `-32601`、非法 JSON `-32700`、参数错误 `-32602`。
+- `GET /mcp`：SSE keep-alive 流（服务端推送通道，注释帧心跳）。
+- `DELETE /mcp`：会话关闭（幂等，恒 200）。
+- 鉴权与 REST 同一中间件；body 1 MiB。
+
+## 10. 变更维护清单
+
+| 变更 | 同步点 |
+|---|---|
+| 新增工具/端点 | `service.go`（操作实现）+ `types.go`（`ToolMeta`/路由表）+ `http_handler.go`/`mcp_handler.go`（挂载）+ 本文 §5 表 + PROJECT_MAP §13s |
+| 错误码增减 | `types.go` 错误码表 + schema 自发现输出 + 本文 §5 |
+| 能力标签/profile 增减 | `types.go` 词表 + `model_modality_test.go` + 本文 §4 |
+| 鉴权策略 | `auth.go` + `auth_mcp_test.go` + 本文 §3 |
+| Trace 格式 | `trace_store.go` + `multimodal_trace_test.go` + 本文 §8 |
+| 配置字段 | `config/types.go`+`defaults.go` + `config-registry-state-architecture.md` + 本文 §2/§5 |

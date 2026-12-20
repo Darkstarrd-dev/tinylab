@@ -25,6 +25,29 @@ var validTextProtocols = map[string]bool{
 	ProtocolGoogle:          true,
 }
 
+// validCapabilities 是 ModelDef.Capabilities 的合法原子能力标签集合
+// （与协议维度正交，见 internal/harness 的能力建模）。
+var validCapabilities = map[string]bool{
+	"text":           true,
+	"vision":         true,
+	"video":          true,
+	"audio":          true,
+	"image-generate": true,
+	"image-edit":     true,
+	"embedding":      true,
+	"reasoning":      true,
+	"tools":          true,
+}
+
+// validImgProtocols 是 ModelDef.ImgProtocol 的合法值（图像协议维度）。
+var validImgProtocols = map[string]bool{
+	"":           true,
+	"gpt":        true,
+	"xai":        true,
+	"modelscope": true,
+	"sensenova":  true,
+}
+
 // validatePort checks that the port number is within the valid range (1-65535).
 // It returns a descriptive error if the port is invalid.
 func validatePort(port int) error {
@@ -45,6 +68,14 @@ func validateModelDef(p *Provider, m *ModelDef) {
 	}
 	if !validTextProtocols[m.TextProtocol] {
 		fmt.Fprintf(os.Stderr, "[config] warning: provider %q model %q has unknown textProtocol %q (legal: auto, openai-compat, openai-responses, anthropic, google)\n", p.ID, m.ID, m.TextProtocol)
+	}
+	if !validImgProtocols[m.ImgProtocol] {
+		fmt.Fprintf(os.Stderr, "[config] warning: provider %q model %q has unknown imgProtocol %q (legal: gpt, xai, modelscope, sensenova)\n", p.ID, m.ID, m.ImgProtocol)
+	}
+	for _, cap := range m.Capabilities {
+		if !validCapabilities[cap] {
+			fmt.Fprintf(os.Stderr, "[config] warning: provider %q model %q has unknown capability %q (legal: text, vision, video, audio, image-generate, image-edit, embedding, reasoning, tools)\n", p.ID, m.ID, cap)
+		}
 	}
 }
 

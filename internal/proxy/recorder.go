@@ -74,6 +74,17 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 	upstreamURL = redactURL(upstreamURL, credential)
 	reqBody = []byte(logredact.MaskString(string(reqBody), credential))
 	respBody = []byte(logredact.MaskString(string(respBody), credential))
+	// 统一媒体净化（安全红线）：多模态/图像/视频/multipart/二进制内容在
+	// 进入 usage ring、TraceCache 与落盘之前替换为定长占位符并截断。
+	reqCT, respCT := "", ""
+	if reqHeaders != nil {
+		reqCT = reqHeaders.Get("Content-Type")
+	}
+	if respHeaders != nil {
+		respCT = respHeaders.Get("Content-Type")
+	}
+	reqBody = RedactBodyForTrace(reqBody, reqCT)
+	respBody = RedactBodyForTrace(respBody, respCT)
 	entry := usage.Entry{
 		ID:            id,
 		Timestamp:     time.Now(),
@@ -130,6 +141,10 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 		h.usage.Add(entry)
 	}
 
+	// 内存 Trace 消费面（harness.TraceCache）：净化后的完整记录异步投递；
+	// callID 用于关联发起方（Harness invoke/probe）的一次调用。
+	h.notifyTraceSink(entry, callIDFromHeaders(reqHeaders))
+
 	raw := MarshalEntryJSONLight(entry)
 	if raw != nil {
 		h.RequestUpdates.Broadcast(RequestEvent{
@@ -177,6 +192,8 @@ func (h *Handler) recordNoKeyFailure(id, providerName, model, errMsg string, req
 		})
 	}
 	h.UsageUpdates.Signal()
+	// 内存 Trace 消费面：无 key 终态失败同样入缓存（无 key 身份）。
+	h.notifyTraceSink(entry, callIDFromHeaders(reqHeaders))
 }
 
 // parseAndUpdateQuota extracts rate-limit info from upstream response headers

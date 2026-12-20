@@ -247,6 +247,12 @@ func (h *Handler) forwardUpstream(ctx context.Context, sel *rotation.SelectedKey
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		// multipart/form-data 透传（/v1/images/edits 图像编辑等）：客户端
+		// 声明的 content type（含 boundary）优先于默认 JSON。其余类型维持
+		// 默认（代理不做格式转换，仅放行 multipart 这一协议原生载体）。
+		if ct := headers.Get("Content-Type"); strings.HasPrefix(strings.ToLower(ct), "multipart/") {
+			req.Header.Set("Content-Type", ct)
+		}
 		req.Header.Set("Authorization", "Bearer "+sel.Key.Key)
 	}
 

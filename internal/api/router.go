@@ -55,6 +55,7 @@ import (
 	"github.com/tinylab/tinylab/internal/download"
 	"github.com/tinylab/tinylab/internal/feature"
 	"github.com/tinylab/tinylab/internal/filetransfer"
+	"github.com/tinylab/tinylab/internal/harness"
 	domainimagebatch "github.com/tinylab/tinylab/internal/imagebatch"
 	"github.com/tinylab/tinylab/internal/jethub"
 	"github.com/tinylab/tinylab/internal/proxy"
@@ -118,6 +119,15 @@ type deps struct {
 	// the browser/data dir is unavailable; routes then stay unregistered).
 	webhubManager *webhub.Manager
 	webhubBridge  *webhub.Bridge
+
+	// harnessService is the AI-friendly availability management port
+	// (MCP Streamable HTTP + /api/harness REST). Nil in tests / minimal
+	// builds: the harness routes then stay unregistered.
+	harnessService *harness.Service
+	// harnessApplyFn pushes a harness settings PATCH into the running
+	// harness (read by the Deps closure at call time — the app wires it
+	// after Routes(), so value capture here would miss it).
+	harnessApplyFn func(config.HarnessConfig)
 }
 
 // Router wires up HTTP routes for the admin API. It embeds the shared deps;
@@ -265,6 +275,20 @@ func (rt *Router) SetWebHub(m *webhub.Manager, b *webhub.Bridge) {
 	rt.webhubBridge = b
 }
 
+// SetHarness wires the AI-friendly harness Service (MCP + /api/harness)
+// built by the app. Must be called before Routes(); without it the harness
+// routes stay unregistered.
+func (rt *Router) SetHarness(s *harness.Service) {
+	rt.harnessService = s
+}
+
+// SetHarnessApplyFn configures the callback that pushes a harness settings
+// PATCH into the running harness Service. Read through a call-time closure
+// in Deps, so it may be wired before or after Routes().
+func (rt *Router) SetHarnessApplyFn(fn func(config.HarnessConfig)) {
+	rt.harnessApplyFn = fn
+}
+
 func (rt *Router) DebugMode() bool {
 	return rt.debugMode.Load()
 }
@@ -351,25 +375,48 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 
 	// Build the shared Deps for sub-packages.
 	apiDeps := &apibase.Deps{
-		Reg:               rt.reg,
-		ConfigPath:        rt.configPath,
-		Usage:             rt.usage,
-		PgUsage:           rt.pgUsage,
-		QuotaTracker:      rt.quotaTracker,
-		Logger:            rt.logger,
-		ProxyHandler:      rt.proxyHandler,
-		Selector:          rt.selector,
-		ComboRes:          rt.comboRes,
-		DownloadMgr:       rt.downloadMgr,
-		Shutdown:          rt.shutdown,
-		TestClient:        rt.testClient,
-		DebugMode:         &rt.debugMode,
-		QuickSlotOnly:     &rt.quickSlotOnly,
-		LogRequests:       &rt.logRequests,
-		RestartFn:         rt.restartFn,
-		ServerCfgFn:       rt.serverCfgFn,
-		UpstreamTimeoutFn: rt.upstreamTimeoutFn,
-		StateSaveFn:       rt.stateSaveFunc,
+		Reg:           rt.reg,
+		ConfigPath:    rt.configPath,
+		Usage:         rt.usage,
+		PgUsage:       rt.pgUsage,
+		QuotaTracker:  rt.quotaTracker,
+		Logger:        rt.logger,
+		ProxyHandler:  rt.proxyHandler,
+		Selector:      rt.selector,
+		ComboRes:      rt.comboRes,
+		DownloadMgr:   rt.downloadMgr,
+		Shutdown:      rt.shutdown,
+		TestClient:    rt.testClient,
+		DebugMode:     &rt.debugMode,
+		QuickSlotOnly: &rt.quickSlotOnly,
+		LogRequests:   &rt.logRequests,
+		// 运行时回调经调用期闭包读取：app 在 Routes() 之后（Run 阶段）才
+		// SetRestartFunc/SetServerConfigFunc/...，值捕获会把它们冻成 nil。
+		RestartFn: func(addr string) {
+			if rt.restartFn != nil {
+				rt.restartFn(addr)
+			}
+		},
+		ServerCfgFn: func(cfg config.ServerConfig) {
+			if rt.serverCfgFn != nil {
+				rt.serverCfgFn(cfg)
+			}
+		},
+		UpstreamTimeoutFn: func(sec int) {
+			if rt.upstreamTimeoutFn != nil {
+				rt.upstreamTimeoutFn(sec)
+			}
+		},
+		StateSaveFn: func() {
+			if rt.stateSaveFunc != nil {
+				rt.stateSaveFunc()
+			}
+		},
+		HarnessFn: func(hc config.HarnessConfig) {
+			if rt.harnessApplyFn != nil {
+				rt.harnessApplyFn(hc)
+			}
+		},
 		ArchiveSettingsFn: func(cfg config.ArchiveConfig) {
 			if rt.archiveRunner != nil {
 				rt.archiveRunner.UpdateSettings(cfg)
@@ -537,6 +584,16 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			r.Route("/music", func(r chi.Router) { musicHandler.Register(r) })
 		})
 	})
+
+	// Harness（AI 友好可用性管理端口）：/mcp + /api/harness/* 挂在 chi 根。
+	// chi trie 的静态路由优先于 /api 挂载通配（已实测），因此这些路径不会
+	// 落入 /api 组的 1 MiB body 中间件（invoke 上限可配至 8 MiB），也不经
+	// Web UI 的 Cookie/CSRF 鉴权组——Harness 自带独立鉴权（回环白名单 +
+	// Bearer token + passwordEnabled fail-closed，见 internal/harness/auth.go）。
+	if rt.harnessService != nil {
+		rt.harnessService.RegisterRoutes(r)
+	}
+
 	rt.registerPlaygroundRoutes(r, authHandler, imageHandler, playgroundHandler, comfyuiHandler, imageBatchHandler)
 
 	if rt.storyStore == nil {

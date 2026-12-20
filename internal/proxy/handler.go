@@ -77,6 +77,10 @@ type Handler struct {
 	// When non-nil it rewrites outbound requests for providers marked
 	// APIType=="jethub" just before they are sent (see forwardUpstream).
 	augmenter RequestAugmenter
+	// traceSink 是可选的内存 Trace 消费面（harness.TraceCache 实现
+	// proxy.TraceSink）。recordUsage / recordNoKeyFailure 在净化完成后
+	// 回调它；atomic 因为 app 组装期注册与请求路径并发读取。
+	traceSink atomic.Pointer[traceSinkBox]
 	// keyProxyMu guards keyProxyClients (per-key egress proxy clients, built on
 	// first use — see keyProxyClientsFor).
 	keyProxyMu      sync.Mutex

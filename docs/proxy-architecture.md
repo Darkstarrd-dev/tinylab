@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-10-06，单行摘要）：** QuotaMonitor 的 **Provider 列追加渠道级余额读数**（对齐 DSH 插件输入区徽标：`zcode · 30.09M` / `codearts · 2066.84`，小两号次级色）——数据来自 Free Hub 的新聚合端点 `GET /api/jethub/balances`（`internal/jethub/balance_summary.go`：归一单位 token/credit 分组求和、失败账号不进合计、成功 120s / 全失败 15s TTL、账号或凭据变更即失效），前端 `web/static/monitor/monitor_quota.js` 每 60s 拉一次（搭既有 1s 计数节奏，不新开定时器）并**复用** jethub.js 的 `__jethubFormatUnits`（不另写 M/K 口径）；`.quota-provider-balance` 用 `--font-badge`（比 `--font-base` 小 2.5px）、`:empty` 隐藏空槽。上一轮：F-10 trace 落盘缓冲批量（详见 docs/changelog/proxy-architecture.md）。
+> **最后核对（2026-12-20，媒体净化红线 + pinnedKeyID 钉选 + multipart 支持 + TraceSink）：** 新增 `media_redact.go`（`RedactBodyForTrace`：二进制整体占位/JSON 结构化遍历 source.data·inline_data.data·b64_json·data URL/正则扫荡/multipart 占位/1 MiB 截断——`recordUsage` 与 `writeRequestLog` 在 ring/TraceCache/落盘前统一净化）；`pinned_key.go`（`WithPinnedKey` ctx 钉选：绕过轮转单次尝试不 failover，`retryState.pinned` 守卫 handleNetworkError/handle429/handleUpstreamError 不写生产冷却态，`errPinnedKeyNotFound` 终态 400）；`multipart.go`（`/v1/images/edits` multipart：model 字段字节级重写、`parsed=nil` 原样转发、不参与 Combo/QuickSlot；`upstream.go` 默认分支透传 multipart Content-Type）；`trace_sink.go`（`TraceSink` 回调承载 Harness TraceCache，记录已在 proxy 侧净化，`X-TinyLab-Trace-Call` 关联）。过程叙述见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 

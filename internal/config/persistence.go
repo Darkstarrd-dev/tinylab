@@ -346,6 +346,10 @@ func Save(path string, cfg *Config) error {
 			return err
 		}
 	}
+	// 动态桥接 Provider（APIType jethub/webhub）不落盘：它们由对应的
+	// Bridge.RestoreBridges 在启动/重载时从桥接权威数据重建，config.yaml
+	// 里的副本只会是过期影子（账号、模型、前缀随桥接状态漂移）。
+	marshalCfg = stripBridgedProviders(marshalCfg)
 	data, err := yaml.Marshal(marshalCfg)
 	if err != nil {
 		return err
@@ -354,4 +358,34 @@ func Save(path string, cfg *Config) error {
 		return fmt.Errorf("config file is locked (both rename and direct write failed); pending changes saved to %s.tmp and will be applied on next restart", path)
 	}
 	return nil
+}
+
+// IsBridgedAPIType 报告 APIType 是否为动态桥接类型（Free Hub 家族）。
+// 桥接 Provider 由 jethub/webhub Bridge 在运行时注册，禁止写入 config.yaml。
+func IsBridgedAPIType(apiType string) bool {
+	return apiType == "jethub" || apiType == "webhub"
+}
+
+// stripBridgedProviders 返回剔除动态桥接 Provider（APIType jethub/webhub）
+// 后的配置副本；无需剔除时原样返回（不复制）。原 cfg 绝不被修改。
+func stripBridgedProviders(cfg *Config) *Config {
+	need := false
+	for i := range cfg.Providers {
+		if IsBridgedAPIType(cfg.Providers[i].APIType) {
+			need = true
+			break
+		}
+	}
+	if !need {
+		return cfg
+	}
+	cp := *cfg
+	cp.Providers = make([]Provider, 0, len(cfg.Providers))
+	for _, p := range cfg.Providers {
+		if IsBridgedAPIType(p.APIType) {
+			continue
+		}
+		cp.Providers = append(cp.Providers, p)
+	}
+	return &cp
 }

@@ -1,0 +1,399 @@
+// http_handler.go — Harness REST API（/api/harness/*）路由与 HTTP 表面。
+//
+// 两种挂载模式共享同一组 handler：
+//   - harness.port = 0（默认）：RegisterRoutes 把 /mcp + /api/harness/*
+//     挂到主服务 chi router（跟随 server.port 热切换）。
+//   - harness.port > 0：Handler 构造独立的轻量 router（仅 /mcp +
+//     /api/harness/*），由 app 在 127.0.0.1:<port> 启动次级 http.Server。
+//
+// 鉴权（auth.go）独立于 Web UI Cookie/CSRF：Host/Origin 回环白名单 +
+// Bearer token + passwordEnabled fail-closed。
+package harness
+
+import (
+	"encoding/json"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+	"github.com/tinylab/tinylab/internal/config"
+)
+
+// Version 是 Harness 协议版本（serverInfo / schema 共用）。
+const Version = "1.0.0"
+
+// RegisterRoutes 把 Harness 表面挂载到主服务 router（port=0 复用模式）。
+func (s *Service) RegisterRoutes(r chi.Router) {
+	s.mount(r)
+}
+
+// Handler 构造独立轻量 router（port>0 次级端口模式：仅 /mcp +
+// /api/harness/*，无 Web UI 任何其他表面）。
+func (s *Service) Handler() http.Handler {
+	r := chi.NewRouter()
+	r.Use(middleware.Recoverer)
+	s.mount(r)
+	return r
+}
+
+// mount 是两种模式共享的挂载逻辑。
+func (s *Service) mount(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(AuthMiddleware(s.AuthConfig))
+		// --- MCP Streamable HTTP（规范 2025-03-26） ---
+		r.Post("/mcp", s.handleMCP)
+		r.Get("/mcp", s.handleMCPGetStream)
+		r.Delete("/mcp", s.handleMCPDelete)
+		// --- Harness REST API ---
+		r.Route("/api/harness", func(r chi.Router) {
+			r.Get("/schema", s.handleSchema)
+			r.Get("/availability", s.handleAvailability)
+			r.Get("/freehub", s.handleFreeHub)
+			r.Get("/providers", s.handleProviderList)
+			r.Post("/providers", s.handleProviderCreate)
+			r.Get("/providers/{id}", s.handleProviderGet)
+			r.Patch("/providers/{id}", s.handleProviderUpdate)
+			r.Delete("/providers/{id}", s.handleProviderDelete)
+			r.Get("/providers/{providerId}/keys", s.handleKeyList)
+			r.Post("/providers/{providerId}/keys", s.handleKeyAdd)
+			r.Patch("/providers/{providerId}/keys/{keyId}", s.handleKeyUpdate)
+			r.Delete("/providers/{providerId}/keys", s.handleKeyDeleteBulk)
+			r.Delete("/providers/{providerId}/keys/{keyId}", s.handleKeyDelete)
+			r.Get("/models", s.handleModelList)
+			r.Put("/providers/{providerId}/models/{modelId}", s.handleModelUpsert)
+			r.Delete("/providers/{providerId}/models/{modelId}", s.handleModelDelete)
+			r.Post("/probe", s.handleProbe)
+			r.Post("/invoke", s.handleInvoke)
+			r.Get("/traces", s.handleTraceList)
+			r.Get("/traces/{id}", s.handleTraceGet)
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------
+// 信封与请求解析工具
+// ---------------------------------------------------------------------------
+
+// writeEnvelope 以统一信封写出响应。
+func writeEnvelope(w http.ResponseWriter, status int, env Envelope) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(env)
+}
+
+func writeOK(w http.ResponseWriter, data any) {
+	writeEnvelope(w, http.StatusOK, Envelope{OK: true, Data: data})
+}
+
+func writeErr(w http.ResponseWriter, e *APIError) {
+	writeEnvelope(w, e.Status(), Envelope{OK: false, Error: e})
+}
+
+// decodeHarnessJSON 解析请求体（带体积上限；CRUD/MCP 1 MiB，invoke 可配）。
+func decodeHarnessJSON(w http.ResponseWriter, r *http.Request, target any, maxMB int) *APIError {
+	if maxMB <= 0 {
+		maxMB = 1
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, int64(maxMB)<<20)
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(target); err != nil {
+		return NewAPIError(ErrCodeValidation, "invalid JSON body: "+err.Error())
+	}
+	return nil
+}
+
+func boolQuery(q string) bool { return q == "true" || q == "1" || q == "yes" }
+
+// ---------------------------------------------------------------------------
+// A. 可用性与 FreeHub
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleAvailability(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.AvailabilityOverview()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleFreeHub(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.FreeHubList()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
+// B. Provider CRUD
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleProviderList(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ProviderList()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleProviderGet(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ProviderGet(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleProviderCreate(w http.ResponseWriter, r *http.Request) {
+	var in config.Provider
+	if err := decodeHarnessJSON(w, r, &in, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ProviderCreate(in)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeEnvelope(w, http.StatusCreated, Envelope{OK: true, Data: data})
+}
+
+func (s *Service) handleProviderUpdate(w http.ResponseWriter, r *http.Request) {
+	var patch ProviderPatch
+	if err := decodeHarnessJSON(w, r, &patch, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ProviderUpdate(chi.URLParam(r, "id"), patch)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleProviderDelete(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ProviderDelete(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
+// C. Key 管理（只写不读明文）
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleKeyList(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.KeyList(chi.URLParam(r, "providerId"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleKeyAdd(w http.ResponseWriter, r *http.Request) {
+	var req KeyAddRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.KeyAdd(chi.URLParam(r, "providerId"), req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeEnvelope(w, http.StatusCreated, Envelope{OK: true, Data: data})
+}
+
+func (s *Service) handleKeyUpdate(w http.ResponseWriter, r *http.Request) {
+	var req KeyUpdateRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.KeyUpdate(chi.URLParam(r, "providerId"), chi.URLParam(r, "keyId"), req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleKeyDelete(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.KeyDelete(chi.URLParam(r, "providerId"), []string{chi.URLParam(r, "keyId")})
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// handleKeyDeleteBulk 是 DELETE /providers/{providerId}/keys?keyIds=a,b,c
+// 的批量删除入口（与单删共享清理闭环）。
+func (s *Service) handleKeyDeleteBulk(w http.ResponseWriter, r *http.Request) {
+	raw := r.URL.Query().Get("keyIds")
+	var ids []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			ids = append(ids, p)
+		}
+	}
+	if len(ids) == 0 {
+		writeErr(w, NewAPIError(ErrCodeValidation, "keyIds query parameter is required (comma-separated)"))
+		return
+	}
+	data, apiErr := s.KeyDelete(chi.URLParam(r, "providerId"), ids)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
+// D. Model CRUD 与筛选
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleModelList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := ModelListFilter{
+		ProviderID:      q.Get("providerId"),
+		ManagementMode:  q.Get("managementMode"),
+		OnlyAvailable:   boolQuery(q.Get("onlyAvailable")),
+		Protocol:        q.Get("protocol"),
+		Capability:      q.Get("capability"),
+		ModalityProfile: q.Get("modalityProfile"),
+		Kind:            q.Get("kind"),
+		QuotaType:       q.Get("quotaType"),
+		IncludeCombos:   boolQuery(q.Get("includeCombos")),
+	}
+	data, apiErr := s.ModelList(f)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleModelUpsert(w http.ResponseWriter, r *http.Request) {
+	var req ModelUpsertRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ModelUpsert(chi.URLParam(r, "providerId"), chi.URLParam(r, "modelId"), req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleModelDelete(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ModelDelete(chi.URLParam(r, "providerId"), chi.URLParam(r, "modelId"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
+// E. 探测与调用
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleProbe(w http.ResponseWriter, r *http.Request) {
+	var req ProbeRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ModelProbe(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleInvoke(w http.ResponseWriter, r *http.Request) {
+	var req InvokeRequest
+	if err := decodeHarnessJSON(w, r, &req, s.rt.Load().MaxInvokeBodyMB); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if req.Stream {
+		// SSE 实时流：handler 内部自管响应（含 tinylab_trace 尾事件）。
+		if apiErr := s.InvokeStreamHTTP(w, r, &req); apiErr != nil {
+			writeErr(w, apiErr)
+		}
+		return
+	}
+	result, apiErr := s.Invoke(&req)
+	if apiErr != nil {
+		// 上游错误：把已捕获的结果（状态/traceId）并入 details 供诊断。
+		if result != nil {
+			apiErr.Details = map[string]any{
+				"status":    result.Status,
+				"traceId":   result.TraceID,
+				"latencyMs": result.LatencyMs,
+			}
+		}
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, result)
+}
+
+// ---------------------------------------------------------------------------
+// F. Trace
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleTraceList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	limit := 50
+	if v := q.Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	f := TraceListFilter{
+		Limit:    limit,
+		Provider: q.Get("provider"),
+		Model:    q.Get("model"),
+		Status:   q.Get("status"),
+		Q:        q.Get("q"),
+	}
+	data, apiErr := s.TraceList(f)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleTraceGet(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.TraceGet(chi.URLParam(r, "id"), r.URL.Query().Get("format"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
+// 自发现
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleSchema(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.Schema())
+}

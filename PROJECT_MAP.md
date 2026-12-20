@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-08，Free Hub R12 全量上游同步 pin `58b94521` + 移植审核 + 7 家新渠道，provider 19 → 26 家）：** 底座新增 `tool_schema.go`/`refresh_helper.go`/`cap_pow.go`/`cdp_capture.go`/`permanent_lock.go`（`PermanentLocks` 真落地选号过滤）、`balances` 6 路并发与 `codely` 补齐、统一目录与续期注册表；既有 19 家补齐远端目录（10 家新增 `*_models.go`）/流内拦截（5 家新增 `*_response.go` 与 Trae SOLO→OpenAI 桥）/串行续期与协议修复；新增 7 家渠道（`autoclawintl`、`qiniu`、`baizhi`、`monkeycode`、`monkeycodeintl`、`magicrew`、`magicrewintl`）及对应 `internal/api/jethub/{qiniu,baizhi,monkeycode,magicrew}.go` 路由；修复 `web/static/jethub.js` 8 项缺陷与多模弹窗并清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 死代码；回归全仓 `go build`/`go vet`/`go test ./...` 与 `web/jethub.test.js`（31 项）全绿。过程叙述见 `docs/changelog/PROJECT_MAP.md` 与 `docs/changelog/jethub-architecture.md`。
+> **最后核对（2026-12-20，Harness AI 友好可用性管理端口：MCP Streamable HTTP + /api/harness REST）：** 新增 `internal/harness/`（§13s：18 工具/端点单核 Service、纯标准库 JSON-RPC 2.0 MCP、回环白名单+Bearer token+fail-closed 独立鉴权、FreeHub 只读守卫、pinnedKeyID 按 Key 探活、内存 TraceCache）；`internal/proxy/` 新增 `media_redact.go`（媒体净化红线）/`pinned_key.go`/`multipart.go`/`trace_sink.go`，`forward_retry.go` 钉选终态、`forward_request.go` multipart 解析、`recorder.go`/`request_log.go` 落盘前净化；`internal/config/` 新增 `HarnessConfig`+`ModelDef.Capabilities`（能力×协议正交），`persistence.go` Save 跳过 jethub/webhub 桥接副本，`crypto.go` 加密 harness.token；`internal/app/` 新增 `harness_server.go`（次级端口）+`harness_freehub.go`（就绪视图）；settings GET/PATCH 增 harness 段（token 仅回显 hasToken）。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
@@ -60,6 +60,8 @@
 | `app.go` | — | `New()` 装配全部运行时组件（`buildComponents`），owns 生命周期与 graceful shutdown；绑定 `a.proxyHandler.SetQuickSlotOnlyProvider(a.apiRouter.QuickSlotOnly)`、`a.proxyHandler.SetLogRequestsProvider(a.apiRouter.LogRequests)`、`a.proxyHandler.SetRequestLogDir(filepath.Join(a.configDir, "request-logs"))`；从 `cfg.Trace` 加载 `TraceConfig`（`Enabled`/`RetainDays`/`MaxDiskMB`）注入 `apibase.Deps.Trace`；`app.go:191` 启动 `go a.proxyHandler.SweepTraces(a.shutdownCtx, cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)` 后台保留清理 goroutine；`buildComponents` 创建归档 runner（`config.ResolveArchiveTempDir` + `archivetool.NewRunner`，workspace 失败只禁归档并 `Warn`，7z/rar 缺失不阻塞启动）+ `Scavenge(time.Now())` 回收过期资产/崩溃遗留，经 `a.apiRouter.SetArchiveRunner` 注入 router，`Shutdown` 时 `archiveRunner.Close()`；`Run` 接线 Systray 全局热键（§13r：`hotkey.SetActionHandler(ActionOpenBrowser)` + `hotkey.SetBindings(cfg.Shortcuts)` + `hotkey.Start(logger)`，`Shutdown` → `hotkey.Stop()`） |
 | `host.go` | — | `HostContext`：把 logger / ConsoleURL / ServerManager / Quit 传给 host 循环 |
 | `server_manager.go` | — | `ServerManager`：HTTP 优雅重启、端口热切换不重启进程；`net.Listen` + `Serve` 模式，集成端口冲突检测与解决 |
+| `harness_server.go` | — | Harness 次级独立端口服务生命周期（2026-12-20 新增）：`startHarnessServer`/`stopHarnessServer`（`harness.port>0` 时 127.0.0.1 轻量 http.Server，仅挂载 `/mcp`+`/api/harness/*`，接入 `resolvePortConflict` 冲突协商；WriteTimeout=0 由 handler context 超时控制 SSE）+ `applyHarnessConfig`（settings PATCH 热更新 token/readOnly/限流并起停次级端口）；`App.Shutdown` 纳入 500ms 优雅关闭 |
+| `harness_freehub.go` | — | `freeHubView`：app 层为 `internal/harness` 提供的 FreeHub 就绪/只读视图实现（`JethubReady`=manager 接线+有账号；`WebhubReady`=`ResolveSite` 惰性报告，**绝不启动浏览器**（缺陷 24 约束）；`FreeHubSnapshot`=webhub 站点快照） |
 | `version.go` | — | `Version` 常量（项目版本号唯一来源） |
 | `browser.go` | — | `OpenBrowser`：跨平台打开默认浏览器（委托 `internal/fsutil`（OpenInBrowser）） |
 | `browser_console.go` | `!tray` | console 构建：启动时自动开浏览器 |
@@ -100,6 +102,7 @@
 | `crypto.go` | AES-256-GCM：API Key 静态加密，`GenerateKey`/`encryptKeysCopy`（任一 key 加密失败 → Save 拒绝落盘，绝不静默写明文） |
 | `config.go` | 包文档 + 职责拆分说明 |
 | `config_test.go` / `crypto_test.go` / `text_review_test.go` / `gallery_exclude_test.go` | 测试（`text_review_test.go` 覆盖 TextReview 默认 split-pattern 注入与配置持久化往返；`gallery_exclude_test.go` 覆盖旧版无 `galleryExclude` 配置加载、显式 `false` 保留、非法值归一化及 Save/Load 往返） |
+| `harness_persistence_test.go` | 测试（2026-12-20 新增）：harness.token 静态加密落盘/回读、Save 跳过桥接 Provider、harness 限额默认与夹紧 |
 
 ---
 
@@ -193,6 +196,10 @@ OpenAI 兼容透传 + SSE 流式转发 + 重试/故障转移 + 用量记录。�
 | `broadcaster.go` | `Broadcaster`：把事件扇出到所有 SSE 订阅 channel |
 | `signature_cache.go` | `SignatureCacheProvider` 接口 + `SignatureCache`（TTL+LRU 惰性驱逐）：缓存 Gemini `thought_signature` 用于流式回填；**`extractThoughtSignature`**（扫描 OpenAI SSE payload 的 `delta.tool_calls[].extra_content.google.thought_signature`，流式中捕获签名 `sigCache.Put`）亦在此文件（缓存的伴生提取器） |
 | `hardlimit.go` | `HardLimiter`：provider 级滑动 60s 窗口 RPM/TPM 发送前节流引擎（滑动 60s 窗口、发送前预留、完成后对账、取消不残留） |
+| `media_redact.go` | 统一媒体净化器（2026-12-20 新增，安全红线）：`RedactBodyForTrace(body, contentType)`——二进制 content-type 整体占位、JSON 结构化遍历（Anthropic `source.data`、Google `inline_data.data`、`b64_json`、data URL 全 MIME）、正则扫荡（SSE/非 JSON 残体的 data URL/b64_json/带引号超长 base64，`looksLikeBase64Blob` 字符类启发式防误伤重复文本）、multipart 文件部件占位、1 MiB 兜底截断。`recordUsage`/`writeRequestLog` 在 ring/TraceCache/落盘前统一调用 |
+| `pinned_key.go` | 进程内钉选契约（2026-12-20 新增）：`WithPinnedKey(ctx, keyID)`/`PinnedKeyFromContext`——Harness 按 keyId 精准探活：绕过轮转/冷却/排除，单次尝试不 failover，`retryState.pinned` 守卫 `handleNetworkError`/`handle429`/`handleUpstreamError` 不写生产冷却态 |
+| `multipart.go` | multipart/form-data 支持（2026-12-20 新增）：`multipartModelField`/`rewriteMultipartModelField` 字节级提取与重写 `name="model"` 字段值（`/v1/images/edits` 图像编辑：`handleProxy` 对 multipart 跳过 JSON 解析、不参与 Combo/QuickSlot、`parsed=nil` 原样转发）；`upstream.go` 默认分支透传客户端 multipart Content-Type（含 boundary） |
+| `trace_sink.go` | 内存 Trace 消费面（2026-12-20 新增）：`TraceSink` 接口 + `SetTraceSink`/`notifyTraceSink`（recover 兜底）——`recordUsage`/`recordNoKeyFailure` 净化完成后把整条 usage.Entry 投递给 `internal/harness.TraceCache`；`TraceCallHeader`（`X-TinyLab-Trace-Call`）承载 Harness 调用关联 ID |
 | `*_test.go` | 测试（handler/retry/stream/e2e/signature 多套）；`responses_test.go`（OpenAI Responses 路由）、`anthropic_test.go`（Anthropic 入口）、`anthropic_usage_test.go`（parseAnthropicSSEUsage）、`hardlimit_test.go`（HardLimiter 单测）；`stream_usage_test.go`（无 usage 网关终态 fallback / 条件赋值反向坑 / 时间驱动节流静默期仍推送）；`capture_body_test.go`（F-06：captureBody 欠额/超额/掩码序/信封幂等、流式端到端全量透传+尾部 usage 提取+截断信封、大请求体截断） |
 
 > Gemini `thought_signature` 自动回填：流式中提取签名并缓存，非流式响应自动补全，对 OpenAI 兼容端点透明（见 commit `c2f89c6`）。
@@ -923,6 +930,25 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 
 ---
 
+## 13s. `internal/harness/` — AI 友好可用性管理端口（MCP + Harness REST API，2026-12-20 新增）
+
+双协议共享单核 `Service` 的 AI 管理端口：MCP Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，**零第三方 SDK**）+ Harness REST API（`/api/harness/*`，18 工具一一映射 + `GET /api/harness/schema` 自发现 + SSE 实时流）。架构基线见 [`docs/harness-architecture.md`](docs/harness-architecture.md)。
+
+| 文件 | 职责 |
+|---|---|
+| `types.go` | 统一信封/错误码（13 个）、`IsFreeHubProvider`/`FreeHubKind`、能力建模（9 原子标签 × 7 `modalityProfile` 映射 × 协议词表正交；`InferCapabilities` 历史配置只读推断 `capabilitySource=explicit/inferred`）、DTO（`ProviderDTO`/`KeyMetaDTO` 掩码+指纹绝无明文/`ModelDTO`）、18 工具与 6 MCP 资源元数据、schema 文档结构 |
+| `auth.go` | 独立鉴权中间件（与 Web UI Cookie/CSRF 无关）：Host/Origin 回环白名单（防 DNS Rebinding）+ `Bearer <token>` 常量时间校验 + `passwordEnabled && token==""` fail-closed（401 `AUTH_TOKEN_REQUIRED`） |
+| `trace_store.go` | `TraceCache`：有界环形内存缓存（实现 `proxy.TraceSink`，记录已在 proxy 侧净化）+ callID 等待器（安静窗口提前收口）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）+ 三种导出格式（structured/raw-jsonl/otlp-lite） |
+| `service.go` | 单核 Service：18 操作实现（可用性总览、FreeHub 只读视图、Provider/Key/Model CRUD、`model_probe` 五模式含 pinnedKeyID 探活与 `recommendedAction`、`model_invoke` 全模态调用含 SSE 流桥、Trace 查询导出）+ FreeHub 写守卫/readOnly 守卫/并发 semaphore + `CallTool` 分发器 + 极小 PNG 探针（标准库 encoder 运行期生成） |
+| `http_handler.go` | REST 路由挂载（`RegisterRoutes` 主服务复用 / `Handler` 次级独立端口）+ 统一信封写出 + per-route body 上限（CRUD/MCP 1 MiB，invoke 可配 `MaxInvokeBodyMB`） |
+| `mcp_handler.go` | MCP Streamable HTTP：POST /mcp（单条/批处理/通知 202）、GET /mcp（SSE keep-alive 流）、DELETE /mcp（幂等 200）；`initialize`（2025-03-26 + `Mcp-Session-Id`）、`ping`、`tools/list`、`tools/call`（业务错误 → `result.isError`+`structuredContent`）、`resources/list`、`resources/read`（`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`） |
+| `helpers_test.go` 等 5 套件 | 验收测试：`key_lifecycle_test.go`（增删不读明文/pinnedKeyID 探活/删除清理 manualPins+QuotaTracker）、`freehub_test.go`（写操作 403/未就绪 503 不弹窗/就绪走真实 proxy+Trace）、`model_modality_test.go`（profile 映射/正交写入/交叉筛选/历史推断）、`multimodal_trace_test.go`（SSE/图文/视频/文生图/图像编辑 multipart/Combo 串联/5 MiB base64 净化/磁盘兜底）、`auth_mcp_test.go`（fail-closed/回环白名单/readOnly/MCP 全方法/并发 429/关闭无泄漏） |
+
+**接线**：`internal/app/app.go`（构建 Service + `SetHarness`/`SetHarnessApplyFn` + 次级端口起停 + Shutdown）、`internal/api/router.go`（chi 根挂载 `/mcp`+`/api/harness/*`，静态路由优先于 `/api` 挂载通配，不经 Web UI 鉴权组与 1 MiB 中间件）、`internal/api/settings/register.go`（GET/PATCH harness 段，token 仅回显 `hasToken`）、`internal/registry`（`PasswordProtectionEnabled` 热路径直读、`UpsertModel`）。
+
+---
+
+
 ## 18. `web/` — 内嵌前端
 
 ### 18.1 Embed 门控
@@ -1062,6 +1088,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 
 | 变更任务 | 先读文档 | 涉及源码 |
 |---|---|---|
+| 新增/修改 Harness（MCP + /api/harness AI 管理端口） | harness-architecture、config-registry-state、proxy | `internal/harness/`（§13s 六文件）、`internal/app/harness_server.go`+`harness_freehub.go`、`internal/api/router.go`（根挂载）、`internal/api/settings/register.go`（harnessPatch）、`internal/proxy/{media_redact,pinned_key,multipart,trace_sink}.go`（净化/钉选/multipart/sink 契约）、`internal/config/types.go`（`HarnessConfig`/`ModelDef.Capabilities`） |
 | 新增/修改 Text Editor V2（Monaco 行模型、Theia 菜单与逐行 Diff） | （本文 §10.8、§18.2） | `web/static/utility/editor-v2/`（`editor-v2.js` 根调度/mountGen/工作区恢复/拖拽排序/右键菜单、`editor-v2-engine.js` Monaco 封装/错误重试、`editor-v2-layout.js` 布局与多标签、`editor-v2-io.js` 文件树/CRUD/统一模态框替换原生 prompt、`editor-v2-store.js` IndexedDB tinylab-editor-v2 草稿持久化、`editor-v2-commands.js` Theia 快捷键表绑定/防穿透、`editor-v2-preview.js` 实时双向平滑预览/revokePreviewBlobs、`editor-v2-extras.js` WebP 70% 粘贴/规范化图片 asset 键、`editor-v2-diff.js` 虚拟滚动/20s 严格超时/导航/切回预览恢复、`editor-v2-diff-core.js` 保真分词与组装、`editor-v2-diff-worker.js` Web Worker 异步比对）、`web/static/vendor/monaco/`（`ed2monaco.js`、`ed2monaco.css`、`editor.worker.js`）、`web/static/style-editor-v2.css`、`tools/editor-v2/`（Monaco 离线打包环境与 Monarch JSON 规则）、`internal/fsutil/save_windows.go`+`save_other.go`（IFileSaveDialog 原生 Save As 对话框，精准用户取消识别）、`internal/api/editor/`（`documents.go` 严格区分 400/409、`document_images.go`、`documents_test.go`）、`internal/feature/feature.go`、`web/static/app-router.js`（utilityActiveTool 生命周期切入挂起）、`web/static/index*.html`、`web/static/i18n.js`（Selection 与菜单国际化）、`web/static/zoom.js`、`web/editor-v2-diff.test.js` |
 | 新增/修改 Story Maker 小说工坊 | docs/archive/storymakerimplment.md、config-registry-state | `internal/storymaker/`（`types.go`、`default_prompts.go`、`store.go`、`context_assembler.go`）、`internal/api/storymaker/`（`register.go`、`proxy_call.go`）、`internal/api/router_utility.go`、`internal/config/`（`types.go` `StoryDir`、`paths.go` `ResolveStoryDir`）、`web/static/utility/story/`（`storymaker.css`、`storymaker.js`、`story-home.js`、`story-m0.js`、`story-m2.js`、`story-m3.js`、`story-m4.js`、`story-m5.js`、`story-batch.js`、`story-rolechat.js`）、`web/static/app-router.js`、`web/static/index*.html`、`web/static/i18n.js` |
 | 新增/修改 Demo 游戏插件（含 Game Designer） | gamedemo-progress | web/games/Unit01~Unit06/（manifest+入口，6 个分阶段示例，参考 C:/omp/Phaser 改编，中文注释充足）、`web/static/demo-games.js`（TRGames 宿主/adapter/游戏区+__dgames `loadPhaser/injectScript` 缝）、`web/static/demo-designer.js`（GameDesigner：复用 `EditorLayout`、games 作用域编辑+Blob 预览、与 collapse explorer 同列的 `Example Unit` 按钮 `.dgn-example-unit` 按需 `POST /api/games/seed`）、`internal/api/games/register.go`（列表/state KV/按需 seed `POST /seed` + `SeedFromEmbedded/SetEmbeddedGames/CtxWithSrcFS`）、`internal/api/editor/register.go`（`?root=games` 走 `ResolveGamesDir` 的 games 根，目录删除仅顶层递归）、`internal/api/router_demo.go`（`/games/*` 静态，不自动播种）+ `internal/app/app.go`（启动 `SetEmbeddedGames` 注册内嵌集）、`internal/config/paths.go`（`ResolveGamesDir`）、`web/games.go`（embed `Unit0{1..6}`）、`web/static/vendor/phaser/`（引擎升级时）、`web/static/i18n.js`（`design/designer*` + `designerExample*`）、`web/static/app-demo.js`/`app-router.js`/`index*.html`（`DEMO_TOOLS=[ademo,tilemap,design]`/`case 'design'`/`#demo-menu`） |

@@ -107,3 +107,12 @@ func (r *Registry) RotationSettings() config.RotationConfig {
 	defer r.cfgMu.RUnlock()
 	return r.config.Rotation
 }
+
+// PasswordProtectionEnabled 报告管理 UI 密码保护开关。RLock 直读、
+// 无深拷贝——Harness 鉴权中间件每请求调用（热路径），不得走 Config()
+// 的 JSON 克隆。
+func (r *Registry) PasswordProtectionEnabled() bool {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.config.Security.PasswordEnabled
+}

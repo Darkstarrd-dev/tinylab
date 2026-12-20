@@ -237,9 +237,15 @@ func TestWriteRequestLog_PreservesFullBodies(t *testing.T) {
 		KeyName:  "K1",
 	}
 	large := strings.Repeat("A", 200)
-	reqBody := []byte(`{"model":"gpt-4","image":"data:image/png;base64,` + large + `"}`)
-	respBody := []byte(`{"b64_json":"` + large + `"}`)
+	// 非媒体体：writeRequestLog 全量保留（不受 ring 预算截断）。
+	reqBody := []byte(`{"model":"gpt-4","note":"` + large + `"}`)
+	respBody := []byte(`{"id":"chatcmpl-123","text":"` + large + `"}`)
 	h.writeRequestLog("req-full", "provider", "gpt-4", sel, "success", 1, 0, 1, 1, "", reqBody, respBody, nil, 200, nil, "https://upstream/v1", "gpt-4", "sess", "success", "")
+	// 媒体体（安全红线）：data URL 与 b64_json 落盘前一律净化为占位符。
+	mediaBlob := strings.Repeat("B", 4096)
+	mediaReq := []byte(`{"model":"gpt-4","image":"data:image/png;base64,` + mediaBlob + `"}`)
+	mediaResp := []byte(`{"b64_json":"` + mediaBlob + `"}`)
+	h.writeRequestLog("req-media", "provider", "gpt-4", sel, "success", 1, 0, 1, 1, "", mediaReq, mediaResp, nil, 200, nil, "https://upstream/v1", "gpt-4", "sess", "success", "")
 
 	h.FlushTraces()
 	reqLines, err := readJSONLLines(filepath.Join(tmpDir, "req", "req-full.jsonl"))
@@ -258,6 +264,22 @@ func TestWriteRequestLog_PreservesFullBodies(t *testing.T) {
 	}
 	if strings.Contains(string(data), "[truncated:") {
 		t.Fatal("trace body contains a truncation placeholder")
+	}
+
+	// 媒体净化断言：blob 原文绝不落盘，且带占位标记。
+	mediaLines, err := readJSONLLines(filepath.Join(tmpDir, "req", "req-media.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaData, err := json.Marshal(mediaLines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(mediaData), mediaBlob) {
+		t.Fatal("media blob leaked into trace log")
+	}
+	if !strings.Contains(string(mediaData), "[redacted:") {
+		t.Fatal("media blob was not redacted in trace log")
 	}
 }
 
