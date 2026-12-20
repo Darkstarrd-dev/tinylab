@@ -279,6 +279,8 @@ type fakeProxy struct {
 	respStatus  int
 	respBody    string
 	contentType string
+	// respHeaders 非 nil 时随响应一并写出（Retry-After 等头测试）。
+	respHeaders http.Header
 }
 
 func (f *fakeProxy) SetTraceSink(s proxy.TraceSink) {
@@ -316,6 +318,7 @@ func (f *fakeProxy) record(kind string, w http.ResponseWriter, r *http.Request) 
 	status := f.respStatus
 	respBody := f.respBody
 	ct := f.contentType
+	respHeaders := f.respHeaders
 	f.mu.Unlock()
 	if blocking && kind == "chat" && blockCh != nil {
 		<-blockCh
@@ -330,6 +333,11 @@ func (f *fakeProxy) record(kind string, w http.ResponseWriter, r *http.Request) 
 		ct = "application/json"
 	}
 	w.Header().Set("Content-Type", ct)
+	for k, vs := range respHeaders {
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
 	w.WriteHeader(status)
 	_, _ = io.WriteString(w, respBody)
 	// 合成 trace 记录：驱动 callID 等待器 → TraceCache 的完整关联路径。

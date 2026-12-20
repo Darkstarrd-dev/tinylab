@@ -1,3 +1,11 @@
+## 2026-12-20 — Harness 三轮黑盒精修轮（P1 根因 + P2-1/P2-2 + P3）
+
+- **P1（根因）**：Qoder 加密端点对非流式客户端原样透传 SSE 信封流（`data:` 帧，永不以 `{` 开头），二轮 JSON 嗅探整体绕过 → 黑盒仍复现 200 假成功。`detectBridgeErrorEnvelope` 增 SSE 帧扫描（`detectSSEBridgeEnvelope` + `detectPayloadEnvelope` 信封 `statusCodeValue` 检查/内层 body 递归探测）+ Retry-After 响应头兜底（`parseRetryAfterHeader`）；命中归一 UPSTREAM_ERROR + retryable + details + `MarkError` Trace 改判 error。
+- **P2-1**：Invoke 失败路径凡非泛化 `lastError` 统一 `MarkError` 回写内存 Trace（不再仅 UPSTREAM_UNREACHABLE 分支），ZCode 超时 / OpenCodeGo 订阅终止的 trace error 不再停留泛化标记。
+- **P2-2**：`enrichExhaustionDetails` 增超时特征兜底（①harness ctx `DeadlineExceeded` ②耗时达请求超时期限 ±1s 且 5xx ③≥20s 且 5xx 绝对下限）→ 稳定输出 `lastError` + `lastErrorCategory: "timeout"`；快速 502/慢 429 不误报。proxy 侧核查结论：网络错误路径确写 ModelErrors，failover 策略 `RotateToBack` 不写错误态属设计语义，不改。
+- **P3**：`GET /.well-known/ai.json` 与 `GET /api/harness` 暴露 `buildCommit`（`buildCommitID()`：`runtime/debug` 读 `vcs.revision` 前 7 位，无戳 "dev"）。
+- **测试**：`internal/harness/refine_round3_test.go`（4 测试函数、13+ 断言面）；fakeProxy 增 `respHeaders`；二轮 3 处 enrich 调用同步新签名。验收：build + 目标 7 包 `-race -count=1` + 全仓 `-race` 全绿，go.mod/go.sum 零变更。详见 docs/changelog/harness-architecture.md 同轮条目。
+
 ## 2026-12-20 — Harness 二轮黑盒精修轮（2 P1 + 2 P2 + 2 P3）
 
 - **范围**：@TinyLabAPI测试员 第二轮黑盒回归实测结论（主人批准精修），feat/harness-mcp-api 分支新 commit；零新增第三方依赖。

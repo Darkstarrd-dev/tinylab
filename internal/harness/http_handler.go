@@ -13,6 +13,7 @@ package harness
 import (
 	"encoding/json"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -411,6 +412,26 @@ func (s *Service) handleSchema(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, s.Schema())
 }
 
+// buildCommitID 读取构建期嵌入的 VCS 修订（go build 的 buildvcs 戳
+// vcs.revision），返回前 7 位短哈希；无戳（go run / 非 VCS 构建 /
+// go test 二进制）返回 "dev"。供自发现入口暴露 buildCommit 字段，
+// 方便外部测试与排障一眼确认当前运行版本（三轮黑盒精修 P3）。
+func buildCommitID() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok || bi == nil {
+		return "dev"
+	}
+	for _, s := range bi.Settings {
+		if s.Key == "vcs.revision" && s.Value != "" {
+			if len(s.Value) > 7 {
+				return s.Value[:7]
+			}
+			return s.Value
+		}
+	}
+	return "dev"
+}
+
 // handleWellKnownAI 处理 GET /.well-known/ai.json：机器可读引导文档
 // （黑盒补强第 1 项）。仅回环可达（AuthMiddleware 的 Host/Origin 校验），
 // 不泄露任何敏感信息（token 只暴露 authRequired 布尔）。
@@ -420,6 +441,7 @@ func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
 	doc := map[string]any{
 		"name":            "TinyLab Harness",
 		"version":         Version,
+		"buildCommit":     buildCommitID(),
 		"description":     "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、探测、全模态调用、Trace）。",
 		"mcpEndpoint":     "/mcp",
 		"mcpTransport":    "streamable-http",
@@ -446,6 +468,7 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{
 		"name":            "TinyLab Harness",
 		"version":         Version,
+		"buildCommit":     buildCommitID(),
 		"protocolVersion": "2025-03-26",
 		"endpoints": map[string]any{
 			"mcp":          "POST /mcp（Streamable HTTP, JSON-RPC 2.0）",

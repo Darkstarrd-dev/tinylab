@@ -351,7 +351,7 @@ func TestEnrichTimeoutFallback(t *testing.T) {
 	st.ModelErrors["gpt-4o"] = "0: context deadline exceeded"
 	st.Unlock()
 	details := map[string]any{"status": http.StatusBadGateway}
-	env.Svc.enrichExhaustionDetails(details, p, "gpt-4o", nil)
+	env.Svc.enrichExhaustionDetails(details, p, "gpt-4o", nil, false, 0, 0)
 	if cat, _ := details["lastErrorCategory"].(string); cat != "timeout" {
 		t.Errorf("lastErrorCategory = %q, want timeout（ModelErrors 兜底）", cat)
 	}
@@ -363,7 +363,7 @@ func TestEnrichTimeoutFallback(t *testing.T) {
 	env2 := newTestEnv(t, testEnvOpts{FakeProxy: true})
 	p2, _ := env2.Reg.GetProvider("prov-test")
 	details2 := map[string]any{"status": http.StatusGatewayTimeout}
-	env2.Svc.enrichExhaustionDetails(details2, p2, "gpt-4o", nil)
+	env2.Svc.enrichExhaustionDetails(details2, p2, "gpt-4o", nil, false, 0, 0)
 	if le, _ := details2["lastError"].(string); le == "" {
 		t.Error("lastError empty（504 应以 HTTP 状态兜底）")
 	}
@@ -373,7 +373,7 @@ func TestEnrichTimeoutFallback(t *testing.T) {
 
 	// c) 非超时状态且无任何错误源 → 不虚构 lastError。
 	details3 := map[string]any{"status": http.StatusInternalServerError}
-	env2.Svc.enrichExhaustionDetails(details3, p2, "gpt-4o", nil)
+	env2.Svc.enrichExhaustionDetails(details3, p2, "gpt-4o", nil, false, 0, 0)
 	if _, ok := details3["lastError"]; ok {
 		t.Errorf("lastError 不应虚构: %v", details3["lastError"])
 	}

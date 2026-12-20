@@ -2519,16 +2519,20 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 		// 耗尽/不可达诊断：区分"真 Key 配额耗尽"与"上游网络不可达"
 		// （connection refused / DNS 失败 / 端口未监听），并附 key 状态。
 		if provider != nil && s.looksLikeExhaustion(cw.status, respBody, recs) {
-			s.enrichExhaustionDetails(details, provider, modelID, recs)
+			s.enrichExhaustionDetails(details, provider, modelID, recs,
+				ctx.Err() == context.DeadlineExceeded, latency, req.TimeoutSec)
+			// P2-1（三轮黑盒精修）：凡 enrich 提取出非泛化真实 lastError
+			// （无论最终归类 UPSTREAM_UNREACHABLE / UPSTREAM_ERROR /
+			// UPSTREAM_TIMEOUT），统一回写内存 Trace 记录的 error 字段，
+			// 保证 Trace 与 Invoke 错误详情完全一致（此前仅不可达分支
+			// 同步，ZCode 超时 / OpenCodeGo 订阅终止仍显示泛化终态标记
+			// "no available keys (all keys exhausted)"）。
+			if le, _ := details["lastError"].(string); le != "" && !isGenericExhaustionText(le) {
+				s.traces.MarkError(out.TraceID, le)
+			}
 			if cat, _ := details["lastErrorCategory"].(string); isUnreachableCategory(cat) {
 				code = ErrCodeUpstreamUnreachable
 				details["message"] = "upstream unreachable (" + cat + "), not a key quota exhaustion"
-				// P2-1（二轮盲测精修）：把真实现场错误回写内存 Trace 记录
-				// 的 error 字段，不再保留泛化终态标记
-				// "no available keys (all keys exhausted)"。
-				if le, _ := details["lastError"].(string); le != "" {
-					s.traces.MarkError(out.TraceID, le)
-				}
 			}
 		}
 		// traceId：4xx/5xx 同样携带（Collect 必须先于状态判定执行，
@@ -2544,7 +2548,7 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 	// retryable，details 透出 retryAfterSec；同步把内存 Trace 记录的
 	// status 修正为 "error"。
 	if cw.status == http.StatusOK {
-		if info := detectBridgeErrorEnvelope(respBody); info.hit {
+		if info := detectBridgeErrorEnvelope(respBody, cw.header); info.hit {
 			details := map[string]any{
 				"status":  cw.status,
 				"body":    clipProbeText(string(respBody), 500),
@@ -2670,7 +2674,7 @@ func classifyErrorCategory(errText string) string {
 // 二轮盲测精修 P1-2/P2-2：冷却统计统一走 keyCooldownStats（与
 // availability_overview 数值完全一致）；trace 与 Key 状态均无非泛化
 // 错误时，以 HTTP 状态本身兜底（504/408 → timeout 类错误文案）。
-func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Provider, modelID string, recs []TraceRecord) {
+func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Provider, modelID string, recs []TraceRecord, ctxTimedOut bool, latencyMs int64, timeoutSec int) {
 	details["keyCount"] = len(p.Keys)
 	active, cooldownCount, nextResetSec, lastError := s.keyCooldownStats(p, modelID)
 	var lastErrorCategory string
@@ -2690,6 +2694,26 @@ func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Prov
 	if lastError == "" {
 		if st := jsonInt(details["status"]); st == http.StatusGatewayTimeout || st == http.StatusRequestTimeout {
 			lastError = fmt.Sprintf("upstream timeout (HTTP %d)", st)
+		}
+	}
+	// P2-2（三轮黑盒精修）：超时特征兜底识别——超时错误未落入
+	// ModelErrors 或 trace 记录时（桥接层内部超时、failover 策略
+	// RotateToBack 不写错误态、harness 上下文到期后 proxy 以 502 收尾
+	// 等形态），以请求自身特征稳定判定 timeout：
+	//  1. harness 请求上下文到期（context.DeadlineExceeded）——确定性信号；
+	//  2. 实际耗时达到请求超时期限（±1s，超时发生在桥接/代理内部）；
+	//  3. 绝对耗时下限（≥20s 且 5xx，无显式错误捕获时的保守兜底）。
+	if lastError == "" {
+		st := jsonInt(details["status"])
+		switch {
+		case ctxTimedOut && timeoutSec > 0:
+			lastError = fmt.Sprintf("upstream request deadline exceeded (client timeout %ds)", timeoutSec)
+		case ctxTimedOut:
+			lastError = "upstream request deadline exceeded"
+		case timeoutSec > 0 && st >= 500 && latencyMs >= int64(timeoutSec)*1000-1000:
+			lastError = fmt.Sprintf("upstream timeout (latency %dms reached the %ds request deadline; no explicit error captured)", latencyMs, timeoutSec)
+		case st >= 500 && latencyMs >= 20000:
+			lastError = fmt.Sprintf("upstream timeout (latency %dms; no explicit error captured)", latencyMs)
 		}
 	}
 	details["activeKeyCount"] = active
@@ -2733,6 +2757,12 @@ var (
 // 拼接产生的非法 JSON，如 message 内层引号未转义）走文本级宽松嗅探，
 // 不再因 json.Valid 失败而整体绕过检测。
 //
+// 三轮黑盒精修 P1（根因修复）：Qoder 加密端点对非流式客户端原样透传
+// SSE 信封流（data: 帧，永不以 { 开头），旧判定整体绕过——新增 SSE
+// 帧扫描分支（detectSSEBridgeEnvelope）：Qoder 信封帧先查信封状态码
+// 再递归探测内层 body；并以 Retry-After 响应头兜底 retryAfterSec。
+// hdr 为响应头（可为 nil）。
+//
 // 判定（保守，两步）：
 //  1. 必须含明确错误标记：非空 error 对象、非零 code（数字 ≠0 或非
 //     OK/success 字符串）、或内嵌 status/statusCode/status_code >= 400。
@@ -2745,19 +2775,124 @@ var (
 // retryAfterSeconds/retryAfter/retry_after/isQueued 的提取覆盖三层：
 // 顶层字段、message/msg/error.message 中嵌套的转义 JSON 字符串、以及
 // 嵌套文本（含 Go map 渲染形态 isQueued:true）的正则兜底。
-func detectBridgeErrorEnvelope(body []byte) bridgeEnvelopeInfo {
+func detectBridgeErrorEnvelope(body []byte, hdr http.Header) bridgeEnvelopeInfo {
 	trimmed := bytes.TrimSpace(body)
 	trimmed = bytes.TrimPrefix(trimmed, []byte("\xef\xbb\xbf"))
 	trimmed = bytes.TrimSpace(trimmed)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	if len(trimmed) == 0 {
 		return bridgeEnvelopeInfo{}
 	}
-	var m map[string]any
-	if err := json.Unmarshal(trimmed, &m); err == nil {
-		return detectEnvelopeFromMap(m)
+	var info bridgeEnvelopeInfo
+	switch {
+	case trimmed[0] == '{':
+		// JSON 体：先结构化解析，失败（桥接层拼接的非法 JSON）走文本嗅探。
+		var m map[string]any
+		if err := json.Unmarshal(trimmed, &m); err == nil {
+			info = detectEnvelopeFromMap(m)
+		} else {
+			info = sniffEnvelopeText(string(trimmed))
+		}
+	case bytes.Contains(trimmed, []byte("data:")):
+		// SSE 体（三轮黑盒 P1 根因形态）：data: 帧序列，含 Qoder 信封帧。
+		info = detectSSEBridgeEnvelope(trimmed)
+	default:
+		// 其他非 JSON 形态（纯文本错误页等）：文本级宽松嗅探。
+		info = sniffEnvelopeText(string(trimmed))
 	}
-	// 宽松路径：以 { 开头但 JSON 非法（桥接层拼接产物）——文本级嗅探。
-	return sniffEnvelopeText(string(trimmed))
+	if !info.hit {
+		return info
+	}
+	// Retry-After 响应头兜底：体无 retry 提示时，头是最直接的排队/限速证据。
+	if info.retryAfterSec == 0 {
+		info.retryAfterSec = parseRetryAfterHeader(hdr)
+	}
+	return info
+}
+
+// detectSSEBridgeEnvelope 扫描 SSE 体的 data: 帧：全局成功内容否决优先
+// （任何帧携带 unmistakable 成功内容则不报，成功语义优先），随后逐帧
+// 判定（错误帧恒在首帧，首个命中即返回），[DONE]/空帧跳过。
+func detectSSEBridgeEnvelope(body []byte) bridgeEnvelopeInfo {
+	s := string(body)
+	if reEnvelopeSuccessArr.MatchString(s) || reEnvelopeSuccessStr.MatchString(s) {
+		return bridgeEnvelopeInfo{}
+	}
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(line[len("data:"):])
+		if payload == "" || payload == "[DONE]" {
+			continue
+		}
+		if info := detectPayloadEnvelope(payload); info.hit {
+			return info
+		}
+	}
+	return bridgeEnvelopeInfo{}
+}
+
+// detectPayloadEnvelope 判定单个 SSE data 帧载荷：Qoder 信封帧
+// （{"headers":...,"body":"<内层>","statusCodeValue":N}）先查信封状态码
+// 再递归探测内层 body（字符串或对象）；非信封帧走常规 JSON/文本判定。
+func detectPayloadEnvelope(payload string) bridgeEnvelopeInfo {
+	trimmed := strings.TrimSpace(payload)
+	if trimmed == "" || trimmed[0] != '{' {
+		return sniffEnvelopeText(trimmed)
+	}
+	var m map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &m); err != nil {
+		return sniffEnvelopeText(trimmed)
+	}
+	// Qoder 信封帧：body 字段是内层帧（字符串或对象）。
+	if bodyRaw, ok := m["body"]; ok {
+		info := bridgeEnvelopeInfo{}
+		if f, isNum := m["statusCodeValue"].(float64); isNum && f >= 400 {
+			info.hit = true
+		}
+		inner := ""
+		switch v := bodyRaw.(type) {
+		case string:
+			inner = v
+		default:
+			if raw, err := json.Marshal(bodyRaw); err == nil {
+				inner = string(raw)
+			}
+		}
+		if inner != "" {
+			innerInfo := detectPayloadEnvelope(inner)
+			if innerInfo.hit {
+				info.hit = true
+			}
+			mergeRetryHints(&info, innerInfo.retryAfterSec, innerInfo.isQueued)
+		}
+		if info.hit {
+			return info
+		}
+	}
+	return detectEnvelopeFromMap(m)
+}
+
+// parseRetryAfterHeader 解析 Retry-After 响应头（秒数形态或 HTTP-date
+// 形态），不可解析返回 0。
+func parseRetryAfterHeader(hdr http.Header) int64 {
+	if hdr == nil {
+		return 0
+	}
+	v := strings.TrimSpace(hdr.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+		return n
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := int64(time.Until(t).Seconds()); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 // detectEnvelopeFromMap 对已解析的 JSON 对象做两步判定 + retry 提取。
@@ -2779,7 +2914,7 @@ func detectEnvelopeFromMap(m map[string]any) bridgeEnvelopeInfo {
 			}
 		}
 	}
-	for _, k := range []string{"status", "statusCode", "status_code"} {
+	for _, k := range []string{"status", "statusCode", "status_code", "statusCodeValue"} {
 		if f, isNum := m[k].(float64); isNum && f >= 400 {
 			errFound = true
 		}

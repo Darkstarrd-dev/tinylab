@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-20，Harness 二轮黑盒精修轮：2 P1 + 2 P2 + 2 P3）：** `internal/harness/`（§13s）当前态 = 18 工具/端点单核 Service + 纯标准库 JSON-RPC 2.0 MCP + 回环独立鉴权 + FreeHub 只读守卫 + pinnedKeyID 探活 + 内存 TraceCache；本轮精修：桥接 200 外壳包错误体改原始字节嗅探归一化（非法 JSON/双层转义嵌套/Go map 渲染/BOM 均可检出，命中 retryable + details.retryAfterSec 透出，`TraceCache.MarkError` 把记录改判 error）、`keyCooldownStats` 统一 availability_overview 与 Invoke 错误 details 的 Key 冷却口径（FreeHub Provider 就绪后不再恒报 ready，与 details 数值一致）、Structured Trace 补 `totalTokens`、UPSTREAM_UNREACHABLE 归一同步回写 Trace error、`classifyErrorCategory` 增 quota_exceeded/auth_invalid 新形态 + 超时状态兜底、`model_invoke` top_p snake 别名 + maxTokens reasoning 预算说明；回归测试 `refine_round2_test.go`。历史轮次（首轮实现 / 审核返工 / 盲测补强）叙述见 docs/changelog/PROJECT_MAP.md 与 docs/harness-architecture.md。
+> **最后核对（2026-12-20，Harness 三轮黑盒精修轮：P1 根因 + P2-1/P2-2 + P3）：** `internal/harness/`（§13s）当前态 = 18 工具/端点单核 Service + 纯标准库 JSON-RPC 2.0 MCP + 回环独立鉴权 + FreeHub 只读守卫 + pinnedKeyID 探活 + 内存 TraceCache；本轮修复：桥接 200 外壳包检测根因修复——`detectBridgeErrorEnvelope` 增 SSE 帧扫描（Qoder 非流式透传 `data:` 信封帧形态：信封 `statusCodeValue` 检查 + 内层 body 递归探测 + 全局成功否决 + Retry-After 头兜底），Invoke 失败路径统一 `MarkError` 回写非泛化 `lastError` 到内存 Trace，`enrichExhaustionDetails` 超时特征兜底（ctx 到期 / 耗时达期限判定 / 绝对下限 → 稳定输出 timeout），自发现入口暴露 `buildCommit`（vcs.revision 前 7 位，无戳 "dev"）；回归测试 `refine_round3_test.go`。历史轮次（首轮实现 / 审核返工 / 盲测补强 / 二轮精修）叙述见 docs/changelog/PROJECT_MAP.md 与 docs/harness-architecture.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
