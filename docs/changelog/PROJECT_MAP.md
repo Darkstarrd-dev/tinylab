@@ -1,3 +1,9 @@
+## 2026-12-21 — feat/harness-claim-credit P2 修复轮：providerId 口径 + 摘桥 503 + lastClaim unit 归一
+
+- 3 项 P2（均设计对齐/口径一致类，无结构改动）：① 禁用 provider 摘桥（移出注册表）→ freehub_claim/balance 返回 503 reason=disabled（经 FreeHubView manager 真相区分，P2-1，与 invoke 口径一致）；② 三工具 providerId 口径对齐——前缀/裸渠道 id 两形态都接受，`freeHubCanonicalProviderID` 内部归一，schema 与行为同步（P2-3，宽容选择：设计示例 + 桥接层均容忍裸形）；③ lastClaim 视图空快照 unit 归一为 "credit"（与 balance.groups[].unit 同口径）、coversToday 如实映射（nil=属今日），旧格式快照（无此二键）照读（P2-2）。
+- 代码面：`internal/harness/freehub_credit.go`（freeHubResolveForClaim !found 分支 + freeHubCanonicalProviderID + effectiveClaimUnit + lastClaim 映射）+ `internal/harness/types.go`（2 处 schema 描述）。无新文件。
+- 测试：新增 6 个（jethub 2 + harness 4），既有测试全绿。文档同轮收口（harness-architecture §5/§6 + jethub-architecture §2.2 + 本表 + changelog 三件套；AGENTS.md 无需改动——无新文件）。
+
 ## 2026-12-21 — feat/harness-claim-credit：FreeHub claim/credit AI 控制面（快照数据面 + 统一 claim 入口 + harness 3 工具）
 
 - **jethub 快照数据面**：accounts.json 顶层 `claimSnapshots`（accountID→{provider,at,balanceAfter,unit,delta,coversToday}；照 EnabledModels 先例原子写；**不进 BackupPayload**——导入丢快照为已接受代价，不内嵌 accountEntry 以免随备份流进流出被「同 id 整体替换」抹掉）；`RecordClaimSnapshot`/`LastClaimSnapshots`（At 降序）/`AccountBalance`（balanceForAccount 活查询封装——领后快照必走它，渠道级聚合有 120s TTL 可能回领前值）。

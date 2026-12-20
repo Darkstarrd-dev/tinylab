@@ -1,3 +1,9 @@
+## 2026-12-21 — feat/harness-claim-credit P2 修复轮：claim 快照字段缺省语义 + lastClaim unit 归一
+
+- **P2-2 字段缺省语义钉死**：`ClaimSnapshot.unit`/`coversToday` 带 `omitempty`——缺失即 `unit=""`（默认积分/credit，与 balance 层 `normalizeUnit` 同口径）与 `coversToday=nil`（属今日；ClaimOutcome 契约 nil=yes）。**旧格式快照（无此二键）读取不得报错**——更早落盘的快照（如 minimax 空值快照，含测试员在 20102 留下的 minimax-7327fc1b）升级后照读。`TestClaimSnapshotOldFormatDefaults` 以 fixture 钉住旧格式读取；`TestClaimSnapshotUnitCoversTodayRoundTrip` 钉住新字段（unit=token/coversToday=false）无损往返。
+- **无结构改动**：unit/coversToday 上轮已全链路接通（struct + 桥接 + 两条记录路径）；本轮只补测试 + 文档 + harness 侧视图归一（见 harness-architecture changelog）。
+- 测试：jethub 新增 2 个（旧格式缺省 + 新字段往返）。
+
 ## 2026-12-21 — feat/harness-claim-credit：claim 快照数据面 + 统一 claim 分发入口（本文档同轮 §2.2）
 
 - **accounts.json 顶层 `claimSnapshots`**（照 EnabledModels 先例：saveAccountsLocked 原子写 + m.mu 锁纪律；同账号覆盖写只留最近一次）。**不进 BackupPayload**（导入丢快照为已接受代价；不内嵌 accountEntry——字段会随备份 payload 流进流出且被「同 id 整体替换」抹掉）。

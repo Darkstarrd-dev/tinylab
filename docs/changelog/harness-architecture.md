@@ -1,3 +1,10 @@
+## 2026-12-21 — feat/harness-claim-credit P2 修复轮：providerId 口径对齐 + 摘桥 503 + lastClaim unit 归一
+
+- **P2-1 禁用+摘桥 → 503（非 404）**：禁用 provider 被摘桥（移出注册表），`freeHubResolveForClaim` 注册表查无此前返回 404 NOT_FOUND。现 `!found` 分支经 `FreeHubView.ProviderClaimMeta`（manager 真相，摘桥态仍可用）区分：已知产品且禁用 → `503 FREEHUB_NOT_READY` reason=disabled（设计 §2.3，与 invoke 口径一致，AI 客户端不会把「被禁用」误读为「不存在」）；真不存在 → 404。balance/claim 共用此解析。`TestFreeHubClaimDisabledDetached503`（前缀/裸形均 503 + 对照未知产品 404）。
+- **P2-3 三工具 providerId 口径对齐**：`jethub-` 前缀与裸渠道 id（minimax）两形态都接受，`freeHubCanonicalProviderID` 内部归一（注册表命中或 FreeHubView 认得该产品，含摘桥/禁用态）；types.go schema 描述与行为同步。**选择：宽容**——设计 §2.2/§2.3 响应示例用裸 `minimax`、桥接层 `jethubProductOf` 本就容忍裸形，严格前缀-only 反而与桥接层/设计示例不一致。`TestFreeHubProviderIDFormsConsistent`（balance/claim 两形态解析到同一渠道 + dryRun 零调用）。
+- **P2-2 lastClaim unit 归一**：`effectiveClaimUnit` 把空快照 unit 归一为 `"credit"`（与同一响应 `balance.groups[].unit` 口径对齐、与设计 lastClaim 示例一致）；`coversToday` 如实映射（nil=属今日，不谎造 true）。`TestFreeHubBalanceLastClaimUnitNormalized` + `TestFreeHubClaimSnapshotCarriesUnitCoversToday`（非空 unit/coversToday 无损贯穿 claim→快照→lastClaim）。
+- 测试：harness 新增 4 个。上轮 18 工具只读红线/枚举口径/claim 守卫/zcode skipped/claim_all 节奏均不变。
+
 ## 2026-12-21 — feat/harness-claim-credit：FreeHub claim/credit AI 控制面（本文档同轮）
 
 - 新增 3 工具：`freehub_balance`（渠道级聚合 + lastClaim 快照 + claimable 能力位；**两维度分离**——响应无任何模型可用性字段，note 明示口径；providerId 省略 = 全部已启用且有余额数据面渠道）/`freehub_claim`（单渠道；accountId 省略 = 全部启用+凭据账号串行 ≥500ms；dryRun 零上游；includeOnboardingTasks opt-in 默认关；zcode 结构化 skipped requiresBrowserCarrier）/`freehub_claim_all`（全部已启用可领渠道；≥500ms 串行 + 120s 预算超预算 skipped budget-exhausted；单账号失败不阻断；already-claimed 幂等；禁用渠道不可见、无能力渠道/zcode 进 skipped）。
