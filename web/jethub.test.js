@@ -44,7 +44,7 @@ check('i18n.js defines freeHub keys in BOTH en and cn dictionaries', () => {
   const src = fs.readFileSync(path.join(__dirname, 'static/i18n.js'), 'utf8');
   const count = (src.match(/freeHubDesc:/g) || []).length;
   assert.strictEqual(count, 2, 'freeHubDesc must exist exactly twice (en + cn), got ' + count);
-  for (const key of ['freeHubRefreshCredits', 'freeHubRetestAll', 'freeHubLockPermanent', 'freeHubRestoreDefaults', 'freeHubBatchManage']) {
+  for (const key of ['freeHubRefreshCredits', 'freeHubRetestAll', 'freeHubLockPermanent', 'freeHubEnableAll', 'freeHubBatchManage']) {
     const c = (src.match(new RegExp(key + ':', 'g')) || []).length;
     assert.strictEqual(c, 2, key + ' must exist exactly twice (en + cn), got ' + c);
   }
@@ -215,17 +215,17 @@ function makeSandbox() {
   // 签到响应可替换（ref 4bd15696 ① 余额强刷门控用例）：默认走通用形状。
   let claimResponse = null;
   const providers = [
-    { id: 'qoder', displayName: 'Qoder', accountCount: 1, enabledAccounts: 1, hasBalance: true, hasCredits: true, loginModes: ['url'], prefix: 'qd', bridged: true, supportsRateLimit: true, canLockPermanent: false, permanentLocked: false, proxyEnabled: true },
+    { id: 'qoder', displayName: 'Qoder', accountCount: 1, enabledAccounts: 1, hasBalance: true, hasCredits: true, loginModes: ['url'], prefix: 'qd', bridged: true, enabled: true, supportsRateLimit: true, canLockPermanent: false, permanentLocked: false, proxyEnabled: true },
     // ⚠️ loomy 的 loginModes 是 ['url']（真实缺陷 18 后与后端一致）：面板走浏览器
     // 弹窗页 + 轮询，不再有内嵌短信表单。
-    { id: 'loomy', displayName: 'Loomy', accountCount: 0, enabledAccounts: 0, hasBalance: true, hasCredits: true, loginModes: ['url'], prefix: '', bridged: false, supportsRateLimit: false, canLockPermanent: true, permanentLocked: true, proxyEnabled: false },
+    { id: 'loomy', displayName: 'Loomy', accountCount: 0, enabledAccounts: 0, hasBalance: true, hasCredits: true, loginModes: ['url'], prefix: '', bridged: false, enabled: false, supportsRateLimit: false, canLockPermanent: true, permanentLocked: true, proxyEnabled: false },
   ];
   const accounts = [
     { id: 'qoder-1', provider: 'qoder', nickname: '小七', enabled: true, hasCredential: true, refreshable: true, expiresAt: Date.now() + 7200000, credentialRef: 'QODER_ACCOUNT_1', rotationOrder: 0, modelRateLimits: { qfmodel: Date.now() + 3600000, stale: Date.now() - 3600000 } },
     // 第二个账号：让拖拽排序（顺序 = 选号优先级）有可验证的落点。
     { id: 'qoder-2', provider: 'qoder', nickname: '小八', enabled: true, hasCredential: true, refreshable: true, expiresAt: Date.now() + 7200000, credentialRef: 'QODER_ACCOUNT_2', rotationOrder: 1, modelRateLimits: {} },
   ];
-  const models = [{ id: 'auto', name: 'Auto', rate: 'x0.5', disabled: false }, { id: 'qfmodel', name: 'Qwen3.8-Flash', rate: '免费', disabled: true }];
+  const models = [{ id: 'auto', name: 'Auto', rate: 'x0.5', enabled: true, disabled: false }, { id: 'qfmodel', name: 'Qwen3.8-Flash', rate: '免费', enabled: false, disabled: true }];
 
   let promptQueue = [];
   async function apiGet(p) {
@@ -323,11 +323,14 @@ function makeSandbox() {
         freeHubCreditExpiryHint: '临时 = 距扣费截止不足 {0} 天；长期 = 其余额度',
         freeHubCreditExpiredSuffix: '（已过期）', freeHubCreditDaysLeft: '{0} 天后',
         freeHubCreditMorePackages: '另有 {0} 个包', freeHubCreditMoreSum: '，合计剩余 {0}',
-        freeHubRestoreDefaults: '恢复默认', freeHubRestoreDefaultsConfirm: '恢复？', freeHubBatchManage: '批量管理',
-        freeHubBatchDelete: '删除所选', freeHubSelectAll: '全选', freeHubDeselectAll: '取消全选',
-        freeHubFilterModels: '筛选模型', freeHubClearFilter: '清除', freeHubHidden: '已隐藏', freeHubRestoreRow: '恢复',
-        freeHubBatchDeleteConfirm: '隐藏 {0} 个？', freeHubModelsDeleted: '已隐藏 {0} 个模型',
-        freeHubModelsRestored: '已恢复默认', freeHubNoModelsSelected: '未选择模型',
+        freeHubEnableAll: '全部开启', freeHubEnableAllConfirm: '开启全部？', freeHubBatchManage: '批量管理',
+        freeHubBatchDelete: '关闭所选', freeHubSelectAll: '全选', freeHubDeselectAll: '取消全选',
+        freeHubFilterModels: '筛选模型', freeHubClearFilter: '清除', freeHubNotEnabled: '未开启',
+        freeHubModelEnabledHint: 'h', freeHubProviderDisabledHint: '供应商未开启',
+        freeHubEnabled: '开启', freeHubEnabledHint: 'h', freeHubOn: '开', freeHubOff: '关',
+        freeHubEnabledBadgeHint: 'h', freeHubEnabledOn: '已开启供应商', freeHubEnabledOff: '已关闭供应商',
+        freeHubBatchDeleteConfirm: '关闭 {0} 个？', freeHubModelsDeleted: '已关闭 {0} 个模型',
+        freeHubModelsRestored: '已开启全部模型', freeHubNoModelsSelected: '未选择模型',
         failed: '失败 {0}' };
       const v = table[key] !== undefined ? table[key] : key;
       if (args && args.length) return v.replace(/\{(\d)\}/g, (m, i) => args[Number(i)] !== undefined ? args[Number(i)] : m);
@@ -929,7 +932,7 @@ checkAsync('③ login dialog: browser/session axes ride the login RPC; reopen go
     'a custom path is classified by the server (it owns the engine table)');
 });
 
-checkAsync('④ model list: `name · rate` then bare id, prefix-qualified copy, batch delete + restore defaults', async () => {
+checkAsync('④ model list: `name · rate` then bare id, prefix-qualified copy, batch turn-off + enable all', async () => {
   const ctx = makeSandbox();
   ctx.openFreeHub();
   await ticks(6);
@@ -940,8 +943,8 @@ checkAsync('④ model list: `name · rate` then bare id, prefix-qualified copy, 
   assert.ok(html.indexOf('Auto · x0.5') !== -1, 'the rate is part of the display name (plugin form)');
   assert.ok(html.indexOf('Qwen3.8-Flash · 免费') !== -1, 'free models render `名称 · 免费`');
   assert.ok(html.indexOf('free-hub-model-rate') === -1, 'the separate rate chip is gone (one display string, like the plugin)');
-  assert.ok(html.indexOf('已隐藏') !== -1, 'hidden badge for blacklisted model');
-  assert.ok(html.indexOf('恢复默认') !== -1, 'restore-defaults button');
+  assert.ok(html.indexOf('未开启') !== -1, 'not-enabled badge for un-enabled model (single switch)');
+  assert.ok(html.indexOf('全部开启') !== -1, 'enable-all button');
   // 模型 id 复制的是 `{prefix}/{id}`（= Settings provider detail 里点模型 id
   // 得到的同一个值，可直接用于外部调用）。
   const copyCall = (html.match(/copyToClipboard\('([^']*)'\)/g) || []);
@@ -963,15 +966,40 @@ checkAsync('④ model list: `name · rate` then bare id, prefix-qualified copy, 
   const sectionEl = ctx.__registry['free-hub-models-section'];
   assert.ok(sectionEl && sectionEl.innerHTML.indexOf('批量管理') !== -1, 'batch mode re-rendered the section');
   const barEl = ctx.__registry['free-hub-batch-bar'];
-  assert.ok(barEl && barEl.innerHTML.indexOf('删除所选') !== -1, 'batch bar rendered');
+  assert.ok(barEl && barEl.innerHTML.indexOf('关闭所选') !== -1, 'batch bar rendered');
   ctx.jethubBatchToggle('auto');
   await ctx.jethubBatchDeleteSelected('qoder');
   const batch = ctx.__calls.apiPost.find(([p]) => p === '/jethub/providers/qoder/models/batch-delete');
   assert.ok(batch && JSON.stringify(batch[1]) === JSON.stringify({ modelIds: ['auto'] }), 'batch delete POST body');
-  // restore defaults
-  await ctx.jethubRestoreDefaultModels('qoder');
+  // enable all (legacy restore-defaults endpoint, new semantics)
+  await ctx.jethubEnableAllModels('qoder');
   const restore = ctx.__calls.apiDelete.find((p) => p === '/jethub/providers/qoder/models');
-  assert.ok(restore, 'restore-defaults DELETE clears the blacklist');
+  assert.ok(restore, 'enable-all DELETE turns every catalog model on');
+});
+
+checkAsync('⑤b Provider enable toggle: prefix-row switch, left badges, PUT body, revert on failure', async () => {
+  const ctx = makeSandbox();
+  ctx.openFreeHub();
+  await ticks(6);
+  const html = ctx.document.getElementById('free-hub-detail').innerHTML;
+  assert.ok(html.indexOf('开启') !== -1, 'enable toggle label rendered');
+  // qoder fixture enabled: true → checked; loomy enabled: false → unchecked.
+  assert.ok(/jethubToggleEnabled\('qoder', this\.checked\)"\s*checked/.test(html), 'qoder toggle rendered checked');
+  // left panel: on/off badge next to the account-count badge.
+  const listHtml = ctx.document.getElementById('free-hub-providers').innerHTML;
+  assert.ok(listHtml.indexOf('开</span>') !== -1, 'enabled badge on the left panel');
+  assert.ok(listHtml.indexOf('关</span>') !== -1, 'disabled badge on the left panel');
+  // Toggle off → PUT body {enabled:false} + success toast.
+  await ctx.jethubToggleEnabled('qoder', false);
+  const put = ctx.__calls.apiPut.find(([p]) => p === '/jethub/providers/qoder/enabled');
+  assert.ok(put && JSON.stringify(put[1]) === JSON.stringify({ enabled: false }), 'enabled PUT body');
+  assert.ok(ctx.__calls.toast.some(([m, ty]) => ty === 'success'), 'success toast');
+  // Failure reverts: apiPut failing → state refreshes via select.
+  const origApiPut = ctx.apiPut;
+  ctx.apiPut = async function() { return { error: 'boom' }; };
+  await ctx.jethubToggleEnabled('qoder', true);
+  ctx.apiPut = origApiPut;
+  assert.ok(ctx.__calls.toast.some(([m, ty]) => ty === 'error' && m.indexOf('boom') !== -1), 'failure toast shown');
 });
 
 checkAsync('prefix save validates client-side and PUTs the body to the provider route', async () => {

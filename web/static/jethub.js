@@ -114,6 +114,7 @@ function __jethubRenderProviders() {
       ' onclick="jethubSelect(\'' + escapeForJsString(p.id) + '\')">' +
       '<span class="free-hub-provider-name">' + escapeHtml(p.displayName) + '</span>' +
       '<span class="badge ' + (p.accountCount > 0 ? 'badge-active' : 'badge-inactive') + '">' + p.accountCount + '</span>' +
+      '<span class="badge ' + (p.enabled ? 'badge-active' : 'badge-inactive') + '" data-tooltip="' + escapeAttr(t('freeHubEnabledBadgeHint')) + '">' + escapeHtml(p.enabled ? t('freeHubOn') : t('freeHubOff')) + '</span>' +
       '</div>';
   }).join('');
 }
@@ -156,6 +157,7 @@ function __jethubRenderDetail(provider) {
         '<input type="text" class="input" id="free-hub-prefix-input" value="' + escapeAttr(prefix) + '" placeholder="e.g. ' + escapeAttr(provider.id) + '" data-tooltip="' + escapeAttr(t('freeHubPrefixHint')) + '">' +
         '<button type="button" class="btn btn-primary btn-sm" onclick="jethubSavePrefix(\'' + escapeForJsString(provider.id) + '\')">' + escapeHtml(t('freeHubPrefixSave')) + '</button>' +
         (provider.bridged ? '<button type="button" class="btn btn-sm" onclick="jethubClearPrefix(\'' + escapeForJsString(provider.id) + '\')">' + escapeHtml(t('freeHubPrefixClear')) + '</button>' : '') +
+        __jethubEnabledToggle(provider) +
       '</div>' +
       '<div class="free-hub-hint">' + escapeHtml(t('freeHubPrefixHint')) + '</div>' +
     '</div>' +
@@ -224,6 +226,39 @@ async function jethubToggleProxy(providerId, enabled) {
   } catch (e) {
     toast(t('failed', [e.message]), 'error');
     jethubSelect(__jethubState.selected); // revert the checkbox to stored state
+  }
+}
+
+// __jethubEnabledToggle：provider 级启用开关（B）——位于 Save/Clear Prefix 右侧。
+// 关闭时该供应商退出路由/Settings/AI 端口（前缀保留）；面板管理面（账号/积分/
+// 模型查看）全部保留，可随时重新开启（决策 3，避免"关了就再也打不开"死锁）。
+function __jethubEnabledToggle(provider) {
+  var pid = escapeForJsString(provider.id);
+  var on = provider.enabled === true;
+  return '<span class="free-hub-proxy-wrap">' +
+    '<span class="free-hub-proxy-label" data-tooltip="' + escapeAttr(t('freeHubEnabledHint')) + '">' + escapeHtml(t('freeHubEnabled')) + '</span>' +
+    '<label class="toggle-switch" data-tooltip="' + escapeAttr(t('freeHubEnabledHint')) + '">' +
+      '<input type="checkbox" onchange="jethubToggleEnabled(\'' + pid + '\', this.checked)"' + (on ? ' checked' : '') + '>' +
+      '<span class="toggle-slider"></span>' +
+    '</label>' +
+    '</span>';
+}
+
+// jethubToggleEnabled PUT /jethub/providers/{provider}/enabled — provider 级启用
+// 开关。⚠️ 路径与 proxy/prefix 同形（必须带 providers/ 段）。切换后后端经异步
+// SyncKeys hook 增删注册表桥接；左栏徽标与右栏状态用本地状态立即重渲染。
+async function jethubToggleEnabled(providerId, enabled) {
+  try {
+    var r = await apiPut('/jethub/providers/' + encodeURIComponent(providerId) + '/enabled', { enabled: !!enabled });
+    if (r.error) throw new Error(r.error);
+    var p = __jethubState.providers.find(function(x) { return x.id === providerId; });
+    if (p) p.enabled = !!enabled;
+    __jethubRenderProviders();
+    if (p) __jethubRenderDetail(p);
+    toast(enabled ? t('freeHubEnabledOn') : t('freeHubEnabledOff'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+    jethubSelect(providerId); // revert the toggle to the stored state
   }
 }
 
@@ -1416,13 +1451,16 @@ async function jethubRefreshAccount(accountId) {
 function __jethubModelsSection(provider) {
   var models = __jethubState.models;
   var pid = escapeForJsString(provider.id);
+  var enabledCount = models.filter(function(m) { return m.enabled; }).length;
   var html =
     '<div class="free-hub-models-head">' +
-      '<span class="free-hub-section-title">' + escapeHtml(t('freeHubModelsTitle')) + ' (' + models.length + ')</span>' +
+      '<span class="free-hub-section-title">' + escapeHtml(t('freeHubModelsTitle')) + ' (' + enabledCount + '/' + models.length + ')</span>' +
       '<button type="button" class="btn btn-sm" onclick="jethubRefreshModels(\'' + pid + '\')">' + escapeHtml(t('freeHubRefreshModels')) + '</button>' +
-      '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubModelsHint')) + '" onclick="jethubRestoreDefaultModels(\'' + pid + '\')">' + escapeHtml(t('freeHubRestoreDefaults')) + '</button>' +
+      '<button type="button" class="btn btn-sm" data-tooltip="' + escapeAttr(t('freeHubModelEnabledHint')) + '" onclick="jethubEnableAllModels(\'' + pid + '\')">' + escapeHtml(t('freeHubEnableAll')) + '</button>' +
       '<button type="button" class="btn btn-sm" id="free-hub-batch-btn" onclick="jethubToggleBatchMode()">' + escapeHtml(t('freeHubBatchManage')) + '</button>' +
     '</div>' +
+    // 决策 3：provider 关闭时模型列表保留（管理面），但明确标注未参与路由/列出。
+    (provider.enabled === false ? '<div class="free-hub-hint">' + escapeHtml(t('freeHubProviderDisabledHint')) + '</div>' : '') +
     '<div class="free-hub-models-hint">' + escapeHtml(t('freeHubModelsHint')) + '</div>' +
     '<div id="free-hub-batch-bar"></div>' +
     '<div id="free-hub-model-list" class="free-hub-model-list">' + __jethubModelRows(provider) + '</div>';
@@ -1453,18 +1491,21 @@ function __jethubModelRows(provider) {
     var callId = (prefix ? prefix + '/' : '') + m.id;
     var callIdJs = escapeForJsString(callId);
     var selected = !!__jethubState.modelSelected[m.id];
-    var cls = 'free-hub-model-row' + (m.disabled ? ' hidden-model' : '') + (batch && selected ? ' batch-selected' : '');
+    // 单一开关（决策 4）：开启 toggle 取代旧的 删除/恢复 按钮。未开启 =
+    // 默认态（含目录新模型）——行置灰 + 「未开启」徽标，列表不会显得坏了。
+    var cls = 'free-hub-model-row' + (m.enabled ? '' : ' hidden-model') + (batch && selected ? ' batch-selected' : '');
     var row =
       '<div class="' + cls + '" data-mid="' + mid + '">' +
         (batch ? '<input type="checkbox"' + (selected ? ' checked' : '') + ' onchange="jethubBatchToggle(\'' + midJs + '\')">' : '') +
         '<span class="free-hub-model-name" data-tooltip="' + escapeAttr(nameText) + '">' + escapeHtml(nameText) + '</span>' +
         '<span class="code free-hub-model-id copyable" onclick="copyToClipboard(\'' + callIdJs + '\')" data-tooltip="' + escapeAttr(t('clickToCopy')) + '">' + mid + '</span>';
-    if (m.disabled) {
-      row += '<span class="badge badge-inactive">' + escapeHtml(t('freeHubHidden')) + '</span>' +
-        '<button type="button" class="btn btn-sm" onclick="jethubSetModelHidden(\'' + pid + '\', \'' + midJs + '\', false)">' + escapeHtml(t('freeHubRestoreRow')) + '</button>';
-    } else {
-      row += '<button type="button" class="btn btn-sm btn-danger" onclick="jethubSetModelHidden(\'' + pid + '\', \'' + midJs + '\', true)">' + escapeHtml(t('delete')) + '</button>';
+    if (!m.enabled) {
+      row += '<span class="badge badge-inactive">' + escapeHtml(t('freeHubNotEnabled')) + '</span>';
     }
+    row += '<label class="toggle-switch" data-tooltip="' + escapeAttr(t('freeHubModelEnabledHint')) + '">' +
+      '<input type="checkbox" onchange="jethubSetModelEnabled(\'' + pid + '\', \'' + midJs + '\', this.checked)"' + (m.enabled ? ' checked' : '') + '>' +
+      '<span class="toggle-slider"></span>' +
+    '</label>';
     row += '</div>';
     return row;
   }).join('');
@@ -1555,11 +1596,13 @@ async function jethubRefreshModels(providerId) {
   }
 }
 
-async function jethubSetModelHidden(providerId, modelId, hidden) {
+// jethubSetModelEnabled PUT /jethub/providers/{provider}/models {modelId, enabled}
+// — 模型级启用开关（单一开关，决策 4）。仅列出/显示门控，不拦截推理（决策 8）。
+async function jethubSetModelEnabled(providerId, modelId, enabled) {
   try {
-    await apiPut('/jethub/providers/' + encodeURIComponent(providerId) + '/models', { modelId: modelId, disabled: hidden });
+    await apiPut('/jethub/providers/' + encodeURIComponent(providerId) + '/models', { modelId: modelId, enabled: !!enabled });
     var m = __jethubState.models.find(function(x) { return x.id === modelId; });
-    if (m) m.disabled = hidden;
+    if (m) m.enabled = !!enabled;
     __jethubRerenderModels();
   } catch (e) {
     toast(t('failed', [e.message]), 'error');
@@ -1582,8 +1625,10 @@ async function jethubBatchDeleteSelected(providerId) {
   await __jethubReloadModels(providerId);
 }
 
-async function jethubRestoreDefaultModels(providerId) {
-  var okgo = await confirmModal(t('freeHubRestoreDefaultsConfirm'));
+// jethubEnableAllModels DELETE /jethub/providers/{provider}/models — 旧「恢复
+// 默认」端点在单一开关语义下的等价物：开启目录全部模型。
+async function jethubEnableAllModels(providerId) {
+  var okgo = await confirmModal(t('freeHubEnableAllConfirm'));
   if (!okgo) return;
   try {
     await apiDelete('/jethub/providers/' + encodeURIComponent(providerId) + '/models');
