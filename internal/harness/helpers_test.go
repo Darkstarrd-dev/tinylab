@@ -408,14 +408,30 @@ func itoa(n int) string {
 // ---------------------------------------------------------------------------
 
 type fakeFreeHub struct {
-	mu            sync.Mutex
-	jethubReady   map[string]bool
+	mu             sync.Mutex
+	jethubReady    map[string]bool
+	jethubDisabled map[string]bool
 }
 
 func newFakeFreeHub() *fakeFreeHub {
 	return &fakeFreeHub{
-		jethubReady: make(map[string]bool),
+		jethubReady:    make(map[string]bool),
+		jethubDisabled: make(map[string]bool),
 	}
+}
+
+// SetJethubEnabled 控制启用开关态（feat/freehub-adjust E）。默认开启：
+// 旧 fixture 无需感知开关即可继续断言枚举行为。
+func (f *fakeFreeHub) SetJethubEnabled(providerID string, enabled bool) {
+	f.mu.Lock()
+	f.jethubDisabled[providerID] = !enabled
+	f.mu.Unlock()
+}
+
+func (f *fakeFreeHub) JethubEnabled(providerID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.jethubDisabled[providerID]
 }
 
 func (f *fakeFreeHub) SetJethubReady(providerID string, ready bool) {

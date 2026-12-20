@@ -25,19 +25,43 @@ func newFreeHubView(jm *jethub.Manager) *freeHubView {
 	return &freeHubView{jethubMgr: jm}
 }
 
-// JethubReady 报告 jethub Provider 可否调用：manager 已接线且该产品有
-// 至少一个账号。只读查询，绝不触发登录/浏览器。
+// jethubProductOf 从桥接 provider ID（jethub-{provider}）提取产品 id；
+// 非 jethub- 前缀 ID 按原样返回（桥接 ID 约定之外的容错）。
+func jethubProductOf(providerID string) string {
+	product := strings.TrimPrefix(providerID, "jethub-")
+	if product == "" || product == providerID {
+		product = providerID
+	}
+	return product
+}
+
+// JethubEnabled 报告 provider 级启用开关（manager 真相）。harness 枚举路径
+// 用它复核注册表里的 jethub- provider，防 SyncKeys 异步 hook 的毫秒级旧数据
+// 窗口（禁用后注册表短暂残留）。
+func (v *freeHubView) JethubEnabled(providerID string) bool {
+	if v.jethubMgr == nil {
+		return false
+	}
+	return v.jethubMgr.IsProviderEnabled(jethubProductOf(providerID))
+}
+
+// JethubReady 报告 jethub Provider 可否调用：manager 已接线、provider 已启用、
+// 且有至少一个**可路由**账号（SyncKeys 选号池口径——收紧自旧的
+// AccountCount > 0：停用/受限/无凭据的账号不算就绪）。只读查询，绝不触发
+// 登录/浏览器。
 func (v *freeHubView) JethubReady(providerID string) (bool, string) {
 	if v.jethubMgr == nil {
 		return false, "jet hub is not wired"
 	}
-	product := strings.TrimPrefix(providerID, "jethub-")
-	if product == "" || product == providerID {
-		// 非 jethub- 前缀 ID：尝试按原样查询（桥接 ID 约定之外的容错）。
-		product = providerID
+	product := jethubProductOf(providerID)
+	if !v.jethubMgr.IsProviderEnabled(product) {
+		return false, "jet hub provider " + product + " is disabled (enable it in the Free Hub panel)"
 	}
 	if v.jethubMgr.AccountCount(product) == 0 {
 		return false, "jet hub product " + product + " has no accounts (add one in the Free Hub panel)"
+	}
+	if !v.jethubMgr.HasRoutableAccount(product) {
+		return false, "jet hub product " + product + " has no routable account (check credentials / limits)"
 	}
 	return true, ""
 }

@@ -249,3 +249,63 @@ func TestFreeHubNotWired503(t *testing.T) {
 		}
 	}
 }
+
+// TestFreeHubDisabledProviderNotEnumerated — feat/freehub-adjust E：禁用的
+// jethub provider 对全部枚举路径（model_list / availability_overview /
+// freehub_list）不可见——即便它因 SyncKeys 异步 hook 的毫秒级窗口还短暂
+// 残留在注册表里（防御复核以 manager 真相为准）。
+func TestFreeHubDisabledProviderNotEnumerated(t *testing.T) {
+	fh := newFakeFreeHub()
+	fh.SetJethubEnabled("jethub-cline", false)
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, FreeHub: fh, Providers: freeHubProviders()})
+
+	ml, apiErr := env.Svc.ModelList(ModelListFilter{ManagementMode: "freehub"})
+	if apiErr != nil {
+		t.Fatalf("ModelList: %v", apiErr)
+	}
+	if ml.Total != 0 {
+		t.Fatalf("model_list must not enumerate a disabled provider, got %d models", ml.Total)
+	}
+
+	av, apiErr := env.Svc.AvailabilityOverview()
+	if apiErr != nil {
+		t.Fatalf("AvailabilityOverview: %v", apiErr)
+	}
+	for _, pa := range av.Providers {
+		if pa.ID == "jethub-cline" {
+			t.Fatal("availability_overview must not list a disabled provider")
+		}
+	}
+
+	fl, apiErr := env.Svc.FreeHubList()
+	if apiErr != nil {
+		t.Fatalf("FreeHubList: %v", apiErr)
+	}
+	for _, info := range fl.Providers {
+		if info.ProviderID == "jethub-cline" {
+			t.Fatal("freehub_list must not list a disabled provider")
+		}
+	}
+}
+
+// TestFreeHubEnabledProviderEnumerated 反向守卫：开启态（fake 默认）下同一
+// fixture 必须照常枚举——防止「复核启用态」把正常 provider 一并吞掉。
+func TestFreeHubEnabledProviderEnumerated(t *testing.T) {
+	fh := newFakeFreeHub()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, FreeHub: fh, Providers: freeHubProviders()})
+
+	ml, apiErr := env.Svc.ModelList(ModelListFilter{ManagementMode: "freehub"})
+	if apiErr != nil {
+		t.Fatalf("ModelList: %v", apiErr)
+	}
+	if ml.Total != 1 {
+		t.Fatalf("enabled provider must enumerate its models, got %d", ml.Total)
+	}
+	fl, apiErr := env.Svc.FreeHubList()
+	if apiErr != nil {
+		t.Fatalf("FreeHubList: %v", apiErr)
+	}
+	if len(fl.Providers) != 1 || fl.Providers[0].ProviderID != "jethub-cline" {
+		t.Fatalf("freehub_list = %+v", fl.Providers)
+	}
+}

@@ -76,8 +76,13 @@ type FreeHubInfo struct {
 // FreeHubView 是 app 注入的 FreeHub 就绪/视图表面（nil = 未接线）。
 // 实现方绝不得在只读查询里触发登录/浏览器（就绪状态只读）。
 type FreeHubView interface {
-	// JethubReady 报告 jethub Provider 可否调用（manager 已接线 + 有可用账号）。
+	// JethubReady 报告 jethub Provider 可否调用（manager 已接线 + 已启用 +
+	// 有可路由账号）。
 	JethubReady(providerID string) (ready bool, reason string)
+	// JethubEnabled 报告 jethub Provider 的启用开关状态（manager 真相）。
+	// 枚举路径用它复核注册表里的 jethub- provider，防 SyncKeys 异步 hook 的
+	// 毫秒级旧数据窗口（禁用后注册表短暂残留）。
+	JethubEnabled(providerID string) bool
 }
 
 // Deps 是 Service 的依赖束。
@@ -557,6 +562,11 @@ func (s *Service) AvailabilityOverview() (*AvailabilityOverview, *APIError) {
 	out := &AvailabilityOverview{GeneratedAt: time.Now()}
 	totals := map[string]int{}
 	for _, p := range cfg.Providers {
+		// feat/freehub-adjust E：对 manager 真相复核启用开关——禁用的 provider
+		// 可能在注册表里短暂残留（SyncKeys 异步 hook 的毫秒级窗口）。
+		if IsFreeHubProvider(p) && s.deps.FreeHub != nil && !s.deps.FreeHub.JethubEnabled(p.ID) {
+			continue
+		}
 		pa := ProviderAvailability{
 			ID: p.ID, Name: p.Name, Prefix: p.Prefix, APIType: p.APIType,
 			FreeHub: IsFreeHubProvider(p), FreeHubKind: FreeHubKind(p),
@@ -648,6 +658,11 @@ func (s *Service) FreeHubList() (*FreeHubListResponse, *APIError) {
 	cfg := s.deps.Reg.Config()
 	for _, p := range cfg.Providers {
 		if !IsFreeHubProvider(p) {
+			continue
+		}
+		// feat/freehub-adjust E：对 manager 真相复核启用开关——禁用的 provider
+		// 可能在注册表里短暂残留（SyncKeys 异步 hook 的毫秒级窗口）。
+		if s.deps.FreeHub != nil && !s.deps.FreeHub.JethubEnabled(p.ID) {
 			continue
 		}
 		info := FreeHubInfo{}
@@ -1103,6 +1118,11 @@ func (s *Service) ModelList(f ModelListFilter) (*ModelListResponse, *APIError) {
 			if !IsFreeHubProvider(p) {
 				continue
 			}
+		}
+		// feat/freehub-adjust E：对 manager 真相复核启用开关——禁用的 provider
+		// 可能在注册表里短暂残留（SyncKeys 异步 hook 的毫秒级窗口）。
+		if IsFreeHubProvider(p) && s.deps.FreeHub != nil && !s.deps.FreeHub.JethubEnabled(p.ID) {
+			continue
 		}
 		if f.ProviderID != "" && p.ID != f.ProviderID && p.Prefix != f.ProviderID {
 			continue
