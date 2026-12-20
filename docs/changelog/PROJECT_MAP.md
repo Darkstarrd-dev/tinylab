@@ -1,3 +1,8 @@
+## 2026-12-21 — coversToday 裁决续作：视图层 nil→true 归一（存储层如实）
+
+- 管理员裁决 a：harness `lastClaim` 视图把 `coversToday` nil→true 显式化（`effectiveCoversToday`）；jethub 存储层如实（nil 原样落盘、存储语义/core 函数不动），显式 false 保留。旧格式快照（无此键）读取 nil→视图显式 true。
+- 代码面：`internal/harness/freehub_credit.go`（effectiveCoversToday + lastClaim 映射）。测试：TestFreeHubBalanceLastClaimUnitNormalized 改钉 nil→true + 新增显式 false 保留测；TestClaimSnapshotOldFormatDefaults 仍钉 jethub 层 nil。文档同轮收口（jethub §2.2 + harness §6 + 两最后核对 + changelog 三件套）。
+
 ## 2026-12-21 — feat/harness-claim-credit P2 修复轮：providerId 口径 + 摘桥 503 + lastClaim unit 归一
 
 - 3 项 P2（均设计对齐/口径一致类，无结构改动）：① 禁用 provider 摘桥（移出注册表）→ freehub_claim/balance 返回 503 reason=disabled（经 FreeHubView manager 真相区分，P2-1，与 invoke 口径一致）；② 三工具 providerId 口径对齐——前缀/裸渠道 id 两形态都接受，`freeHubCanonicalProviderID` 内部归一，schema 与行为同步（P2-3，宽容选择：设计示例 + 桥接层均容忍裸形）；③ lastClaim 视图空快照 unit 归一为 "credit"（与 balance.groups[].unit 同口径）、coversToday 如实映射（nil=属今日），旧格式快照（无此二键）照读（P2-2）。

@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-21，feat/harness-claim-credit P2 修复轮）：** 三工具 providerId 口径对齐——`jethub-` 前缀与裸渠道 id 两形态都接受（`freeHubCanonicalProviderID` 内部归一，schema 与行为同步，P2-3）；禁用 provider 摘桥（移出注册表）→ claim/balance 返回 503 reason=disabled（经 FreeHubView manager 真相区分，P2-1，与 invoke 口径一致、不误读为「不存在」）；lastClaim 快照视图空 unit 归一为 "credit"（与 balance.groups[].unit 同口径）、coversToday 如实映射（nil=属今日），旧格式快照（无此二键）照读（`TestClaimSnapshotOldFormatDefaults` fixture，P2-2）。上轮 claimSnapshots 数据面 / 统一 claim 分发 / writeClaimOutcome 领后快照不变，过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-21，feat/harness-claim-credit P2 修复轮）：** 三工具 providerId 口径对齐——`jethub-` 前缀与裸渠道 id 两形态都接受（`freeHubCanonicalProviderID` 内部归一，schema 与行为同步，P2-3）；禁用 provider 摘桥（移出注册表）→ claim/balance 返回 503 reason=disabled（经 FreeHubView manager 真相区分，P2-1，与 invoke 口径一致、不误读为「不存在」）；lastClaim 快照视图空 unit 归一为 "credit"（与 balance.groups[].unit 同口径）、coversToday 视图层按契约 nil→true 显式化（`effectiveCoversToday`，存储层如实），旧格式快照（无此二键）照读且 nil→视图显式 true（`TestClaimSnapshotOldFormatDefaults` 仍钉 jethub 层 nil 不变）（P2-2 + coversToday 裁决续作）。上轮 claimSnapshots 数据面 / 统一 claim 分发 / writeClaimOutcome 领后快照不变，过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录

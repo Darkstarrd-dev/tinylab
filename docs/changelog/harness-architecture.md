@@ -1,3 +1,9 @@
+## 2026-12-21 — coversToday 裁决续作：lastClaim 视图层 nil→true 归一
+
+- 管理员裁决 a：`lastClaim` 视图把 `coversToday` nil→true 显式化（`effectiveCoversToday`，nil=yes）——面向 AI 消费显式值比「字段缺失+约定」更不易误读，与 unit ""→"credit" 视图归一同一模式。**存储层（jethub）保持如实**：nil 原样落盘、显式 false 保留。
+- 测试：`TestFreeHubBalanceLastClaimUnitNormalized` 改钉视图层 nil→true；新增 `TestFreeHubBalanceLastClaimCoversTodayExplicitFalsePreserved`（显式 false 原样保留）。
+- 代码面：`internal/harness/freehub_credit.go` 新增 `effectiveCoversToday` + lastClaim 映射一处。无新文件。
+
 ## 2026-12-21 — feat/harness-claim-credit P2 修复轮：providerId 口径对齐 + 摘桥 503 + lastClaim unit 归一
 
 - **P2-1 禁用+摘桥 → 503（非 404）**：禁用 provider 被摘桥（移出注册表），`freeHubResolveForClaim` 注册表查无此前返回 404 NOT_FOUND。现 `!found` 分支经 `FreeHubView.ProviderClaimMeta`（manager 真相，摘桥态仍可用）区分：已知产品且禁用 → `503 FREEHUB_NOT_READY` reason=disabled（设计 §2.3，与 invoke 口径一致，AI 客户端不会把「被禁用」误读为「不存在」）；真不存在 → 404。balance/claim 共用此解析。`TestFreeHubClaimDisabledDetached503`（前缀/裸形均 503 + 对照未知产品 404）。

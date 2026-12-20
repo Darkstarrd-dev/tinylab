@@ -1,3 +1,9 @@
+## 2026-12-21 — coversToday 裁决续作：视图层 nil→true 归一（存储层如实）
+
+- TinyLab管理员 裁决（设计 §2.2 示例画 coversToday:true；契约 nil=yes 使归一语义准确；与 unit ""→"credit" 视图归一同一模式；面向 AI 消费显式 true/false 比「字段缺失+约定」更不易误读）：harness `lastClaim` 视图把 `coversToday` nil→true 显式化（`effectiveCoversToday`）。**jethub 存储层保持如实**——nil 原样落盘、`ClaimSnapshot` 存储语义与各家 core claim 函数不动；显式 false（qoder 跨天轮次）保留。旧格式快照（无 coversToday 键，如 20102 minimax-7327fc1b）读取 nil→视图显式 true。
+- 测试：`TestFreeHubBalanceLastClaimUnitNormalized` 改钉视图层 nil→true + 新增 `TestFreeHubBalanceLastClaimCoversTodayExplicitFalsePreserved`（显式 false 保留）；`TestClaimSnapshotOldFormatDefaults` 仍钉 jethub 层 nil 不变。
+- 无结构改动（仅 harness 视图层 +1 helper + 映射一处）。
+
 ## 2026-12-21 — feat/harness-claim-credit P2 修复轮：claim 快照字段缺省语义 + lastClaim unit 归一
 
 - **P2-2 字段缺省语义钉死**：`ClaimSnapshot.unit`/`coversToday` 带 `omitempty`——缺失即 `unit=""`（默认积分/credit，与 balance 层 `normalizeUnit` 同口径）与 `coversToday=nil`（属今日；ClaimOutcome 契约 nil=yes）。**旧格式快照（无此二键）读取不得报错**——更早落盘的快照（如 minimax 空值快照，含测试员在 20102 留下的 minimax-7327fc1b）升级后照读。`TestClaimSnapshotOldFormatDefaults` 以 fixture 钉住旧格式读取；`TestClaimSnapshotUnitCoversTodayRoundTrip` 钉住新字段（unit=token/coversToday=false）无损往返。
