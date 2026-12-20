@@ -1028,6 +1028,8 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | `docs/webhub-architecture.md` | **当前/常驻** | Web Hub（webhub）架构基线：与 jethub 的机制差异（浏览器页面驱动 vs HTTP 协议桥）、P0 验证结论与三个已修缺陷、Free Hub 页面内嵌 UI（左侧 provider 列表分割线 + 右侧 call prefix）、模型 ID 设计（`{prefix}/{modelID}`）、workflow 引擎与双通道监听、12 站点矩阵、变更维护清单 |
 | `docs/webhub-upstream-sync.md` | **当前/常驻（周期性）** | Web Hub 上游同步计划（universal-web-api → TinyLab）：**同步的是站点规则事实而非代码**（上游 Python，本项目 Go 重实现）、判定原则（搬/不搬 + 三条硬判据）、每轮 SOP（命令级）、同步纪律（规则转换不得手工改 Go 侧）、不搬清单、待办 W1-*、轮次日志。当前 pin `29d9685`（W1 分诊） |
 | `docs/archive/webhub-migration-plan.md` | **已完成/归档** | Web Hub 移植实施计划——P1–P4 全部落地，P5 回归/哨兵单测/文档收口完成（12 站点真机逐个验证为唯一显式保留开放项，需用户登录态，随时可补）。架构基线与变更维护入口见 [`docs/webhub-architecture.md`](webhub-architecture.md)（§13o/§10.29 为源码锚点正文） |
+| `docs/harness-architecture.md` | **当前/权威** | Harness AI 管理端口架构基线（§13s `internal/harness/`）：双协议单核 Service、18 工具契约、鉴权/FreeHub 守卫/媒体净化红线 |
+| `docs/ai-harness-guide.md` | **当前/权威** | Harness 外部接入使用说明（AI Agent/MCP 客户端/自动化）：自发现入口、MCP 接入示例、安全边界、18 工具速查、典型工作流、错误码诊断；README §7 引用 |
 | `docs/changelog/` | **冷归档** | `PROJECT_MAP.md` / `proxy-architecture.md` / `playground-architecture.md` / `config-registry-state-architecture.md` / `rotation-architecture.md` / `jethub-architecture.md` 的「最后核对」流水归档：历史变更过程叙述，事实以对应文档正文当前态为准；日常阅读与 AI 加载无需读取。新变更过程叙述按 AGENTS.md「最后核对行维护规则」追加到对应文件顶部 |
 
 ---

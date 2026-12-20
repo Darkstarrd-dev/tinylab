@@ -5,6 +5,7 @@
 TinyLab 是一个极轻量级的本地端 AI 工具箱与 API 代理引擎。它以单二进制交付（解压即用、零外部依赖、极低内存占用），在提供 OpenAI ChatCompletions、Responses、Anthropic 协议兼容代理与多 Key 轮询功能的同时，方便手中有多 Key、多公益站的用户无需部署庞大的项目。通过模型组合（Combo）与快速切换（QuickSlot）设计，用户可以轻松在多个模型间实时切换，而客户端使用端仅需配置几个对应的快速切换模型 ID 即可。
 
 同时，TinyLab 深度集成了多模式的 Playground（支持 AI 联网检索、图像生成、流式对话、一对多模型测试、多模型自动碰撞群聊）、提供详细的请求记录与 Debug 审计、整合音视频下载器（yt-dlp）、多媒体画廊（图片/漫画浏览器与视频播放器）以及交互终端与系统实时监控等功能。
+此外内置 **AI Harness 管理端口**（MCP Streamable HTTP + REST API），让外部 AI Agent、MCP 客户端与自动化工具可以零配置发现并管理 Provider/Key/模型、执行探测与全模态调用（详见[核心功能概览 §7](#7--ai-harness-ai-友好-mcp--rest-管理端口)与 [AI Harness 使用说明](docs/ai-harness-guide.md)）。
 
 ---
 
@@ -42,6 +43,13 @@ TinyLab 是一个极轻量级的本地端 AI 工具箱与 API 代理引擎。它
 ### 6. 💻 Terminal & Monitor (交互终端与系统监控)
 - **Monitor**：实时流式运行白名单监控命令（如 `nvidia-smi -l 1`），结果内嵌于控制台。
 - **Terminal**：Debug 模式下提供完整 PTY 交互式终端（xterm.js + WebSocket + ConPTY/PTY），支持 vim、Ctrl+C 与 Tab 自动补全。
+
+### 7. 🤖 AI Harness (AI 友好 MCP + REST 管理端口)
+- **零配置自发现**：`GET /.well-known/ai.json` 机器可读引导（含运行版本 `buildCommit`）、`GET /api/harness/schema` 完整 Schema、`GET /mcp` 能力协商——外部 AI Agent 一跳即可上手。
+- **MCP Streamable HTTP**（协议 2025-03-26，`POST /mcp`）：18 个核心工具 + 6 个 `tinylab://*` 只读资源，纯 Go 标准库实现、零第三方 SDK。
+- **REST 等价端点**（`/api/harness/*`）：可用性总览、Provider/Key/模型 CRUD（API Key 只写不读明文、FreeHub 严格只读）、单 Key 精准测活（`recommendedAction` 处置建议）、全模态调用（文本/多模态/文生图/图像编辑/向量，SSE 实时流）与完整链路 Trace（structured/raw-jsonl/otlp-lite）。
+- **安全边界**：仅 127.0.0.1 回环（Host/Origin 白名单防 DNS Rebinding）、passwordEnabled 下 fail-closed Bearer Token、可选全局只读模式。
+- 📖 完整接入指南（含最小调用示例与错误码诊断速查）：[docs/ai-harness-guide.md](docs/ai-harness-guide.md)
 
 ---
 
