@@ -15,6 +15,7 @@ package jethub
 //     （officeace 的「余额查询前自动领取」是有意的渠道差异，另当别论）。
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
@@ -34,8 +35,15 @@ func (h *Handler) claimBalanceRefresh(accountID string, actuallyEarned bool) {
 }
 
 // writeClaimOutcome 写出 `{"outcome": …}` 形式的领取结果，并在本轮真领到
-// （outcome.Kind == "claimed"）时触发渠道级余额强刷（ref 4bd15696 ①）。
+// （outcome.Kind == "claimed"）时触发渠道级余额强刷（ref 4bd15696 ①），
+// 同时经 RecordClaimOutcomeSnapshot 落「领后快照」（决策 e：web 面板每日
+// claim 也进 lastClaim 数据面；领后余额查询失败则不记快照——与 harness
+// 路径同降级语义，best-effort 不影响本响应）。
 func (h *Handler) writeClaimOutcome(w http.ResponseWriter, accountID string, outcome *corejethub.ClaimOutcome) {
-	h.claimBalanceRefresh(accountID, outcome != nil && outcome.Kind == "claimed")
+	actuallyEarned := outcome != nil && outcome.Kind == "claimed"
+	h.claimBalanceRefresh(accountID, actuallyEarned)
+	if actuallyEarned {
+		h.d.Manager.RecordClaimOutcomeSnapshot(context.Background(), accountID, outcome)
+	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
 }

@@ -182,6 +182,10 @@ type accountsFile struct {
 	// EnabledMigrated 是 B+D 启用态一次性迁移的标记（Bridge.MigrateEnableState）：
 	// 首次运行后开关状态完全由上面两张表管理，迁移不再重复运行。
 	EnabledMigrated bool `json:"enabledMigrated,omitempty"`
+	// ClaimSnapshots 是账号 → 最近一次真领到（kind=claimed 且领后余额查询
+	// 成功）的快照（harness claim/credit 轮，见 claim_snapshot.go）。
+	// **不进 BackupPayload**：导入丢快照是已接受的运行时状态代价。
+	ClaimSnapshots map[string]ClaimSnapshot `json:"claimSnapshots,omitempty"`
 }
 
 // Account is the public view of one account entry.
@@ -374,6 +378,9 @@ func NewManager(dir, legacyKey string, logger Logger) (*Manager, error) {
 	}
 	if m.accounts.EnabledModels == nil {
 		m.accounts.EnabledModels = map[string]map[string]bool{}
+	}
+	if m.accounts.ClaimSnapshots == nil {
+		m.accounts.ClaimSnapshots = map[string]ClaimSnapshot{}
 	}
 	// Cosmetic preference: a missing/corrupt file degrades to the legacy
 	// default browser rather than failing startup.
