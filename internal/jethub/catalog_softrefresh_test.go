@@ -35,20 +35,22 @@ func TestSoftRefreshKeepsCatalogOnFailure(t *testing.T) {
 	resetLoomyCatalogCache()
 	t.Cleanup(resetLoomyCatalogCache)
 
-	// 1. 预置既有目录（模拟此前一次成功拉取）。
+	// 1. 回源指向必失败的端点。
+	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	restoreLoomyAPIBase(t, srv.URL)
+	// ⚠️ AddAccount 会硬失效该渠道目录（账号路径硬失效接线锚定，见
+	// TestAccountChangesHardInvalidateCatalog）⇒ 先建账号，再预置既有目录。
+	m := newSeedLoomyManager(t)
+
+	// 2. 预置既有目录（模拟此前一次成功拉取）。
 	kept := []loomyRemoteModel{{ID: "MiniMax-M3", Name: "MiniMax M3"}}
 	loomyCatalogCache.mu.Lock()
 	loomyCatalogCache.models = kept
 	loomyCatalogCache.fetched = time.Now()
 	loomyCatalogCache.failed = false
 	loomyCatalogCache.mu.Unlock()
-
-	// 2. 回源指向必失败的端点。
-	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusBadGateway)
-	})
-	restoreLoomyAPIBase(t, srv.URL)
-	m := newSeedLoomyManager(t)
 
 	// 软刷新：标记重取、保留目录。
 	RefreshCatalogCache("loomy")
@@ -77,16 +79,18 @@ func TestSoftRefreshReplacesCatalogOnSuccess(t *testing.T) {
 	resetLoomyCatalogCache()
 	t.Cleanup(resetLoomyCatalogCache)
 
-	loomyCatalogCache.mu.Lock()
-	loomyCatalogCache.models = []loomyRemoteModel{{ID: "OLD-MODEL", Name: "Old"}}
-	loomyCatalogCache.fetched = time.Now()
-	loomyCatalogCache.mu.Unlock()
-
 	srv := newMockServer(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"object":"list","data":[{"id":"NEW-MODEL","name":"New","type":"chat","context_length":1048576}]}`))
 	})
 	restoreLoomyAPIBase(t, srv.URL)
+	// ⚠️ AddAccount 会硬失效该渠道目录 ⇒ 先建账号，再预置旧目录
+	// （否则「旧目录被替换」的前提不成立，测试会假绿）。
 	m := newSeedLoomyManager(t)
+
+	loomyCatalogCache.mu.Lock()
+	loomyCatalogCache.models = []loomyRemoteModel{{ID: "OLD-MODEL", Name: "Old"}}
+	loomyCatalogCache.fetched = time.Now()
+	loomyCatalogCache.mu.Unlock()
 
 	RefreshCatalogCache("loomy")
 	got := m.loomyRemoteModels(context.Background())
@@ -113,5 +117,66 @@ func TestHardInvalidationStillClears(t *testing.T) {
 	loomyCatalogCache.mu.Unlock()
 	if n != 0 {
 		t.Fatalf("hard invalidation must clear the catalog (account-change semantics), len = %d", n)
+	}
+}
+// TestAccountChangesHardInvalidateCatalog 锚定账号路径的硬失效接线（C5）：
+// 账号登录（AddAccount）/ 删除（DeleteAccount）/ 启用停用切换（UpdateAccount
+// enabled）都硬失效该渠道远端目录（兑现注册表「账号登录/变动」语义）；
+// nickname/refreshable 补丁（周期刷新路径高频调用）**不**触发，避免每 30 分钟
+// 一次的重取风暴并保住 keep-on-failure。SetCredential（token 轮换）刻意不接。
+// 反向验证：去掉 manager.go 三处 InvalidateCatalogCache 接线，本测试变红。
+func TestAccountChangesHardInvalidateCatalog(t *testing.T) {
+	resetLoomyCatalogCache()
+	t.Cleanup(resetLoomyCatalogCache)
+
+	seed := func() {
+		loomyCatalogCache.mu.Lock()
+		loomyCatalogCache.models = []loomyRemoteModel{{ID: "SEED-MODEL", Name: "Seed"}}
+		loomyCatalogCache.fetched = time.Now()
+		loomyCatalogCache.failed = false
+		loomyCatalogCache.mu.Unlock()
+	}
+	cached := func() int {
+		loomyCatalogCache.mu.Lock()
+		defer loomyCatalogCache.mu.Unlock()
+		return len(loomyCatalogCache.models)
+	}
+
+	m := newTestManager(t).m
+	id, _ := NewAccountID("loomy")
+
+	// AddAccount（登录）⇒ 硬失效。
+	seed()
+	if err := m.AddAccount(Account{ID: id, Provider: "loomy", Enabled: true, CredentialRef: "ref-" + id}); err != nil {
+		t.Fatal(err)
+	}
+	if n := cached(); n != 0 {
+		t.Fatalf("AddAccount must hard-invalidate the catalog, len = %d", n)
+	}
+
+	// UpdateAccount nickname 补丁 ⇒ 不失效（刷新路径防风暴）。
+	seed()
+	if err := m.UpdateAccount(id, func(a *Account) { a.Nickname = "nick" }); err != nil {
+		t.Fatal(err)
+	}
+	if n := cached(); n == 0 {
+		t.Fatal("nickname-only UpdateAccount must NOT invalidate the catalog")
+	}
+
+	// UpdateAccount 启用/停用切换 ⇒ 硬失效。
+	if err := m.UpdateAccount(id, func(a *Account) { a.Enabled = false }); err != nil {
+		t.Fatal(err)
+	}
+	if n := cached(); n != 0 {
+		t.Fatalf("enabled-toggle UpdateAccount must hard-invalidate, len = %d", n)
+	}
+
+	// DeleteAccount ⇒ 硬失效。
+	seed()
+	if err := m.DeleteAccount(id); err != nil {
+		t.Fatal(err)
+	}
+	if n := cached(); n != 0 {
+		t.Fatalf("DeleteAccount must hard-invalidate the catalog, len = %d", n)
 	}
 }

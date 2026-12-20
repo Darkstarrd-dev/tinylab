@@ -662,6 +662,12 @@ func (m *Manager) ReorderAccounts(provider string, ids []string) error {
 func (m *Manager) AddAccount(a Account) error {
 	// 账号集变化 ⇒ 仅使该渠道的余额合计失效（锁序：balanceMu 不得在 m.mu 内获取）。
 	InvalidateBalanceSummary(a.Provider)
+	// 账号登录 ⇒ 硬失效该渠道远端目录（兑现注册表「账号登录/变动」语义）：
+	// 新账号的目录应彻底取代旧目录；随后的 SetCredential hook（SyncKeys）
+	// 因此会回源重建桥接模型表。锁序同 InvalidateBalanceSummary（目录缓存锁
+	// 不得在 m.mu 内获取）。⚠️ 不接 SetCredential：token 例行轮换也走那里，
+	// 硬失效会让 keep-on-failure（R13 软刷新设计）每 30 分钟被清空一次。
+	InvalidateCatalogCache(a.Provider)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// Idempotent guard: duplicate ids are rejected.
@@ -729,12 +735,19 @@ func (m *Manager) UpdateAccount(id string, patch func(*Account)) error {
 		}
 		provider = m.accounts.Accounts[i].Provider
 		a := m.accounts.Accounts[i].toAccount()
+		wasEnabled := a.Enabled
 		patch(&a)
 		m.accounts.Accounts[i] = accountEntryFromAccount(a)
 		err := m.saveAccountsLocked()
+		enabledChanged := a.Enabled != wasEnabled
 		m.mu.Unlock()
 		if err == nil && provider != "" {
 			InvalidateBalanceSummary(provider)
+			// 启用/停用切换 = 账号集变化 ⇒ 硬失效目录；nickname/refreshable
+			// 补丁（周期刷新路径高频调用）不触发，避免重取风暴。
+			if enabledChanged {
+				InvalidateCatalogCache(provider)
+			}
 		}
 		return err
 	}
@@ -772,6 +785,8 @@ func (m *Manager) deleteAccountEntry(id string) error {
 		m.mu.Unlock()
 		if err == nil && provider != "" {
 			InvalidateBalanceSummary(provider)
+			// 账号删除 = 账号集变化 ⇒ 硬失效目录（目录凭据源可能已消失）。
+			InvalidateCatalogCache(provider)
 		}
 		return err
 	}
