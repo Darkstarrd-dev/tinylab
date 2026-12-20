@@ -310,8 +310,8 @@ func devecoModelConfigURL() string {
 // StartDevecoLogin 启动华为账号浏览器登录：立即返回登录 URL 与结果通道。
 // openURL 非 nil 时异步打开（调用方经 browserlaunch 选择器传入）。
 //
-// ⚠️ 只允许在用户显式点击「+新建账号」的登录启动 API 中触发（WebHub 未就绪
-// 绝不自动弹窗红线的延伸）：status/probe/balance/后台轮询/Harness 一律不得
+// ⚠️ 只允许在用户显式点击「+新建账号」的登录启动 API 中触发（浏览器绝不
+// 自动弹窗红线的延伸）：status/probe/balance/后台轮询/Harness 一律不得
 // 走到这里。
 func StartDevecoLogin(openURL func(string)) (*StartedLogin, error) {
 	nonce := randomHex(16) // 32 位 hex：登录 URL 的 code，回调必须逐字带回

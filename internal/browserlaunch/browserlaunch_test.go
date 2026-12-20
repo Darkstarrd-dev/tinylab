@@ -80,7 +80,7 @@ func TestBuildArgsPrivate(t *testing.T) {
 }
 
 // TestBuildArgsProfileDirAbsolute: a relative --user-data-dir makes Chrome fail
-// SILENTLY (docs/webhub-architecture.md §2.3), so it must be absolutized here.
+// SILENTLY, so it must be absolutized here.
 func TestBuildArgsProfileDirAbsolute(t *testing.T) {
 	args, err := BuildArgs(Launch{
 		URL:        "http://127.0.0.1:1/login",

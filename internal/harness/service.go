@@ -3,7 +3,7 @@
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
 //     一一映射到同一组 Go 方法。
-//   - 安全红线在方法入口统一守卫：FreeHub 写操作 403、WebHub 未就绪
+//   - 安全红线在方法入口统一守卫：FreeHub 写操作 403、未就绪
 //     503、readOnly 全局写守卫 403、Key 视图永不携带明文。
 //   - 探测与调用共享并发 semaphore（超限 429 RATE_LIMITED）。
 //   - invoke/probe 经进程内 proxy.Handler 真实转发（FreeHub 桥接、
@@ -63,27 +63,21 @@ type ProxySurface interface {
 // FreeHubInfo 是一个 FreeHub Provider 的只读状态视图。
 type FreeHubInfo struct {
 	ProviderID string   `json:"providerId"`
-	Kind       string   `json:"kind"` // "jethub" | "webhub"
+	Kind       string   `json:"kind"` // "jethub"
 	Name       string   `json:"name"`
 	Prefix     string   `json:"prefix"`
 	Ready      bool     `json:"ready"`
 	Reason     string   `json:"reason,omitempty"`
 	Models     []string `json:"models,omitempty"`
 	Accounts   int      `json:"accounts,omitempty"`   // jethub：账号数
-	SiteDomain string   `json:"siteDomain,omitempty"` // webhub：站点域名
-	Connected  bool     `json:"connected"`            // webhub：浏览器会话已连接
 	Bridged    bool     `json:"bridged"`
 }
 
 // FreeHubView 是 app 注入的 FreeHub 就绪/视图表面（nil = 未接线）。
-// 实现方绝不得在只读查询里启动浏览器（WebHub 缺陷 24 约束）。
+// 实现方绝不得在只读查询里触发登录/浏览器（就绪状态只读）。
 type FreeHubView interface {
 	// JethubReady 报告 jethub Provider 可否调用（manager 已接线 + 有可用账号）。
 	JethubReady(providerID string) (ready bool, reason string)
-	// WebhubReady 报告 webhub Provider 的浏览器会话是否就绪（绝不启动浏览器）。
-	WebhubReady(providerID string) (ready bool, reason string)
-	// FreeHubSnapshot 返回全部 FreeHub Provider 的只读快照。
-	FreeHubSnapshot() []FreeHubInfo
 }
 
 // Deps 是 Service 的依赖束。
@@ -218,8 +212,8 @@ func (s *Service) checkFreeHubWrite(p config.Provider) *APIError {
 	return nil
 }
 
-// checkFreeHubReady 在调用/探测前检查 FreeHub 就绪状态。WebHub 未就绪
-// 返回 503 FREEHUB_NOT_READY——绝不在此启动浏览器（安全红线 2）。
+// checkFreeHubReady 在调用/探测前检查 FreeHub 就绪状态。未就绪返回
+// 503 FREEHUB_NOT_READY——绝不在此触发登录/浏览器（安全红线 2）。
 func (s *Service) checkFreeHubReady(p config.Provider) *APIError {
 	if !IsFreeHubProvider(p) {
 		return nil
@@ -228,13 +222,7 @@ func (s *Service) checkFreeHubReady(p config.Provider) *APIError {
 	if s.deps.FreeHub == nil {
 		return NewAPIError(ErrCodeFreeHubNotReady, fmt.Sprintf("free hub (%s) is not wired", kind))
 	}
-	var ready bool
-	var reason string
-	if kind == "webhub" {
-		ready, reason = s.deps.FreeHub.WebhubReady(p.ID)
-	} else {
-		ready, reason = s.deps.FreeHub.JethubReady(p.ID)
-	}
+	ready, reason := s.deps.FreeHub.JethubReady(p.ID)
 	if !ready {
 		if reason == "" {
 			reason = "free hub provider not ready"
@@ -641,9 +629,6 @@ func (s *Service) freeHubReadyOf(p config.Provider) (bool, string) {
 	if s.deps.FreeHub == nil {
 		return false, "free hub not wired"
 	}
-	if FreeHubKind(p) == "webhub" {
-		return s.deps.FreeHub.WebhubReady(p.ID)
-	}
 	return s.deps.FreeHub.JethubReady(p.ID)
 }
 
@@ -658,23 +643,14 @@ type FreeHubListResponse struct {
 func (s *Service) FreeHubList() (*FreeHubListResponse, *APIError) {
 	out := &FreeHubListResponse{
 		ReadOnly: true,
-		Note:     "Free Hub providers are read-only: writes return 403 FREEHUB_READ_ONLY; WebHub invokes return 503 until the browser session is ready (no auto-launch).",
-	}
-	// 注册表视角（前缀/模型权威）与桥接视图（就绪/账号）合并。
-	byID := make(map[string]FreeHubInfo)
-	if s.deps.FreeHub != nil {
-		for _, info := range s.deps.FreeHub.FreeHubSnapshot() {
-			byID[info.ProviderID] = info
-		}
+		Note:     "Free Hub providers are read-only: writes return 403 FREEHUB_READ_ONLY; invokes return 503 until the provider is ready (no auto-launch).",
 	}
 	cfg := s.deps.Reg.Config()
-	seen := make(map[string]bool)
 	for _, p := range cfg.Providers {
 		if !IsFreeHubProvider(p) {
 			continue
 		}
-		seen[p.ID] = true
-		info := byID[p.ID]
+		info := FreeHubInfo{}
 		info.ProviderID = p.ID
 		info.Kind = FreeHubKind(p)
 		info.Name = p.Name
@@ -687,17 +663,8 @@ func (s *Service) FreeHubList() (*FreeHubListResponse, *APIError) {
 			ready, reason := s.freeHubReadyOf(p)
 			info.Ready = ready
 			info.Reason = reason
-			if info.Kind == "webhub" {
-				info.Connected = ready
-			}
 		}
 		out.Providers = append(out.Providers, info)
-	}
-	// 桥接视图里存在但注册表暂缺的（同步间隙）：原样列出。
-	for id, info := range byID {
-		if !seen[id] {
-			out.Providers = append(out.Providers, info)
-		}
 	}
 	sort.Slice(out.Providers, func(i, j int) bool { return out.Providers[i].ProviderID < out.Providers[j].ProviderID })
 	return out, nil
@@ -744,7 +711,7 @@ func (s *Service) ProviderCreate(in config.Provider) (*ProviderDTO, *APIError) {
 		return nil, err
 	}
 	if IsFreeHubProvider(in) || config.IsBridgedAPIType(in.APIType) ||
-		strings.HasPrefix(in.ID, "jethub-") || strings.HasPrefix(in.ID, "webhub-") {
+		strings.HasPrefix(in.ID, "jethub-") {
 		return nil, NewAPIError(ErrCodeFreeHubReadOnly, "Free Hub providers are bridge-managed; they cannot be created/modified via the harness")
 	}
 	if strings.TrimSpace(in.Prefix) == "" {
@@ -825,7 +792,7 @@ func (s *Service) ProviderUpdate(id string, patch ProviderPatch) (*ProviderDTO, 
 	}
 	if patch.APIType != nil {
 		if config.IsBridgedAPIType(*patch.APIType) {
-			return nil, NewAPIError(ErrCodeFreeHubReadOnly, "apiType jethub/webhub is bridge-managed")
+			return nil, NewAPIError(ErrCodeFreeHubReadOnly, "apiType jethub is bridge-managed")
 		}
 		merged.APIType = *patch.APIType
 	}
@@ -1895,8 +1862,8 @@ func (s *Service) probeCapability(resp *ProbeResponse, p config.Provider, req Pr
 }
 
 // probeCapabilityFreeHub 对 FreeHub Provider 的能力探测走进程内 proxy
-// （与 model_invoke 同链路：真实桥接、WebHub 未就绪已在前置检查返回 503、
-// 绝不弹窗启动浏览器）。无极小探针载体的能力（video/audio/reasoning/tools）
+// （与 model_invoke 同链路：真实桥接、未就绪已在前置检查返回 503、
+// 绝不触发登录/浏览器）。无极小探针载体的能力（video/audio/reasoning/tools）
 // 回落配置推断，与直连路径口径一致。
 func (s *Service) probeCapabilityFreeHub(resp *ProbeResponse, p config.Provider, req ProbeRequest, capName string) (*ProbeResponse, *APIError) {
 	cr := &CapabilityResult{Capability: capName}
@@ -2411,7 +2378,7 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	// FreeHub 就绪检查（WebHub 未就绪 503，绝不弹窗）。combo 目标跳过
+	// FreeHub 就绪检查（未就绪 503，绝不弹窗）。combo 目标跳过
 	// 前置检查：成员就绪性由真实桥接路径在转发时判定。
 	if provider != nil {
 		if err := s.checkFreeHubReady(*provider); err != nil {

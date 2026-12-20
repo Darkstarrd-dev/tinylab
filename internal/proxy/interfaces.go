@@ -138,7 +138,7 @@ type RequestAugmenter interface {
 	// and Context as the client request, but a BLANK header map (F-05) —
 	// writes to r.Header ARE the outbound header set, and client-supplied
 	// headers cannot leak upstream by construction. Only the loopback
-	// markers (RetryDropHeaderMarker, the webhub turn header) are pre-seeded.
+	// markers (RetryDropHeaderMarker) are pre-seeded.
 	// providerID is config.Provider.ID (e.g. jethub-codearts); keyID locates
 	// the concrete account credential; upstreamModel is the resolved model id
 	// from the request body. Returning an error fails this forwarding attempt

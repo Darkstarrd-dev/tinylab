@@ -74,7 +74,7 @@ func (r *Registry) AddProvider(p config.Provider) {
 
 // UpsertProvider inserts p, or — when a provider with the same ID already
 // exists — replaces it IN PLACE. It is the refresh path for dynamically
-// bridged providers (jethub accounts, webhub sites) whose Keys/Models change
+// bridged providers (jethub accounts) whose Keys/Models change
 // on every sync: unlike DeleteProvider+AddProvider it never fires the
 // stale-reference sweep, because a refresh keeps the provider registered —
 // combo/quickslot refs that resolved before the refresh must survive it

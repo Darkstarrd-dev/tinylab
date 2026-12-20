@@ -410,34 +410,17 @@ func itoa(n int) string {
 type fakeFreeHub struct {
 	mu            sync.Mutex
 	jethubReady   map[string]bool
-	webhubReady   map[string]bool
-	webhubQueries int
-	browserLaunch int // 必须恒为 0：服务层绝不启动浏览器
-	snapshot      []FreeHubInfo
 }
 
 func newFakeFreeHub() *fakeFreeHub {
 	return &fakeFreeHub{
 		jethubReady: make(map[string]bool),
-		webhubReady: make(map[string]bool),
 	}
 }
 
 func (f *fakeFreeHub) SetJethubReady(providerID string, ready bool) {
 	f.mu.Lock()
 	f.jethubReady[providerID] = ready
-	f.mu.Unlock()
-}
-
-func (f *fakeFreeHub) SetWebhubReady(providerID string, ready bool) {
-	f.mu.Lock()
-	f.webhubReady[providerID] = ready
-	f.mu.Unlock()
-}
-
-func (f *fakeFreeHub) SetSnapshot(s []FreeHubInfo) {
-	f.mu.Lock()
-	f.snapshot = s
 	f.mu.Unlock()
 }
 
@@ -448,35 +431,6 @@ func (f *fakeFreeHub) JethubReady(providerID string) (bool, string) {
 		return true, ""
 	}
 	return false, "jethub not ready (fake)"
-}
-
-func (f *fakeFreeHub) WebhubReady(providerID string) (bool, string) {
-	f.mu.Lock()
-	f.webhubQueries++
-	ready := f.webhubReady[providerID]
-	f.mu.Unlock()
-	if ready {
-		return true, ""
-	}
-	return false, "webhub browser session not ready (fake)"
-}
-
-func (f *fakeFreeHub) FreeHubSnapshot() []FreeHubInfo {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]FreeHubInfo(nil), f.snapshot...)
-}
-
-func (f *fakeFreeHub) WebhubQueries() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.webhubQueries
-}
-
-func (f *fakeFreeHub) BrowserLaunches() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.browserLaunch
 }
 
 // ---------------------------------------------------------------------------

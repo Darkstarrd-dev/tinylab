@@ -7,8 +7,8 @@
 // 安全红线（违反即返工）：
 //  1. 任何接口/Trace 不返回明文 API Key（独立 KeyDTO，绝不复用
 //     internal/api/keys 的明文 KeyDTO）。
-//  2. FreeHub（JetHub + WebHub）写操作一律 403 FREEHUB_READ_ONLY；
-//     WebHub 未就绪 503 FREEHUB_NOT_READY，绝不自动弹窗启动浏览器。
+//  2. FreeHub（JetHub）写操作一律 403 FREEHUB_READ_ONLY；
+//     未就绪 503 FREEHUB_NOT_READY，绝不自动弹窗启动浏览器/触发登录。
 //  3. 多模态/二进制数据依赖 proxy.RedactBodyForTrace 在进入本包
 //     TraceCache 前完成净化（净化发生在 proxy 记录路径，见
 //     internal/proxy/media_redact.go）。
@@ -33,7 +33,7 @@ const (
 	ErrCodeNotFound            = "NOT_FOUND"            // 404
 	ErrCodeConflict            = "CONFLICT"             // 409
 	ErrCodeValidation          = "VALIDATION_ERROR"     // 422
-	ErrCodeFreeHubNotReady     = "FREEHUB_NOT_READY"    // 503 WebHub 浏览器会话未就绪等
+	ErrCodeFreeHubNotReady     = "FREEHUB_NOT_READY"    // 503 FreeHub Provider 未就绪等
 	ErrCodeRateLimited         = "RATE_LIMITED"         // 429 并发 semaphore 超限
 	ErrCodeNoAvailableKey      = "NO_AVAILABLE_KEY"     // 502 无可用 Key
 	ErrCodeUpstreamError       = "UPSTREAM_ERROR"       // 502 上游错误
@@ -103,31 +103,25 @@ type Envelope struct {
 // FreeHub 判定
 // ---------------------------------------------------------------------------
 
-// IsFreeHubProvider 统一识别 Free Hub 家族 Provider：JetHub
-// （APIType="jethub"，ID 前缀 jethub-）与 WebHub（APIType="webhub"，
-// ID 前缀 webhub-）。FreeHub Provider 的一切写操作被守卫拦截。
+// IsFreeHubProvider 统一识别 Free Hub Provider：JetHub（APIType="jethub"，
+// ID 前缀 jethub-）。FreeHub Provider 的一切写操作被守卫拦截。
 // APIType 与 ID 先做 ToLower+TrimSpace 归一，且同时拦截精确名
-// （"jethub"/"webhub"）与前缀（"jethub-"/"webhub-"），杜绝大小写/
-// 空白/精确名变体绕过写保护。
+// （"jethub"）与前缀（"jethub-"），杜绝大小写/空白/精确名变体绕过写保护。
 func IsFreeHubProvider(p config.Provider) bool {
 	apiType := strings.ToLower(strings.TrimSpace(p.APIType))
 	id := strings.ToLower(strings.TrimSpace(p.ID))
-	if apiType == "jethub" || apiType == "webhub" {
+	if apiType == "jethub" {
 		return true
 	}
-	return id == "jethub" || strings.HasPrefix(id, "jethub-") ||
-		id == "webhub" || strings.HasPrefix(id, "webhub-")
+	return id == "jethub" || strings.HasPrefix(id, "jethub-")
 }
 
-// FreeHubKind 返回 Provider 的 FreeHub 家族（"jethub"/"webhub"/""）。
+// FreeHubKind 返回 Provider 的 FreeHub 家族（"jethub"/""）。
 func FreeHubKind(p config.Provider) string {
 	apiType := strings.ToLower(strings.TrimSpace(p.APIType))
 	id := strings.ToLower(strings.TrimSpace(p.ID))
 	if apiType == "jethub" || id == "jethub" || strings.HasPrefix(id, "jethub-") {
 		return "jethub"
-	}
-	if apiType == "webhub" || id == "webhub" || strings.HasPrefix(id, "webhub-") {
-		return "webhub"
 	}
 	return ""
 }
@@ -439,7 +433,7 @@ var HarnessTools = []ToolMeta{
 	},
 	{
 		Name:        "freehub_list",
-		Description: "Free Hub（JetHub + WebHub）只读视图：桥接 Provider、前缀、模型清单、账号/浏览器会话就绪状态。绝不返回凭据。",
+		Description: "Free Hub（JetHub）只读视图：桥接 Provider、前缀、模型清单、就绪状态。绝不返回凭据。",
 		InputSchema: obj(map[string]any{}),
 		REST:        ToolREST{Method: "GET", Path: "/api/harness/freehub"},
 	},
@@ -652,11 +646,11 @@ var ErrorCodeDocs = []ErrorCodeDoc{
 	{ErrCodeUnauthorized, 401, "Host/Origin 非本机或 token 校验失败"},
 	{ErrCodeAuthTokenRequired, 401, "passwordEnabled 已开启但未配置 harness.token（fail-closed）"},
 	{ErrCodeReadOnlyMode, 403, "harness.readOnly 全局只读守卫拦截写操作"},
-	{ErrCodeFreeHubReadOnly, 403, "FreeHub（JetHub/WebHub）Provider 写操作一律拦截"},
+	{ErrCodeFreeHubReadOnly, 403, "FreeHub（JetHub）Provider 写操作一律拦截"},
 	{ErrCodeNotFound, 404, "目标资源不存在"},
 	{ErrCodeConflict, 409, "资源冲突（如重复 ID/前缀）"},
 	{ErrCodeValidation, 422, "请求参数校验失败"},
-	{ErrCodeFreeHubNotReady, 503, "WebHub 浏览器会话未就绪（绝不自动弹窗启动）"},
+	{ErrCodeFreeHubNotReady, 503, "FreeHub Provider 未就绪（绝不自动弹窗启动）"},
 	{ErrCodeRateLimited, 429, "探测/调用并发超限"},
 	{ErrCodeNoAvailableKey, 502, "无可用 Key"},
 	{ErrCodeUpstreamError, 502, "上游错误"},

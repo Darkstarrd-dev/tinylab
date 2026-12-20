@@ -347,7 +347,7 @@ func Save(path string, cfg *Config) error {
 			return err
 		}
 	}
-	// 动态桥接 Provider（APIType jethub/webhub）不落盘：它们由对应的
+	// 动态桥接 Provider（APIType jethub）不落盘：它由对应的
 	// Bridge.RestoreBridges 在启动/重载时从桥接权威数据重建，config.yaml
 	// 里的副本只会是过期影子（账号、模型、前缀随桥接状态漂移）。
 	marshalCfg = stripBridgedProviders(marshalCfg)
@@ -361,18 +361,18 @@ func Save(path string, cfg *Config) error {
 	return nil
 }
 
-// IsBridgedAPIType 报告 APIType 是否为动态桥接类型（Free Hub 家族）。
-// 桥接 Provider 由 jethub/webhub Bridge 在运行时注册，禁止写入 config.yaml。
+// IsBridgedAPIType 报告 APIType 是否为动态桥接类型（Free Hub）。
+// 桥接 Provider 由 jethub Bridge 在运行时注册，禁止写入 config.yaml。
 // ToLower+TrimSpace 归一后比较，杜绝大小写/空白变体绕过落盘过滤。
 func IsBridgedAPIType(apiType string) bool {
 	switch strings.ToLower(strings.TrimSpace(apiType)) {
-	case "jethub", "webhub":
+	case "jethub":
 		return true
 	}
 	return false
 }
 
-// stripBridgedProviders 返回剔除动态桥接 Provider（APIType jethub/webhub）
+// stripBridgedProviders 返回剔除动态桥接 Provider（APIType jethub）
 // 后的配置副本；无需剔除时原样返回（不复制）。原 cfg 绝不被修改。
 func stripBridgedProviders(cfg *Config) *Config {
 	need := false

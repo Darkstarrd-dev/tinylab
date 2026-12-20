@@ -38,9 +38,9 @@ import (
 // 登录、实际却复用了共享会话。
 //
 // ⚠️ `isolated` 的目录是**持久**的（不是临时目录）：Chrome 对相对
-// `--user-data-dir` 会静默失败（webhub 缺陷 21），故一律 absolutize；目录随账号
-// 删除做尽力清理（`DeleteAccount`），进程仍开着浏览器时清理失败即放弃 —— 本项目
-// 从不杀用户浏览器（webhub LaunchPolicy 同款边界）。
+// `--user-data-dir` 会静默失败，故一律 absolutize；目录随账号删除做尽力
+// 清理（`DeleteAccount`），进程仍开着浏览器时清理失败即放弃 —— 本项目
+// 从不杀用户浏览器。
 
 // Browser/session selector values (wire format, shared with the UI).
 const (

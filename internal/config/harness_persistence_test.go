@@ -1,7 +1,7 @@
 // harness_persistence_test.go — Harness 配置层安全红线回归：
 //  1. harness.token 纳入 encryptKeysCopy 静态加密（enc: 前缀落盘），
 //     Load 时解密回明文；
-//  2. Save 写 config.yaml 时跳过动态桥接 Provider（jethub/webhub），
+//  2. Save 写 config.yaml 时跳过动态桥接 Provider（jethub），
 //     内存配置不受影响；
 //  3. finalizeConfig 对 harness 限额字段的默认填充与夹紧。
 package config
@@ -76,7 +76,6 @@ func TestSaveSkipsBridgedProviders(t *testing.T) {
 		{ID: "normal", Prefix: "n", BaseURL: "https://x", APIType: "openai", IsActive: true},
 		{ID: "jethub-cline", Prefix: "jh", BaseURL: "", APIType: "jethub", IsActive: true,
 			Keys: []Key{{ID: "a1", Key: "cred", Name: "acct", IsActive: true}}},
-		{ID: "webhub-example", Prefix: "wh", BaseURL: "", APIType: "webhub", IsActive: true},
 	}
 
 	if err := Save(path, cfg); err != nil {
@@ -87,14 +86,14 @@ func TestSaveSkipsBridgedProviders(t *testing.T) {
 		t.Fatal(err)
 	}
 	onDisk := string(data)
-	if strings.Contains(onDisk, "jethub-cline") || strings.Contains(onDisk, "webhub-example") {
+	if strings.Contains(onDisk, "jethub-cline") {
 		t.Fatal("bridged providers leaked into config.yaml")
 	}
 	if !strings.Contains(onDisk, "normal") {
 		t.Fatal("normal provider missing from config.yaml")
 	}
 	// 内存配置不受影响（桥接 Provider 仍在注册表视角存在）。
-	if len(cfg.Providers) != 3 {
+	if len(cfg.Providers) != 2 {
 		t.Fatalf("Save mutated in-memory providers: %d", len(cfg.Providers))
 	}
 	// Load 回读：桥接 Provider 缺失（由 Bridge.RestoreBridges 重建），

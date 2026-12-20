@@ -34,7 +34,6 @@ import (
 	"github.com/tinylab/tinylab/internal/rotation"
 	"github.com/tinylab/tinylab/internal/state"
 	"github.com/tinylab/tinylab/internal/usage"
-	"github.com/tinylab/tinylab/internal/webhub"
 	"github.com/tinylab/tinylab/web"
 )
 
@@ -71,12 +70,6 @@ type App struct {
 	// Free Hub (jethub) components; nil when the storage dir cannot be created.
 	jethubManager *jethub.Manager
 	jethubBridge  *jethub.Bridge
-	// Web Hub (webhub) components; nil when the data dir cannot be created.
-	webhubManager *webhub.Manager
-	webhubBridge  *webhub.Bridge
-	// webhubProfile is the persistent browser profile dir (login state lives
-	// here). Set alongside webhubManager.
-	webhubProfile string
 
 	// harnessService is the AI-friendly availability management port
 	// (MCP Streamable HTTP + /api/harness REST). Always constructed; the
@@ -253,24 +246,6 @@ func (a *App) buildComponents() error {
 		// until the user clicks 续期 on the account card.
 		jethubMgr.StartRefreshScheduler(a.shutdownCtx)
 	}
-	// Web Hub (webhub): site rules + browser-driven bridge. Unlike jethub it
-	// stores NO credential (the login state lives in the browser profile), so
-	// it only needs a data dir. A missing/unusable dir disables the Web Hub
-	// while everything else keeps running.
-	webhubDir := config.ResolveWebHubDir("", a.configDir)
-	webhubMgr, err := webhub.NewManager(webhubDir, a.logger)
-	if err != nil {
-		a.logger.Warn("webhub manager disabled: %v", err)
-	} else {
-		a.webhubManager = webhubMgr
-		a.webhubBridge = webhub.NewBridge(webhubMgr, a.reg)
-		// Re-register sites that already have a stored prefix so
-		// {prefix}/{modelID} works right after startup.
-		a.webhubBridge.RestoreBridges()
-		// The profile dir is FIXED and persistent: the user signs in once and
-		// the login survives restarts (a temp dir would force a re-login).
-		a.webhubProfile = webhub.ResolveProfileDir("", webhubDir)
-	}
 	// Download manager (feature_download). In the default build the feature is
 	// always compiled, so the manager is constructed exactly as before; a
 	// future feature_* build profile that disables it skips construction and
@@ -357,13 +332,8 @@ func (a *App) buildComponents() error {
 	if a.jethubManager != nil && a.jethubBridge != nil {
 		a.apiRouter.SetJetHub(a.jethubManager, a.jethubBridge)
 	}
-	// Wire the Web Hub manager/bridge before Routes() so /api/webhub
-	// endpoints are registered (nil pair keeps them off).
-	if a.webhubManager != nil && a.webhubBridge != nil {
-		a.apiRouter.SetWebHub(a.webhubManager, a.webhubBridge)
-	}
 	// Wire the Harness service (MCP + /api/harness) before Routes(). The
-	// FreeHub view bridges the jethub/webhub managers for readiness +
+	// FreeHub view bridges the jethub manager for readiness +
 	// read-only snapshots (nil managers degrade to 503 FREEHUB_NOT_READY).
 	a.harnessService = harness.NewService(harness.Deps{
 		Reg:          a.reg,
@@ -378,7 +348,7 @@ func (a *App) buildComponents() error {
 			defer a.harnessSaveMu.Unlock()
 			return config.Save(a.configPath, c)
 		},
-		FreeHub: newFreeHubView(a.jethubManager, a.webhubManager),
+		FreeHub: newFreeHubView(a.jethubManager),
 	})
 	a.harnessService.SetRuntimeConfig(harness.RuntimeConfig{
 		Token:            cfg.Harness.Token,
@@ -410,14 +380,11 @@ func (a *App) buildComponents() error {
 	a.proxyHandler.SetRequestLogDir(config.ResolveTraceDir(cfg.Trace.LogDir, a.configDir))
 	a.proxyHandler.SetQuickSlotOnlyProvider(a.apiRouter.QuickSlotOnly)
 
-	// ⚠️ Bridged-provider augmenter: the proxy exposes ONE slot, but both hubs
-	// need it. Install the dispatcher AFTER both hubs are built (otherwise
-	// whichever was wired first would be silently replaced). A hub that failed
-	// to construct stays nil and never receives calls.
-	if a.jethubManager != nil || a.webhubBridge != nil {
+	// ⚠️ Bridged-provider augmenter: the proxy exposes ONE slot. A hub that
+	// failed to construct stays nil and never receives calls.
+	if a.jethubManager != nil {
 		a.proxyHandler.SetRequestAugmenter(&bridgedAugmenter{
 			jethub: a.jethubManager,
-			webhub: a.webhubBridge,
 		})
 	}
 
@@ -541,16 +508,6 @@ func (a *App) Run(hostLoop HostLoopFunc) error {
 		}()
 	}
 
-	// Web Hub: NO browser is launched at startup (2026-10-03 用户要求，缺陷 24)。
-	// webhub 是「浏览器驱动」的供应商——启动 app 就弹出一个 Chrome 窗口（还会
-	// 打开空白页）既打扰用户，也会让人误以为 app 依赖它。浏览器实例只在用户
-	// 明确点击站点面板的「打开站点」时启动/打开（POST /api/webhub/sites/
-	// {site}/open → openSite → EnsureBrowser + OpenTab）；status/probe 一律
-	// 只做**惰性状态报告**，绝不触发启动。
-	//
-	// 这一点由 `internal/webhub` 的 EnsureBrowser 调用点保证：只有 openSite
-	// 调它。改动此处前先看 register.go 的注释。
-
 	// Block on the host loop until shutdown is requested (signal or UI or tray quit).
 	// runHostLoop (and its shutdown wiring) is implemented per build tag in host_*.go.
 	// Seed the pet switches from the initial config; the settings PATCH keeps
@@ -629,12 +586,6 @@ func (a *App) Shutdown(_ context.Context) error {
 	if a.lockFile != nil {
 		a.lockFile.Close()
 		_ = os.Remove(a.lockPath)
-	}
-	if a.webhubManager != nil {
-		// Detach sessions only — the browser process is deliberately left
-		// running (see webhub.Connect): it holds the user's login state and
-		// possibly their own tabs.
-		a.webhubManager.Sessions().Close()
 	}
 	if a.archiveRunner != nil {
 		if err := a.archiveRunner.Close(); err != nil {

@@ -94,7 +94,7 @@ func TestResolveOpenBrowser(t *testing.T) {
 
 // TestIsolatedProfileDir: the account id becomes a path segment, so it must
 // never escape the profile root, and the result must be absolute (a relative
-// --user-data-dir makes Chrome fail silently — webhub 缺陷 21).
+// --user-data-dir makes Chrome fail silently).
 func TestIsolatedProfileDir(t *testing.T) {
 	env := newTestManager(t)
 	dir := env.m.IsolatedProfileDir("../../etc/passwd")

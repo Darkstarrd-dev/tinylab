@@ -165,9 +165,6 @@ func TestFreeHubGuardNormalization(t *testing.T) {
 		{config.Provider{ID: "x", APIType: " JETHub "}, "jethub"},
 		{config.Provider{ID: "jethub"}, "jethub"},
 		{config.Provider{ID: " Jethub-1 "}, "jethub"},
-		{config.Provider{ID: "x", APIType: "WebHub"}, "webhub"},
-		{config.Provider{ID: "webhub"}, "webhub"},
-		{config.Provider{ID: "WEBHUB-9"}, "webhub"},
 	}
 	for _, c := range cases {
 		if !IsFreeHubProvider(c.p) {
@@ -180,12 +177,16 @@ func TestFreeHubGuardNormalization(t *testing.T) {
 	if IsFreeHubProvider(config.Provider{ID: "normal", APIType: "openai"}) {
 		t.Fatal("normal provider misidentified as FreeHub")
 	}
-	for _, s := range []string{"jethub", "WEBHUB", " JETHub ", "webhub", "\tWebHub\n"} {
+	// webhub 已移除：APIType/ID 的 webhub 变体不再是 FreeHub 家族成员。
+	if IsFreeHubProvider(config.Provider{ID: "webhub-example", APIType: "webhub"}) {
+		t.Fatal("webhub provider misidentified as FreeHub after removal")
+	}
+	for _, s := range []string{"jethub", " JETHub "} {
 		if !config.IsBridgedAPIType(s) {
 			t.Fatalf("IsBridgedAPIType(%q) = false, want true", s)
 		}
 	}
-	if config.IsBridgedAPIType("openai") || config.IsBridgedAPIType("") {
+	if config.IsBridgedAPIType("openai") || config.IsBridgedAPIType("") || config.IsBridgedAPIType("webhub") {
 		t.Fatal("IsBridgedAPIType accepts non-bridge type")
 	}
 

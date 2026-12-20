@@ -8,7 +8,7 @@ import (
 	"github.com/tinylab/tinylab/internal/keystate"
 )
 
-// Regression 2026-10-02: the jethub/webhub bridges used to refresh their
+// Regression 2026-10-02: the jethub bridge used to refresh its
 // bridged provider via DeleteProvider+AddProvider. DeleteProvider fires the
 // stale-reference sweep, and during that window the provider is absent — so
 // every {prefix}/{model} combo/quickslot ref was wiped at every startup sync

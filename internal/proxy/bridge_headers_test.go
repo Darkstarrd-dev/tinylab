@@ -32,7 +32,7 @@ func TestForwardUpstream_BridgeOutboundHasNoClientHeaders(t *testing.T) {
 		// base, so containment is not the augmenter's job anymore. The only
 		// pre-seeded entries are the loopback markers.
 		for k := range r.Header {
-			if !strings.EqualFold(k, RetryDropHeaderMarker) && !strings.EqualFold(k, webhubTurnHeaderName) {
+			if !strings.EqualFold(k, RetryDropHeaderMarker) {
 				t.Errorf("bridge request must start blank, got %s", k)
 			}
 		}

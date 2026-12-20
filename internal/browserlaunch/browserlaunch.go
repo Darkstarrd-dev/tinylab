@@ -199,7 +199,7 @@ type Launch struct {
 	Private bool
 	// ProfileDir is a dedicated persistent user-data-dir (created by the
 	// browser). Relative paths are absolutized: Chrome fails **silently** on a
-	// relative --user-data-dir (see docs/webhub-architecture.md §2.3).
+	// relative --user-data-dir.
 	ProfileDir string
 }
 

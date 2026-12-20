@@ -4,8 +4,8 @@ package jethub
 // 依赖 HttpOnly Cookie 或 localStorage 的渠道复用）。
 //
 // 设计原则：
-//   - 复用 go.mod 既有的 chromedp，不跨包 import internal/webhub；
-//   - 使用独立临时 user-data-dir（不触碰用户日常浏览器目录、不干扰 webhub 9333 端口）；
+//   - 复用 go.mod 既有的 chromedp；
+//   - 使用独立临时 user-data-dir（不触碰用户日常浏览器目录）；
 //   - 非 headless 启动可见窗口让用户自行登录，每 1.5s 轮询目标 Cookie 或 localStorage，
 //     捕获成功或 context 取消后自动关闭浏览器并清理临时目录。
 
