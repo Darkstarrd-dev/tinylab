@@ -17,7 +17,17 @@ import (
 // handling. ⚠️ The business code lives at base_resp.status_code (NOT code),
 // and `invalid timezone_id` also arrives as HTTP 200 — status-only reading
 // would treat it as success. Never throws (batch callers count by kind).
+//
+// ⚠️ 签到两个端点**不走这里**：必须用 buildMinimaxSignedSigninRequest 的
+// 官方签名形态（裸 Bearer 会被上游「假成功」骗过，见 minimax_signin.go）。
 func (m *Manager) minimaxEnvelope(ctx context.Context, provider string, cred *MinimaxCredential, method, url, body string) (map[string]any, int64, string, bool) {
+	return m.minimaxDoJSON(ctx, provider, method, url, body, minimaxHeaders(cred, body != ""))
+}
+
+// minimaxDoJSON executes a business request with the given headers and
+// applies the base_resp.status_code envelope handling. Shared by the plain
+// Bearer path (minimaxEnvelope) and the signed signin path.
+func (m *Manager) minimaxDoJSON(ctx context.Context, provider, method, url, body string, headers map[string]string) (map[string]any, int64, string, bool) {
 	req, err := http.NewRequestWithContext(ctx, method, url, nil)
 	if body != "" {
 		req, err = http.NewRequestWithContext(ctx, method, url, strReader(body))
@@ -25,7 +35,7 @@ func (m *Manager) minimaxEnvelope(ctx context.Context, provider string, cred *Mi
 	if err != nil {
 		return nil, -1, err.Error(), false
 	}
-	for k, v := range minimaxHeaders(cred, body != "") {
+	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	tctx, cancel := context.WithTimeout(ctx, minimaxRequestTimeout)
@@ -94,12 +104,6 @@ func unwrapEnvelopeData(payload map[string]any) map[string]any {
 		return nested
 	}
 	return payload
-}
-
-// minimaxWithTimezone appends timezone_id — a REQUIRED query param (measured:
-// header placement is invalid, missing errors, illegal zone names error).
-func minimaxWithTimezone(cfg *minimaxConfig, path, timezoneID string) string {
-	return cfg.APIHost + path + "?timezone_id=" + urlQueryEscape(timezoneID)
 }
 
 // MinimaxTimezoneID: the signin settles by the CLIENT-REPORTED timezone
@@ -278,10 +282,17 @@ func (m *Manager) MinimaxSigninStatus(ctx context.Context, accountID, timezoneID
 		return nil, err
 	}
 	cfg := MinimaxConfigFor(acc.Provider)
-	payload, code, msg, ok := m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodGet,
-		minimaxWithTimezone(cfg, minimaxSigninStatusPath, MinimaxTimezoneID(timezoneID)), "")
+	// ⚠️ 官方客户端签名形态（2026-12-16 实测：裸请求假成功、积分不落账）。
+	// 构造失败 fail-closed——绝不退回裸 Bearer。
+	nowMs := nowMillis()
+	signed, err := buildMinimaxSignedSigninRequest(cfg, cred, minimaxSigninStatusPath, http.MethodGet, "",
+		nowMs, MinimaxTimezoneID(timezoneID), minimaxTimezoneOffsetSec(nowMs))
+	if err != nil {
+		return nil, err
+	}
+	payload, code, msg, ok := m.minimaxDoJSON(ctx, acc.Provider, http.MethodGet, signed.URL, "", signed.Headers)
 	if !ok {
-		return nil, fmt.Errorf("minimax: %s（%d）", msg, code)
+		return nil, fmt.Errorf("minimax: %s", minimaxSigninErrMsg(code, msg))
 	}
 	days, _ := parseMinimaxSigninPanel(unwrapEnvelopeData(payload))
 	if days == nil {
@@ -302,10 +313,16 @@ func (m *Manager) ClaimMinimaxDaily(ctx context.Context, accountID, timezoneID s
 		return &ClaimOutcome{Kind: "failed", Message: err.Error()}, nil
 	}
 	cfg := MinimaxConfigFor(acc.Provider)
-	payload, code, msg, ok := m.minimaxEnvelope(ctx, acc.Provider, cred, http.MethodPost,
-		minimaxWithTimezone(cfg, minimaxSigninClaimPath, MinimaxTimezoneID(timezoneID)), "{}")
+	// ⚠️ 官方客户端签名形态（同上）；构造失败 fail-closed。
+	nowMs := nowMillis()
+	signed, err := buildMinimaxSignedSigninRequest(cfg, cred, minimaxSigninClaimPath, http.MethodPost, "{}",
+		nowMs, MinimaxTimezoneID(timezoneID), minimaxTimezoneOffsetSec(nowMs))
+	if err != nil {
+		return &ClaimOutcome{Kind: "failed", Message: err.Error()}, nil
+	}
+	payload, code, msg, ok := m.minimaxDoJSON(ctx, acc.Provider, http.MethodPost, signed.URL, "{}", signed.Headers)
 	if !ok {
-		return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("%s（%d）", msg, code)}, nil
+		return &ClaimOutcome{Kind: "failed", Message: minimaxSigninErrMsg(code, msg)}, nil
 	}
 	data := unwrapEnvelopeData(payload)
 	claimResult := jsonNumberField(data, "claim_result")
@@ -489,6 +506,20 @@ func (m *Manager) CompleteMinimaxLogin(accountID string, cred *MinimaxCredential
 	if !ok {
 		return ErrNotFound
 	}
+	// 身份回填（ref 9c266b8）：登录响应体不含身份，必须另查 user/info 落盘
+	// nickname / user_id / real_user_id——real_user_id 是签到签名的必需输入。
+	// 尽力而为：失败不阻塞登录（展示信息），签到侧对缺失 fail-closed。
+	if id := m.fetchMinimaxUserIdentity(context.Background(), acc.Provider, cred); id != nil {
+		if cred.Nickname == "" {
+			cred.Nickname = id.Name
+		}
+		if cred.UserID == "" {
+			cred.UserID = id.UserID
+		}
+		if cred.RealUserID == "" {
+			cred.RealUserID = id.RealUserID
+		}
+	}
 	credJSON, err := json.Marshal(cred)
 	if err != nil {
 		return err
@@ -544,8 +575,26 @@ func (m *Manager) RefreshMinimaxAccount(ctx context.Context, accountID string) e
 	if refreshed.UserID == "" {
 		refreshed.UserID = cred.UserID
 	}
+	if refreshed.RealUserID == "" {
+		refreshed.RealUserID = cred.RealUserID
+	}
 	if refreshed.AccountID == "" {
 		refreshed.AccountID = cred.AccountID
+	}
+	// 身份自愈补写（ref 9c266b8 的 repairAccountNicknames 同款）：存量凭据
+	// 缺 real_user_id 时（签到签名必需），续期 opportunistically 补一次。
+	if refreshed.Nickname == "" || refreshed.UserID == "" || refreshed.RealUserID == "" {
+		if id := m.fetchMinimaxUserIdentity(ctx, acc.Provider, refreshed); id != nil {
+			if refreshed.Nickname == "" {
+				refreshed.Nickname = id.Name
+			}
+			if refreshed.UserID == "" {
+				refreshed.UserID = id.UserID
+			}
+			if refreshed.RealUserID == "" {
+				refreshed.RealUserID = id.RealUserID
+			}
+		}
 	}
 	// 保留最近 3 代历史 RT 栈（ref 05802276）
 	if cred.RefreshToken != "" && cred.RefreshToken != refreshed.RefreshToken {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -97,6 +98,45 @@ func traeCredentialExpiresAtMs(cred *TraeCredential) int64 {
 	return jwtExpiresAtMs(cred.AccessToken)
 }
 
+// traeNumericUID 是「可用作设备号派生种子」的纯数字账号 ID 形态
+// （实测本机账号为 14~16 位；ref e7621e3 的 /^\d{6,}$/）。
+var traeNumericUID = regexp.MustCompile(`^\d{6,}$`)
+
+// resolveSoloDeviceID 返回 SOLO 出站点（对话 / 模型目录）实际应发出的
+// `X-Device-Id`（ref e7621e3，issue #239）。
+//
+// ## 为什么不再直接用凭据里的 device_id
+//
+// 现象：对话恒定回 `event:error {"code":4011,...}`（与额度、模型、时段无关，
+// 同一秒换掉 X-Device-Id 就能通）。根因是**设备号的形态**，不是身份本身：
+// 上游按 X-Device-Id 归因设备级限流，而凭据里的 device_id 是 hex32。
+// 上游 2026-12-11 真机 ABAB（4 账号 × A/B/A/B，只换这一个头）实测：
+//
+// | 形态 | 结果 |
+// |---|---|
+// | 32 hex（凭据原值/随机/16 hex 含字母） | 4011（16/16） |
+// | 15 位字母 / 20 / 17 位纯数字 | 4011 |
+// | 12 / 14 / 15 位纯数字 | 通过（28/28 SSE） |
+// | 16 位纯数字 | 通过（3/4，1 次瞬时失败） |
+//
+// ⇒ 接受域 ≈ **纯数字且长度 ≤ 16**。签到链路早已用 15 位数字形态
+// （traeCheckinHeaders 的 traeSeededDigits(15, uid, "devid")），这里
+// **复用同一份派生实现、同一 salt**，让对话与签到对同一账号拿到逐字
+// 相同的设备身份（同源由测试锁死；另写一份不同 salt 的派生会打穿同源）。
+//
+// ## 回退
+//
+// uid 缺失/非纯数字/过短时回退凭据里的 device_id（原行为逐字不变，
+// 存量凭据免重登）；绝不派生 undefined/空串。返回值可能为空串，
+// 调用方据此**不发**该头。
+func resolveSoloDeviceID(cred *TraeCredential) string {
+	uid := cred.UID
+	if traeNumericUID.MatchString(uid) {
+		return traeSeededDigits(15, uid, "devid")
+	}
+	return cred.DeviceID
+}
+
 // traeSOLOHeaders builds the SOLO chat header family (Authorization /
 // X-Cloudide-Token / X-Ide-Token all carry the token; missing any one is
 // rejected by the upstream in practice).
@@ -126,8 +166,10 @@ func traeSOLOHeaders(cred *TraeCredential, stream bool, machineIDGeneration int)
 	if cred.MachineID != "" {
 		h["X-Machine-Id"] = DeriveRotatingMachineID(cred.MachineID, machineIDGeneration)
 	}
-	if cred.DeviceID != "" {
-		h["X-Device-Id"] = cred.DeviceID
+	// 设备号形态见 resolveSoloDeviceID：凭据里的 32 hex 会被上游按设备级
+	// 限流拒成 4011，故优先用 uid 派生的 15 位数字（与签到同源）。
+	if deviceID := resolveSoloDeviceID(cred); deviceID != "" {
+		h["X-Device-Id"] = deviceID
 	}
 	return h
 }

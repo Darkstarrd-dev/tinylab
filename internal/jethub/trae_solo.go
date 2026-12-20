@@ -459,6 +459,33 @@ func traeIsHTTPQuotaError(body string) bool {
 	return false
 }
 
+// traeIsPlanLimitBody 判断 HTTP >= 400 响应体是否为**结构化 1005 套餐拒绝**
+// （ref 0e27657）。
+//
+// ⚠️ 只认 JSON 顶层数值 `code === 1005`，**不碰** traeIsHTTPQuotaError 的
+// 文案表——那张表刻意要求「1005 + plan 关键词」（裸文本 1005 可能是正文里
+// 偶然出现的数字），已有用例锁死。这里的响应体是上游 JSON，`code` 明确是
+// 枚举码，与流内 event:error 的 code 同源，故不受文案表限制。
+//
+// 识别意义：套餐拒绝是**账号×模型**级事实（该账号的套餐不含该模型），
+// 必须走 BillingLockError（锁账号×模型至 UTC+8 次日 + 换号）；若漏识别而
+// 落进通用 4xx/429 分类，会把整池账号逐个误标冷却（「误标全池故障」）。
+func traeIsPlanLimitBody(body string) bool {
+	if body == "" {
+		return false
+	}
+	var parsed any
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		return false
+	}
+	obj, ok := parsed.(map[string]any)
+	if !ok {
+		return false // 数组 / 标量不算
+	}
+	code, ok := obj["code"].(float64)
+	return ok && code == 1005
+}
+
 // traePeekFirstMeaningfulEvent 读取 SOLO SSE 流直到遇到首条有意义事件
 // （error / output / token_usage / done），返回全部已消费字节以便回放。
 func traePeekFirstMeaningfulEvent(src io.Reader) (peeked []byte, first *traeSSEEvent, err error) {
@@ -533,11 +560,18 @@ func (m *Manager) traeInterceptResponse(resp *http.Response, upstreamModel strin
 		if err != nil {
 			return nil, 0, nil
 		}
-		if traeIsHTTPQuotaError(string(raw)) {
+		rawBody := string(raw)
+		// 结构化 1005（套餐拒绝）优先于文案表：{"code":1005} 不带 plan 关键词
+		// 也算（ref 0e27657）；两者都命中时行为一致（同一 BillingLockError）。
+		if traeIsPlanLimitBody(rawBody) || traeIsHTTPQuotaError(rawBody) {
 			_ = resp.Body.Close()
+			reason := fmt.Sprintf("trae: 模型 %s 额度/权益不足（HTTP %d）→ 标记至 UTC+8 次日 00:00 并切号", firstNonEmpty(upstreamModel, "unknown"), resp.StatusCode)
+			if traeIsPlanLimitBody(rawBody) {
+				reason = fmt.Sprintf("trae: 账号套餐不含模型 %s（1005，HTTP %d）→ 标记至 UTC+8 次日 00:00 并切号", firstNonEmpty(upstreamModel, "unknown"), resp.StatusCode)
+			}
 			return nil, 0, &upstreamerr.BillingLockError{
 				Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
-				Reason: fmt.Sprintf("trae: 模型 %s 额度/权益不足（HTTP %d）→ 标记至 UTC+8 次日 00:00 并切号", firstNonEmpty(upstreamModel, "unknown"), resp.StatusCode),
+				Reason: reason,
 			}
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))

@@ -379,7 +379,9 @@ func newSeedMinimaxManager(t *testing.T) *Manager {
 	if err := m.AddAccount(Account{ID: id, Provider: "minimax", Enabled: true, CredentialRef: ref}); err != nil {
 		t.Fatal(err)
 	}
-	cred := &MinimaxCredential{AccessToken: "mmoat_tok", RefreshToken: "mmort_rt", ExpiresAt: "2099-01-01T00:00:00Z"}
+	// ⚠️ UserID 必须存在：签到签名 fail-closed（real_user_id 优先、user_id
+	// 回退、两者均缺拒绝构造——ref c2a5422/9c266b8 的官方签名形态）。
+	cred := &MinimaxCredential{AccessToken: "mmoat_tok", RefreshToken: "mmort_rt", ExpiresAt: "2099-01-01T00:00:00Z", UserID: "test-user-id"}
 	cred.ExpiresAt = "4000000000000"
 	data, _ := json.Marshal(cred)
 	if err := m.SetCredential("minimax", ref, data, MinimaxExpiresAtMs(cred), true); err != nil {

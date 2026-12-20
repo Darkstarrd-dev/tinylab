@@ -48,6 +48,18 @@ const (
 	monkeycodeAPIKeysPath          = "/api/v1/users/ohmyagent/api-keys"
 )
 
+// monkeycodeDefaultSystemPrompt 是未提供 system 时注入的默认系统提示词
+// （ref 253bc8a / bf4eb33）。
+//
+// ⚠️ **不能省略**：MonkeyCode 网关的签名对象是请求体里的 system 提示词，
+// 且服务端要求它非空。OpenAI 兼容客户端可能只发 user 消息，这时如果
+// payload 没有 system，网关会回 `403 invalid ohmyagent request` ——
+// 看起来像账号失效，实际只是签名对象为空。
+//
+// 固定用这句与社区实现保持一致；它只在**完全没有 system**（含纯空白）时
+// 使用，客户端自带的 system 永不被覆盖。
+const monkeycodeDefaultSystemPrompt = "You are a helpful assistant."
+
 type monkeycodeProduct struct {
 	ID              string
 	DisplayName     string
@@ -160,16 +172,19 @@ func monkeycodeFirstTextOfContent(content any) (string, bool) {
 }
 
 // monkeycodeSigningPrompt 按严格 4 级顺序从序列化后的请求体提取签名用 prompt。
+//
+// ⚠️ 各级判空一律 **TrimSpace 后**判（ref bf4eb33）：`system: '   '` 这类
+// 纯空白若原样下发，服务端 trim 后判空 ⇒ 403 复发。
 func monkeycodeSigningPrompt(payload map[string]any) string {
 	if payload == nil {
 		return ""
 	}
 	// ① 顶层 system：string 或数组首块 text
-	if sys, ok := payload["system"].(string); ok && len(sys) > 0 {
+	if sys, ok := payload["system"].(string); ok && strings.TrimSpace(sys) != "" {
 		return sys
 	}
 	if sysArr, ok := payload["system"].([]any); ok {
-		if text, ok := monkeycodeFirstTextOfContent(sysArr); ok {
+		if text, ok := monkeycodeFirstTextOfContent(sysArr); ok && strings.TrimSpace(text) != "" {
 			return text
 		}
 	}
@@ -177,11 +192,11 @@ func monkeycodeSigningPrompt(payload map[string]any) string {
 	if instr, ok := payload["instructions"].([]any); ok {
 		var parts []string
 		for _, block := range instr {
-			if text, ok := monkeycodeFirstTextOfContent(block); ok && len(text) > 0 {
+			if text, ok := monkeycodeFirstTextOfContent(block); ok && strings.TrimSpace(text) != "" {
 				parts = append(parts, text)
 				continue
 			}
-			if text, ok := monkeycodeTextOfBlock(block); ok && len(text) > 0 {
+			if text, ok := monkeycodeTextOfBlock(block); ok && strings.TrimSpace(text) != "" {
 				parts = append(parts, text)
 			}
 		}
@@ -196,7 +211,7 @@ func monkeycodeSigningPrompt(payload map[string]any) string {
 			if !ok || msg["role"] != "system" {
 				continue
 			}
-			if text, ok := monkeycodeFirstTextOfContent(msg["content"]); ok {
+			if text, ok := monkeycodeFirstTextOfContent(msg["content"]); ok && strings.TrimSpace(text) != "" {
 				return text
 			}
 		}
@@ -211,7 +226,7 @@ func monkeycodeSigningPrompt(payload map[string]any) string {
 			if msg["role"] != "developer" && msg["role"] != "system" {
 				continue
 			}
-			if text, ok := monkeycodeFirstTextOfContent(msg["content"]); ok {
+			if text, ok := monkeycodeFirstTextOfContent(msg["content"]); ok && strings.TrimSpace(text) != "" {
 				return text
 			}
 		}
@@ -244,6 +259,18 @@ func (m *Manager) monkeycodeAugment(r *http.Request, body []byte, _, keyID, upst
 	var parsed map[string]any
 	_ = json.Unmarshal(out, &parsed)
 	prompt := monkeycodeSigningPrompt(parsed)
+	if parsed != nil && strings.TrimSpace(prompt) == "" {
+		// 完全没有 system（含纯空白）⇒ 注入默认值（ref 253bc8a / bf4eb33）：
+		// 网关的签名对象就是它，签空串或缺字段都会被拒成
+		// `403 invalid ohmyagent request`。注入后重新序列化，签名基于
+		// DEFAULT 计算（≠ 签空白原文）。
+		parsed["system"] = monkeycodeDefaultSystemPrompt
+		out, err = json.Marshal(parsed)
+		if err != nil {
+			return nil, err
+		}
+		prompt = monkeycodeDefaultSystemPrompt
+	}
 
 	r.Header.Del("Authorization")
 	r.Header.Set("x-api-key", cred.AccessToken)

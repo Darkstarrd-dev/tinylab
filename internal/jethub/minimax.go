@@ -25,6 +25,7 @@ const (
 	minimaxSigninStatusPath = "/minimax-cloud/api/v1/signin/status"
 	minimaxSigninClaimPath  = "/minimax-cloud/api/v1/signin/claim"
 	minimaxCreditDetails    = "/minimax-cloud/api/v1/credit/details"
+	minimaxUserInfoPath     = "/v1/api/user/info"
 	minimaxRequestTimeout   = 30 * time.Second
 	minimaxOAuthTimeout     = 20 * time.Second
 )
@@ -92,6 +93,12 @@ type MinimaxCredential struct {
 	Scope                 string   `json:"scope,omitempty"`
 	AccountID             string   `json:"account_id,omitempty"`
 	UserID                string   `json:"user_id,omitempty"`
+	// RealUserID 是官方 CLI 0.8.8 签到签名 query `user_id` 的取值来源
+	// （user/info 的 `realUserID`）。⚠️ 与 UserID（`userID`，同账号去重判据）
+	// **不是同一个值**（真机实测形态与值都不同），两者都要落盘
+	// （ref 9c266b8）。签到签名优先 RealUserID，缺失回退 UserID，两者均缺
+	// fail-closed（绝不退回裸 Bearer——上游对裸请求「假成功」）。
+	RealUserID            string   `json:"real_user_id,omitempty"`
 	Nickname              string   `json:"nickname,omitempty"`
 	PreviousRefreshTokens []string `json:"previous_refresh_tokens,omitempty"`
 }
