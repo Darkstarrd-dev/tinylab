@@ -87,6 +87,15 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 		},
 		"assistant":      cfg.Assistant,
 		"galleryExclude": cfg.GalleryExclude,
+		// harness.token 绝不回显：仅返回 hasToken 布尔（安全红线）。
+		"harness": map[string]any{
+			"port":             cfg.Harness.Port,
+			"hasToken":         cfg.Harness.Token != "",
+			"readOnly":         cfg.Harness.ReadOnly,
+			"maxInvokeBodyMB":  cfg.Harness.MaxInvokeBodyMB,
+			"maxConcurrency":   cfg.Harness.MaxConcurrency,
+			"streamTimeoutSec": cfg.Harness.StreamTimeoutSec,
+		},
 	})
 }
 
@@ -135,6 +144,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		Archive        *archivePatch        `json:"archive"`
 		Assistant      *assistantPatch      `json:"assistant"`
 		GalleryExclude *galleryExcludePatch `json:"galleryExclude"`
+		Harness        *harnessPatch        `json:"harness"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
@@ -407,11 +417,67 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		cfg.GamesDir = *updates.GamesDir
 	}
 
+	// Harness（AI 友好可用性管理端口）设置。token 只接受写入（设置后仅
+	// 回显 hasToken 布尔）；空字符串 = 清除 token。port 变更走与主端口
+	// 相同的重启路径（RestartFn），harness 路由随主服务 handler 复用。
+	harnessChanged := false
+	if updates.Harness != nil {
+		if updates.Harness.Port != nil {
+			p := *updates.Harness.Port
+			if p < 0 || p > 65535 {
+				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness port: %d", p))
+				return
+			}
+			cfg.Harness.Port = p
+			harnessChanged = true
+		}
+		if updates.Harness.Token != nil {
+			cfg.Harness.Token = *updates.Harness.Token
+			harnessChanged = true
+		}
+		if updates.Harness.ReadOnly != nil {
+			cfg.Harness.ReadOnly = *updates.Harness.ReadOnly
+			harnessChanged = true
+		}
+		if updates.Harness.MaxInvokeBodyMB != nil {
+			v := *updates.Harness.MaxInvokeBodyMB
+			if v < 1 || v > 64 {
+				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness.maxInvokeBodyMB: %d (1-64)", v))
+				return
+			}
+			cfg.Harness.MaxInvokeBodyMB = v
+			harnessChanged = true
+		}
+		if updates.Harness.MaxConcurrency != nil {
+			v := *updates.Harness.MaxConcurrency
+			if v < 1 || v > 64 {
+				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness.maxConcurrency: %d (1-64)", v))
+				return
+			}
+			cfg.Harness.MaxConcurrency = v
+			harnessChanged = true
+		}
+		if updates.Harness.StreamTimeoutSec != nil {
+			v := *updates.Harness.StreamTimeoutSec
+			if v < 1 || v > 300 {
+				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness.streamTimeoutSec: %d (1-300)", v))
+				return
+			}
+			cfg.Harness.StreamTimeoutSec = v
+			harnessChanged = true
+		}
+	}
+
 	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
 		return
 	}
 	h.convergeRuntime(cfg)
+	// 把合并后的 harness 配置推给运行中的 Harness Service（token/readOnly/
+	// 限流热生效；port 变更由 applyHarnessConfig 起停次级服务）。
+	if harnessChanged && h.d.HarnessFn != nil {
+		h.d.HarnessFn(cfg.Harness)
+	}
 	// If password protection was just enabled or a new password was set,
 	// issue a session token (with its bound CSRF token) to the current client
 	// so it stays authenticated. Without this, enabling password protection
@@ -480,6 +546,18 @@ type rotationPatch struct {
 	MaxRetries    *int    `json:"maxRetries"`
 	RetryDelaySec *int    `json:"retryDelaySec"`
 	BackoffMaxSec *int    `json:"backoffMaxSec"`
+}
+
+// harnessPatch carries the presence-aware harness fields accepted by the
+// settings PATCH endpoint. Pointer fields distinguish "field not sent" from
+// "zero value". Token 为空字符串 = 清除；写入后 GET 仅回显 hasToken 布尔。
+type harnessPatch struct {
+	Port             *int    `json:"port"`
+	Token            *string `json:"token"`
+	ReadOnly         *bool   `json:"readOnly"`
+	MaxInvokeBodyMB  *int    `json:"maxInvokeBodyMB"`
+	MaxConcurrency   *int    `json:"maxConcurrency"`
+	StreamTimeoutSec *int    `json:"streamTimeoutSec"`
 }
 
 // applyRotationUpdates merges the presence-aware patch into cfg.Rotation.

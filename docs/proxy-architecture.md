@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-10-06，单行摘要）：** QuotaMonitor 的 **Provider 列追加渠道级余额读数**（对齐 DSH 插件输入区徽标：`zcode · 30.09M` / `codearts · 2066.84`，小两号次级色）——数据来自 Free Hub 的新聚合端点 `GET /api/jethub/balances`（`internal/jethub/balance_summary.go`：归一单位 token/credit 分组求和、失败账号不进合计、成功 120s / 全失败 15s TTL、账号或凭据变更即失效），前端 `web/static/monitor/monitor_quota.js` 每 60s 拉一次（搭既有 1s 计数节奏，不新开定时器）并**复用** jethub.js 的 `__jethubFormatUnits`（不另写 M/K 口径）；`.quota-provider-balance` 用 `--font-badge`（比 `--font-base` 小 2.5px）、`:empty` 隐藏空槽。上一轮：F-10 trace 落盘缓冲批量（详见 docs/changelog/proxy-architecture.md）。
+> **最后核对（2026-12-20，Harness 黑盒补强轮增补）：** 返工轮（X-TinyLab-Trace-Id 头 + processing 条目净化）基础上：usage.Entry 直落 `ProviderID`（recordUsage 取 `sel.Provider.ID`；recordNoKeyFailure 增 providerID 形参）——Harness Structured Trace 的 providerId 不再依赖名称回查（回查仅兜历史/磁盘记录）。过程叙述见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 

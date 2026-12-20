@@ -68,6 +68,12 @@ type ModelDef struct {
 	// and found to support no known protocol". Absent in older config files
 	// (backward compatible: defaults to nil).
 	Protocols []string `yaml:"protocols,omitempty" json:"protocols,omitempty"`
+	// Capabilities 是该模型的原子能力标签集合，与协议维度（TextProtocol /
+	// ImgProtocol / Protocols）正交解耦。合法值：text、vision、video、audio、
+	// image-generate、image-edit、embedding、reasoning、tools。空表示未显式
+	// 声明——Harness 只读接口会按 Kind/Note/Protocols 做推断展示
+	// （capabilitySource="inferred"），绝不写回原配置。
+	Capabilities []string `yaml:"capabilities,omitempty" json:"capabilities,omitempty"`
 }
 
 // ModelNIMOverride enables per-model NIM-style rate limiting (per-key request
@@ -415,6 +421,26 @@ type TraceConfig struct {
 	LogDir string `yaml:"logDir,omitempty" json:"logDir,omitempty"`
 }
 
+// HarnessConfig 控制 AI 友好可用性管理端口（MCP Streamable HTTP +
+// Harness REST API，internal/harness）。
+//
+//   - Port=0（默认）：复用主服务端口（跟随 server.port 热切换）；
+//     Port>0：额外启动一个仅挂载 /mcp 与 /api/harness/* 的次级
+//     127.0.0.1 轻量 http.Server。
+//   - Token：静态访问令牌，纳入 encryptKeysCopy 静态加密（enc: 前缀）。
+//     为空且 passwordEnabled 时 Harness fail-closed（401
+//     AUTH_TOKEN_REQUIRED）；两者皆空时本机零配置直连。
+//   - ReadOnly：全局只读守卫——一切写操作（Provider/Key/Model/设置）
+//     返回 403 READ_ONLY_MODE。
+type HarnessConfig struct {
+	Port             int    `yaml:"port" json:"port"`
+	Token            string `yaml:"token,omitempty" json:"token,omitempty"`
+	ReadOnly         bool   `yaml:"readOnly,omitempty" json:"readOnly,omitempty"`
+	MaxInvokeBodyMB  int    `yaml:"maxInvokeBodyMB,omitempty" json:"maxInvokeBodyMB,omitempty"`
+	MaxConcurrency   int    `yaml:"maxConcurrency,omitempty" json:"maxConcurrency,omitempty"`
+	StreamTimeoutSec int    `yaml:"streamTimeoutSec,omitempty" json:"streamTimeoutSec,omitempty"`
+}
+
 // ArchiveConfig controls the shared archive capability (ZIP/7z/RAR) used by
 // Gallery, GIF export and pack endpoints. All fields are optional: an empty
 // tool path falls back to the SEVENZIP_PATH / RAR_PATH environment variables
@@ -505,6 +531,7 @@ type Config struct {
 	ReviewPresets      []ReviewPreset       `yaml:"reviewPresets,omitempty" json:"reviewPresets,omitempty"`
 	AnySearch          AnySearchConfig      `yaml:"anySearch,omitempty" json:"anySearch,omitempty"`
 	Trace              TraceConfig          `yaml:"trace" json:"trace"`
+	Harness            HarnessConfig        `yaml:"harness,omitempty" json:"harness,omitempty"`
 	ImageSaveDir       string               `yaml:"imageSaveDir,omitempty" json:"imageSaveDir,omitempty"`
 	DocDir             string               `yaml:"docDir,omitempty" json:"docDir,omitempty"`
 	GamesDir           string               `yaml:"gamesDir,omitempty" json:"gamesDir,omitempty"`

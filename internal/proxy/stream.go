@@ -30,6 +30,8 @@ const streamDoneGrace = 500 * time.Millisecond
 // plus the internal request ID, so clients can correlate a response with its
 // usage/monitor entry. The Playground reads all three: provider/key for the
 // pane header and the request ID to bind a response bubble to its entry.
+// X-TinyLab-Trace-Id 是同一 reqID 的 Harness 别名（TraceCache/Trace 记录
+// 以 reqID 为主键），供 MCP/REST 客户端免轮询直接关联 trace。
 func setUpstreamIdentityHeaders(w http.ResponseWriter, sel *rotation.SelectedKey, reqID string) {
 	if sel != nil {
 		w.Header().Set("X-TinyLab-Provider", sel.Provider.Name)
@@ -37,6 +39,7 @@ func setUpstreamIdentityHeaders(w http.ResponseWriter, sel *rotation.SelectedKey
 	}
 	if reqID != "" {
 		w.Header().Set("X-TinyLab-Request-Id", reqID)
+		w.Header().Set("X-TinyLab-Trace-Id", reqID)
 	}
 }
 

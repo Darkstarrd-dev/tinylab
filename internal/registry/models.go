@@ -71,6 +71,45 @@ func (r *Registry) AddModel(providerID string, model config.ModelDef) bool {
 	return false
 }
 
+// UpsertModel 就地替换或新增模型定义（Harness model_upsert 的写入面）。
+// 与 AddModel 不同：同 ID 已存在时**整体替换**（含 Capabilities/Protocols
+// 等全部字段），而不是幂等跳过。Provider 不存在返回 false；别名冲突
+// （alias 撞上其他模型的 ID/alias）同样返回 false。
+func (r *Registry) UpsertModel(providerID string, model config.ModelDef) bool {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	for i := range r.config.Providers {
+		if r.config.Providers[i].ID != providerID {
+			continue
+		}
+		p := &r.config.Providers[i]
+		model.Alias = sanitizeAlias(p.Prefix, p.ID, model.Alias)
+		for j, m := range p.Models {
+			if m.ID == model.ID {
+				// 替换前检查别名冲突（跳过自身）。
+				if model.Alias != "" {
+					for k, other := range p.Models {
+						if k == j {
+							continue
+						}
+						if other.ID == model.Alias || other.Alias == model.Alias {
+							return false
+						}
+					}
+				}
+				p.Models[j] = model
+				return true
+			}
+			if model.Alias != "" && (m.ID == model.Alias || m.Alias == model.Alias) {
+				return false
+			}
+		}
+		p.Models = append(p.Models, model)
+		return true
+	}
+	return false
+}
+
 // DeleteModel removes a model def (by ID) from the provider.
 func (r *Registry) DeleteModel(providerID, modelID string) bool {
 	r.cfgMu.Lock()
@@ -255,6 +294,27 @@ func (r *Registry) UpdateModelProtocols(providerID, modelID string, protocols []
 		for j := range r.config.Providers[i].Models {
 			if r.config.Providers[i].Models[j].ID == modelID {
 				r.config.Providers[i].Models[j].Protocols = protocols
+				return nil
+			}
+		}
+		return fmt.Errorf("model %q not found on provider %q", modelID, providerID)
+	}
+	return fmt.Errorf("provider %q not found", providerID)
+}
+
+// UpdateModelCapabilities 更新模型的原子能力标签集合（Capabilities 与
+// 协议维度正交）。传入 nil/空切片表示清除显式声明（Harness 展示回落到
+// 只读推断）。模型或 Provider 不存在时返回错误。
+func (r *Registry) UpdateModelCapabilities(providerID, modelID string, capabilities []string) error {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	for i := range r.config.Providers {
+		if r.config.Providers[i].ID != providerID {
+			continue
+		}
+		for j := range r.config.Providers[i].Models {
+			if r.config.Providers[i].Models[j].ID == modelID {
+				r.config.Providers[i].Models[j].Capabilities = capabilities
 				return nil
 			}
 		}

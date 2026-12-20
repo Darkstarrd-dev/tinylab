@@ -1,3 +1,27 @@
+## 2026-12-20 — Harness 黑盒补强轮增补（usage.Entry 直落 ProviderID）
+
+- **背景**：黑盒实测发现 Structured Trace 的 providerId 恒空——`recordUsage` 构造 usage.Entry 时只落 `Provider`（名称）未落 `ProviderID`。
+- **修复**：`recorder.go` recordUsage Entry 增 `ProviderID: sel.Provider.ID`；`recordNoKeyFailure` 签名增 providerID 形参（唯一生产调用方 forward_retry.go 传 `at.providerID`，identity_header_test.go 同步）。Harness 侧另备名称/前缀回查兜底（历史/磁盘记录），见 docs/changelog/harness-architecture.md 同日条目。
+- **测试**：harness 集成回归 TestRealProxyTraceCarriesProviderID（真实 proxy 路径 trace providerId == prov-test）；proxy 既有套件全绿。
+
+## 2026-12-20 — Harness 审核返工轮增补（X-TinyLab-Trace-Id + processing 条目净化）
+
+- **X-TinyLab-Trace-Id 响应头**：`setUpstreamIdentityHeaders` 追加设置（与 X-TinyLab-Request-Id 同值）；`pinnedFinalize` 在函数入口调用该函数（WriteHeader 前设置，错误分支 writeProxyError 同样生效）——Harness 客户端可从响应直接拿 traceId，免等 SSE 尾事件。`router_proxy.go` CORS `Access-Control-Expose-Headers` 同步暴露。
+- **processing 条目净化**：`forward_retry.go` 在途 `processingEntry.ReqPayload` 在 logredact 凭据掩码后追加 `RedactBodyForTrace`（按请求 Content-Type）——该条目经 EntryTracker/广播实时暴露给 UI，终态 recordUsage 的净化发生在响应结束之后，此前存在多模态原文窗口（安全红线 4 对齐）。
+- **测试**：harness 返工回归套件覆盖（rework_regression_test.go / harness_port_retry_test.go / model_modality_test 增补）；全仓 -race 全绿。
+
+
+## 2026-12-20 — 媒体净化红线 + pinnedKeyID 钉选 + multipart 支持 + TraceSink（Harness 配套）
+
+- **范围**：AI 友好可用性管理端口（Harness）的 proxy 侧配套改动，安全红线第 4 条落地。
+- **`media_redact.go`（新增）**：统一媒体净化器。`RedactBodyForTrace(body, contentType)` 分层：二进制 content-type（image/video/audio/pdf）整体占位 `[redacted:<type> <n> bytes]`；JSON 先结构化遍历（Anthropic `source.data`、Google `inline_data.data`、`b64_json`、任意 `data:<mime>;base64,` URL——含 SSE 逐行扫描）再对残体正则扫荡（带引号超长 base64 ≥256 字符经 `looksLikeBase64Blob` 字符类启发式过滤，避免误伤重复文本/哈希）；multipart 文件部件占位；1 MiB 兜底截断。调用点：`recordUsage`（净化后写 RingBuffer → TraceSink → 落盘）、`writeRequestLog`（读盘侧独立净化兜底）。
+- **`pinned_key.go`（新增）**：`WithPinnedKey(ctx, keyID)` / `PinnedKeyFromContext`。Harness `key-test`/`keyId` 锁定经由此绕过轮转/冷却/排除，单次尝试不 failover；`forwardWithRetry` 检测 `retryState.pinned`，`handleNetworkError`/`handle429`/`handleUpstreamError` 钉选态直接返回不写生产冷却态；`errPinnedKeyNotFound` 终态 400（不重试）。
+- **`multipart.go`（新增）**：`/v1/images/edits` 等 multipart/form-data 端点——`multipartModelField` 字节级提取 `name="model"` 字段（用于可用性判定），`rewriteMultipartModelField` 重写模型值；`handleProxy` 对 multipart 跳过 JSON 解析（`parsed=nil` 原样转发）、不参与 Combo/QuickSlot 策略；`upstream.go` 默认分支透传客户端 Content-Type（含 boundary）。
+- **`trace_sink.go`（新增）**：`TraceSink` 接口 + `SetTraceSink`/`notifyTraceSink`（recover 兜底）。`recordUsage`/`recordNoKeyFailure` 在净化完成后把整条 `usage.Entry` 投递给 `internal/harness.TraceCache`（内存 0ms 读取面）；`TraceCallHeader`（`X-TinyLab-Trace-Call`）由 Harness 注入、proxy 记入 usage entry，实现调用↔Trace 关联。
+- **附带修复**：`internal/api/router.go` `apiDeps` 值捕获缺陷（`RestartFn`/`ServerCfgFn`/`UpstreamTimeoutFn`/`StateSaveFn` 冻成 nil）——改调用期闭包；该缺陷与本轮无关但阻塞热切换语义验证，一并修复并记录。
+- **测试**：`internal/harness/multimodal_trace_test.go`（SSE/图/视频/文生图/图像编辑 multipart/Combo/5 MiB base64 净化）、`internal/proxy` 既有套件全绿。
+
+
 ## 2026-10-06 — QuotaMonitor Provider 列余额读数（Free Hub 渠道级合计）
 
 - 需求（用户）：对齐 DSH 插件输入区徽标（`ZCode (智谱) • 94.54MToken`）——Monitor 页 QuotaMonitor 的

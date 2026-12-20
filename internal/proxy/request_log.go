@@ -86,6 +86,17 @@ func (h *Handler) writeRequestLog(reqID, provider, model string, sel *rotation.S
 	reqBody = []byte(logredact.MaskString(string(reqBody), credential))
 	respBody = []byte(logredact.MaskString(string(respBody), credential))
 	upstreamURL = redactURL(upstreamURL, credential)
+	// 统一媒体净化（安全红线）：落盘前对 multipart/二进制/媒体载荷做与
+	// usage ring 相同的净化+截断（recordUsage 已净化过时本步近似透传）。
+	reqCT, respCT := "", ""
+	if reqHeaders != nil {
+		reqCT = reqHeaders.Get("Content-Type")
+	}
+	if respHeaders != nil {
+		respCT = respHeaders.Get("Content-Type")
+	}
+	reqBody = RedactBodyForTrace(reqBody, reqCT)
+	respBody = RedactBodyForTrace(respBody, respCT)
 
 	// Compute source from headers and provenance.
 	source := reqHeaders.Get("X-TinyLab-Source")

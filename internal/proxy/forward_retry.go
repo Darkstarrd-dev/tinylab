@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -79,7 +80,13 @@ type attemptContext struct {
 	// inject-once / strip-once dance (see forwardWithRetry preamble).
 	injectedStreamOpts bool
 	streamOptsStripped bool
+	// pinnedKeyID 非空 = 进程内钉选模式（Harness 按 keyId 探活/测速）：
+	// 绕过轮转/冷却/排除，单次尝试不 failover，绝不写冷却/配额锁状态。
+	pinnedKeyID string
 }
+
+// errPinnedKeyNotFound 是钉选 Key ID 在 Provider 配置中不存在时的终态错误。
+var errPinnedKeyNotFound = errors.New("pinned key not found")
 
 // forwardWithRetry resolves one provider/model target to a client response,
 // retrying across keys until success, terminal failure, or client cancel.
@@ -146,6 +153,14 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		state:         state,
 	}
 
+	// 进程内钉选（Harness pinnedKeyID）：从请求 context 读取目标 Key ID。
+	// 钉选模式下重试循环单次尝试、终态由 pinnedFinalize 接管，且不写任何
+	// 冷却/配额锁状态（不污染生产冷却态）。
+	at.pinnedKeyID = PinnedKeyFromContext(r.Context())
+	if at.pinnedKeyID != "" {
+		state.pinned = true
+	}
+
 	// Inject stream_options.include_usage so upstreams that support it report
 	// real token usage at stream end — without it the Recent output column
 	// stays 0 for gateways that only emit usage in the terminal chunk.
@@ -172,6 +187,14 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		res := h.forwardAttempt(at, w, r)
 		switch res.next {
 		case outcomeRetry:
+			if at.pinnedKeyID != "" {
+				// 钉选模式单次尝试：任何"再试一次"语义都终止（正常路径由
+				// pinnedFinalize 接管，此分支为兜底防御）。
+				if !res.written {
+					writeProxyError(w, reqID, nil, http.StatusBadGateway, "pinned probe attempt ended without a response")
+				}
+				return true, reqID
+			}
 			continue
 		case outcomeAbort:
 			return false, ""
@@ -186,6 +209,11 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 			if errors.Is(res.terminal, errNoKeysAvailable) {
 				return false, reqID
 			}
+			if errors.Is(res.terminal, errPinnedKeyNotFound) {
+				writeProxyError(w, reqID, nil, http.StatusBadRequest, "pinned key not found")
+				// 响应已写出（400）：按"已提交"契约返回，调用方不得再写。
+				return true, reqID
+			}
 			// Unreachable by construction; fail loudly rather than hang.
 			h.logger.Error("[%s] attempt stopped without a response: %v", logTag, res.terminal)
 			writeProxyError(w, reqID, nil, http.StatusBadGateway, "internal retry state error")
@@ -199,6 +227,24 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 // with a terminal result when the request must end: silent abort on client
 // cancel during the wait, or the recorded no-key failure on exhaustion.
 func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, attemptResult) {
+	if at.pinnedKeyID != "" {
+		// 钉选模式：直接从 Provider 配置按 ID 取 Key，绕过轮转/冷却/排除
+		// 状态机。找不到（或 Provider 不存在）→ 终态 400，不记录无 key 失败。
+		provider, ok := at.h.providers.GetProvider(at.providerID)
+		if !ok {
+			return nil, attemptResult{next: outcomeStop, terminal: errPinnedKeyNotFound}
+		}
+		for i := range provider.Keys {
+			if provider.Keys[i].ID == at.pinnedKeyID {
+				return &rotation.SelectedKey{
+					Provider: *provider,
+					Key:      provider.Keys[i],
+					KeyName:  provider.Keys[i].Name,
+				}, attemptResult{next: outcomeRetry}
+			}
+		}
+		return nil, attemptResult{next: outcomeStop, terminal: errPinnedKeyNotFound}
+	}
 	sel, err := at.h.keySel.SelectKey(at.providerID, at.upstreamModel, at.state.excludeKeyIDs)
 	if err == nil {
 		return sel, attemptResult{next: outcomeRetry}
@@ -239,7 +285,7 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 		// Monitor/Playground (with its error) instead of leaving only a
 		// bare 502 body. No key was selected, so the entry carries no
 		// key identity; the response still advertises the request ID.
-		at.h.recordNoKeyFailure(at.reqID, at.dispName, at.upstreamModel, "no available keys (all keys exhausted)", r.Header, at.sessionKey)
+		at.h.recordNoKeyFailure(at.reqID, at.providerID, at.dispName, at.upstreamModel, "no available keys (all keys exhausted)", r.Header, at.sessionKey)
 		return nil, attemptResult{next: outcomeStop, terminal: errNoKeysAvailable}
 	}
 	return sel, attemptResult{next: outcomeRetry}
@@ -298,7 +344,8 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	}
 
 	// NIM min_interval: wait if too soon since last send on this key.
-	if at.cfgProvider != nil && at.h.nim.IsNIMEnabled(at.providerID, at.upstreamModel) {
+	// 钉选探测不排队（测速语义），也不计数（避免污染生产轮转计数）。
+	if at.cfgProvider != nil && at.pinnedKeyID == "" && at.h.nim.IsNIMEnabled(at.providerID, at.upstreamModel) {
 		if wait := at.h.nim.WaitNIMInterval(at.providerID, sel.Key.ID, at.upstreamModel); wait > 0 {
 			at.h.logger.Debug("NIM min_interval wait %v for key %s", wait, sel.Key.Name)
 			select {
@@ -310,10 +357,14 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		}
 	}
 
-	at.parsed["model"] = at.upstreamModel
-	ensureToolCallIDs(at.parsed)
-	if at.cfgProvider != nil && at.cfgProvider.IsGeminiOpenAICompat() {
-		backfillThoughtSignatures(at.parsed, at.h.sigCache)
+	// multipart 路径 parsed==nil：请求体原样转发（model 字段已在
+	// handleProxy 内重写），跳过全部 JSON 改写。
+	if at.parsed != nil {
+		at.parsed["model"] = at.upstreamModel
+		ensureToolCallIDs(at.parsed)
+		if at.cfgProvider != nil && at.cfgProvider.IsGeminiOpenAICompat() {
+			backfillThoughtSignatures(at.parsed, at.h.sigCache)
+		}
 	}
 	upstreamBody := at.bodyBytes
 	effectivePath := at.path
@@ -373,6 +424,10 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	credential := sel.Key.Key
 	if len(at.bodyBytes) > 0 {
 		rb := []byte(logredact.MaskString(string(at.bodyBytes), credential))
+		// 红线 4 对齐：在途 processing 条目同样过媒体净化——它实时暴露给
+		// UI（EntryTracker/广播），不能携带多模态原文；终态 recordUsage 的
+		// 净化发生在响应结束之后。
+		rb = RedactBodyForTrace(rb, r.Header.Get("Content-Type"))
 		processingEntry.ReqPayload = captureBody(rb)
 	}
 	processingEntry.ReqHeaders = http.Header(at.h.maskHeaderMap(r.Header, credential))
@@ -413,6 +468,11 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		}); ok {
 			mf.ForgetModelGoneByProviderID(at.providerID, at.upstreamModel)
 		}
+	}
+	// ⛓ 钉选模式终态接管：单次尝试、不进入重试/冷却/配额锁状态机，
+	// 上游响应（或网络错误）原样交给调用方并记录 usage/trace。
+	if at.pinnedKeyID != "" {
+		return at.h.pinnedFinalize(w, r, sel, at, resp, err, upstreamBody, upstreamURL, startTime)
 	}
 	if err != nil {
 		// Client cancellation surfaces here as a Do error (context
@@ -644,4 +704,106 @@ func (h *Handler) broadcastTokens(id string, input, output int, firstContentMs .
 		fcm = firstContentMs[0]
 	}
 	h.broadcastTokensSplit(id, input, output, 0, 0, fcm)
+}
+
+// pinnedFinalize 是钉选模式（pinnedKeyID）的终态接管：单次尝试、不写任何
+// 冷却/配额锁/排除状态（不污染生产冷却态），把上游响应（或网络错误）
+// 原样交给调用方（Harness 探活/测速据此判定健康度），并记录 usage/trace。
+//
+//   - 非流式：读取响应体（封顶 1 MiB），记录 usage 后把上游状态行/头/体
+//     原样透传给调用方。
+//   - 流式：逐字节透传（SSE 实时性不变），仅捕获前 maxCapturedBodyBytes
+//     字节进 trace 记录。
+func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *rotation.SelectedKey, at *attemptContext, resp *http.Response, netErr error, reqBody []byte, upstreamURL string, startTime time.Time) attemptResult {
+	latencyMs := time.Since(startTime).Milliseconds()
+	// 身份头（X-TinyLab-Provider/Key/Request-Id/Trace-Id）：钉选探活同样
+	// 对外暴露关联头——Harness 客户端可从响应直接拿到 traceId，无需等
+	// SSE 尾事件。WriteHeader 前设置，错误分支（writeProxyError）同样生效。
+	setUpstreamIdentityHeaders(w, sel, at.reqID)
+
+	if netErr != nil {
+		// Client cancellation surfaces here as a Do error (context canceled).
+		// It says nothing about key health (F-01): silent exit.
+		if r.Context().Err() != nil {
+			return attemptResult{next: outcomeAbort}
+		}
+		h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", latencyMs, 0, 0, 0, netErr.Error(), reqBody, nil, nil, 0, r.Header, upstreamURL, at.originalModel, at.sessionKey, "pinned probe: network error", "")
+		writeProxyError(w, at.reqID, sel, http.StatusBadGateway, "pinned probe upstream error: "+netErr.Error())
+		return attemptResult{next: outcomeStop, written: true}
+	}
+	if resp == nil {
+		// 防御：forwardUpstream 契约上不返回 (nil, nil)。
+		h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", latencyMs, 0, 0, 0, "pinned probe: empty upstream response", reqBody, nil, nil, 0, r.Header, upstreamURL, at.originalModel, at.sessionKey, "pinned probe: empty response", "")
+		writeProxyError(w, at.reqID, sel, http.StatusBadGateway, "pinned probe: empty upstream response")
+		return attemptResult{next: outcomeStop, written: true}
+	}
+	defer resp.Body.Close()
+
+	// 上游响应头原样透传（Content-Type 等由调用方解析）。
+	for k, vals := range resp.Header {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+
+	if at.isStream {
+		// 流式透传：逐块写入并 Flush，仅捕获前段进 trace 记录。
+		w.WriteHeader(resp.StatusCode)
+		cw := &cappedWriter{max: maxCapturedBodyBytes}
+		mw := io.MultiWriter(cw, flushWriter{w: w})
+		_, _ = io.Copy(mw, resp.Body)
+		status := "success"
+		errMsg := ""
+		if resp.StatusCode >= 400 {
+			status = "error"
+			errMsg = clipStr(string(cw.buf), 500)
+		}
+		h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, reqBody, cw.buf, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, "pinned probe (stream)", "")
+		return attemptResult{next: outcomeStop, written: true}
+	}
+
+	// 非流式：读取响应体（封顶 1 MiB）→ 记录 → 原样透传。
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	status := "success"
+	errMsg := ""
+	if resp.StatusCode >= 400 {
+		status = "error"
+		errMsg = clipStr(string(body), 500)
+	}
+	h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, reqBody, body, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, "pinned probe", "")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(body)
+	return attemptResult{next: outcomeStop, written: true}
+}
+
+// cappedWriter 累积至多 max 字节（超出部分丢弃但保留总体数计数），
+// 供钉选流式透传捕获 trace 记录使用。
+type cappedWriter struct {
+	buf   []byte
+	max   int
+	total int64
+}
+
+func (c *cappedWriter) Write(p []byte) (int, error) {
+	c.total += int64(len(p))
+	room := c.max - len(c.buf)
+	if room > 0 {
+		if len(p) > room {
+			c.buf = append(c.buf, p[:room]...)
+		} else {
+			c.buf = append(c.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+// flushWriter 每次 Write 后刷新底层 ResponseWriter（SSE 透传实时性）。
+type flushWriter struct{ w http.ResponseWriter }
+
+func (f flushWriter) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if fl, ok := f.w.(http.Flusher); ok {
+		fl.Flush()
+	}
+	return n, err
 }

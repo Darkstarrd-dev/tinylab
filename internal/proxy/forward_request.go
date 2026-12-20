@@ -21,38 +21,56 @@ func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request, path strin
 		return
 	}
 
+	// multipart/form-data（图像编辑等）：不做 JSON 解析，只提取 model 字段
+	// 用于路由；请求体保持原样转发（model 字段在解析后重写为上游模型）。
+	isMultipart := strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/")
+
 	var parsed map[string]any
-	if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-
-	modelStr, _ := parsed["model"].(string)
-	if modelStr == "" {
-		writeError(w, http.StatusBadRequest, "missing 'model' field")
-		return
-	}
-
+	modelStr := ""
 	isStream := false
-	if s, ok := parsed["stream"].(bool); ok {
-		isStream = s
-	}
-
 	msgCount := 0
-	if msgs, ok := parsed["messages"].([]any); ok {
-		msgCount = len(msgs)
+	sessionKey := ""
+	if isMultipart {
+		m, merr := multipartModelField(bodyBytes, r.Header.Get("Content-Type"))
+		if merr != nil {
+			writeError(w, http.StatusBadRequest, "invalid multipart body: "+merr.Error())
+			return
+		}
+		modelStr = m
+		if modelStr == "" {
+			writeError(w, http.StatusBadRequest, "missing 'model' field")
+			return
+		}
+		// parsed 保持 nil：forwardAttempt 对 nil parsed 跳过 JSON 改写，
+		// 原样转发 bodyBytes。
+	} else {
+		if err := json.Unmarshal(bodyBytes, &parsed); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		modelStr, _ = parsed["model"].(string)
+		if modelStr == "" {
+			writeError(w, http.StatusBadRequest, "missing 'model' field")
+			return
+		}
+		if s, ok := parsed["stream"].(bool); ok {
+			isStream = s
+		}
+		if msgs, ok := parsed["messages"].([]any); ok {
+			msgCount = len(msgs)
+		}
+		// sessionKey is an inferred per-conversation hash (system + first user
+		// message root). Empty for single-shot/non-chat requests → ungrouped.
+		sessionKey = sessionKeyFromMessages(parsed)
 	}
 
-	// sessionKey is an inferred per-conversation hash (system + first user
-	// message root). Empty for single-shot/non-chat requests → ungrouped.
-	sessionKey := sessionKeyFromMessages(parsed)
-
-	if h.comboRes.IsComboName(modelStr) {
+	// multipart 不参与 Combo/QuickSlot 路由（图像编辑是单目标调用）。
+	if !isMultipart && h.comboRes.IsComboName(modelStr) {
 		h.handleCombo(w, r, modelStr, bodyBytes, parsed, isStream, msgCount, path, entryFormat, sessionKey)
 		return
 	}
 
-	if qs, ok := h.quickSlots.GetQuickSlotByName(modelStr); ok {
+	if qs, ok := h.quickSlots.GetQuickSlotByName(modelStr); ok && !isMultipart {
 		models := qs.Models
 		idx := qs.SelectedIndex
 		if idx < 0 || idx >= len(models) {
@@ -66,7 +84,7 @@ func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request, path strin
 		}
 	}
 
-	if h.comboRes.IsComboName(modelStr) {
+	if !isMultipart && h.comboRes.IsComboName(modelStr) {
 		h.handleCombo(w, r, modelStr, bodyBytes, parsed, isStream, msgCount, path, entryFormat, sessionKey)
 		return
 	}
@@ -114,6 +132,17 @@ func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request, path strin
 	originalModel := upstreamModel
 	if realID, found := h.aliases.ResolveModelAlias(provider.Prefix, upstreamModel); found {
 		upstreamModel = realID
+	}
+
+	// multipart：把请求体中的 model 字段重写为解析后的上游模型（与 JSON
+	// 路径的 parsed["model"] 重写语义一致）。
+	if isMultipart {
+		nb, rerr := rewriteMultipartModelField(bodyBytes, r.Header.Get("Content-Type"), upstreamModel)
+		if rerr != nil {
+			writeError(w, http.StatusBadRequest, "failed to rewrite multipart model field: "+rerr.Error())
+			return
+		}
+		bodyBytes = nb
 	}
 
 	// NIM providers must not participate in Combo routing: the model name

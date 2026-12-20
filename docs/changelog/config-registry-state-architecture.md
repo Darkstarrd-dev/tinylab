@@ -2,6 +2,23 @@
 
 > 本文件存放 `docs/config-registry-state-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。
 
+## 2026-12-20 · Harness 审核返工轮增补（IsBridgedAPIType 归一化）
+
+- **P1-3 关联**：`IsBridgedAPIType` 改为 ToLower+TrimSpace 归一后比较（" JETHub "/"WEBHUB" 等变体同样命中落盘剥离）；`harness.IsFreeHubProvider`/`FreeHubKind` 同口径归一并拦截精确名（id=="jethub"/"webhub"）。回归：rework_regression_test.go TestFreeHubGuardNormalization。
+
+
+## 2026-12-20 · Harness 配置扩展（HarnessConfig / ModelDef.Capabilities / 桥接剥离 / token 加密）
+
+- **范围**：AI 友好可用性管理端口（MCP + /api/harness）的配置层落地，设计方案见主人批准的最终修订版。
+- **`Config.Harness`**：`HarnessConfig{Port(默认 0=复用主服务),Token,ReadOnly,MaxInvokeBodyMB(默认 8,夹紧 64),MaxConcurrency(默认 8,夹紧 64),StreamTimeoutSec(默认 120,夹紧 300)}`；`finalizeConfig` 回填+夹紧；`validate.go` 不动（Port 无约束——0 为复用主服务的合法值）。
+- **`ModelDef.Capabilities []string`**：原子能力标签（text/vision/video/audio/image-generate/image-edit/embedding/reasoning/tools），与请求协议（TextProtocol/ImgProtocol/Protocols）正交；`modalityProfile` 7 个快捷映射；历史无值时 `harness.InferCapabilities` 按 Kind/Note 关键词只读推断（`capabilitySource="inferred"`），不破坏原配置。
+- **落盘剥离**：`Save` 前 `stripBridgedProviders` 复制一份跳过 `APIType==jethub/webhub`（`IsBridgedAPIType` 导出供 registry/webhub 复用）——这些 Provider 由 jethub Bridge 启动时动态注册，写进 config.yaml 会在重启后产生重复/过期副本；内存配置不变。
+- **token 加密**：`encryptKeysCopy` 同步加密 `Harness.Token`（与 API key 同 AES-256-GCM 链路、`enc:` 前缀；任一失败 Save 拒绝落盘）；`Load`/`finalizeConfig` 解密，失败置空（fail-closed 兜底：宁可不放行也不带错误 token 运行）。
+- **settings API**：`GET /api/settings` 增 `harness{port,readOnly,hasToken,maxInvokeBodyMB,maxConcurrency,streamTimeoutSec}`（token 永不回显）；`PATCH` 支持 harness 段（空串 token=保持不变）→ `applyHarnessConfig` 热更新（含次级端口起停）。
+- **回归测试**：`internal/config/harness_persistence_test.go`（token 加密回读/桥接剥离/默认与夹紧）。
+- **「最后核对」行**：替换顶部 2026-11-20 行（该行内容已在本 changelog 归档）；下方历史堆叠行为规则生效前遗留，未动。
+
+
 ## 2026-11-20 · GalleryExcludeConfig（Gallery Hash 排除配置与向后兼容默认）
 
 **需求：** 为 Gallery Hash 排除功能新增持久化配置 `galleryExclude`（`enabled` 开关、`scope`: `"tail"|"head"|"all"`、`count`: 扫描数量），要求老版本不含该段的 `config.yaml` 启动零报错并默认启用（`enabled: true, scope: "tail", count: 10`），Settings 支持只开关或部分字段 PATCH。

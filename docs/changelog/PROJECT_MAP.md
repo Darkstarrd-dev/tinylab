@@ -1,3 +1,53 @@
+## 2026-12-20 — Harness 四轮黑盒微修轮（Qoder 嵌套信封 retry 提取）
+
+- `applyLenientRetryHints`（internal/harness/service.go）：桥接 200 信封命中后对原始体全文做宽松提取——反斜杠剥离 + 正则覆盖任意嵌套/转义深度（retryAfter 系优先 > waitTime 兜底；isQueued/subCode=RESOURCE_LIMIT 宽松识别），retryable 判定增 resourceLimited，details 透出 subCode。修复四轮实测"嵌套 data 对象内 retryAfterSeconds=60/waitTime=60/subCode=RESOURCE_LIMIT 触达不到 → retryable=false 且缺 retryAfterSec"。回归测试 `internal/harness/refine_round4_test.go`（三子例：三层嵌套真实形态/优先级/waitTime 兜底）；一轮 `TestBridge200ErrorEnvelopeNormalization` 的 `qoder-style` 用例断言由 "" 更新为 "60s"（旧断言固化的是修复前触达盲区，行为契约经主人批准变更）。详见 docs/changelog/harness-architecture.md 同轮条目。
+
+## 2026-12-20 — Harness 三轮黑盒精修轮（P1 根因 + P2-1/P2-2 + P3）
+
+- **P1（根因）**：Qoder 加密端点对非流式客户端原样透传 SSE 信封流（`data:` 帧，永不以 `{` 开头），二轮 JSON 嗅探整体绕过 → 黑盒仍复现 200 假成功。`detectBridgeErrorEnvelope` 增 SSE 帧扫描（`detectSSEBridgeEnvelope` + `detectPayloadEnvelope` 信封 `statusCodeValue` 检查/内层 body 递归探测）+ Retry-After 响应头兜底（`parseRetryAfterHeader`）；命中归一 UPSTREAM_ERROR + retryable + details + `MarkError` Trace 改判 error。
+- **P2-1**：Invoke 失败路径凡非泛化 `lastError` 统一 `MarkError` 回写内存 Trace（不再仅 UPSTREAM_UNREACHABLE 分支），ZCode 超时 / OpenCodeGo 订阅终止的 trace error 不再停留泛化标记。
+- **P2-2**：`enrichExhaustionDetails` 增超时特征兜底（①harness ctx `DeadlineExceeded` ②耗时达请求超时期限 ±1s 且 5xx ③≥20s 且 5xx 绝对下限）→ 稳定输出 `lastError` + `lastErrorCategory: "timeout"`；快速 502/慢 429 不误报。proxy 侧核查结论：网络错误路径确写 ModelErrors，failover 策略 `RotateToBack` 不写错误态属设计语义，不改。
+- **P3**：`GET /.well-known/ai.json` 与 `GET /api/harness` 暴露 `buildCommit`（`buildCommitID()`：`runtime/debug` 读 `vcs.revision` 前 7 位，无戳 "dev"）。
+- **测试**：`internal/harness/refine_round3_test.go`（4 测试函数、13+ 断言面）；fakeProxy 增 `respHeaders`；二轮 3 处 enrich 调用同步新签名。验收：build + 目标 7 包 `-race -count=1` + 全仓 `-race` 全绿，go.mod/go.sum 零变更。详见 docs/changelog/harness-architecture.md 同轮条目。
+
+## 2026-12-20 — Harness 二轮黑盒精修轮（2 P1 + 2 P2 + 2 P3）
+
+- **范围**：@TinyLabAPI测试员 第二轮黑盒回归实测结论（主人批准精修），feat/harness-mcp-api 分支新 commit；零新增第三方依赖。
+- **P1-1**：桥接 200 外壳包错误体归一化改原始字节嗅探（TrimSpace/BOM → `{` 开头即 Unmarshal；非法 JSON 走文本级宽松嗅探 + 成功内容否决），retryAfterSeconds/isQueued 三层提取（顶层/嵌套转义 JSON/正则兜底），命中 retryable + details.retryAfterSec，`TraceCache.MarkError` 把 Trace 记录改判 error。
+- **P1-2**：`keyCooldownStats` 统一 providerHealth 与 enrichExhaustionDetails 的 Key 冷却统计；FreeHub Provider 就绪后按 Key 冷却判定（degraded/exhausted），修复 ZCode 日配额锁下 overview 恒报 ready 的口径分裂。
+- **P2-1**：`RenderStructured` 补 totalTokens（usage.total_tokens 优先，否则 in+out）；UPSTREAM_UNREACHABLE 归一时同步回写 Trace 记录现场错误（不再保留泛化终态标记）。
+- **P2-2**：`classifyErrorCategory` 增 quota_exceeded（insufficient_quota，先于 rate_limit）+ auth_invalid 新形态（permission_error/suspended/subscription…ended）；超时路径 lastError 经 ModelErrors/HTTP 504/408 状态兜底，非超时不虚构。
+- **P3**：`model_invoke` top_p snake 别名（topP 优先，normalizeInvokeRequest 归一）+ maxTokens 描述含 reasoning tokens 预算说明（schema 同步声明）。
+- **测试**：`internal/harness/refine_round2_test.go`（8 测试函数）；`go build ./...` + 目标 7 包与全仓 `go test -race` 全绿（0 FAIL）。
+- **文档**：`docs/harness-architecture.md` 最后核对行 + 工具表 A/E 行；本文件最后核对行替换（历史轮次叙述保留于下方条目）。
+
+## 2026-12-20 — Harness 黑盒盲测补强轮（6 项高价值改进）
+
+- **范围**：@TinyLabAPI测试员 零源码黑盒实测结论（主人批准补强再合入），同一分支 feat/harness-mcp-api 新 commit。逐项实现与验收详见 docs/changelog/harness-architecture.md 同日条目；本文仅记模块地图影响。
+- **新增文件**：`internal/harness/blackbox_reinforce_test.go`。
+- **行为变化（对既有调用方可见）**：GET /mcp 无 `Accept: text/event-stream` 时返回 JSON 能力元信息（原为 SSE 挂起）；新端点 `GET /.well-known/ai.json`、`GET /api/harness`；新错误码 `UPSTREAM_UNREACHABLE`(502)（上游不可达不再误报为 Key 耗尽）；Invoke 失败 details 增 keyCount/cooldownCount/nextRetryAfterSec/lastErrorCategory 等诊断；availability_overview 每 Provider 增 healthStatus 等健康字段，模型可用判定与 model_list?onlyAvailable 统一（FreeHub 就绪态计入可用性）；model_invoke 新增 maxTokens/max_tokens/temperature/topP/stop/seed；桥接层 200 错误信封归一为 UPSTREAM_ERROR；trace providerId/token 字段补齐。
+- **proxy 变化**：usage.Entry 直落 ProviderID（recordNoKeyFailure 签名增参）。
+- **测试**：go build ./... 通过；目标 7 包 -race 全绿；全仓 -race 全绿。
+
+## 2026-12-20 — Harness 审核返工轮（0 P0 / 6 P1 / 5 P2 全部修复）
+
+- **范围**：审核员结论返工（同一分支 feat/harness-mcp-api 新 commit）。逐项修复与验收见 docs/changelog/harness-architecture.md 同日返工条目（P1-1…P1-6、P2-1…P2-5）；本文仅记模块地图影响。
+- **新增文件**：`internal/harness/rework_regression_test.go`、`internal/app/harness_port_retry_test.go`、`docs/changelog/harness-architecture.md`。
+- **行为变化（对既有调用方可见）**：MCP `jsonrpc` 字段严格校验（缺失 → -32600）、空批处理 -32600、resources/read 失败走 JSON-RPC error -32002、未知方法通知不响应；proxy 响应新增 `X-TinyLab-Trace-Id` 头（CORS expose）；Invoke 失败 details 恒含 traceId+body；Harness 非钉选调用结果回填实际 KeyID；`protocol=openai-compat` 模型过滤不再命中图像/向量模型；Combo availableModelCount 在 id != prefix 时不再恒 0。
+- **测试**：go build ./... 通过；`go test -race -count=1` 目标 7 包全绿；全仓 -race 全绿。
+
+
+## 2026-12-20 — Harness AI 友好可用性管理端口（MCP Streamable HTTP + /api/harness REST）
+
+- **范围**：主人批准的最终修订版设计方案落地（worktree `harness-mcp-api`，分支 `feat/harness-mcp-api`）。
+- **新增**：`internal/harness/`（types/auth/trace_store/service/http_handler/mcp_handler 六文件 + 5 验收测试套件）；`internal/proxy/{media_redact,pinned_key,multipart,trace_sink}.go`；`internal/app/{harness_server,harness_freehub}.go`；`internal/config/harness_persistence_test.go`；`docs/harness-architecture.md`。
+- **proxy 行为变化**：`recordUsage`/`writeRequestLog` 落盘前统一 `RedactBodyForTrace` 媒体净化；`forwardWithRetry` 识别 `WithPinnedKey` 钉选（单次尝试、`retryState.pinned` 守卫三个错误处理器不写冷却态、`errPinnedKeyNotFound` 终态 400）；`handleProxy` 支持 `/v1/images/edits` multipart（model 字段字节级重写、`parsed=nil` 原样转发、不参与 Combo/QuickSlot）；`upstream.go` 默认分支透传 multipart Content-Type；记录链路新增 `TraceSink` 回调。
+- **config 行为变化**：`Config.Harness` + `ModelDef.Capabilities`；`Save` 跳过 jethub/webhub 桥接 Provider 落盘（`stripBridgedProviders`）；`encryptKeysCopy` 加密 harness.token；`finalizeConfig` 回填/夹紧 harness 限额并解密 token。
+- **附带修复（值捕获缺陷）**：`internal/api/router.go` 的 `apiDeps` 对 `RestartFn/ServerCfgFn/UpstreamTimeoutFn/StateSaveFn` 原为 Routes() 期值捕获——app 在 Run 阶段才注入，值被冻成 nil（端口热切换/超时下发静默失效）；改为调用期闭包读取。Harness 的 `HarnessFn` 同模式接入。
+- **测试**：`go build ./...` 通过；`go test -race ./...` 全量通过（含 5 组新增 harness 套件 + config 红线回归；race 需 `CC=C:/msys64/ucrt64/bin/gcc.exe`——默认 CC 指向含空格路径的 cl.exe，cgo 无法执行）。
+- **文档**：PROJECT_MAP §2/§3/§7/§13s/§24 同步；config-registry-state-architecture 与 proxy-architecture「最后核对」行替换（旧行归档至各自 changelog）。
+
+
 ## 2026-12-08 — Free Hub R12 全量上游同步（pin `58b94521`）+ 移植审核 + 7 家新渠道（19 → 26 家）
 
 - **范围**：`ref/deepseek-harness-codearts` pin `9ffd65e` → `58b94521`（723 commits / 612 非 merge commits），并全量复核 Free Hub 底座、既有 19 家渠道与前端移植完整度。
