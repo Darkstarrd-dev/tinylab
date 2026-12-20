@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-20，Harness 三轮黑盒精修轮：P1 根因 + P2-1/P2-2 + P3）：** `internal/harness/`（§13s）当前态 = 18 工具/端点单核 Service + 纯标准库 JSON-RPC 2.0 MCP + 回环独立鉴权 + FreeHub 只读守卫 + pinnedKeyID 探活 + 内存 TraceCache；本轮修复：桥接 200 外壳包检测根因修复——`detectBridgeErrorEnvelope` 增 SSE 帧扫描（Qoder 非流式透传 `data:` 信封帧形态：信封 `statusCodeValue` 检查 + 内层 body 递归探测 + 全局成功否决 + Retry-After 头兜底），Invoke 失败路径统一 `MarkError` 回写非泛化 `lastError` 到内存 Trace，`enrichExhaustionDetails` 超时特征兜底（ctx 到期 / 耗时达期限判定 / 绝对下限 → 稳定输出 timeout），自发现入口暴露 `buildCommit`（vcs.revision 前 7 位，无戳 "dev"）；回归测试 `refine_round3_test.go`。历史轮次（首轮实现 / 审核返工 / 盲测补强 / 二轮精修）叙述见 docs/changelog/PROJECT_MAP.md 与 docs/harness-architecture.md。
+> **最后核对（2026-12-20，Harness 四轮黑盒微修轮：Qoder 嵌套信封 retry 提取）：** `internal/harness/`（§13s）当前态 = 18 工具/端点单核 Service + 纯标准库 JSON-RPC 2.0 MCP + 回环独立鉴权 + FreeHub 只读守卫 + pinnedKeyID 探活 + 内存 TraceCache；本轮微修：桥接 200 外壳包信封 retry 提示增**宽松全文提取**（`applyLenientRetryHints`：反斜杠剥离 + 正则覆盖任意嵌套/转义深度——retryAfter 系优先、waitTime 兜底、isQueued/subCode=RESOURCE_LIMIT 同为 retryable 信号；修复四轮真实形态"嵌套 data 对象内 retryAfterSeconds 结构化提取触达不到 → retryable=false 且缺 retryAfterSec"），回归测试 `refine_round4_test.go`（一轮 `qoder-style` 用例断言随行为契约同步更新）。历史轮次（首轮实现 / 审核返工 / 盲测补强 / 二轮精修 / 三轮精修）叙述见 docs/changelog/PROJECT_MAP.md 与 docs/harness-architecture.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录

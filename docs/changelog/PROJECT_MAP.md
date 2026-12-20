@@ -1,3 +1,7 @@
+## 2026-12-20 — Harness 四轮黑盒微修轮（Qoder 嵌套信封 retry 提取）
+
+- `applyLenientRetryHints`（internal/harness/service.go）：桥接 200 信封命中后对原始体全文做宽松提取——反斜杠剥离 + 正则覆盖任意嵌套/转义深度（retryAfter 系优先 > waitTime 兜底；isQueued/subCode=RESOURCE_LIMIT 宽松识别），retryable 判定增 resourceLimited，details 透出 subCode。修复四轮实测"嵌套 data 对象内 retryAfterSeconds=60/waitTime=60/subCode=RESOURCE_LIMIT 触达不到 → retryable=false 且缺 retryAfterSec"。回归测试 `internal/harness/refine_round4_test.go`（三子例：三层嵌套真实形态/优先级/waitTime 兜底）；一轮 `TestBridge200ErrorEnvelopeNormalization` 的 `qoder-style` 用例断言由 "" 更新为 "60s"（旧断言固化的是修复前触达盲区，行为契约经主人批准变更）。详见 docs/changelog/harness-architecture.md 同轮条目。
+
 ## 2026-12-20 — Harness 三轮黑盒精修轮（P1 根因 + P2-1/P2-2 + P3）
 
 - **P1（根因）**：Qoder 加密端点对非流式客户端原样透传 SSE 信封流（`data:` 帧，永不以 `{` 开头），二轮 JSON 嗅探整体绕过 → 黑盒仍复现 200 假成功。`detectBridgeErrorEnvelope` 增 SSE 帧扫描（`detectSSEBridgeEnvelope` + `detectPayloadEnvelope` 信封 `statusCodeValue` 检查/内层 body 递归探测）+ Retry-After 响应头兜底（`parseRetryAfterHeader`）；命中归一 UPSTREAM_ERROR + retryable + details + `MarkError` Trace 改判 error。

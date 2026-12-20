@@ -2560,7 +2560,11 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 				details["retryAfter"] = fmt.Sprintf("%ds", info.retryAfterSec)
 				details["retryAfterSec"] = info.retryAfterSec
 			}
-			if info.retryAfterSec > 0 || info.isQueued {
+			// 四轮黑盒微修：subCode=RESOURCE_LIMIT 同为可重试信号。
+			if info.resourceLimited {
+				details["subCode"] = "RESOURCE_LIMIT"
+			}
+			if info.retryAfterSec > 0 || info.isQueued || info.resourceLimited {
 				apiErr = apiErr.WithRetryable(true)
 			}
 			s.traces.MarkError(out.TraceID, "bridge error envelope inside HTTP 200: "+clipProbeText(string(respBody), 200))
@@ -2737,6 +2741,9 @@ type bridgeEnvelopeInfo struct {
 	hit           bool
 	retryAfterSec int64 // >0  when retryAfterSeconds/retryAfter 可解析
 	isQueued      bool
+	// resourceLimited：subCode=RESOURCE_LIMIT（Qoder 资源限制排队子码），
+	// 与 retryAfterSec>0 / isQueued 共同构成 retryable 判定。
+	resourceLimited bool
 }
 
 var (
@@ -2744,6 +2751,13 @@ var (
 	reEnvelopeStatus = regexp.MustCompile(`(?i)"status(?:_?code)?"\s*:\s*"?([0-9]{3})`)
 	reEnvelopeRetry  = regexp.MustCompile(`(?i)retry[_-]?after[_-]?(?:seconds?|sec)["']?\s*[:=]\s*["']?([0-9]+)`)
 	reEnvelopeQueued = regexp.MustCompile(`(?i)isqueued["']?\s*[:=]\s*["']?(true|false)`)
+	// 四轮黑盒微修：宽松提取正则（作用于反斜杠剥离后的全文，兼容
+	// 多层转义 \"key\":value、非引号键值 key=value 与 Go map 渲染
+	// key:value 形态）。retryAfter 系后缀可选（裸 retryAfter:60 也中）。
+	reLenientRetryAfter = regexp.MustCompile(`(?i)retry[_-]?after[_-]?(?:seconds?|sec)?["']?\s*[:=]\s*["']?\s*([0-9]+)`)
+	reLenientWaitTime   = regexp.MustCompile(`(?i)wait[_-]?time["']?\s*[:=]\s*["']?\s*([0-9]+)`)
+	reLenientQueued     = regexp.MustCompile(`(?i)isqueued["']?\s*[:=]\s*["']?\s*(true|false)`)
+	reLenientSubCode    = regexp.MustCompile(`(?i)sub[_-]?code["']?\s*[:=]\s*["']?\s*([A-Za-z_]+)`)
 	// 成功内容否决（宽松路径用）： unmistakable 的成功形态。
 	reEnvelopeSuccessArr = regexp.MustCompile(`(?i)"(choices|candidates|data)"\s*:\s*\[\s*[^\]\s]`)
 	reEnvelopeSuccessStr = regexp.MustCompile(`(?i)"(content|output|text)"\s*:\s*"[^"\s]`)
@@ -2802,11 +2816,52 @@ func detectBridgeErrorEnvelope(body []byte, hdr http.Header) bridgeEnvelopeInfo 
 	if !info.hit {
 		return info
 	}
+	// 四轮黑盒微修：多层嵌套信封的宽松全文提取——结构化提取只覆盖
+	// 每层解析结果的顶层键与 message/msg/error.message 字符串，嵌套在
+	// 其他对象（如内层 data:{...}）或任意转义深度里的 retry 提示会漏
+	// （Qoder 真实形态 retryable=false 的根因）。命中后对原始体全文
+	// （反斜杠剥离）做正则补漏，只填不覆盖。
+	applyLenientRetryHints(&info, string(trimmed))
 	// Retry-After 响应头兜底：体无 retry 提示时，头是最直接的排队/限速证据。
 	if info.retryAfterSec == 0 {
 		info.retryAfterSec = parseRetryAfterHeader(hdr)
 	}
 	return info
+}
+
+// applyLenientRetryHints 对原始错误信封体文本做宽松提取（四轮黑盒微
+// 修）：剥离全部反斜杠（多层转义 \"key\":value 归一为 key:value），再
+// 以正则提取任意嵌套层级的 retry 提示键——兼容转义引号、非引号键值
+// （retryAfterSeconds=60 / waitTime=60 / isQueued=true）与 Go map 渲染
+// （key:value）三种形态。优先级：retryAfterSeconds/retryAfter(Sec)/
+// retry_after > waitTime 兜底；只填不覆盖已提取到的正值。
+func applyLenientRetryHints(info *bridgeEnvelopeInfo, text string) {
+	flat := strings.ReplaceAll(text, "\\", "")
+	if info.retryAfterSec == 0 {
+		if mm := reLenientRetryAfter.FindStringSubmatch(flat); mm != nil {
+			if n, err := strconv.ParseInt(mm[1], 10, 64); err == nil && n > 0 {
+				info.retryAfterSec = n
+			}
+		}
+	}
+	if info.retryAfterSec == 0 {
+		if mm := reLenientWaitTime.FindStringSubmatch(flat); mm != nil {
+			if n, err := strconv.ParseInt(mm[1], 10, 64); err == nil && n > 0 {
+				info.retryAfterSec = n
+			}
+		}
+	}
+	if !info.isQueued {
+		if mm := reLenientQueued.FindStringSubmatch(flat); mm != nil && mm[1] == "true" {
+			info.isQueued = true
+		}
+	}
+	if !info.resourceLimited {
+		if mm := reLenientSubCode.FindStringSubmatch(flat); mm != nil &&
+			strings.EqualFold(mm[1], "RESOURCE_LIMIT") {
+			info.resourceLimited = true
+		}
+	}
 }
 
 // detectSSEBridgeEnvelope 扫描 SSE 体的 data: 帧：全局成功内容否决优先

@@ -500,7 +500,10 @@ func TestBridge200ErrorEnvelopeNormalization(t *testing.T) {
 		wantErr   bool
 		wantRetry string
 	}{
-		{"qoder-style", `{"code":10605,"message":"forbidden","data":{"retryAfter":60}}`, true, ""},
+		// 四轮黑盒微修：嵌套在 data 对象里的 retryAfter 也须提取
+		// （Qoder 真实形态即嵌套 data；旧断言 "" 固化的是修复前的
+		// 触达盲区，行为契约已变更）。
+		{"qoder-style", `{"code":10605,"message":"forbidden","data":{"retryAfter":60}}`, true, "60s"},
 		{"qoder-style-top-retry", `{"code":10605,"message":"forbidden","retryAfter":60}`, true, "60s"},
 		{"openai-error-object", `{"error":{"message":"invalid key","type":"authentication_error"}}`, true, ""},
 		{"nested-status", `{"status":403,"message":"denied"}`, true, ""},
