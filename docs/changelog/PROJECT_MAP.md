@@ -1,3 +1,11 @@
+## 2026-12-20 — feat/freehub-adjust R2：审核员建议修 5 项
+
+- **state 快照 webhub 伪 key 定性**：`state.yaml` key 快照中的 webhub 伪 key 是旧构建孤儿条目（webhub 已随阶段 A 整包移除）。启动恢复时 `registry.RestoreKeyState` 因 provider 已不存在而跳过（registry/state.go「returned so the caller can skip it」）——**无害残留，不做自动清理**（审核员定性：清理收益低于误删风险；如需清除可手动删除 state.yaml 重建）。
+- harness `freehub_list` note 删去 webhub 时代 "(no auto-launch)" 残留（jethub 无自动启动语义）。
+- minimax/lobsterai 目录解析器无凭据回落补 Debug 日志（`jethub.Logger` 接口增 `Debug`；console.Logger 已具备）——用户可区分「静态兜底表（未实时刷新）」与「实时目录」。
+- `Bridge.MigrateEnableState` 阶段 3 写锁内复查（key 缺失 / 迁移标记），收口阶段 2 网络回源秒级窗口与并发 toggle/备份导入的竞态；单次原子写与幂等语义不变；补两条复查单测。
+- docs/jethub-architecture.md §2.1 batch-delete 补 HTTP 方法与 body 形状（与 register.go 端点一致）。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 B+D+E：FreeHub provider/模型启用开关 + MCP/API 口径收敛
 
 - **数据模型**（accounts.json）：`enabledProviders`（provider 级，缺失=关）/`enabledModels`（模型级，缺失=关）/`enabledMigrated`（一次性迁移标记）。切换写显式值（关闭存 false 不删 key）。

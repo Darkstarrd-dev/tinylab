@@ -74,7 +74,7 @@
   - B：已有**前缀 + ≥1 可路由账号**（SyncKeys 选号池口径：Enabled && 非 policy-block && 非永久锁挡 && 凭据存在 && 能取出 token）的存量 provider 自动置开启——升级不静默切断既有路由（决策 1）；显式 false（用户手动关闭）绝不顶开。
   - D：对 B 之后开启的 provider，把**升级前注册表本会包含的模型集**（目录 − 旧黑名单 − ModelFilter − dead models）种子进 EnabledModels（决策 2）；空种子也写（key 存在 = 「已迁移」，防止用户全部关闭后被重新顶开）；旧黑名单隐藏过的模型保持关闭。
   - 迁移后新设前缀的 provider 不受影响（标记已置位）——默认关闭，由用户显式开启。
-- **API**：`PUT /api/jethub/providers/{id}/enabled {enabled}`（`SetProviderEnabled` → 落盘 → 凭据 hook → SyncKeys）；`PUT /api/jethub/providers/{id}/models {modelId, enabled}`（旧 `disabled` 字段兼容映射 `enabled = !disabled`，一版本后废弃）；`batch-delete` = 批量关闭；`DELETE models` = 全部开启；`listProviders` 排序 = 开启组在前 + DisplayName 字母序（决策 5，后端单一真相）。
+- **API**：`PUT /api/jethub/providers/{id}/enabled {enabled}`（`SetProviderEnabled` → 落盘 → 凭据 hook → SyncKeys）；`PUT /api/jethub/providers/{id}/models {modelId, enabled}`（旧 `disabled` 字段兼容映射 `enabled = !disabled`，一版本后废弃）；`POST /api/jethub/providers/{id}/models/batch-delete`（body `{modelIds:[...]}`；旧名保留一版本兼容）= 批量关闭；`DELETE /api/jethub/providers/{id}/models` = 全部开启；`listProviders` 排序 = 开启组在前 + DisplayName 字母序（决策 5，后端单一真相）。
 - **UI**（jethub.js）：prefix 行 Save/Clear 右侧 provider 开关 toggle + 左栏开/关徽标；模型行每行一个开启 toggle（取代 删除/恢复 按钮），未开启模型置灰 + 「未开启」徽标（目录新模型默认未开启，列表不会显得坏了）；provider 关闭时模型区标注「仅供管理查看」。
 - **备份**：`enabledProviders`/`enabledModels` 进备份（omitempty；旧构建读到未知字段按 JSON 惯例忽略）；导入时带字段整体替换、旧格式（缺字段）保持当前态；导入**重装**迁移标记，handler 导入后立即 `MigrateEnableState` + 重同步。
 
