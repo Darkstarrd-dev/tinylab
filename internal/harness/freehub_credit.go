@@ -258,13 +258,17 @@ type FreeHubClaimAllResponse struct {
 // 门控解析
 // ---------------------------------------------------------------------------
 
-// freeHubResolveForClaim 解析 claim 系工具的 providerId：必须是注册表里的
-// FreeHub provider 且 JethubEnabled（禁用 → 503 FREEHUB_NOT_READY
-// reason=disabled，与 invoke 口径一致）。返回注册表 provider 与 claim 元数据。
+// freeHubResolveForClaim 解析 claim 系工具的 providerId：必须是 FreeHub
+// provider 且 JethubEnabled（禁用 → 503 FREEHUB_NOT_READY reason=disabled，
+// 与 invoke 口径一致）。providerId 接受 jethub- 前缀与裸渠道 id 两形态
+// （内部归一，P2-3）；禁用 provider 会被摘桥（移出注册表），故经 FreeHubView
+// （manager 真相）区分「禁用 → 503」与「真不存在 → 404」（P2-1）。返回注册表
+// provider 与 claim 元数据。
 func (s *Service) freeHubResolveForClaim(providerID string) (config.Provider, ClaimMeta, *APIError) {
 	if s.deps.FreeHub == nil {
 		return config.Provider{}, ClaimMeta{}, NewAPIError(ErrCodeFreeHubNotReady, "free hub is not wired")
 	}
+	providerID = s.freeHubCanonicalProviderID(providerID)
 	var p config.Provider
 	found := false
 	for _, cand := range s.deps.Reg.Config().Providers {
@@ -275,6 +279,15 @@ func (s *Service) freeHubResolveForClaim(providerID string) (config.Provider, Cl
 		}
 	}
 	if !found {
+		// 摘桥态（P2-1，设计 §2.3）：禁用的 provider 会被摘桥、从注册表移除，
+		// 注册表查无。FreeHubView（manager 真相，摘桥态仍可用）还认得该产品——
+		// 已知产品且禁用 → 503 reason=disabled（与 invoke 口径一致，AI 客户端
+		// 不会把「被禁用」误读为「不存在」）；其余（未知/非 jethub）→ 404。
+		if meta, ok := s.deps.FreeHub.ProviderClaimMeta(providerID); ok && !meta.Enabled {
+			return config.Provider{}, ClaimMeta{}, NewAPIError(ErrCodeFreeHubNotReady,
+				"jet hub provider "+providerID+" is disabled (enable it in the Free Hub panel)").
+				WithDetails(map[string]any{"reason": "disabled", "providerId": providerID})
+		}
 		return config.Provider{}, ClaimMeta{}, NewAPIError(ErrCodeNotFound, "provider "+providerID+" not found")
 	}
 	if !IsFreeHubProvider(p) {
@@ -292,6 +305,40 @@ func (s *Service) freeHubResolveForClaim(providerID string) (config.Provider, Cl
 			"unknown jethub product for provider "+providerID)
 	}
 	return p, meta, nil
+}
+
+// freeHubCanonicalProviderID 把 providerId 归一到注册表的 jethub- 前缀形
+// （P2-3：前缀/裸渠道 id 两形态都接受、三工具统一口径）。无前缀时尝试前缀形
+// （注册表命中，或 FreeHubView 认得该产品——含摘桥/禁用态）；否则原样返回，
+// 交给后续 404/422。
+func (s *Service) freeHubCanonicalProviderID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.HasPrefix(id, "jethub-") {
+		return id
+	}
+	prefixed := "jethub-" + id
+	for _, cand := range s.deps.Reg.Config().Providers {
+		if cand.ID == prefixed {
+			return prefixed
+		}
+	}
+	if s.deps.FreeHub != nil {
+		if _, ok := s.deps.FreeHub.ProviderClaimMeta(prefixed); ok {
+			return prefixed
+		}
+	}
+	return id
+}
+
+// effectiveClaimUnit 把快照增量单位归一到展示口径（P2-2）："" 即默认积分
+// （与 balance 层 normalizeUnit 同口径——同一响应里 balance.groups[].unit
+// 恒为归一后的 "credit"/"token"），避免 lastClaim 与 balance 分组单位口径
+// 不一致。非空单位（如 "token"）原样返回。
+func effectiveClaimUnit(unit string) string {
+	if strings.TrimSpace(unit) == "" {
+		return "credit"
+	}
+	return unit
 }
 
 // freeHubEnabledProviders 返回注册表中已启用的 jethub provider（枚举门控，
@@ -367,7 +414,7 @@ func (s *Service) FreeHubBalance(req FreeHubBalanceRequest) (*FreeHubBalanceResp
 			latest := snaps[0]
 			view.LastClaim = &FreeHubLastClaimView{
 				AccountID: latest.AccountID, At: latest.At, BalanceAfter: latest.BalanceAfter,
-				Delta: latest.Delta, Unit: latest.Unit, CoversToday: latest.CoversToday,
+				Delta: latest.Delta, Unit: effectiveClaimUnit(latest.Unit), CoversToday: latest.CoversToday,
 			}
 		}
 		out.Providers = append(out.Providers, view)

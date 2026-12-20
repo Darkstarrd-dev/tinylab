@@ -441,7 +441,7 @@ var HarnessTools = []ToolMeta{
 		Name:        "freehub_balance",
 		Description: "Free Hub 余额查询：渠道级当前值（credit 维度聚合，120s/15s TTL 缓存）+ 领后快照 lastClaim（claimable/supportsOnboardingTasks/browserCarrierOnly 能力位）。两维度分离：响应不含任何模型可用性字段——模型可用性用 availability_overview 查询。providerId 省略 = 全部已启用且有余额数据面的渠道。",
 		InputSchema: obj(map[string]any{
-			"providerId": str("Provider ID（jethub- 前缀；省略 = 全部已启用且有余额数据面的渠道）"),
+			"providerId": str("Provider ID（jethub- 前缀或裸渠道 id，如 minimax / jethub-minimax，内部归一；省略 = 全部已启用且有余额数据面的渠道）"),
 		}),
 		REST: ToolREST{Method: "GET", Path: "/api/harness/freehub/balance"},
 	},
@@ -449,7 +449,7 @@ var HarnessTools = []ToolMeta{
 		Name:        "freehub_claim",
 		Description: "Free Hub 单渠道每日领取（与 web 面板同一套 core claim 函数：继承 already-claimed 幂等/设备代次/Cap PoW/时区/refresh 前置；真领到才查领后余额并落快照）。accountId 省略 = 该渠道全部启用且有凭据账号串行（≥500ms）；dryRun 只返回计划、零上游调用；includeOnboardingTasks opt-in 附加一次性新人任务（默认关）。zcode 结构化跳过（需真实浏览器载体页）。不受 harness.readOnly 拦（领取收益类上游操作，与 invoke 先例一致）。",
 		InputSchema: obj(map[string]any{
-			"providerId":             str("Provider ID（必填，jethub- 前缀）"),
+			"providerId":             str("Provider ID（必填；jethub- 前缀或裸渠道 id，内部归一）"),
 			"accountId":              str("账号 ID（省略 = 该渠道全部启用且有凭据账号）"),
 			"includeOnboardingTasks": boolean("附加一次性新人任务（opt-in，默认 false；仅 loomy/raccoon/magicrew 有效）"),
 			"dryRun":                 boolean("试运行（默认 false；零上游调用）"),

@@ -246,3 +246,68 @@ func TestRecordClaimOutcomeSnapshotSuccess(t *testing.T) {
 		t.Fatal("coversToday must pass through")
 	}
 }
+
+func TestClaimSnapshotOldFormatDefaults(t *testing.T) {
+	// P2-2 兼容：旧格式快照字节（无 unit / coversToday 键——minimax 空值快照
+	// 在 omitempty 下的序列化形状，也是「字段未引入」旧版本的形状）读取不得
+	// 报错。缺省语义：unit=""（= 积分/credit）、coversToday=nil（= 属今日）。
+	// 20102 上已落盘的真实快照（含测试员留下的 minimax-7327fc1b）升级后照读。
+	dir := t.TempDir()
+	key, err := config.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := `{"accounts":[],"claimSnapshots":{"minimax-legacy":{"provider":"minimax","at":1797784149295,"balanceAfter":776.05,"delta":400}}}`
+	if err := os.WriteFile(filepath.Join(dir, "accounts.json"), []byte(raw), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(dir, key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := m.LastClaimSnapshots("minimax")
+	if len(got) != 1 {
+		t.Fatalf("got %d snapshots, want 1", len(got))
+	}
+	snap := got[0].Snapshot
+	if snap.Provider != "minimax" || snap.At != 1797784149295 || snap.BalanceAfter != 776.05 || snap.Delta != 400 {
+		t.Fatalf("old-format snapshot fields wrong: %+v", snap)
+	}
+	if snap.Unit != "" {
+		t.Fatalf("default unit must be \"\" (= credit), got %q", snap.Unit)
+	}
+	if snap.CoversToday != nil {
+		t.Fatalf("default coversToday must be nil (= today), got %v", *snap.CoversToday)
+	}
+}
+
+func TestClaimSnapshotUnitCoversTodayRoundTrip(t *testing.T) {
+	// P2-2：新格式快照（带 unit + coversToday）写入 → 原子落盘 → 重载读回，
+	// 全字段无损（额度制渠道 unit=token、coversToday=false 如实持久化）。
+	env := newTestManager(t)
+	m := env.m
+	covers := false
+	if err := m.RecordClaimSnapshot("zcode-abc", ClaimSnapshot{
+		Provider: "zcode", At: 5000, BalanceAfter: 1000000, Unit: "token", Delta: 500000, CoversToday: &covers,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := NewManager(env.dir, env.key, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := m2.LastClaimSnapshots("zcode")
+	if len(got) != 1 {
+		t.Fatalf("got %d snapshots, want 1", len(got))
+	}
+	snap := got[0].Snapshot
+	if snap.Unit != "token" {
+		t.Fatalf("unit = %q, want token", snap.Unit)
+	}
+	if snap.CoversToday == nil || *snap.CoversToday != false {
+		t.Fatalf("coversToday = %v, want false", snap.CoversToday)
+	}
+	if snap.BalanceAfter != 1000000 || snap.Delta != 500000 || snap.At != 5000 {
+		t.Fatalf("snapshot fields wrong: %+v", snap)
+	}
+}

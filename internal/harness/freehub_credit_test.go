@@ -715,3 +715,136 @@ func TestFreeHubClaimDoesNotTouchWriteGuards(t *testing.T) {
 		t.Fatalf("config write guard regressed: %v", e)
 	}
 }
+
+func TestFreeHubClaimDisabledDetached503(t *testing.T) {
+	// P2-1（设计 §2.3）：禁用 provider 被摘桥（移出注册表），但桥（manager
+	// 真相）还认得该产品——必须 503 reason=disabled，不是 404 NOT_FOUND（与
+	// invoke 口径一致；AI 客户端不会把「被禁用」误读为「不存在」）。
+	fh := newFakeFreeHub()
+	fh.SetClaimMeta("jethub-minimax", ClaimMeta{Enabled: false, HasCredits: true, HasDailyClaim: true,
+		Accounts: []AccountView{{ID: "minimax-x", Enabled: true, HasCredential: true}}})
+	// 注册表无 jethub-minimax（模拟摘桥态）；只有一个无关 jethub provider。
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, FreeHub: fh, Providers: []config.Provider{
+		{ID: "jethub-cline", Name: "Cline (Jet Hub)", Prefix: "cl", APIType: "jethub", IsActive: true,
+			Keys:   []config.Key{{ID: "k", Key: "cred-blob", Name: "account", IsActive: true}},
+			Models: []config.ModelDef{{ID: "test-model"}}},
+	}})
+	// 前缀形：禁用+摘桥 → 503（非 404）。
+	_, apiErr := env.Svc.FreeHubClaim(FreeHubClaimRequest{ProviderID: "jethub-minimax"})
+	if apiErr == nil || apiErr.Code != ErrCodeFreeHubNotReady {
+		t.Fatalf("disabled+detached claim must be 503, got %v", apiErr)
+	}
+	if d, ok := apiErr.Details.(map[string]any); !ok || d["reason"] != "disabled" {
+		t.Fatalf("details = %#v, want reason=disabled", apiErr.Details)
+	}
+	// 裸形：同样 503（P2-3 归一 × P2-1 摘桥）。
+	_, apiErr = env.Svc.FreeHubClaim(FreeHubClaimRequest{ProviderID: "minimax"})
+	if apiErr == nil || apiErr.Code != ErrCodeFreeHubNotReady {
+		t.Fatalf("bare disabled+detached claim must be 503, got %v", apiErr)
+	}
+	// balance 面：禁用+摘桥同样 503（非 404）。
+	_, apiErr = env.Svc.FreeHubBalance(FreeHubBalanceRequest{ProviderID: "jethub-minimax"})
+	if apiErr == nil || apiErr.Code != ErrCodeFreeHubNotReady {
+		t.Fatalf("balance disabled+detached must be 503, got %v", apiErr)
+	}
+	// 对照：真不存在的产品仍 404（不被误判为禁用）。
+	_, apiErr = env.Svc.FreeHubClaim(FreeHubClaimRequest{ProviderID: "jethub-nope"})
+	if apiErr == nil || apiErr.Code != ErrCodeNotFound {
+		t.Fatalf("unknown provider must be 404, got %v", apiErr)
+	}
+}
+
+func TestFreeHubProviderIDFormsConsistent(t *testing.T) {
+	// P2-3：三工具 providerId 口径一致——jethub- 前缀与裸渠道 id 两形态都接受、
+	// 内部归一，解析到同一渠道。
+	env := setupClaimEnv(t, testEnvOpts{})
+
+	// balance：裸形与前缀形解析到同一渠道。
+	bare, e1 := env.Svc.FreeHubBalance(FreeHubBalanceRequest{ProviderID: "minimax"})
+	prefixed, e2 := env.Svc.FreeHubBalance(FreeHubBalanceRequest{ProviderID: "jethub-minimax"})
+	if e1 != nil || e2 != nil {
+		t.Fatalf("balance forms: bare=%v prefixed=%v", e1, e2)
+	}
+	if len(bare.Providers) != 1 || bare.Providers[0].ProviderID != "jethub-minimax" {
+		t.Fatalf("bare balance = %+v", bare.Providers)
+	}
+	if len(prefixed.Providers) != 1 || prefixed.Providers[0].ProviderID != "jethub-minimax" {
+		t.Fatalf("prefixed balance = %+v", prefixed.Providers)
+	}
+
+	// claim：两形态到达同一渠道（dryRun 计划一致、零上游调用）。
+	claimBare, e3 := env.Svc.FreeHubClaim(FreeHubClaimRequest{ProviderID: "minimax", DryRun: true})
+	claimPrefixed, e4 := env.Svc.FreeHubClaim(FreeHubClaimRequest{ProviderID: "jethub-minimax", DryRun: true})
+	if e3 != nil || e4 != nil {
+		t.Fatalf("claim forms: bare=%v prefixed=%v", e3, e4)
+	}
+	if claimBare.ProviderID != "jethub-minimax" || claimPrefixed.ProviderID != "jethub-minimax" {
+		t.Fatalf("claim providerId: bare=%q prefixed=%q", claimBare.ProviderID, claimPrefixed.ProviderID)
+	}
+	if len(claimBare.Results) == 0 || len(claimBare.Results) != len(claimPrefixed.Results) {
+		t.Fatalf("claim results differ between forms: bare=%d prefixed=%d", len(claimBare.Results), len(claimPrefixed.Results))
+	}
+	if calls := env.FH.ClaimCalls(); len(calls) != 0 {
+		t.Fatalf("dryRun must make zero upstream calls, got %v", calls)
+	}
+}
+
+func TestFreeHubClaimSnapshotCarriesUnitCoversToday(t *testing.T) {
+	// P2-2：claim 结果携带 unit/coversToday 时，落盘快照与读回 lastClaim 必须
+	// 无损携带（如实映射；本测试用非空 unit=token + 显式 coversToday=false）。
+	env := setupClaimEnv(t, testEnvOpts{})
+	fh := env.FH
+	covers := false
+	fh.QueueClaim(claimAccOK, ClaimOutcomeView{Kind: "claimed", Credit: 100, Unit: "token", Message: "领到额度", CoversToday: &covers}, nil)
+	fh.SetAccountBalance(claimAccOK, BalanceView{Total: 500}, nil)
+	resp, apiErr := env.Svc.FreeHubClaim(FreeHubClaimRequest{ProviderID: "jethub-minimax", AccountID: claimAccOK})
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	item := resp.Results[0]
+	if item.Kind != "claimed" || item.Unit != "token" {
+		t.Fatalf("claim result = %+v, want claimed/token", item)
+	}
+	if item.CoversToday == nil || *item.CoversToday != false {
+		t.Fatalf("claim result coversToday = %v, want false", item.CoversToday)
+	}
+	snaps := fh.RecordedSnapshots()
+	if len(snaps) != 1 || snaps[0].Unit != "token" || snaps[0].CoversToday == nil || *snaps[0].CoversToday != false {
+		t.Fatalf("snapshot must carry unit+coversToday: %+v", snaps)
+	}
+	// lastClaim 读回：unit 原样、coversToday 透传。
+	fh.SetBalanceSummary("jethub-minimax", BalanceSummaryView{Groups: []BalanceGroupView{{Unit: "token", Total: 500}}}, nil)
+	balResp, apiErr := env.Svc.FreeHubBalance(FreeHubBalanceRequest{ProviderID: "jethub-minimax"})
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	lc := balResp.Providers[0].LastClaim
+	if lc == nil || lc.Unit != "token" || lc.CoversToday == nil || *lc.CoversToday != false {
+		t.Fatalf("lastClaim = %+v, want unit=token coversToday=false", lc)
+	}
+}
+
+func TestFreeHubBalanceLastClaimUnitNormalized(t *testing.T) {
+	// P2-2：空 unit 快照（minimax 形态）→ lastClaim.unit 归一为 credit（与
+	// balance.groups[].unit 同口径）；coversToday 未设保持 nil（如实映射，
+	// 不谎造 true）。
+	env := setupClaimEnv(t, testEnvOpts{})
+	fh := env.FH
+	ba := 371.05
+	fh.RecordClaimSnapshot(ClaimSnapshotView{AccountID: claimAccOK, Provider: "jethub-minimax", At: 2000, BalanceAfter: &ba, Delta: 29})
+	fh.SetBalanceSummary("jethub-minimax", BalanceSummaryView{Groups: []BalanceGroupView{{Unit: "credit", Total: 371.05}}}, nil)
+	resp, apiErr := env.Svc.FreeHubBalance(FreeHubBalanceRequest{ProviderID: "jethub-minimax"})
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	lc := resp.Providers[0].LastClaim
+	if lc == nil {
+		t.Fatal("lastClaim = nil")
+	}
+	if lc.Unit != "credit" {
+		t.Fatalf("lastClaim.unit = %q, want normalized credit", lc.Unit)
+	}
+	if lc.CoversToday != nil {
+		t.Fatalf("coversToday must stay nil (faithful) when unset, got %v", *lc.CoversToday)
+	}
+}
