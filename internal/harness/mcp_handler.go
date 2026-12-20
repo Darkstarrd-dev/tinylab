@@ -213,7 +213,7 @@ func (s *Service) mcpInitialize(req *mcpRequest) *mcpResponse {
 	})
 }
 
-// mcpToolsList 返回 18 个工具的元数据（MCP 线格式：name/description/inputSchema）。
+// mcpToolsList 返回 21 个工具的元数据（MCP 线格式：name/description/inputSchema）。
 func (s *Service) mcpToolsList(req *mcpRequest) *mcpResponse {
 	tools := make([]map[string]any, 0, len(HarnessTools))
 	for _, t := range HarnessTools {

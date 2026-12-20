@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-20，feat/freehub-adjust 阶段 B+D+E —— 启用开关口径收敛）：** FreeHubView 新增 `JethubEnabled`（以 manager 真相复核注册表里的 jethub- provider，防 SyncKeys 异步 hook 的毫秒级残留窗口）；`model_list`/`availability_overview`/`freehub_list` 仅列**已启用** provider（其模型列表本身已是 目录 ∩ EnabledModels——D 门控在 SyncKeys 收口）；`JethubReady` 收紧为「已启用 + ≥1 可路由账号（SyncKeys 选号池口径）」；18 工具 / REST 路径 / 只读红线 checkFreeHubWrite 不变；freehub_test.go 新增启用态枚举门控两用例。上一轮（阶段 A WebHub 移除）过程叙述见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-21，feat/harness-claim-credit —— FreeHub claim/credit AI 控制面）：** 新增 3 工具 `freehub_balance`（渠道级聚合 + lastClaim 快照；两维度分离——响应无模型可用性字段）/`freehub_claim`/`freehub_claim_all`（REST 镜像 + MCP，21 工具）；FreeHubView 扩展 6 方法（claim/余额数据面），app 层 freeHubView 桥接（harness 不 import jethub；AccountView 无凭据材料）；claim 守卫 = JethubEnabled + 账号级 enabled∧凭据（不过 checkFreeHubWrite、不受 readOnly 拦、不以 JethubReady 前置——决策 a）；zcode 结构化 skipped（requiresBrowserCarrier）；claim_all 串行 ≥500ms + 120s 预算 + dryRun 零上游；既有 18 工具的只读红线/枚举口径/错误码不变。上一轮（启用开关口径收敛）过程叙述见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -38,7 +38,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - **`modalityProfile` 快捷映射**（7 个）：`text-only`→[text]、`text+image`→[text,vision]、`text+image+video`→[text,vision,video]、`image-generate`→[image-generate]、`image-edit`→[image-edit]、`image-generate+edit`→[image-generate,image-edit]、`embedding`→[embedding]；写入时展开为标签，读取时归并。
 - **历史配置推断**：无 `Capabilities` 时 `InferCapabilities` 按 `Kind` + `Note` 关键词只读推断（`capabilitySource="inferred"`），不破坏原配置；显式声明 → `"explicit"`。
 
-## 5. 18 工具 / REST 端点
+## 5. 21 工具 / REST 端点
 
 统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 14 个：`UNAUTHORIZED`(401)/`AUTH_TOKEN_REQUIRED`(401)/`READ_ONLY_MODE`(403)/`FREEHUB_READ_ONLY`(403)/`NOT_FOUND`(404)/`CONFLICT`(409)/`VALIDATION_ERROR`(422)/`FREEHUB_NOT_READY`(503)/`RATE_LIMITED`(429)/`NO_AVAILABLE_KEY`(502)/`UPSTREAM_ERROR`(502)/`UPSTREAM_UNREACHABLE`(502，上游网络不可达——connection refused/DNS 失败/端口未监听，区别于 Key 配额耗尽；details 含 keyCount/lastErrorCategory 等诊断)/`UPSTREAM_TIMEOUT`(504)/`INTERNAL_ERROR`(500)。
 
@@ -46,6 +46,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 |---|---|---|
 | A 可用性 | `availability_overview`（每 Provider 附运行时健康态 healthStatus ready/degraded/exhausted/unready + cooldownKeyCount + nextCooldownResetSec + lastError；模型可用判定与 `model_list?onlyAvailable` 共用 `isModelAvailable` 单一入口：Provider 激活态 + 普通 Provider 活跃未全冷却 Key + FreeHub 桥接就绪态；Key 冷却统计经 `keyCooldownStats` 与 Invoke 错误 details 完全同口径，FreeHub Provider 就绪后同样按 Key 冷却判定 degraded/exhausted） | `GET /api/harness/availability` |
 | A FreeHub | `freehub_list` | `GET /api/harness/freehub` |
+| A FreeHub claim/credit | `freehub_balance`（渠道级聚合 + lastClaim 快照 + claimable 能力位；**两维度分离**——响应无任何模型可用性字段，note 明示口径）、`freehub_claim`（单渠道每日领取；accountId 省略 = 全部启用+凭据账号串行 ≥500ms；dryRun 零上游；includeOnboardingTasks opt-in；zcode 结构化 skipped）、`freehub_claim_all`（全部已启用可领渠道批量；≥500ms 串行 + 120s 预算；单账号失败不阻断；already-claimed 幂等） | `GET /api/harness/freehub/balance`、`POST /api/harness/freehub/claim`、`POST /api/harness/freehub/claim-all`（claim-all 空 body 合法） |
 | B Provider | `provider_list/get/create/update/delete` | `GET/POST /api/harness/providers`、`GET/PATCH/DELETE /api/harness/providers/{id}` |
 | C Key | `key_list/add/update/delete` | `GET/POST /api/harness/providers/{pid}/keys`、`PATCH/DELETE .../keys/{kid}`（删除同步清理 `Selector.manualPins` + `QuotaTracker`） |
 | D Model | `model_list/upsert/delete` | `GET /api/harness/models`（providerId/managementMode/onlyAvailable/protocol/capability/modalityProfile/kind/quotaType/includeCombos 筛选）、`PUT/DELETE /api/harness/providers/{pid}/models/{mid}` |
@@ -64,6 +65,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - 探测/调用：JetHub 经进程内 ProxyHandler 真实桥接；未就绪 → `503 FREEHUB_NOT_READY`，**绝不触发登录/浏览器**。
 - `freehub_list` 只读视图：JetHub 桥接 Provider 的前缀/可用模型列表/就绪状态（webhub 条目已随模块移除）。
 - **枚举口径（feat/freehub-adjust B+D+E）**：`model_list` / `availability_overview` / `freehub_list` 仅列**已启用**的 jethub provider——`FreeHubView.JethubEnabled` 以 manager 真相复核（防 SyncKeys 异步 hook 的毫秒级注册表残留窗口）；其模型列表本身已是「目录 ∩ EnabledModels」（D 门控在 SyncKeys 收口）。`JethubReady` = 已启用 + ≥1 可路由账号（SyncKeys 选号池口径）。`provider_list`/`provider_get` 是管理视图，不做启用态过滤（决策 3 管理面保留）。
+- **claim/credit 工具例外（feat/harness-claim-credit，决策 a）**：`freehub_claim`/`freehub_claim_all` 是上游「领取收益」操作——**不过 checkFreeHubWrite**（该守卫防「写 TinyLab 配置」；claim 不写 config.yaml，过了会恒 403 误杀全部目标渠道），也**不受 harness.readOnly 拦**（与 probe/invoke 有真实副作用不拦的先例一致）。门控 = `JethubEnabled` + 账号级 enabled∧有凭据（**不用 JethubReady 前置**——HasRoutableAccount 口径过严：永久锁/policyBlocked 账号不能推理但可能可 claim）。禁用 provider 在 balance 面不可见、claim 返回 503 `FREEHUB_NOT_READY` reason=disabled。`freehub_balance` 只读。响应红线：无任何 key 材料字段；`freehub_balance` 无任何模型可用性字段（两维度分离——渠道级 credit ≠ 模型级可用性，note 明示口径）。claim 走与 web handler **同一套 core claim 函数**（jethub 统一分发入口，继承 already-claimed 幂等/设备代次/Cap PoW/时区/refresh 前置/余额缓存失效副作用）；zcode 是唯一 AI 不可控 claim（真实浏览器载体页），结构化 skipped reason=requiresBrowserCarrier（决策 c）。
 
 ## 7. pinnedKeyID 探活闭环（`proxy/pinned_key.go` + `service.go`）
 
@@ -92,6 +94,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 | 变更 | 同步点 |
 |---|---|
 | 新增工具/端点 | `service.go`（操作实现）+ `types.go`（`ToolMeta`/路由表）+ `http_handler.go`/`mcp_handler.go`（挂载）+ 本文 §5 表 + PROJECT_MAP §13s |
+| 新增/修改 FreeHub claim/快照 | `freehub_credit.go`（3 工具 + FreeHubView 本地类型）+ `service.go`（接口扩展 + CallTool）+ `types.go`（工具表）+ `http_handler.go`（挂载）+ app 桥接 `harness_freehub.go` + jethub 数据面 `claim_snapshot.go`/`claim_dispatch.go`（**21 家分发表——新增渠道 claim 路由必须同步**）+ 本文 §5/§6 + jethub-architecture §2.2 |
 | 错误码增减 | `types.go` 错误码表 + schema 自发现输出 + 本文 §5 |
 | 能力标签/profile 增减 | `types.go` 词表 + `model_modality_test.go` + 本文 §4 |
 | 鉴权策略 | `auth.go` + `auth_mcp_test.go` + 本文 §3 |

@@ -1,3 +1,12 @@
+## 2026-12-21 — feat/harness-claim-credit：FreeHub claim/credit AI 控制面（快照数据面 + 统一 claim 入口 + harness 3 工具）
+
+- **jethub 快照数据面**：accounts.json 顶层 `claimSnapshots`（accountID→{provider,at,balanceAfter,unit,delta,coversToday}；照 EnabledModels 先例原子写；**不进 BackupPayload**——导入丢快照为已接受代价，不内嵌 accountEntry 以免随备份流进流出被「同 id 整体替换」抹掉）；`RecordClaimSnapshot`/`LastClaimSnapshots`（At 降序）/`AccountBalance`（balanceForAccount 活查询封装——领后快照必走它，渠道级聚合有 120s TTL 可能回领前值）。
+- **统一 claim 分发**：`ClaimDailyForAccount`（21 家 provider→core 函数表 `dailyClaimDispatch`；zcode 不在表内——`ClaimCapabilityOf`=browser-carrier + 哨兵错误）+ `ClaimOnboardingForAccount`（loomy/raccoon/magicrew 异构响应归一，manualRequired 如实透传）。web handler 仍直调各 core 函数（零行为变化），harness 经统一入口——两边最终调同一套 core。`writeClaimOutcome` 真领到时加 `RecordClaimOutcomeSnapshot`（决策 e：web 面板每日 claim 同落领后快照；**领后余额查询失败→不记快照**，claim 结果不受反噬；响应形状零变化）。
+- **harness 3 工具**：`freehub_balance`/`freehub_claim`/`freehub_claim_all`（MCP+REST 21 工具；REST 镜像 GET /freehub/balance、POST /freehub/claim、POST /freehub/claim-all，claim-all 空 body 合法）。FreeHubView 扩展 6 方法（ProviderClaimMeta/ProviderBalanceSummary/ClaimDaily/AccountBalance/RecordClaimSnapshot/LastClaimSnapshots），app 层 freeHubView 桥接（harness 仍不 import jethub；AccountView 只含 id/nickname/enabled/hasCredential）。claim 门控 = JethubEnabled + 账号级 enabled∧凭据（不过 checkFreeHubWrite、不受 readOnly 拦——决策 a；不以 JethubReady 前置）；claim_all ≥500ms 串行 + 120s 预算 + dryRun 零上游 + 单账号失败不阻断 + already-claimed 幂等；zcode/无能力渠道结构化 skipped（决策 c）。两维度分离红线：balance 响应无任何模型可用性字段、全部响应无 key 材料字段。
+- **与设计方案的偏离**（均已在交付报告说明）：① FreeHubView 增 `ProviderBalanceSummary`（设计 §2.5 方法清单缺渠道级聚合，而 §2.2 响应 schema 需要 groups/okCount/failedCount）；② `RecordClaimSnapshot` 接口签名返回 error（设计无返回值——诚实失败红线要求 snapshotRecorded 反映真实落盘）；③ balance 响应增 `balanceError` 字段（null 余额无原因会误导）；④ claim_all summary 增 `planned`/`skippedAccounts` 计数（dryRun 与账号级跳过需要诚实汇总）。
+- **测试**：jethub 14 个（快照往返/覆盖/文件兼容/备份不携带/三分支降级 + 分发守卫/错误路径/minimax core 路由真实性/onboarding 归一两态）+ harness 17 个（门控/契约/dryRun 零调用/快照流程与双降级/幂等/预算耗尽/单点失败不阻断/REST 表面/写守卫回归）；auth_mcp_test.go 工具计数 18→21 同步。
+- **文档**：harness-architecture §5/§6/§10 + ai-harness-guide §2/§3 + jethub-architecture §2.2 + 本文速查表/§13s/§13n + AGENTS.md 速查表/文档清单（同轮）。
+
 ## 2026-12-20 — feat/freehub-adjust R2：审核员建议修 5 项
 
 - **state 快照 webhub 伪 key 定性**：`state.yaml` key 快照中的 webhub 伪 key 是旧构建孤儿条目（webhub 已随阶段 A 整包移除）。启动恢复时 `registry.RestoreKeyState` 因 provider 已不存在而跳过（registry/state.go「returned so the caller can skip it」）——**无害残留，不做自动清理**（审核员定性：清理收益低于误删风险；如需清除可手动删除 state.yaml 重建）。

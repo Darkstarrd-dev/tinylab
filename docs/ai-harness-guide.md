@@ -15,7 +15,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 |---|---|---|
 | `/.well-known/ai.json` | GET | **机器可读引导文档**（惯例路径，AI Agent 第一跳）：服务名、版本、`buildCommit`（运行版本短 sha）、`mcpEndpoint`、`schemaEndpoint`、`authRequired`、信任边界、直连提示 |
 | `/api/harness` | GET | 根摘要路由：指向各入口的端点地图 |
-| `/api/harness/schema` | GET | **完整自发现 Schema**：18 工具/端点的参数 Schema、错误码表、modalityProfile 映射 |
+| `/api/harness/schema` | GET | **完整自发现 Schema**：21 工具/端点的参数 Schema、错误码表、modalityProfile 映射 |
 | `/mcp` | GET | MCP SSE 通道协商：不带 `Accept: text/event-stream` → 立即返回 200 JSON 能力元信息（不挂起）；带该 Accept 头 → 建立 SSE（首帧 `: tinylab-mcp-ready` 注释 + 每 20s 心跳） |
 
 `GET /.well-known/ai.json` 响应示例（统一信封包裹，字段与实现一致）：
@@ -114,7 +114,8 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 | **Bearer Token** | `harness.token` 非空时须携带 `Authorization: Bearer <token>`（常量时间校验）；token 纳入 `config.yaml` 静态加密，`GET /api/settings` 仅回 `hasToken: bool` |
 | **Fail-Closed** | `security.passwordEnabled == true` 且未配置 `harness.token` → 所有 Harness 端点 `401 AUTH_TOKEN_REQUIRED`（管理 UI 有密码时 AI 端口绝不裸奔） |
 | **零配置直连** | 未开密码且未配 token → 本机回环直接可用（`authRequired: false`） |
-| **只读模式** | `harness.readOnly == true` → 一切写操作 `403 READ_ONLY_MODE` |
+| **只读模式** | `harness.readOnly == true` → 配置写操作 `403 READ_ONLY_MODE`（invoke/probe/freehub_claim* 有真实副作用但不拦，见下两行） |
+| **FreeHub claim 例外** | `freehub_claim`/`freehub_claim_all` 是上游「领取收益」操作：不过 `FREEHUB_READ_ONLY`（该守卫只拦配置写）、也不受 readOnly 拦（与 invoke/probe 同先例）；门控 = provider 已启用 + 账号启用∧有凭据。`freehub_balance` 只读。三工具响应均无 key 材料字段；balance 响应无模型可用性字段（两维度分离） |
 | **API Key 只写不读** | 任何接口/Trace **绝不返回 Key 明文**：`key_list` 等仅回掩码 + 指纹 + 健康元数据；`key_add`/`key_update` 的 `key` 字段只进不出 |
 | **FreeHub 严格只读** | JetHub（`APIType=jethub`，前缀 `jethub-`）的一切 Provider/Key/Model 写操作 → `403 FREEHUB_READ_ONLY`；仅开放状态/模型展示与经由真实代理的调用/测试/Trace |
 | **FreeHub 不弹窗** | FreeHub Provider 未就绪时调用返回 `503 FREEHUB_NOT_READY`，**绝不自动启动浏览器/触发登录** |
@@ -123,7 +124,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 
 ---
 
-## 3. 18 个核心工具 / REST 端点速查表
+## 3. 21 个核心工具 / REST 端点速查表
 
 MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之等价（`{id}` 等占位符替换为实际值）。
 
@@ -133,6 +134,9 @@ MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之�
 |---|---|---|
 | `availability_overview` | `GET /api/harness/availability` | 每个 Provider 的 Key/模型计数、可用模型数、FreeHub 就绪状态、运行时健康（`healthStatus`: ready/degraded/exhausted/unready、`cooldownKeyCount`、`nextCooldownResetSec`、`lastError`）与 Combo 摘要 |
 | `freehub_list` | `GET /api/harness/freehub` | JetHub 只读视图：桥接 Provider、前缀、模型清单（仅**已启用** provider 与**已开启**模型）、就绪状态（已启用 + ≥1 可路由账号）。绝不返回凭据 |
+| `freehub_balance` | `GET /api/harness/freehub/balance?providerId=` | Free Hub 余额：渠道级当前值（credit 维度聚合，120s/15s TTL 缓存）+ 领后快照 `lastClaim` + `claimable` 能力位。**两维度分离**：响应不含任何模型可用性字段（模型可用性用 `availability_overview`）。providerId 省略 = 全部已启用且有余额数据面的渠道 |
+| `freehub_claim` | `POST /api/harness/freehub/claim` | 单渠道每日领取（与 web 面板同一套 core claim 函数；already-claimed 幂等）。accountId 省略 = 该渠道全部启用+凭据账号串行（≥500ms）；`dryRun` 零上游调用；`includeOnboardingTasks` opt-in 附加一次性新人任务（默认关）。zcode → 结构化 skipped（需真实浏览器载体页，引导面板手动）。**不受 readOnly 拦**（上游领取收益操作；见 §2 claim 例外行） |
+| `freehub_claim_all` | `POST /api/harness/freehub/claim-all` | 全部已启用可领渠道批量每日领取：串行 ≥500ms + 120s 总预算（超预算 skipped reason=budget-exhausted）；单账号失败不阻断；禁用渠道不可见；无 claim 能力渠道与 zcode 列入 skipped。`dryRun` 零上游调用。部分成功是正常态（summary 计数 + 逐条明细） |
 
 ### B. Provider CRUD（FreeHub 严禁写操作）
 

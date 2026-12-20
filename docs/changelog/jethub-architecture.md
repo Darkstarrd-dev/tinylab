@@ -1,3 +1,12 @@
+## 2026-12-21 — feat/harness-claim-credit：claim 快照数据面 + 统一 claim 分发入口（本文档同轮 §2.2）
+
+- **accounts.json 顶层 `claimSnapshots`**（照 EnabledModels 先例：saveAccountsLocked 原子写 + m.mu 锁纪律；同账号覆盖写只留最近一次）。**不进 BackupPayload**（导入丢快照为已接受代价；不内嵌 accountEntry——字段会随备份 payload 流进流出且被「同 id 整体替换」抹掉）。
+- **统一 claim 分发**：`ClaimDailyForAccount`（21 家 provider→core 函数表；zcode 不在表内——`ClaimCapabilityOf`=browser-carrier + `ErrClaimRequiresBrowserCarrier` 哨兵）+ `ClaimOnboardingForAccount`（loomy earned>0→claimed / raccoon 透传 / magicrew map 归一，manualRequired 如实进 message）。web handler 仍直调各 core 函数（零行为变化），harness 经统一入口——两边最终调同一套 core。
+- **`RecordClaimOutcomeSnapshot` 挂 writeClaimOutcome**（决策 e）：真领到（claimed）才主动查一次领后余额（AccountBalance 活查询）再落盘；查询失败→不记快照（与 harness 路径同降级语义），claim 结果不受反噬；响应形状零变化。raccoon `/raccoon/onboarding` 路由走 writeClaimOutcome 随之覆盖；loomy/raccoon(onboarding/claim)/magicrew 专用 onboarding 端点与 codearts/benefit 不经该点、不覆盖。
+- **`Manager.AccountBalance`** = balanceForAccount 单点分发的活查询封装——领后快照必走它（渠道级聚合 BalanceSummaryOf 有 120s TTL，可能返回领前缓存值）。
+- **`dailyClaimDispatch` 表是可 claim 判据唯一来源**：新增渠道 claim 路由必须同步（`TestDailyClaimDispatchTableGuard` 钉住 21 家规模与成员 + 22 条 web claim 路由 − zcode 全分类守卫）。
+- 测试 14 个：快照往返/覆盖写/文件兼容（旧文件无字段 + 新文件未知字段）/备份不携带/非 claimed 零动作/余额失败不记/成功路径（mock minimax FLAT 信封）；分发分类/表守卫/错误路径/minimax core 路由真实性/onboarding 不支持渠道/ magicrew 归一两态。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 B+D+E：provider/模型启用开关 + 口径收敛
 
 - **B（provider 开关）**：accounts.json 新增 `enabledProviders`（缺失=默认关闭；显式 false=用户关闭，迁移绝不顶开）。`SyncKeys` 入口门控：禁用 provider 经 `removeBridgedProvider` 整体退出注册表（前缀保留，重开自动恢复——与零 key 恢复机制同构）。`SetProviderEnabled` 落盘后走凭据 hook→SyncKeys（与 SetCredential 同路径）。新端点 `PUT /api/jethub/providers/{id}/enabled`。`listProviders` 排序：开启组在前 + DisplayName 字母序（大小写不敏感，ID tiebreak；决策 5，后端单一真相）。

@@ -1,6 +1,6 @@
 # Free Hub (jethub) 架构
 
-> **最后核对：** 2026-12-20（**feat/freehub-adjust 阶段 B+D+E —— provider/模型启用开关**：accounts.json 两级开关 `enabledProviders`/`enabledModels`（默认关闭）+ 一次性 grandfather 迁移（§2.1）；SyncKeys 门控（禁用退出注册表）与模型白名单（目录 ∩ EnabledModels，仅列出/显示门控）；`PUT .../enabled` + models PUT enabled 语义；面板 toggle 与「未开启」标注；备份双向兼容；harness 枚举口径收敛）。上一轮（阶段 A WebHub 移除）：jethub 代码零改动，仅 browserlaunch 注释清理——过程叙述见 docs/changelog/jethub-architecture.md。
+> **最后核对：** 2026-12-21（**feat/harness-claim-credit —— claim 快照数据面 + 统一 claim 分发入口**：accounts.json 顶层 `claimSnapshots`（§2.2；照 EnabledModels 先例原子写；**不进 BackupPayload**，导入丢快照为已接受代价）；`ClaimDailyForAccount`/`ClaimCapabilityOf`/`ClaimOnboardingForAccount` 统一分发（21 家分发表，与 web handler 同一套 core 函数；zcode=浏览器载体哨兵）；`RecordClaimOutcomeSnapshot` 挂 writeClaimOutcome（决策 e——web 每日 claim 真领到同落领后快照）；`Manager.AccountBalance` 活查询封装（领后快照必走）。harness 3 工具消费该数据面，见 harness-architecture.md §5/§6）。上一轮（feat/freehub-adjust 阶段 B+D+E 启用开关）过程叙述见 docs/changelog/jethub-architecture.md。
 > **R1 上游同步落地（2026-10-02，dsh-codearts-auth @ `e06283c` / 分支 `7dd3422`）：** codearts 4004.200 去 `maas_type` 同 Key 重试一次（§6.4，ref 3bf2be7）+ 输出上限收敛 65536（§6.4，ref 916c647/da0a2ad）+ 续期终态判据/refreshable 镜像/per-credential 串行/30min 调度器（§3.7，ref cf5edab）；qoder 每日活动 10:00（UTC+8）刷新窗口（§6.6，ref 1b65a5c）；minimax tool 孤儿剔除与 assistant/结果配对不变量（§6.1，ref c74e0c2）；cline 静态表并入 models.dev 18 条（§6.3，ref caf675e）；**新增 OpenCode Zen provider**（apikey 登录模式 §3.8 + 协议要点 §6.5，ref 分支 7dd3422；匿名通道已真机验证 200）。上游同步流程与 R1 待办勾销见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md)。
 >
 > **R2 落地（2026-10-02）：新增 ZCode provider（智谱 z.ai 免费额度通道）** —— 13 个 provider。Anthropic Messages 协议桥 + 3012 准入身份块/日期块（逐字内置、sha256 锁死）+ 官方 CLI 设备授权登录 + token 桶余额 + 本地载体页 captcha 的每日领取；真机验证：登录 init / 余额 / 目录 / 推理 200（无 3012）见 §6.7。⚠️ **R4-1（2026-10-05）删除了「导入官方客户端凭据」旁路**（安全/正确性/一致性三条理由见 §6.7）。上游同步中该 provider 原判「不搬」（captcha 依赖桌面窗口）—— R2 重估的依据与差异记录见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md) §6 R2。
@@ -13,6 +13,7 @@
 > - 新增/修改 provider 适配（登录/续期/签名头族/模型表）→ §6 矩阵 + `internal/jethub/` 对应文件；**登录流必须走 §3.2 的独立 context + SettleAndCleanup 约束 + `httpClient(provider)` 代理分派**
 > - **修改账号卡片显示的信息（额度行门控/单位标签/分桶/hover 明细/账号规格/序号/按钮/匿名标记）→ §3 + `internal/jethub/manager.go`（`ProviderMeta.HasBalance` 是前端渲染额度行的**唯一**门控）+ `codearts_credits.go`（`CreditBalance`/`CreditPackage` DTO）+ 各 `*_credits.go`/`*_provider.go`（填充到期字段与池）+ `credit_window.go` + `web/static/jethub.js`/`i18n.js`/`style-jethub.css` + **`internal/api/jethub/balance_capability_test.go`（能力位↔路由双向守卫、领取语义位）+ `internal/jethub/credit_fields_test.go` + `web/jethub.test.js` 三组用例**
 > - **修改渠道级余额合计 / Monitor 页 Provider 列的余额读数 → §6.9 + `internal/jethub/balance_summary.go`（归一单位求和、失败账号不进合计、两档 TTL、空轮次不缓存、`InvalidateBalanceSummary` 的锁序）+ `internal/api/jethub/balances.go`（`GET /api/jethub/balances`，**路径不得改成 `/balance`**）+ `web/static/monitor/monitor_quota.js`（`jethubProviderIdOf` 靠 `apiType==='jethub'` 判定，**不靠名字猜**；格式化**复用** `jethub.js` 的 `__jethubFormatUnits`，不得另写 M/K 口径）+ `style-monitor.css` + `web/monitor-quota-balance.test.js`**
+> - **修改 claim/快照/统一分发 → §2.2 + `internal/jethub/claim_snapshot.go`（快照持久化 + RecordClaimOutcomeSnapshot）+ `claim_dispatch.go`（**21 家分发表——新增渠道 claim 路由必须同步 `dailyClaimDispatch` 与 `TestDailyClaimDispatchTableGuard`**）+ `internal/api/jethub/claim_outcome.go`（writeClaimOutcome 信封点）；harness 消费面 = `internal/harness/freehub_credit.go`（3 工具）+ `internal/app/harness_freehub.go`（FreeHubView 桥接）
 > - **修改账号顺序/选号优先级（拖拽排序）→ §3 + `Manager.ReorderAccounts` + `PUT /providers/{provider}/accounts/order` + `bridge.go::SyncKeys`（key `Priority` 按池内位置；**不得**再按 ID 重排）+ 前端拖拽与序号徽标 + `internal/jethub/order_test.go`**
 > - **修改 per-key 出口代理（opencode per-account proxy）→ §3.10 + `internal/config/types.go`（`Key.Proxy`）+ `internal/proxy/handler.go`（`keyProxyClientsFor`）+ `internal/proxy/upstream.go`（`upstreamClientFor`/`streamClientFor` 的 per-key 分支，**优先级高于 provider 级**）+ `internal/jethub/bridge.go`（`SyncKeys` 写 `Proxy`）+ `internal/jethub/sessions.go`（`SetAccountProxy`/`httpClientForAccount`）+ `internal/api/jethub/opencode.go`（`PUT /opencode/proxy`）+ `internal/jethub/probe.go`（探针同源）+ 前端「代理」按钮 + **`internal/proxy/perkey_proxy_test.go`（设了会绕 + **没设的不绕**）与 `internal/jethub/account_proxy_test.go`**
 > - **修改限额重置标记的写入链路 → §3.1 + `internal/rotation/selector.go`（`SetRateLimitObserver`）+ `cooldown.go`/`nim.go`（四条写锁路径）+ `internal/app/app.go`（组合根注入）+ `manager.go::UpdateModelRateLimit`（只延长不缩短）+ `ratelimits.go::parseRateLimitResetTime` + `internal/rotation/ratelimit_observer_test.go`**
@@ -60,7 +61,7 @@
 
 - `credentials.json`：`{provider → credentialRef → 凭据 JSON}` 整体 AES-GCM 加密信封（`{"enc":"..."}`）；**加密密钥是 Free Hub 自持的 `{dir}/key`（0600，首次使用时生成）**。
 - ⚠️ **密钥归属（真实缺陷，2026-10-01）**：早期实现直接用 `config.Security.EncryptionKey`，而那把钥匙的生命周期属于**密码保护**——关闭密码保护会**清空**它（`api/settings/register.go`），设置密码又会**轮换**它。于是**任何未开密码保护的安装（默认状态）都无法保存凭据**：登录走到落盘一步必然报 `jethub: no encryption key available for credentials storage`（用户实测 minimax 报障）。现在密钥由 Free Hub 自持，与密码保护彻底解耦；传入的 config 密钥仅作**一次性迁移**用（若旧文件能用 config 密钥解开则采纳并改用自持密钥重加密，之后即使密码保护被关闭/轮换也不受影响）。
-- `accounts.json`：账号索引 + 模型黑名单 + 前缀映射 + `permanentLocks` + `proxyEnabled` + **启用开关** `enabledProviders`/`enabledModels`/`enabledMigrated`（§2.1，feat/freehub-adjust B+D）（`accountsFile`，与原版 JetHubConfig 同构——§1.5 备份兼容前提）。**账号索引不需要密钥**（这也是为什么本缺陷下"账号能建、凭据存不下"的表现具有高度辨识度）。
+- `accounts.json`：账号索引 + 模型黑名单 + 前缀映射 + `permanentLocks` + `proxyEnabled` + **启用开关** `enabledProviders`/`enabledModels`/`enabledMigrated`（§2.1，feat/freehub-adjust B+D）+ **claim 快照** `claimSnapshots`（§2.2，feat/harness-claim-credit）（`accountsFile`，与原版 JetHubConfig 同构——§1.5 备份兼容前提）。**账号索引不需要密钥**（这也是为什么本缺陷下"账号能建、凭据存不下"的表现具有高度辨识度）。
 - 两者均 `fsutil.AtomicWrite` 原子写；`Manager` RWMutex 双锁。
 - `machine_id` 类设备标识是**插件生成并随凭据持久化的随机 UUID**（qoder）或确定性派生（trae），非硬件指纹。
 
@@ -77,6 +78,17 @@
 - **API**：`PUT /api/jethub/providers/{id}/enabled {enabled}`（`SetProviderEnabled` → 落盘 → 凭据 hook → SyncKeys）；`PUT /api/jethub/providers/{id}/models {modelId, enabled}`（旧 `disabled` 字段兼容映射 `enabled = !disabled`，一版本后废弃）；`POST /api/jethub/providers/{id}/models/batch-delete`（body `{modelIds:[...]}`；旧名保留一版本兼容）= 批量关闭；`DELETE /api/jethub/providers/{id}/models` = 全部开启；`listProviders` 排序 = 开启组在前 + DisplayName 字母序（决策 5，后端单一真相）。
 - **UI**（jethub.js）：prefix 行 Save/Clear 右侧 provider 开关 toggle + 左栏开/关徽标；模型行每行一个开启 toggle（取代 删除/恢复 按钮），未开启模型置灰 + 「未开启」徽标（目录新模型默认未开启，列表不会显得坏了）；provider 关闭时模型区标注「仅供管理查看」。
 - **备份**：`enabledProviders`/`enabledModels` 进备份（omitempty；旧构建读到未知字段按 JSON 惯例忽略）；导入时带字段整体替换、旧格式（缺字段）保持当前态；导入**重装**迁移标记，handler 导入后立即 `MigrateEnableState` + 重同步。
+
+### 2.2 claim 快照与统一 claim 分发入口（feat/harness-claim-credit，2026-12-21）
+
+「上一次 claim 之后的值」数据面 + harness AI 控制面的 jethub 侧基建（harness 工具面见 harness-architecture.md §5/§6）：
+
+- **`claimSnapshots: {accountID → ClaimSnapshot}`**（accounts.json 顶层；照 EnabledModels 先例：`saveAccountsLocked` 原子写 + `m.mu` 锁纪律）：`ClaimSnapshot{provider, at(ms), balanceAfter, unit, delta, coversToday}`——同账号最近一次**真领到**（kind=claimed 且领后余额查询成功）的快照，覆盖写（历史保留是 YAGNI）。
+- **不进 BackupPayload**：ExportBackup 只挑特定字段——备份导入丢快照是已接受的运行时状态代价（原版 Jet Hub 备份往返不被触碰）。不采用 accountEntry 内嵌（字段会随 payload 流入导出/导入，且「同 id 整体替换」语义会抹快照）。
+- **记录时机（决策 e）**：① harness claim 路径（freehub_claim/claim_all：claim 成功 → `AccountBalance` 活查询 → `RecordClaimSnapshot`）；② web `writeClaimOutcome` 公共信封点（`RecordClaimOutcomeSnapshot`：真领到时主动查一次领后余额再落盘——web 面板每日 claim 同进 lastClaim）。4 个 onboarding 专用端点与 codearts/benefit 不经信封点、不覆盖（raccoon `/raccoon/onboarding` 路由本就走 writeClaimOutcome，随之覆盖）。**领后余额查询失败 → 不记快照**（snapshotRecorded=false 语义），claim 结果本身不受反噬。
+- **统一 claim 分发入口**（`claim_dispatch.go`）：`ClaimDailyForAccount(ctx, accountID, timezoneID)` = provider → 21 家 core claim 函数表（`dailyClaimDispatch`；zcode **不在表内**——`ClaimCapabilityOf` 返回 `browser-carrier`，调用方产出结构化 skipped；哨兵 `ErrClaimRequiresBrowserCarrier`）。web handler 仍直调各 core 函数（零行为变化），harness 经统一入口——**两边最终调用同一套 core 函数**（继承 already-claimed 幂等/trae 设备代次/baizhi·monkeycode Cap PoW/minimax 时区/autoclaw refresh 前置）。`ClaimOnboardingForAccount` 归一 loomy/raccoon/magicrew 的异构响应为 ClaimOutcome（magicrew first_ai_work 人工任务如实进 message，不代领不谎报）。
+- **`Manager.AccountBalance`** = `balanceForAccount` 单点分发的活查询封装——**领后快照必走它**：渠道级聚合 `BalanceSummaryOf` 有 120s TTL，可能返回领前缓存值。
+- **`dailyClaimDispatch` 表是 harness 工具面可 claim 判据的唯一来源**：新增渠道的 claim 路由必须同步本表（`TestDailyClaimDispatchTableGuard` 钉住 21 家规模与成员，`ClaimCapabilityOf` 对 22 条 web claim 路由 − zcode 全分类）。
 
 ## 3. Free Hub UI（Settings 内嵌）
 

@@ -1,3 +1,13 @@
+## 2026-12-21 — feat/harness-claim-credit：FreeHub claim/credit AI 控制面（本文档同轮）
+
+- 新增 3 工具：`freehub_balance`（渠道级聚合 + lastClaim 快照 + claimable 能力位；**两维度分离**——响应无任何模型可用性字段，note 明示口径；providerId 省略 = 全部已启用且有余额数据面渠道）/`freehub_claim`（单渠道；accountId 省略 = 全部启用+凭据账号串行 ≥500ms；dryRun 零上游；includeOnboardingTasks opt-in 默认关；zcode 结构化 skipped requiresBrowserCarrier）/`freehub_claim_all`（全部已启用可领渠道；≥500ms 串行 + 120s 预算超预算 skipped budget-exhausted；单账号失败不阻断；already-claimed 幂等；禁用渠道不可见、无能力渠道/zcode 进 skipped）。
+- REST 镜像：`GET /api/harness/freehub/balance?providerId=`、`POST /api/harness/freehub/claim`、`POST /api/harness/freehub/claim-all`（空 body 合法——decodeHarnessJSONOptional）；MCP tools/list 18→21（auth_mcp_test.go 计数与 initialize instructions 文案同步）。
+- FreeHubView 扩展 6 方法 + 本地类型（ClaimMeta/AccountView/ClaimOutcomeView/ClaimSnapshotView/BalanceSummaryView/BalanceView/OnboardingView）；app 层 freeHubView 桥接——harness 不 import jethub，AccountView 绝不含凭据材料。
+- claim 守卫语义（§6 新 bullet）：不过 checkFreeHubWrite（防配置写；过了恒 403 误杀）、不受 readOnly 拦（决策 a，invoke/probe 先例）、不以 JethubReady 前置（口径过严）；门控 = JethubEnabled + 账号级 enabled∧凭据；禁用 → balance 不可见/claim 503 reason=disabled（details 携带）。
+- 领后余额与快照：仅 kind=claimed 才查（AccountBalance 活查询）并落快照；余额查询失败 → balanceAfter=null + snapshotRecorded=false + message 注明（不反噬领取）；快照落盘失败 → balanceAfter 仍有值 + snapshotRecorded=false + message 注明。
+- 与设计方案的偏离：FreeHubView 增 ProviderBalanceSummary（设计清单缺聚合方法）；RecordClaimSnapshot 返回 error（诚实失败）；balanceError 字段增补；summary 增 planned/skippedAccounts。
+- 测试：freehub_credit_test.go 17 个（含响应契约 grep 断言：无 key 材料字段、无模型可用性字段）。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 B+D+E：启用开关口径收敛（本文档同轮）
 
 - `FreeHubView` 新增 `JethubEnabled`；`model_list`/`availability_overview`/`freehub_list` 仅列已启用 jethub provider（manager 真相复核，防 SyncKeys 异步窗口）；`JethubReady` 收紧为「已启用 + ≥1 可路由账号」；`provider_list`/`provider_get` 管理视图不过滤（决策 3）。18 工具 / REST 路径 / 只读红线不变。详见 docs/changelog/PROJECT_MAP.md 同轮条目与 docs/jethub-architecture.md §2.1。

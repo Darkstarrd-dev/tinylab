@@ -1,4 +1,4 @@
-// service.go — Harness 单核 Service：18 个工具/REST 端点的共享实现。
+// service.go — Harness 单核 Service：21 个工具/REST 端点的共享实现。
 //
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
