@@ -584,9 +584,9 @@ func TestFreeHubClaimAllDryRunZeroUpstream(t *testing.T) {
 }
 
 func TestFreeHubClaimAllBudgetExhausted(t *testing.T) {
-	// 预算耗尽：预算≈0 时所有可领渠道在启动前即 skipped（budget-exhausted），
+	// 预算耗尽：负预算确保所有可领渠道在启动前即 skipped（budget-exhausted），
 	// 零上游调用；dryRun 不受预算约束。
-	fastPacing(t, 1) // 1ns：任何 elapsed 都超预算
+	fastPacing(t, -1) // 负预算确保首次检查即超，避免时钟粒度致 elapsed=0 的间歇漏跳
 	env := setupClaimEnv(t, testEnvOpts{})
 	resp, apiErr := env.Svc.FreeHubClaimAll(FreeHubClaimAllRequest{})
 	if apiErr != nil {
