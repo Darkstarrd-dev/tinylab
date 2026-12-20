@@ -163,30 +163,52 @@ func lobsteraiReadInstantMs(v any) (int64, bool, bool) {
 	}
 }
 
+// lobsteraiEnvelopeCodeZero 对齐上游信封判据 `(readNumberField(record,'code') ?? -1) !== 0`：
+// code 必须存在且为 0（数字或定点数字串形态；缺失/读不懂按失败，ref lobsterai.ts
+// readNumberField 同口径）。
+func lobsteraiEnvelopeCodeZero(obj map[string]any) bool {
+	v, ok := obj["code"]
+	if !ok {
+		return false
+	}
+	switch t := v.(type) {
+	case float64:
+		return t == 0
+	case string:
+		s := strings.TrimSpace(t)
+		if !isAllDigits(s) {
+			return false
+		}
+		n, err := strconv.ParseUint(s, 10, 64)
+		return err == nil && n == 0
+	}
+	return false
+}
+
+// lobsteraiExtractModelArray 提取 /api/models/available 的模型数组。信封判据与
+// 上游 readLobsteraiModelArray（ref lobsterai-adapter.ts）对齐——code 必须为 0，
+// data 为真机实测出现过的**两种**形状之一：
+//
+//	单层 {code:0, message:'success', data:[{modelId,...}]}  （2026-09-17 实测）
+//	双层 {code:0, msg:'OK', data:{data:[{modelId,...}]}}   （internal/upstream/client.go 记录）
+//
+// ⚠️ 旧实现找 data.models/data.list/data.items（从未观测到的投机形状）且缺
+// 双层 data.data 与 code 信封判定 ⇒ 双层形状恒解析 0 条、静默回落兜底表
+// （MiniMax 同型缺陷）。不要改回去；形状单测
+// TestLobsteraiExtractModelArrayShapes 反向锚定。
 func lobsteraiExtractModelArray(raw []byte) []any {
-	var anyDoc any
-	if err := json.Unmarshal(raw, &anyDoc); err != nil || anyDoc == nil {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 		return nil
 	}
-	if arr, ok := anyDoc.([]any); ok {
+	if !lobsteraiEnvelopeCodeZero(obj) {
+		return nil
+	}
+	if arr, ok := obj["data"].([]any); ok {
 		return arr
 	}
-	obj, ok := anyDoc.(map[string]any)
-	if !ok {
-		return nil
-	}
-	if data, ok := obj["data"].([]any); ok {
-		return data
-	}
 	if dataObj, ok := obj["data"].(map[string]any); ok {
-		for _, k := range []string{"models", "list", "items"} {
-			if arr, ok := dataObj[k].([]any); ok {
-				return arr
-			}
-		}
-	}
-	for _, k := range []string{"models", "list", "items"} {
-		if arr, ok := obj[k].([]any); ok {
+		if arr, ok := dataObj["data"].([]any); ok {
 			return arr
 		}
 	}
