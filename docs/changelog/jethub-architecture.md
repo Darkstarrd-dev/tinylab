@@ -1,4 +1,22 @@
-## 2026-12-08 — R12 上游全量同步（pin `9ffd65e` → `58b94521`）+ 移植全面审核 + 7 家新渠道（19 → 26 家）
+## 2026-12-20 — R13 上游同步（pin `58b94521` → `badd46fa`）：既有渠道 P0–P2 修复 + 新增 deveco/qurwork 两家渠道（26 → 28 家）
+
+**范围**：同步 `ref/deepseek-harness-codearts` 自 `58b94521` 至 `badd46fa` 的 123 commits。分两批落地：既有渠道 P0–P2 修复 + 2 家新渠道全链路。
+
+**既有渠道修复（按上游 commit 族）**：
+1. **P0**：MiniMax 签到官方签名（`c2a54229`/`9c266b83`/`bece605b`：完整 query 参数 + `yy`/`x-timestamp`/`x-signature` 签名头；凭据新增 `real_user_id`，存量回退 `user_id`，两者均缺 fail-closed）；Trae `X-Device-Id` 按 `uid` 现场派生 15 位纯数字（登录 URL 保持 hex32，存量凭据免重登）+ 结构化 1005 套餐拒绝识别（`e7621e3c`/`19d54b2f`/`0e27657b`）；MonkeyCode 默认 System 注入（`253bc8a0`/`bf4eb335`）。
+2. **P1**：Baizhi 400/422 额度文案优先（`eac699b8`/`0481f4c4`：先判上下文超限归 `invalid_request`，再走窄额度文案匹配归 `quota`；`insufficient` 须与 `point|credit|balance|quota` 共现、刻意排除 `tokens?`）；Qoder 排队去 10s 单次封顶 + 定时器清理（`dd297abd`/`a7470847`：遵守上游 `retry_after_ms/s`、受 300s 总预算约束）；LobsterAI 40302 受限保护 + 并发续期合并 + 报错脱敏（`1710a0cc`~`dd7878fb`：`policyBlockedAtMs` **绝不改写 `enabled`**；按账号合并并发续期并校验 `uid/user_id/uuid` 身份一致）；CodeArts 签到确认严谨判据（`38387b40`）。
+3. **P2**：Loomy 429 冷却 1h→5min + 集群提示 + SSE model 改写告警（`af17c9a7`/`571c8190`）+ 凭据环境变量覆写（`TINYLAB_LOOMY_ACCESS_KEY_ID/SECRET`，**用户口径**：仓库不留明文、不照搬上游 `<REDACTED>` 占位符，缺失 fail-closed）；Buddy `WWW-Authenticate` `error_description` 撤销识别 + 余额真实错误透出 + `prompt_cache_key` 会话隔离（`a783d35e`/`d82e01ce`/`6e40c8e9`）；目录手动强刷失败 keep-on-failure（`78e4d587`/`badd46fa`：`InvalidateCatalogCache`→`RefreshCatalogCache`）；签到后余额强刷门控（`4bd15696`：`outcome.kind=claimed` 才回源）。
+
+**新增渠道（26 → 28）**：
+- **deveco**（华为 DevEco Code，`59f980e1` 族）：回环 OAuth（127.0.0.1 首选 10101 回退随机端口）→ 两步换证（`temptoken/check` 浏览器 UA → `jwToken/check` 30m accessToken + ~30d jwtToken）；自研 SSE + `Session-Id` 会话池（TTL 30m、新建间隔 ≥12s）；结构化思考门控（`max_tokens >= 512`）；无每日签到（`HasCredits=false`）。协议要点见架构文档 §6.18。
+- **qurwork**（QuWork，`c8c8d222`/`496716a`/`b3b86c1`/`71b3c97` 族）：标准 OpenAI 网关 `https://llm.quwork.cn/v1` + Bearer `llm_token`（`refreshable: false`）；CDP 捕获 `localStorage['quwork-chat-auth']`（仅显式新建账号触发）；余额 `https://llm.rrzu.com/api/user/self`；/v1/models + v11 兜底表合并；HTTP 402 → `BillingLockError` 锁到 UTC+8 次日零点。
+- 守卫：provider 计数 26→28（`manager_test.go`）、display-name 表、`inference_url_test`（显式 InferURL）、`status_login_test`/`balance_capability_test` 双向、harness `freehub_test` 只读拦截。
+
+**前端**：签到余额强刷门控（`jethub.js` ⑩ 契约测试）+ 受限账号徽标（`policyBlockedAtMs`，受限 ≠ 停用）+ `i18n.js` en/cn 新键。
+
+**口径与不搬**：Qoder `COSY_VERSION` 保持 `1.1.79`；`src/rate-limit.ts`（P3 渠道级最小请求间隔）本轮不引入（sync 文档 §5 新行）；Today/TodayIntl、Doubao、AgnesCode、Marvis、AStudio、Aggregate/OpenAI Gateway/Cordis/React 面板/wreq-js、Gemini 延续 §5 不搬。
+
+**验证**：`go test -count=1 -race ./...` 全绿（58 包，CC=C:/msys64/ucrt64/bin/gcc.exe）；`node web/jethub.test.js`/`webhub.test.js`/`monitor-quota-balance.test.js` 全绿；`./build.ps1 -Variant default` 构建成功（tinylab.exe 43.62 MB）。## 2026-12-08 — R12 上游全量同步（pin `9ffd65e` → `58b94521`）+ 移植全面审核 + 7 家新渠道（19 → 26 家）
 
 **范围**：同步 `ref/deepseek-harness-codearts` 自 `9ffd65e` 至 `58b94521` 的 723 commits（612 非 merge commits），并逐一审核既有 19 家移植完整性与前后端缺口，按 7 个波次一次性完成落地。
 

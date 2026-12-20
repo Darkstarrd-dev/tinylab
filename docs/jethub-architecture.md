@@ -1,13 +1,13 @@
 # Free Hub (jethub) 架构
 
-> **最后核对：** 2026-12-08（**R12 全量上游同步与移植全面审核，pin `58b94521`，provider 19 → 26 家**：① 底座新增 `tool_schema.go`/`refresh_helper.go`/`cap_pow.go`/`cdp_capture.go`/`permanent_lock.go`（`PermanentLocks` 真落地选号/桥接过滤）、`balances` 6 路并发与 `codely` 补齐、统一目录与续期注册表；② 既有 19 家全部补齐远端目录/流内拦截/串行续期与协议修复（含 Trae SOLO→OpenAI 桥、ZCode 4.0+4.1.2+CDN GLM-5.4、ModelScope cn/intl+魔粒签到、OpenCode `/inference`+12 官方工具、Raccoon `/authorize`+真实每日签到等）；③ 新增 7 家渠道（`autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`）；④ 修复 `jethub.js` 8 项缺陷并清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 死代码。过程叙述见 `docs/changelog/jethub-architecture.md`。）
+> **最后核对：** 2026-12-20（**R13 上游同步，pin `58b94521` → `badd46fa`，provider 26 → 28 家**：① 既有渠道 P0–P2 修复全量落地（MiniMax 签到官方签名+`real_user_id`、Trae `X-Device-Id` 15 位数字派生+1005 套餐拒绝、MonkeyCode 默认 System 注入、Baizhi 400/422 额度文案优先、Qoder 排队去 10s 封顶+定时器清理、LobsterAI 40302 受限保护（`policyBlockedAtMs`，绝不改写 `enabled`）+并发续期合并+报错脱敏、CodeArts 签到严谨判据、Loomy 429 冷却 5min+model 改写告警+凭据环境变量覆写、Buddy `WWW-Authenticate` 撤销识别+余额失败透出+`prompt_cache_key` 会话隔离、目录手动强刷失败 keep-on-failure、签到后余额强刷门控 `outcome.kind=claimed`）；② 新增 `deveco`（华为 DevEco Code：回环 OAuth+两步换证+自研 SSE+`Session-Id` 会话池+结构化思考门控）与 `qurwork`（QuWork：标准 OpenAI 网关+CDP 捕获 `llm_token`+402 换号锁到 UTC+8 次日零点），§6.18；③ 前端受限账号徽标+签到余额强刷门控；④ 口径：Qoder `COSY_VERSION` 保持 `1.1.79`、Loomy 凭据环境变量覆写（`TINYLAB_LOOMY_ACCESS_KEY_ID/SECRET`）、`src/rate-limit.ts`（P3）不引入。验证：`go test -count=1 -race ./...` 全绿（58 包）+ 前端三测全绿 + `build.ps1 -Variant default` 构建成功。过程叙述见 `docs/changelog/jethub-architecture.md`）
 > **R1 上游同步落地（2026-10-02，dsh-codearts-auth @ `e06283c` / 分支 `7dd3422`）：** codearts 4004.200 去 `maas_type` 同 Key 重试一次（§6.4，ref 3bf2be7）+ 输出上限收敛 65536（§6.4，ref 916c647/da0a2ad）+ 续期终态判据/refreshable 镜像/per-credential 串行/30min 调度器（§3.7，ref cf5edab）；qoder 每日活动 10:00（UTC+8）刷新窗口（§6.6，ref 1b65a5c）；minimax tool 孤儿剔除与 assistant/结果配对不变量（§6.1，ref c74e0c2）；cline 静态表并入 models.dev 18 条（§6.3，ref caf675e）；**新增 OpenCode Zen provider**（apikey 登录模式 §3.8 + 协议要点 §6.5，ref 分支 7dd3422；匿名通道已真机验证 200）。上游同步流程与 R1 待办勾销见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md)。
 >
 > **R2 落地（2026-10-02）：新增 ZCode provider（智谱 z.ai 免费额度通道）** —— 13 个 provider。Anthropic Messages 协议桥 + 3012 准入身份块/日期块（逐字内置、sha256 锁死）+ 官方 CLI 设备授权登录 + token 桶余额 + 本地载体页 captcha 的每日领取；真机验证：登录 init / 余额 / 目录 / 推理 200（无 3012）见 §6.7。⚠️ **R4-1（2026-10-05）删除了「导入官方客户端凭据」旁路**（安全/正确性/一致性三条理由见 §6.7）。上游同步中该 provider 原判「不搬」（captcha 依赖桌面窗口）—— R2 重估的依据与差异记录见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md) §6 R2。
 >
 > **R3 上游同步落地（2026-10-04，dsh-codearts-auth @ `ff5e37d`）：** ① codearts `InferHub.4291.200` 额度用尽判据（**不可重试**，`BillingLockError` 锁 key+model 至 UTC+8 当日 24:00）+ `429` 排队判据锚定为独立数字（裸子串会把 `4291` 误判成排队 → 30 分钟静默重试零输出，§6.4，ref 784210d/ae0c9b0）；② cline 删除已下线的 `cline-free/gemini-3.8-flash`（免费清单 5→4，ref 51d6093）；③ **新增 Gemini Code Assist provider（第 14 家，§6.8）**——OAuth 浏览器回调登录 + 双层信封协议桥 + sandbox 配额窗口（ref e061b21 族）。zcode 双通道+zai 渠道经用户决定**不搬**（同步文档 §5）；`zcode-identity.ts` 未变（已核实）。分诊明细见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md) §6 R3。
 >
-> Free Hub 是 DeepSeek Harness 插件 `dsh-codearts-auth`（上游第三方 LLM provider 的账号池 + Web 管理面板，TS/React）的 TinyLab 原生移植：产品名 **Free Hub**，内部包前缀沿用 `jethub`，**本端覆盖 26 家**（R12 新增 `autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`；gemini 已于 R5 移除，见 §6.8）。只读参考副本位于 `ref/deepseek-harness-codearts`（**禁止手工编辑**；每份移植实现的语义权威）。
+> Free Hub 是 DeepSeek Harness 插件 `dsh-codearts-auth`（上游第三方 LLM provider 的账号池 + Web 管理面板，TS/React）的 TinyLab 原生移植：产品名 **Free Hub**，内部包前缀沿用 `jethub`，**本端覆盖 28 家**（R13 新增 `deveco`/`qurwork`，§6.18；R12 新增 `autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`；gemini 已于 R5 移除，见 §6.8）。只读参考副本位于 `ref/deepseek-harness-codearts`（**禁止手工编辑**；每份移植实现的语义权威）。
 >
 > **变更维护清单（改动时必须同步本文）：**
 > - 新增/修改 provider 适配（登录/续期/签名头族/模型表）→ §6 矩阵 + `internal/jethub/` 对应文件；**登录流必须走 §3.2 的独立 context + SettleAndCleanup 约束 + `httpClient(provider)` 代理分派**
@@ -334,7 +334,7 @@ bind/checkCode → 落盘）全部成功**，唯一没发生的是「面板被�
 - 出站 URL = WASM 给出的 `https://api2.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1`（⚠️ 与公开端点 host `api2-v2` **不同**，混用 404）。
 - 响应解包（`qoder_envelope.go`）：每帧信封 `{headers,body,statusCodeValue,statusCode}` 剥壳；内层帧按 **JSON 结构三态分类**（`qoderClassifyInner`，R5 / ref 1846449）——`chunk`（有 `choices`（含空数组）或 `usage`）/ `error`（显式 `code`/`message`/`error`/`statusCodeValue`/`type`，或压根不是 JSON）/ `heartbeat`（`null`、空串、`{}`、裸标量、数组）。⚠️ **心跳帧整帧丢弃**，不得透传（`data: null` 会让消费侧读 `.error` 抛未包装的 TypeError、绕过全部错误归类）。错误帧**保真转发** `{code,message,type:'model_error'}`（code 独立、message 不拼后缀——否则排队二次解析拿不到延迟）。**HTTP 层 peek 首帧分类与 SSE 层必须共用同一处判据**（曾各写一份字符串嗅探 `"choices"`，两个方向都会错：心跳帧被误判成业务错误 / 错误文案含 `"choices"` 时被静默透传）。
 
-## 6. 19 provider 矩阵（端点/协议族/签名/积分）
+## 6. provider 矩阵（端点/协议族/签名/积分；共 28 家，本表为 R10 止的核心 20 家快照——R12 的 7 家与 R13 的 2 家见 §6.18 与 changelog）
 
 | provider | 协议族/推理端点（真实出站 URL，§6.2） | 登录 | 出站签名/头族要点 | 续期 | 积分 |
 |---|---|---|---|---|---|
@@ -1100,6 +1100,50 @@ per-credentialRef 串行 + 锁内重读 + 判终态前重读（凭据被他处�
   不是通用 120s 冷却；其余状态交给代理常规分类（401 只换号、429 退避、5xx 退避）。
 - ⚠️ 已知差异：cli-key 换发遇到 401 时本端**不像 ref 那样在适配器内换号**（代理的换号只在
   拿到上游 HTTP 响应后发生），表现为 502 + 明确「请重新登录」——不静默、不误锁。
+
+### 6.18 DevEco Code（deveco）与 QuWork（qurwork）协议要点（R13，ref `59f980e1` / `c8c8d222` 族）
+
+**deveco（华为 DevEco Code，内置免费通道）**——`internal/jethub/deveco*.go` + `internal/api/jethub/deveco.go`：
+
+- **登录**：纯 HTTP 本地回环 OAuth 回调（`127.0.0.1` 首选 `10101`，被占回退随机端口），
+  **无 CDP 依赖**；复用 `OpenLoginURL` 选择器（browserlaunch 偏好）。两步换证：
+  `temptoken/check`（**必须浏览器 UA**，否则上游风控拒绝）→ `jwToken/check`
+  （30m `accessToken` + ~30 天 `jwtToken` 续期；`jwtToken` 进加密凭据容器，零明文输出）。
+- **推理**：自研 SSE 协议（非 OpenAI/Anthropic 族）+ `Session-Id` 会话池复用
+  （TTL 30m，同一会话新建间隔 ≥12s——上游对高频建会话有风控）；
+  结构化思考 `thinking: {type:"enabled"}` 仅在 `max_tokens >= 512` 时注入
+  （目录给了上限才允许开思考，绝不编造窗口）。
+- **响应侧**：错误几乎不用 HTTP 状态码表达（200 + 流内 error / 200 + 裸 errorCode /
+  4xx + `{error}`），首帧探视归一分类（与 codearts §6.4 同族判据）。
+- **积分/目录**：余额查询 + 远端目录（`/v1/models` 族）；**无每日签到**（内置积分按日
+  自动发放）⇒ `HasCredits=false`，前端不出签到按钮。
+
+**qurwork（QuWork，本 fork 独有渠道的上游对应）**——`internal/jethub/qurwork*.go` + `internal/api/jethub/qurwork.go`：
+
+- **登录**：CDP 捕获 `localStorage['quwork-chat-auth'].session.llmToken`
+  （复用 `cdp_capture.go` 的 `LocalStorageJS`+`CheckLocalStorage` 通道；**仅用户显式
+  点击「+新建账号」时触发**，status/probe/balance/后台/Harness 零触发——红线）。
+  `llm_token` **无刷新语义**（`refreshable: false`），过期重新浏览器登录。
+- **推理**：标准 OpenAI 网关 `https://llm.quwork.cn/v1`（`/v1/chat/completions` +
+  `/v1/models`），Bearer `llm_token`。出站**只换头不改体**；⚠️ `Content-Type` 恒
+  `application/json`（ref `b3b86c1`：写错 ⇒ 网关把 `model` 读成空串）。
+- **响应侧**：错误全用 HTTP 状态码表达——**只有 402 需要拦截**（积分预算耗尽 ⇒
+  `BillingLockError` 锁到 UTC+8 次日零点，与 codely §6.17 同款）；其余状态原样透传
+  代理原生分类（401/403/429/5xx 退避+换号、400/422 不换号）。**认证类绝不写
+  限流/计费标记**（2026-10-06 全池事故形态）。
+- **积分/目录**：余额 `GET https://llm.rrzu.com/api/user/self`（Bearer `llm_token`，
+  订阅/长期/临时三桶，`total_points` 缺失时三桶求和，四桶全缺 = nil ≠ 0）；
+  目录 = `/v1/models` 活体列表 + v11 兜底表合并（远端**不下发任何上下文字段** ⇒
+  已知模型从兜底表补窗口、未知模型绝不编造；聊天过滤剔除 embedding/tts/image/video
+  类 id 与 ability_tags；大小写不敏感查表）。
+
+**注册面与守卫（两家共用）**：`products.go`（显式 `InferURL`）/`manager.go`（元数据
++ `LoginModes:["url"]`）/`qoder_adapter.go`（`InterceptResponse` 分支）/
+`balance_summary.go`/`internal/api/jethub/register.go` 挂载；`APIType=="jethub"` +
+`jethub-deveco`/`jethub-qurwork` 前缀；`status_login_test.go`（chi.Walk 覆盖
+`/deveco/`、`/qurwork/` status 路由的 loginId 分支）与 `balance_capability_test.go`
+（HasBalance 能力位）双向守卫；`internal/harness/freehub_test.go` 只读拦截
+（生产代码不动）。
 
 ## 6.9 渠道级余额合计（Monitor 页 Provider 列的读数）
 **目的**：TinyLab 的 Monitor 页配额表按 provider/model 分行，Provider 列此前只有渠道名。
