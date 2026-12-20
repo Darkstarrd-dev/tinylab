@@ -24,6 +24,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -417,8 +418,15 @@ func (s *Service) isModelAvailable(p config.Provider, m config.ModelDef) bool {
 //   - unready：Provider 未激活，或 FreeHub 未就绪。
 //
 // 同时返回冷却 Key 数、最短冷却剩余秒（-1 = 无冷却）与最近错误摘要。
+//
+// 二轮盲测精修 P1-2：Key 级冷却统计统一走 keyCooldownStats（与 Invoke
+// 错误诊断 enrichExhaustionDetails 同一套逻辑），FreeHub Provider 就绪后
+// 同样扫描 Key 冷却——修复"ZCode（jethub 家族）429 日配额锁在 Invoke
+// details 报 cooldownCount:1 而 availability_overview 恒报 ready/0"的
+// 口径分裂。
 func (s *Service) providerHealth(p config.Provider) (status string, cooldownCount int, nextResetSec int64, lastError string) {
-	nextResetSec = -1
+	// Key 级冷却统计（统一口径，含 FreeHub 桥接 Provider 的 Key）。
+	active, cooldownCount, nextResetSec, lastError := s.keyCooldownStats(&p, "")
 	if IsFreeHubProvider(p) {
 		if !p.IsActive || s.deps.FreeHub == nil {
 			return "unready", 0, -1, ""
@@ -427,44 +435,19 @@ func (s *Service) providerHealth(p config.Provider) (status string, cooldownCoun
 		if !ready {
 			return "unready", 0, -1, reason
 		}
-		return "ready", 0, -1, ""
+		// 桥接就绪：按 Key 冷却规则判定（全部锁定 → exhausted，
+		// 部分冷却 → degraded），不再无条件短路 "ready"。
+		switch {
+		case active > 0 && cooldownCount >= active:
+			return "exhausted", cooldownCount, nextResetSec, lastError
+		case cooldownCount > 0:
+			return "degraded", cooldownCount, nextResetSec, lastError
+		default:
+			return "ready", 0, -1, lastError
+		}
 	}
 	if !p.IsActive {
-		return "unready", 0, -1, ""
-	}
-	now := time.Now()
-	active := 0
-	for _, k := range p.Keys {
-		if !k.IsActive {
-			continue
-		}
-		active++
-		st := s.deps.Reg.GetKeyState(p.ID, k.ID)
-		if st == nil {
-			continue
-		}
-		st.Lock()
-		cooling := false
-		for _, until := range st.ModelLocks {
-			if until.After(now) {
-				cooling = true
-				if sec := int64(until.Sub(now).Seconds()); nextResetSec < 0 || sec < nextResetSec {
-					nextResetSec = sec
-				}
-			}
-		}
-		if lastError == "" {
-			for _, e := range st.ModelErrors {
-				if e != "" {
-					lastError = e
-					break
-				}
-			}
-		}
-		st.Unlock()
-		if cooling {
-			cooldownCount++
-		}
+		return "unready", 0, -1, lastError
 	}
 	switch {
 	case active == 0:
@@ -476,6 +459,64 @@ func (s *Service) providerHealth(p config.Provider) (status string, cooldownCoun
 	default:
 		return "exhausted", cooldownCount, nextResetSec, lastError
 	}
+}
+
+// keyCooldownStats 统一的 Key 级冷却统计（二轮盲测精修 P1-2）：扫描
+// Provider 每个活跃 Key 的 KeyRuntimeState.ModelLocks 未过期冷却锁
+// （模型级锁按 Key 归并），返回 (活跃 Key 数, 冷却 Key 数, 最短冷却
+// 剩余秒, lastError)。nextResetSec 无冷却时为 -1；lastError 优先取
+// modelID 相关的 ModelErrors，其次任一非空 ModelErrors。
+//
+// availability_overview（providerHealth）与 Invoke 错误诊断
+// （enrichExhaustionDetails）共用本函数，确保 cooldownKeyCount 与
+// nextCooldownResetSec / cooldownCount 与 nextRetryAfterSec 两处数值
+// 完全一致。
+func (s *Service) keyCooldownStats(p *config.Provider, modelID string) (active, cooldown int, nextResetSec int64, lastError string) {
+	nextResetSec = -1
+	now := time.Now()
+	for _, k := range p.Keys {
+		if !k.IsActive {
+			continue
+		}
+		active++
+		st := s.deps.Reg.GetKeyState(p.ID, k.ID)
+		if st == nil {
+			continue
+		}
+		st.Lock()
+		locked := false
+		var keyErr string
+		for model, until := range st.ModelLocks {
+			if until.After(now) {
+				locked = true
+				if sec := int64(until.Sub(now).Seconds()); nextResetSec < 0 || sec < nextResetSec {
+					nextResetSec = sec
+				}
+			}
+			if modelID != "" && model == modelID && st.ModelErrors[model] != "" {
+				keyErr = st.ModelErrors[model]
+			}
+		}
+		if keyErr == "" && modelID != "" && st.ModelErrors[modelID] != "" {
+			keyErr = st.ModelErrors[modelID]
+		}
+		if keyErr == "" {
+			for _, e := range st.ModelErrors {
+				if e != "" {
+					keyErr = e
+					break
+				}
+			}
+		}
+		st.Unlock()
+		if locked {
+			cooldown++
+		}
+		if keyErr != "" && lastError == "" {
+			lastError = keyErr
+		}
+	}
+	return
 }
 
 // ---------------------------------------------------------------------------
@@ -2095,6 +2136,7 @@ type InvokeRequest struct {
 	Stop               flexibleStrings  `json:"stop,omitempty"`
 	Seed               *int64           `json:"seed,omitempty"`
 	MaxTokensSnake     *int             `json:"max_tokens,omitempty"` // maxTokens 的 snake_case 别名（二者同用时 maxTokens 优先）
+	TopPSnake          *float64         `json:"top_p,omitempty"`      // topP 的 snake_case 别名（二轮盲测精修 P3；二者同用时 topP 优先）
 	KeyID              string           `json:"keyId,omitempty"`
 	IncludeTrace       bool             `json:"includeTrace,omitempty"`
 	IncludeMediaBase64 bool             `json:"includeMediaBase64,omitempty"`
@@ -2135,6 +2177,12 @@ func normalizeInvokeRequest(req *InvokeRequest) {
 		req.MaxTokens = *req.MaxTokensSnake
 	}
 	req.MaxTokensSnake = nil
+	// P3（二轮盲测精修）：top_p snake 别名，与 max_tokens 风格一致
+	// （topP 优先）。
+	if req.TopP == nil && req.TopPSnake != nil {
+		req.TopP = req.TopPSnake
+	}
+	req.TopPSnake = nil
 }
 
 // injectGenParams 按目标协议把生成控制参数注入请求体的正确位置：
@@ -2475,6 +2523,12 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 			if cat, _ := details["lastErrorCategory"].(string); isUnreachableCategory(cat) {
 				code = ErrCodeUpstreamUnreachable
 				details["message"] = "upstream unreachable (" + cat + "), not a key quota exhaustion"
+				// P2-1（二轮盲测精修）：把真实现场错误回写内存 Trace 记录
+				// 的 error 字段，不再保留泛化终态标记
+				// "no available keys (all keys exhausted)"。
+				if le, _ := details["lastError"].(string); le != "" {
+					s.traces.MarkError(out.TraceID, le)
+				}
 			}
 		}
 		// traceId：4xx/5xx 同样携带（Collect 必须先于状态判定执行，
@@ -2484,18 +2538,29 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 	// 桥接层 200 外壳包错误体归一化（如 Qoder 外层 HTTP 200 + 内嵌
 	// 403/code 信封）：无有效生成内容且检测到明确错误对象时，按
 	// UPSTREAM_ERROR 归一，避免外部 harness 误判成功。
+	//
+	// 二轮盲测精修 P1-1：检测改为原始字节嗅探（兼容非 JSON Content-Type
+	// 与非法 JSON 体）；命中且 retryAfterSeconds>0 或 isQueued 时标记
+	// retryable，details 透出 retryAfterSec；同步把内存 Trace 记录的
+	// status 修正为 "error"。
 	if cw.status == http.StatusOK {
-		if retryAfter, ok := detectBridgeErrorEnvelope(respBody); ok {
+		if info := detectBridgeErrorEnvelope(respBody); info.hit {
 			details := map[string]any{
 				"status":  cw.status,
 				"body":    clipProbeText(string(respBody), 500),
 				"traceId": out.TraceID,
 				"reason":  "bridge returned HTTP 200 with an error envelope (no generated content)",
 			}
-			if retryAfter != "" {
-				details["retryAfter"] = retryAfter
+			apiErr := NewAPIError(ErrCodeUpstreamError, "upstream bridge error envelope inside HTTP 200")
+			if info.retryAfterSec > 0 {
+				details["retryAfter"] = fmt.Sprintf("%ds", info.retryAfterSec)
+				details["retryAfterSec"] = info.retryAfterSec
 			}
-			return out, NewAPIError(ErrCodeUpstreamError, "upstream bridge error envelope inside HTTP 200").WithDetails(details)
+			if info.retryAfterSec > 0 || info.isQueued {
+				apiErr = apiErr.WithRetryable(true)
+			}
+			s.traces.MarkError(out.TraceID, "bridge error envelope inside HTTP 200: "+clipProbeText(string(respBody), 200))
+			return out, apiErr.WithDetails(details)
 		}
 	}
 	if req.IncludeTrace {
@@ -2571,12 +2636,21 @@ func classifyErrorCategory(errText string) string {
 	case strings.Contains(low, "timeout") || strings.Contains(low, "deadline exceeded") ||
 		strings.Contains(low, "i/o timeout"):
 		return "timeout"
+	// P2-2（二轮盲测精修）：配额不足单列 quota_exceeded，必须先于
+	// rate_limit 的泛化 "quota" 匹配。
+	case strings.Contains(low, "insufficient_quota") || strings.Contains(low, "insufficient quota"):
+		return "quota_exceeded"
 	case strings.Contains(low, "429") || strings.Contains(low, "rate limit") ||
 		strings.Contains(low, "quota") || strings.Contains(low, "exhausted"):
 		return "rate_limit"
 	case strings.Contains(low, "401") || strings.Contains(low, "403") ||
 		strings.Contains(low, "unauthorized") || strings.Contains(low, "forbidden") ||
-		strings.Contains(low, "invalid api key") || strings.Contains(low, "authentication"):
+		strings.Contains(low, "invalid api key") || strings.Contains(low, "authentication") ||
+		strings.Contains(low, "permission_error") || strings.Contains(low, "suspended"):
+		return "auth_invalid"
+	// P2-2：订阅终止类错误（"subscription ... has ended" 等）归
+	// auth_invalid，不再落 unknown。
+	case strings.Contains(low, "subscription") && strings.Contains(low, "ended"):
 		return "auth_invalid"
 	case strings.Contains(low, "500") || strings.Contains(low, "502") || strings.Contains(low, "503") ||
 		strings.Contains(low, "504") || strings.Contains(low, "internal server error") ||
@@ -2592,55 +2666,14 @@ func classifyErrorCategory(errText string) string {
 // lastError。Key 状态来自 Registry 运行时状态（ModelLocks/ModelErrors），
 // 错误文本优先取本请求 trace 记录（recordUsage 已做凭据脱敏），回退
 // 各 Key 的 ModelErrors。
+//
+// 二轮盲测精修 P1-2/P2-2：冷却统计统一走 keyCooldownStats（与
+// availability_overview 数值完全一致）；trace 与 Key 状态均无非泛化
+// 错误时，以 HTTP 状态本身兜底（504/408 → timeout 类错误文案）。
 func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Provider, modelID string, recs []TraceRecord) {
 	details["keyCount"] = len(p.Keys)
-	active := 0
-	cooldownCount := 0
-	var nextResetSec int64 = -1
-	var lastError, lastErrorCategory string
-	now := time.Now()
-	for _, k := range p.Keys {
-		if !k.IsActive {
-			continue
-		}
-		active++
-		st := s.deps.Reg.GetKeyState(p.ID, k.ID)
-		if st == nil {
-			continue
-		}
-		st.Lock()
-		locked := false
-		var keyErr string
-		for model, until := range st.ModelLocks {
-			if until.After(now) {
-				locked = true
-				if sec := int64(until.Sub(now).Seconds()); nextResetSec < 0 || sec < nextResetSec {
-					nextResetSec = sec
-				}
-			}
-			if model == modelID && st.ModelErrors[model] != "" {
-				keyErr = st.ModelErrors[model]
-			}
-		}
-		if keyErr == "" && st.ModelErrors[modelID] != "" {
-			keyErr = st.ModelErrors[modelID]
-		}
-		if keyErr == "" {
-			for _, e := range st.ModelErrors {
-				if e != "" {
-					keyErr = e
-					break
-				}
-			}
-		}
-		st.Unlock()
-		if locked {
-			cooldownCount++
-		}
-		if keyErr != "" && lastError == "" {
-			lastError = keyErr
-		}
-	}
+	active, cooldownCount, nextResetSec, lastError := s.keyCooldownStats(p, modelID)
+	var lastErrorCategory string
 	// 本请求 trace 记录的错误文本最贴近现场（已脱敏）。跳过终态泛化
 	// 标记（recordNoKeyFailure 在全部 Key 排除后补记，不含现场原因），
 	// 取最近一条真实错误。
@@ -2651,6 +2684,13 @@ func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Prov
 		}
 		lastError = e
 		break
+	}
+	// P2-2 兜底：trace 无非泛化错误且 Key 运行时状态无 ModelErrors 时，
+	// HTTP 状态本身是最贴近现场的证据（超时归为 timeout 类）。
+	if lastError == "" {
+		if st := jsonInt(details["status"]); st == http.StatusGatewayTimeout || st == http.StatusRequestTimeout {
+			lastError = fmt.Sprintf("upstream timeout (HTTP %d)", st)
+		}
 	}
 	details["activeKeyCount"] = active
 	details["cooldownCount"] = cooldownCount
@@ -2668,8 +2708,30 @@ func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Prov
 // 桥接层 200 外壳包错误体归一化（黑盒补强第 6 项）
 // ---------------------------------------------------------------------------
 
+// bridgeEnvelopeInfo 是桥接错误信封检测的命中结果。
+type bridgeEnvelopeInfo struct {
+	hit           bool
+	retryAfterSec int64 // >0  when retryAfterSeconds/retryAfter 可解析
+	isQueued      bool
+}
+
+var (
+	reEnvelopeCode   = regexp.MustCompile(`(?i)"code"\s*:\s*"?([0-9a-zA-Z_-]+)"?`)
+	reEnvelopeStatus = regexp.MustCompile(`(?i)"status(?:_?code)?"\s*:\s*"?([0-9]{3})`)
+	reEnvelopeRetry  = regexp.MustCompile(`(?i)retry[_-]?after[_-]?(?:seconds?|sec)["']?\s*[:=]\s*["']?([0-9]+)`)
+	reEnvelopeQueued = regexp.MustCompile(`(?i)isqueued["']?\s*[:=]\s*["']?(true|false)`)
+	// 成功内容否决（宽松路径用）： unmistakable 的成功形态。
+	reEnvelopeSuccessArr = regexp.MustCompile(`(?i)"(choices|candidates|data)"\s*:\s*\[\s*[^\]\s]`)
+	reEnvelopeSuccessStr = regexp.MustCompile(`(?i)"(content|output|text)"\s*:\s*"[^"\s]`)
+)
+
 // detectBridgeErrorEnvelope 检测"外层 HTTP 200 但响应体是错误信封"的
-// 桥接层异常（如 Qoder 国际版 403/code:10605 + Retry-After）。
+// 桥接层异常（如 Qoder 国际版 403/code:10605 + 排队信息）。
+//
+// 二轮盲测精修 P1-1：直接对原始响应体字节判定——bytes.TrimSpace（含
+// BOM 剥离）后以 { 开头即尝试 json.Unmarshal；解析失败（桥接层字符串
+// 拼接产生的非法 JSON，如 message 内层引号未转义）走文本级宽松嗅探，
+// 不再因 json.Valid 失败而整体绕过检测。
 //
 // 判定（保守，两步）：
 //  1. 必须含明确错误标记：非空 error 对象、非零 code（数字 ≠0 或非
@@ -2680,16 +2742,26 @@ func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Prov
 //     （成功语义优先）；Qoder 式 data 为对象包装（非数组）不构成成功
 //     内容，照常归一。
 //
-// 返回归一化时的 retryAfter 提示（Retry-After 语义，取自体内字段；
-// 头部由调用方自行补充）。
-func detectBridgeErrorEnvelope(body []byte) (retryAfter string, ok bool) {
-	if len(body) == 0 || !json.Valid(body) {
-		return "", false
+// retryAfterSeconds/retryAfter/retry_after/isQueued 的提取覆盖三层：
+// 顶层字段、message/msg/error.message 中嵌套的转义 JSON 字符串、以及
+// 嵌套文本（含 Go map 渲染形态 isQueued:true）的正则兜底。
+func detectBridgeErrorEnvelope(body []byte) bridgeEnvelopeInfo {
+	trimmed := bytes.TrimSpace(body)
+	trimmed = bytes.TrimPrefix(trimmed, []byte("\xef\xbb\xbf"))
+	trimmed = bytes.TrimSpace(trimmed)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return bridgeEnvelopeInfo{}
 	}
 	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
-		return "", false
+	if err := json.Unmarshal(trimmed, &m); err == nil {
+		return detectEnvelopeFromMap(m)
 	}
+	// 宽松路径：以 { 开头但 JSON 非法（桥接层拼接产物）——文本级嗅探。
+	return sniffEnvelopeText(string(trimmed))
+}
+
+// detectEnvelopeFromMap 对已解析的 JSON 对象做两步判定 + retry 提取。
+func detectEnvelopeFromMap(m map[string]any) bridgeEnvelopeInfo {
 	// 步骤 1：明确错误标记。
 	errFound := false
 	if e, present := m["error"]; present && e != nil {
@@ -2713,28 +2785,127 @@ func detectBridgeErrorEnvelope(body []byte) (retryAfter string, ok bool) {
 		}
 	}
 	if !errFound {
-		return "", false
+		return bridgeEnvelopeInfo{}
 	}
 	// 步骤 2：携带成功内容（非空数组形态）则不报。
 	for _, k := range []string{"choices", "content", "candidates", "data", "output"} {
 		if arr, isArr := m[k].([]any); isArr && len(arr) > 0 {
-			return "", false
+			return bridgeEnvelopeInfo{}
 		}
 	}
-	// retryAfter 提取（常见字段名）。
-	for _, k := range []string{"retryAfter", "retry_after", "retryAfterSec"} {
+	info := bridgeEnvelopeInfo{hit: true}
+	// 顶层 retry 字段。
+	info.retryAfterSec, info.isQueued = extractRetryHints(m)
+	// message/msg/error.message 嵌套文本（转义 JSON 或 Go map 渲染）。
+	for _, k := range []string{"message", "msg"} {
+		if s, ok := m[k].(string); ok && s != "" {
+			sec, queued := parseRetryFromText(s)
+			mergeRetryHints(&info, sec, queued)
+		}
+	}
+	if em, ok := m["error"].(map[string]any); ok {
+		if s, ok := em["message"].(string); ok && s != "" {
+			sec, queued := parseRetryFromText(s)
+			mergeRetryHints(&info, sec, queued)
+		}
+	}
+	return info
+}
+
+// sniffEnvelopeText 宽松路径：非法 JSON 文本的错误标记嗅探（保守——
+// 成功内容否决优先，错误标记必须明确）。
+func sniffEnvelopeText(s string) bridgeEnvelopeInfo {
+	if reEnvelopeSuccessArr.MatchString(s) || reEnvelopeSuccessStr.MatchString(s) {
+		return bridgeEnvelopeInfo{}
+	}
+	hit := false
+	// error 标记（排除 "error":null）。
+	if idx := strings.Index(s, `"error"`); idx >= 0 {
+		rest := strings.TrimLeft(s[idx+len(`"error"`):], " \t\r\n")
+		if strings.HasPrefix(rest, ":") {
+			rest = strings.TrimLeft(rest[1:], " \t\r\n")
+			if !strings.HasPrefix(rest, "null") {
+				hit = true
+			}
+		}
+	}
+	// code 标记：非 0/ok/success。
+	if mm := reEnvelopeCode.FindStringSubmatch(s); mm != nil {
+		v := mm[1]
+		if v != "" && v != "0" && !strings.EqualFold(v, "ok") && !strings.EqualFold(v, "success") {
+			hit = true
+		}
+	}
+	// status >= 400。
+	if mm := reEnvelopeStatus.FindStringSubmatch(s); mm != nil {
+		if n, err := strconv.Atoi(mm[1]); err == nil && n >= 400 {
+			hit = true
+		}
+	}
+	if !hit {
+		return bridgeEnvelopeInfo{}
+	}
+	sec, queued := parseRetryFromText(s)
+	return bridgeEnvelopeInfo{hit: true, retryAfterSec: sec, isQueued: queued}
+}
+
+// extractRetryHints 从 JSON 对象提取 retryAfter 系字段与 isQueued。
+func extractRetryHints(m map[string]any) (sec int64, queued bool) {
+	for _, k := range []string{"retryAfterSeconds", "retryAfter", "retry_after", "retryAfterSec", "retry_after_sec"} {
 		switch v := m[k].(type) {
 		case float64:
-			if v > 0 {
-				return fmt.Sprintf("%ds", int64(v)), true
+			if v > 0 && sec == 0 {
+				sec = int64(v)
 			}
 		case string:
-			if v != "" {
-				return v, true
+			if v != "" && sec == 0 {
+				if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+					sec = n
+				}
 			}
 		}
 	}
-	return "", true
+	if b, ok := m["isQueued"].(bool); ok && b {
+		queued = true
+	}
+	return
+}
+
+// parseRetryFromText 从嵌套文本提取 retry 提示：先按转义 JSON 解析
+// （message 字段常为序列化的内层错误对象），失败再走正则（兼容 Go map
+// 渲染形态 isQueued:true / retryAfterSeconds:60）。
+func parseRetryFromText(s string) (sec int64, queued bool) {
+	trimmed := strings.TrimSpace(s)
+	if strings.HasPrefix(trimmed, "{") {
+		var inner map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &inner); err == nil {
+			sec, queued = extractRetryHints(inner)
+			if sec > 0 || queued {
+				return
+			}
+		}
+	}
+	if mm := reEnvelopeRetry.FindStringSubmatch(s); mm != nil {
+		if n, err := strconv.ParseInt(mm[1], 10, 64); err == nil && n > 0 && sec == 0 {
+			sec = n
+		}
+	}
+	if mm := reEnvelopeQueued.FindStringSubmatch(s); mm != nil {
+		if mm[1] == "true" {
+			queued = true
+		}
+	}
+	return
+}
+
+// mergeRetryHints 把次级来源的 retry 提示合并进命中结果（不覆盖已有值）。
+func mergeRetryHints(info *bridgeEnvelopeInfo, sec int64, queued bool) {
+	if info.retryAfterSec == 0 && sec > 0 {
+		info.retryAfterSec = sec
+	}
+	if queued {
+		info.isQueued = true
+	}
 }
 
 // buildInvokeBody 按 kind 构造上游请求：返回 (path, body, contentType, dispatch)。

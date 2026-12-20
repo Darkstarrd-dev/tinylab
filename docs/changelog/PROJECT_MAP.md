@@ -1,3 +1,14 @@
+## 2026-12-20 — Harness 二轮黑盒精修轮（2 P1 + 2 P2 + 2 P3）
+
+- **范围**：@TinyLabAPI测试员 第二轮黑盒回归实测结论（主人批准精修），feat/harness-mcp-api 分支新 commit；零新增第三方依赖。
+- **P1-1**：桥接 200 外壳包错误体归一化改原始字节嗅探（TrimSpace/BOM → `{` 开头即 Unmarshal；非法 JSON 走文本级宽松嗅探 + 成功内容否决），retryAfterSeconds/isQueued 三层提取（顶层/嵌套转义 JSON/正则兜底），命中 retryable + details.retryAfterSec，`TraceCache.MarkError` 把 Trace 记录改判 error。
+- **P1-2**：`keyCooldownStats` 统一 providerHealth 与 enrichExhaustionDetails 的 Key 冷却统计；FreeHub Provider 就绪后按 Key 冷却判定（degraded/exhausted），修复 ZCode 日配额锁下 overview 恒报 ready 的口径分裂。
+- **P2-1**：`RenderStructured` 补 totalTokens（usage.total_tokens 优先，否则 in+out）；UPSTREAM_UNREACHABLE 归一时同步回写 Trace 记录现场错误（不再保留泛化终态标记）。
+- **P2-2**：`classifyErrorCategory` 增 quota_exceeded（insufficient_quota，先于 rate_limit）+ auth_invalid 新形态（permission_error/suspended/subscription…ended）；超时路径 lastError 经 ModelErrors/HTTP 504/408 状态兜底，非超时不虚构。
+- **P3**：`model_invoke` top_p snake 别名（topP 优先，normalizeInvokeRequest 归一）+ maxTokens 描述含 reasoning tokens 预算说明（schema 同步声明）。
+- **测试**：`internal/harness/refine_round2_test.go`（8 测试函数）；`go build ./...` + 目标 7 包与全仓 `go test -race` 全绿（0 FAIL）。
+- **文档**：`docs/harness-architecture.md` 最后核对行 + 工具表 A/E 行；本文件最后核对行替换（历史轮次叙述保留于下方条目）。
+
 ## 2026-12-20 — Harness 黑盒盲测补强轮（6 项高价值改进）
 
 - **范围**：@TinyLabAPI测试员 零源码黑盒实测结论（主人批准补强再合入），同一分支 feat/harness-mcp-api 新 commit。逐项实现与验收详见 docs/changelog/harness-architecture.md 同日条目；本文仅记模块地图影响。

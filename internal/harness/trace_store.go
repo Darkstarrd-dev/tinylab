@@ -222,6 +222,27 @@ func (c *TraceCache) Cancel(callID string) {
 	c.mu.Unlock()
 }
 
+// MarkError 把内存记录修正为 error 态（二轮盲测精修 P1-1/P2-1：桥接
+// 200 外壳包错误体归一化 / 上游不可达归一化的回写路径）：Status 置
+// "error"，errText 非空时覆盖 Error（替换泛化终态标记 "no available
+// keys (all keys exhausted)" 或假成功的空错误）。记录不存在（已淘汰）
+// 时 no-op。导出（trace_get/trace_list）即时反映修正。
+func (c *TraceCache) MarkError(id string, errText string) {
+	if id == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	rec, ok := c.records[id]
+	if !ok {
+		return
+	}
+	rec.Status = "error"
+	if errText != "" {
+		rec.Error = errText
+	}
+}
+
 // Get 按 ID 取记录（内存优先；miss 时返回 ok=false）。
 func (c *TraceCache) Get(id string) (TraceRecord, bool) {
 	c.mu.Lock()
@@ -424,10 +445,57 @@ func RenderStructured(rec TraceRecord) map[string]any {
 		"keyId": rec.KeyID, "keyName": rec.KeyName, "status": rec.Status,
 		"respStatus": rec.RespStatus, "latencyMs": rec.LatencyMs, "ttftMs": rec.TTFTMs,
 		"inputTokens": rec.InputTokens, "outputTokens": rec.OutputTokens,
-		"error": rec.Error, "decision": rec.Decision, "provenance": rec.Provenance,
+		// 二轮盲测精修 P2-1：补齐 totalTokens（优先 respPayload.usage
+		// 的 total_tokens，否则 inputTokens + outputTokens）。
+		"totalTokens": structuredTotalTokens(rec),
+		"error":       rec.Error, "decision": rec.Decision, "provenance": rec.Provenance,
 		"source": rec.Source, "sessionKey": rec.SessionKey, "upstreamUrl": rec.UpstreamURL,
 		"reqPayload": rec.ReqPayload, "respPayload": rec.RespPayload,
 	}
+}
+
+// structuredTotalTokens totalTokens 补齐（二轮盲测精修 P2-1）：优先取
+// respPayload.usage 的 total_tokens/totalTokens（OpenAI/Anthropic/Google
+// usage 形状，含 response/result/body 一层嵌套）；否则回落
+// inputTokens + outputTokens。
+func structuredTotalTokens(rec TraceRecord) int {
+	if total, ok := extractUsageTotal(rec.RespPayload); ok {
+		return total
+	}
+	return rec.InputTokens + rec.OutputTokens
+}
+
+// extractUsageTotal 从载荷的 usage/usageMetadata 对象提取总 token 数。
+func extractUsageTotal(payload []byte) (int, bool) {
+	if len(payload) == 0 || !json.Valid(payload) {
+		return 0, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return 0, false
+	}
+	candidates := []map[string]any{m}
+	for _, k := range []string{"response", "result", "body"} {
+		if sub, isMap := m[k].(map[string]any); isMap {
+			candidates = append(candidates, sub)
+		}
+	}
+	for _, c := range candidates {
+		if u, isMap := c["usage"].(map[string]any); isMap {
+			if t := jsonInt(u["total_tokens"]); t > 0 {
+				return t, true
+			}
+			if t := jsonInt(u["totalTokens"]); t > 0 {
+				return t, true
+			}
+		}
+		if um, isMap := c["usageMetadata"].(map[string]any); isMap {
+			if t := jsonInt(um["totalTokenCount"]); t > 0 {
+				return t, true
+			}
+		}
+	}
+	return 0, false
 }
 
 // RenderRawJSONL 输出原始 JSONL 行（磁盘记录原样；内存记录重建一行）。

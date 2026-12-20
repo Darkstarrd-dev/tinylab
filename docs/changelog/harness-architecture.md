@@ -2,6 +2,16 @@
 
 > 本文件存放 `docs/harness-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。
 
+## 2026-12-20 · 二轮黑盒精修轮（@TinyLabAPI测试员 第二轮实测，2 P1 + 2 P2 + 2 P3，主人批准）
+
+- **P1-1 桥接信封归一化未生效（Qoder 实战形态漏检）**：实测外层 HTTP 200 + `code:"403"` + message 嵌套转义 JSON（isQueued/retryAfterSeconds:60）的响应体落入 `data.body.raw` 绕过检测（体为非法 JSON 时 `json.Valid` 早退）。修复：`detectBridgeErrorEnvelope` 改原始字节嗅探——TrimSpace+BOM 剥离后 `{` 开头即 `json.Unmarshal`；非法 JSON 走 `sniffEnvelopeText` 文本级宽松嗅探（成功内容否决优先，错误标记须明确：error 非 null / code 非 0/ok/success / status≥400）。retry 提示三层提取：`extractRetryHints`（顶层字段）→ `parseRetryFromText`（message/msg/error.message 嵌套转义 JSON 解析，失败再正则兜底 Go map 渲染形态 `isQueued:true`/`retryAfterSeconds:60`）→ `mergeRetryHints` 合并不覆盖。命中且 retryAfterSec>0 或 isQueued → `WithRetryable(true)` + details 透出 retryAfterSec/retryAfter/body/traceId；新增 `TraceCache.MarkError(id, errText)` 把内存记录 Status 改判 "error" + 写入归一化文案（修复 Trace 假 success）。
+- **P1-2 Key 级冷却未回写 availability_overview（口径分裂）**：ZCode（jethub 家族）Invoke details 自报 cooldownCount:1/nextRetryAfterSec:31335，overview 同行却恒报 ready/0 且 46 行均无 nextCooldownResetSec——`providerHealth` 对 FreeHub Provider 就绪后无条件短路 "ready"，从不扫描 Key 状态。修复：抽出 `keyCooldownStats(p, modelID)`（活跃 Key 数 / ModelLocks 未过期锁计数 / 最短剩余秒 / ModelErrors 兜底 lastError），`providerHealth` 与 `enrichExhaustionDetails` 共用（两处数值完全一致）；FreeHub 就绪后按 Key 冷却规则判定（active>0 && cooldown≥active → exhausted；cooldown>0 → degraded；否则 ready），未就绪/未激活仍 unready。
+- **P2-1 structured Trace 补 totalTokens + 错误文案同步**：`RenderStructured` 增 `totalTokens`（`structuredTotalTokens`/`extractUsageTotal`：优先 respPayload.usage.total_tokens/totalTokens/usageMetadata.totalTokenCount，含 response/result/body 一层嵌套；否则 inputTokens+outputTokens）。UPSTREAM_UNREACHABLE（connection_refused/dns_failure）归一时 `MarkError` 把真实现场 dial 错误回写内存 Trace 记录 error 字段（不再保留泛化终态标记 "no available keys (all keys exhausted)"）。
+- **P2-2 超时路径诊断兜底 + 分类细化**：`classifyErrorCategory` 增 `quota_exceeded`（insufficient_quota/insufficient quota，置于 rate_limit 泛化 "quota" 匹配之前）与 auth_invalid 新形态（permission_error、suspended、subscription…ended）。`enrichExhaustionDetails`：trace 无非泛化错误且 Key 状态无 ModelErrors 时，以 HTTP 状态兜底（504/408 → "upstream timeout (HTTP %d)" → timeout 类）；非超时状态且无错误源不虚构 lastError。
+- **P3 顺手打磨**：`InvokeRequest.TopPSnake`（`top_p` snake 别名，`normalizeInvokeRequest` 归一，topP 优先，与 max_tokens 风格一致）；schema `model_invoke` 声明 top_p 属性 + maxTokens 描述补「推理模型会将 reasoning tokens 计入该预算」。
+- **测试**：新增 `internal/harness/refine_round2_test.go`（8 测试函数）：Qoder 双层转义/非法 JSON/Go map 渲染/BOM/非 JSON Content-Type 归一 + Trace 改判 error + retryable/retryAfterSec 断言（含正常响应零误伤）；overview↔Invoke details 冷却数值一致（degraded→exhausted 演进）；FreeHub Key 冷却健康态；totalTokens 四形态；unreachable Trace error 同步；分类新类别表驱动；超时兜底三分支（ModelErrors/状态兜底/不虚构）；top_p 别名归一 + REST 注入 + schema 声明。
+- **文档**：本文最后核对行替换、工具表 A 行（FreeHub 冷却健康态同口径）与 E 行（top_p 别名 + reasoning 预算说明）同步更新。
+
 ## 2026-12-20 · 黑盒盲测补强轮（@TinyLabAPI测试员 零源码实测结论，主人批准，6 项）
 
 - **第 1 项（自发现入口 + GET /mcp 优化）**：新增 `GET /.well-known/ai.json`（`handleWellKnownAI`：服务名/版本/mcpEndpoint/schemaEndpoint/authRequired/信任边界/`directConnectionNote` 直连提示；不泄露 token，仅布尔）与 `GET /api/harness`（含尾斜杠）根摘要路由（`handleHarnessRoot`）；`handleMCPGetStream` Accept 协商：非 SSE → 200 JSON 能力元信息，SSE → 立即 `: tinylab-mcp-ready` 首帧 + Flush + 20s 心跳（原 15s）。
