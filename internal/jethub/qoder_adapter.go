@@ -271,6 +271,14 @@ func (m *Manager) InterceptResponse(clientReq *http.Request, resp *http.Response
 		return m.monkeycodeInterceptResponse(clientReq, resp, upstreamModel, isStream)
 	case "magicrew", "magicrewintl":
 		return m.magicrewInterceptResponse(resp, keyID, upstreamModel, isStream)
+	case "deveco":
+		// deveco：自研 SSE，错误几乎不用 HTTP 状态码表达（200 + 流内 error /
+		// 200 + 裸 errorCode / 4xx + {error}）。首帧探视归一分类，正常流字节还原。
+		return m.devecoInterceptResponse(resp, upstreamModel, isStream)
+	case "qurwork":
+		// qurwork：标准 OpenAI 网关，错误全用 HTTP 状态码表达——只有 402
+		// （积分预算耗尽）需要拦截锁到 UTC+8 次日零点，其余透传代理原生分类。
+		return m.qurworkInterceptResponse(resp, upstreamModel)
 	}
 	if provider == "opencode" {
 		// opencode：额度错误带 401/403 也必须按**响应体语义**分类（状态码会

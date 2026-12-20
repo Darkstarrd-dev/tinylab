@@ -101,6 +101,12 @@ func (h *Handler) Register(r chi.Router) {
 		h.RegisterAutoclaw(r)
 		// R10: codely flows (device-code login / refresh / balance / check-in).
 		h.RegisterCodely(r)
+		// R13: deveco flows (browser OAuth loopback login / refresh / balance —
+		// no daily claim endpoint upstream; built-in credits auto-grant daily).
+		h.RegisterDeveco(r)
+		// R13: qurwork flows (CDP localStorage capture login / balance —
+		// no claim/refresh endpoint upstream; llm_token is not refreshable).
+		h.RegisterQurwork(r)
 		// R12: qiniu (pasted API key) + baizhi (API key / CDP browser + balance + PoW checkin).
 		h.RegisterQiniu(r)
 		h.RegisterBaizhi(r)

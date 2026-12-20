@@ -104,6 +104,66 @@ func TestFreeHubAllWritesRejected(t *testing.T) {
 	}
 }
 
+// TestFreeHubR13ProvidersReadOnly 验证 R13 新增渠道（deveco / qurwork）在
+// Harness 端口同样严格只读：写操作一律 403 FREEHUB_READ_ONLY。守卫按
+// APIType=="jethub" 判定，这里用真实前缀形态（jethub-deveco / jethub-qurwork）
+// 端到端验证「新渠道接入不放宽只读守卫」的任务红线。
+func TestFreeHubR13ProvidersReadOnly(t *testing.T) {
+	providers := []config.Provider{
+		{
+			ID: "jethub-deveco", Name: "DevEco Code (Jet Hub)", Prefix: "dv",
+			BaseURL: "", APIType: "jethub", IsActive: true,
+			Keys:   []config.Key{{ID: "acct-1", Key: "cred-blob", Name: "account-1", IsActive: true}},
+			Models: []config.ModelDef{{ID: "DeepSeek-V4.1-Flash-1017"}},
+		},
+		{
+			ID: "jethub-qurwork", Name: "QuWork (Jet Hub)", Prefix: "qw",
+			BaseURL: "", APIType: "jethub", IsActive: true,
+			Keys:   []config.Key{{ID: "acct-1", Key: "cred-blob", Name: "account-1", IsActive: true}},
+			Models: []config.ModelDef{{ID: "deepseek-flash"}},
+		},
+	}
+	fh := newFakeFreeHub()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, FreeHub: fh, Providers: providers})
+
+	cases := []struct {
+		name string
+		call func() *APIError
+	}{
+		{"provider_update(jethub-deveco)", func() *APIError {
+			_, e := env.Svc.ProviderUpdate("jethub-deveco", ProviderPatch{Name: new("hacked")})
+			return e
+		}},
+		{"provider_delete(jethub-qurwork)", func() *APIError {
+			_, e := env.Svc.ProviderDelete("jethub-qurwork")
+			return e
+		}},
+		{"key_add(jethub-deveco)", func() *APIError {
+			_, e := env.Svc.KeyAdd("jethub-deveco", KeyAddRequest{Key: "sk-x"})
+			return e
+		}},
+		{"key_delete(jethub-qurwork)", func() *APIError {
+			_, e := env.Svc.KeyDelete("jethub-qurwork", []string{"acct-1"})
+			return e
+		}},
+		{"model_upsert(jethub-deveco)", func() *APIError {
+			_, e := env.Svc.ModelUpsert("jethub-deveco", "new-model", ModelUpsertRequest{})
+			return e
+		}},
+		{"model_delete(jethub-qurwork)", func() *APIError {
+			_, e := env.Svc.ModelDelete("jethub-qurwork", "deepseek-flash")
+			return e
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if e := tc.call(); e == nil || e.Code != ErrCodeFreeHubReadOnly {
+				t.Fatalf("write op = %v, want FREEHUB_READ_ONLY", e)
+			}
+		})
+	}
+}
+
 // TestFreeHubReadOnlyViews 验证状态与可用模型展示（只读开放）：
 // availability 含 FreeHub 就绪标记，freehub_list 列出模型且不含凭据。
 func TestFreeHubReadOnlyViews(t *testing.T) {

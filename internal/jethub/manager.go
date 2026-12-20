@@ -68,6 +68,13 @@ var defaultProviders = []ProviderMeta{
 	// R2: ZCode (智谱 z.ai 免费额度通道) — Anthropic Messages 协议 + 官方
 	// CLI 设备授权登录；额度按 token 计（billing/balance 的桶）。
 	{ID: "zcode", DisplayName: "ZCode", Description: "智谱 z.ai（Anthropic 协议族；CLI 设备授权）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
+	// R13: DevEco Code（华为 DevEco Studio 内置免费通道）。无每日签到动作
+	// （内置积分按日自动发放）⇒ HasCredits=false；余额 = 积分查询（配额窗口
+	// 回退）。登录 = 浏览器 OAuth（纯 HTTP 本地回环回调，无 CDP 依赖）。
+	{ID: "deveco", DisplayName: "DevEco Code", Description: "华为 DevEco Code（内置免费通道）", HasBalance: true, LoginModes: []string{"url"}},
+	// R13: QuWork — 标准 OpenAI 网关 + 网页登录（CDP 捕获 llm_token）。
+	// 无每日签到、无刷新（llm_token refreshable: false）。
+	{ID: "qurwork", DisplayName: "QuWork", Description: "QuWork（OpenAI 兼容网关）", HasBalance: true, LoginModes: []string{"url"}},
 	// R6: OfficeAce（华为 ModelArts MaaS 云直连）— cloud-direct OAuth +
 	// 匿名 code 轮询；额度按 token 计（V11 签名的 /v1/subscription）。
 	{ID: "officeace", DisplayName: "OfficeAce", Description: "华为 ModelArts MaaS（云直连）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},

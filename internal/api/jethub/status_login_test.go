@@ -72,9 +72,17 @@ func TestEveryProviderStatusHonorsLoginID(t *testing.T) {
 		t.Fatalf("walked only %d status routes (%v) — the enumeration is broken, not the code", len(routes), routes)
 	}
 	sawLoomy := false
+	sawDeveco := false
+	sawQurwork := false
 	for _, route := range routes {
 		if strings.Contains(route, "/loomy/") {
 			sawLoomy = true
+		}
+		if strings.Contains(route, "/deveco/") {
+			sawDeveco = true
+		}
+		if strings.Contains(route, "/qurwork/") {
+			sawQurwork = true
 		}
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, route+"?loginId=defect-guard-unknown", nil)
@@ -101,6 +109,12 @@ func TestEveryProviderStatusHonorsLoginID(t *testing.T) {
 	}
 	if !sawLoomy {
 		t.Fatalf("no loomy status route found in %v", routes)
+	}
+	if !sawDeveco {
+		t.Fatalf("no deveco status route found in %v", routes)
+	}
+	if !sawQurwork {
+		t.Fatalf("no qurwork status route found in %v", routes)
 	}
 }
 

@@ -330,6 +330,28 @@ func RegisterDefaultProducts(b *Bridge) {
 		Models:      CodelyFallbackModels(),
 		ModelsFor:   CodelyModelsFor,
 	})
+	// R13: deveco（华为 DevEco Code 内置免费通道；浏览器 OAuth 换证 + 自研 SSE）。
+	// ⚠️ InferURL 必须显式：真实推理路径是 /sse/ 网关下的私有路径
+	// （/sse/codeGenie/maas/v2/chat/completions），BaseURL 只是 host 根。
+	b.RegisterProduct(Product{
+		Provider:    "deveco",
+		DisplayName: "DevEco Code (华为)",
+		BaseURL:     devecoAPIBase,
+		InferURL:    devecoAPIBase + devecoChatPath,
+		Models:      devecoFallbackModelTable(),
+		ModelsFor:   DevecoModelsFor,
+	})
+	// R13: qurwork（QuWork；标准 OpenAI 网关 + 网页登录 CDP 捕获 llm_token）。
+	b.RegisterProduct(Product{
+		Provider:    "qurwork",
+		DisplayName: "QuWork",
+		BaseURL:     qurworkAPIBase,
+		// ⚠️ InferURL 必须显式：apiBase 自带 /v1 段，真实推理路径是
+		// /v1/chat/completions（urlutil 对带路径 BaseURL 会剥后缀）。
+		InferURL:  qurworkAPIBase + "/chat/completions",
+		Models:    qurworkModelTable(qurworkFallbackModels),
+		ModelsFor: QurworkModelsFor,
+	})
 }
 
 // RegisterProviderAugmenters wires the provider-specific augment hooks into
@@ -358,6 +380,8 @@ func (m *Manager) RegisterProviderAugmenters() {
 	m.SetAugmenter("zcode", m.zcodeAugment)
 	m.SetAugmenter("officeace", m.OfficeaceAugmentHook())
 	m.SetAugmenter("codely", m.codelyAugment)
+	m.SetAugmenter("deveco", m.devecoAugment)
+	m.SetAugmenter("qurwork", m.qurworkAugment)
 }
 
 // RestoreBridges re-registers every stored prefix found in accounts.json.

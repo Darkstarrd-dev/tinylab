@@ -220,6 +220,10 @@ func (m *Manager) balanceForAccount(ctx context.Context, provider, accountID str
 		return m.MagicrewBalance(ctx, accountID)
 	case "codely":
 		return m.FetchCodelyBalance(ctx, accountID)
+	case "deveco":
+		return m.DevecoBalance(ctx, accountID)
+	case "qurwork":
+		return m.QurworkBalance(ctx, accountID)
 	default:
 		return nil, errAccountNotFound(provider)
 	}

@@ -88,7 +88,7 @@ func TestProviderBalanceCapabilitiesMatchImplementation(t *testing.T) {
 
 	// 反向验证的锚点：四家「实现有、标志曾缺」的渠道必须真的在表里，
 	// 否则上面两条断言可能因为枚举失效而空转。
-	for _, provider := range []string{"minimax", "raccoon", "trae", "cline", "opencode"} {
+	for _, provider := range []string{"minimax", "raccoon", "trae", "cline", "opencode", "deveco", "qurwork"} {
 		if !capable[provider] {
 			t.Errorf("%s must be registered as having a balance reading (regression)", provider)
 		}

@@ -44,6 +44,11 @@ var expectedInferenceEndpoints = map[string]string{
 	"monkeycodeintl": monkeycodeProducts["monkeycodeintl"].GatewayBaseURL + monkeycodeGatewayMessagesPath,
 	"magicrew":       magicrewProducts["magicrew"].Host + magicrewChatPath,
 	"magicrewintl":   magicrewProducts["magicrewintl"].Host + magicrewChatPath,
+	// R13: deveco 的真实推理路径在 /sse/ 网关下（私有路径，必须显式声明；
+	// ref deveco.ts CHAT_PATH）。
+	"deveco": devecoAPIBase + devecoChatPath, // ref deveco.ts:222
+	// R13: qurwork 的标准 OpenAI 网关（apiBase 自带 /v1 段）。
+	"qurwork": qurworkAPIBase + "/chat/completions", // ref qurwork.ts qurworkChatUrl
 }
 
 // newInferenceURLManager wires the real product table onto a throwaway bridge.
