@@ -89,7 +89,25 @@ func (m *Manager) loomyInterceptResponse(resp *http.Response, upstreamModel stri
 				Reason: fmt.Sprintf("loomy: 账号额度已用尽（模型 %s，预计 UTC+8 当日 24:00 重置）：%.200s", upstreamModel, strings.TrimSpace(text)),
 			}
 		}
+		// 429 集群提示（ref af17c9a）：「模型服务当前繁忙」属**上游集群繁忙**，
+		// 不是账号额度问题、也不是账号被罚（报文 metadata.provider_name 自证）。
+		// 把上游集群名与原话带进文案，避免用户误判。⚠️ 提示经净化（只留
+		// token 安全字符/压平控制字符/限长），且措辞刻意避开代理分类器触发词
+		// （rate limit / quota exceeded / capacity / overloaded / 14018 …），
+		// 正文以「还原 + 追加」形态交给代理，429 退避/换号语义不变。
+		//
+		// ⚠️ 冷却时长说明：上游把 429 冷却从 1h 降到 5min（issue #249 实测
+		// ~2min 恢复）；本端**没有**对应的 loomy 专属长冷却可降——429 走代理
+		// 通用 ActionBackoff（指数退避封顶 240s）+ 换号，天然短于 5min。
 		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusTooManyRequests {
+			var body map[string]any
+			if json.Unmarshal(raw, &body) == nil {
+				if hint := loomyRateLimitHint(loomyParseUpstreamError(body)); hint != "" {
+					raw = append(raw, []byte("\n["+hint+"]")...)
+				}
+			}
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(raw))
 		return nil, 0, nil
 	}
@@ -97,7 +115,21 @@ func (m *Manager) loomyInterceptResponse(resp *http.Response, upstreamModel stri
 	// HTTP 200：仅检查 JSON 响应体（SSE 流不得在此处读干）。
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "text/event-stream") {
-		return nil, 0, nil
+		// ⚠️ 模型改写守卫（ref 571c819，issue #249 问题 2）：上游会**静默
+		// 改写**模型——HTTP 200 但响应 model ≠ 请求 model，积分按降级后的
+		// 模型扣。只 warning：不换号（换号也绕不开，同一模型在别的号上可能
+		// 同样不在目录里）、不报错、不拦截流；先把事实变成可观测的。
+		// 帧里没有 model / 非字符串 ⇒ 静默跳过（拿不到就不报，不猜字段）。
+		peeked, firstPayload, _ := peekFirstMeaningfulSSEData(resp.Body)
+		if firstPayload != "" {
+			var frame map[string]any
+			if json.Unmarshal([]byte(firstPayload), &frame) == nil {
+				if pm, ok := frame["model"].(string); ok {
+					m.loomyModelMismatchGuard(pm, upstreamModel)
+				}
+			}
+		}
+		return io.MultiReader(bytes.NewReader(peeked), resp.Body), 0, nil
 	}
 	if !strings.Contains(ct, "application/json") && isStream {
 		return nil, 0, nil
@@ -112,6 +144,10 @@ func (m *Manager) loomyInterceptResponse(resp *http.Response, upstreamModel stri
 
 	var parsed map[string]any
 	if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
+		// 模型改写守卫（非流式响应同样校验）。
+		if pm, ok := parsed["model"].(string); ok {
+			m.loomyModelMismatchGuard(pm, upstreamModel)
+		}
 		// 正常 OpenAI 非流式响应包含 choices 字段，直接透传。
 		if _, hasChoices := parsed["choices"]; !hasChoices {
 			if code, hasCode := loomyEnvelopeErrorCode(parsed); hasCode && code != loomyOKCode && code != "0" {
@@ -137,4 +173,107 @@ func (m *Manager) loomyInterceptResponse(resp *http.Response, upstreamModel stri
 	// 正常响应：还原 body 透传。
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	return bytes.NewReader(raw), 0, nil
+}
+
+// loomyUpstreamErrorInfo 从上游错误报文里摘出的可读信息。两个字段**都可能
+// 为空**（拿不到就不编）。
+type loomyUpstreamErrorInfo struct {
+	// Message 上游原始 message（error.message → 顶层 message → desc）。
+	Message string
+	// ProviderName 上游集群名（error.metadata.provider_name）。⚠️ 非字符串
+	// 一律当「没拿到」（绝不输出 [object Object]），且只保留 token 安全字符。
+	ProviderName string
+}
+
+// loomyParseUpstreamError 逐层容错解析上游错误报文：error 可为对象/字符串/
+// 缺失，metadata 可缺失，provider_name 可为嵌套对象——任何形态都不崩、
+// 不抛错（ref af17c9a parseLoomyUpstreamError 同款）。
+func loomyParseUpstreamError(payload map[string]any) loomyUpstreamErrorInfo {
+	var info loomyUpstreamErrorInfo
+	if payload == nil {
+		return info
+	}
+	switch e := payload["error"].(type) {
+	case map[string]any:
+		info.Message = strings.TrimSpace(jsonStringField(e, "message"))
+		if md, ok := e["metadata"].(map[string]any); ok {
+			if pn, ok2 := md["provider_name"].(string); ok2 {
+				info.ProviderName = sanitizeLoomyHintToken(pn)
+			}
+		}
+	case string:
+		info.Message = strings.TrimSpace(e)
+	}
+	if info.Message == "" {
+		info.Message = firstNonEmpty(
+			strings.TrimSpace(jsonStringField(payload, "message")),
+			strings.TrimSpace(jsonStringField(payload, "desc")),
+		)
+	}
+	// message 净化：压平控制字符/空白 + 限长（上游原文不可信）。
+	info.Message = sanitizeLoomyHintText(info.Message, 120)
+	return info
+}
+
+// sanitizeLoomyHintToken 只保留 token 安全字符（[A-Za-z0-9._-]）并限长 64。
+func sanitizeLoomyHintToken(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+		}
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return b.String()
+}
+
+// sanitizeLoomyHintText 压平控制字符与空白、限长（上游原文不可信）。
+func sanitizeLoomyHintText(s string, maxRunes int) string {
+	var b strings.Builder
+	lastSpace := false
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' || r == ' ' || r < 0x20 || r == 0x7f {
+			if !lastSpace && b.Len() > 0 {
+				b.WriteRune(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastSpace = false
+	}
+	out := strings.TrimSpace(b.String())
+	if runes := []rune(out); len(runes) > maxRunes {
+		out = string(runes[:maxRunes])
+	}
+	return out
+}
+
+// loomyRateLimitHint 把上游集群信息翻成可读提示。⚠️ 措辞刻意避开代理
+// 分类器触发词（rate limit / too many requests / quota exceeded / capacity /
+// overloaded / insufficient balance / 14018 / credits exhausted）。
+func loomyRateLimitHint(info loomyUpstreamErrorInfo) string {
+	const base = "属上游集群繁忙，非本账号额度问题"
+	var parts []string
+	if info.ProviderName != "" {
+		parts = append(parts, "上游集群 "+info.ProviderName)
+	}
+	if info.Message != "" {
+		parts = append(parts, "上游原话 "+info.Message)
+	}
+	if len(parts) == 0 {
+		return base
+	}
+	return base + "（" + strings.Join(parts, "；") + "）"
+}
+
+// loomyModelMismatchGuard 上游静默改写模型时记 warning（ref 571c819）：
+// 每次响应最多一条（拦截器每响应只跑一次）；只读不改、不拦截流。
+func (m *Manager) loomyModelMismatchGuard(payloadModel, requested string) {
+	if m.logger == nil || payloadModel == "" || requested == "" || payloadModel == requested {
+		return
+	}
+	m.logger.Warn("[jethub] loomy 上游静默改写模型：请求 %s，响应 %s（积分可能按响应模型扣费）", requested, payloadModel)
 }

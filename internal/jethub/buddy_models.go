@@ -51,6 +51,19 @@ var (
 func init() {
 	RegisterCatalogInvalidator("buddy", func() { InvalidateBuddyCatalogCacheFor("buddy") })
 	RegisterCatalogInvalidator("workbuddy", func() { InvalidateBuddyCatalogCacheFor("workbuddy") })
+	RegisterCatalogRefresher("buddy", func() { softRefreshBuddyCatalogFor("buddy") })
+	RegisterCatalogRefresher("workbuddy", func() { softRefreshBuddyCatalogFor("workbuddy") })
+}
+
+// softRefreshBuddyCatalogFor 标记指定产品的目录需要重取但**保留既有目录**
+// （ref badd46fa：刷新失败不清空——取到才替换，取不到旧目录继续服役）。
+func softRefreshBuddyCatalogFor(provider string) {
+	if st := buddyCatalogCaches[provider]; st != nil {
+		st.mu.Lock()
+		st.fetched = time.Time{}
+		st.failed = false
+		st.mu.Unlock()
+	}
 }
 
 // InvalidateBuddyCatalogCache 清空 buddy 与 workbuddy 两个产品的远端模型目录缓存。
@@ -644,12 +657,16 @@ func (m *Manager) buddyRemoteModels(ctx context.Context, provider string) ModelT
 	if err == nil && len(models) > 0 {
 		st.models = models
 	}
+	kept := st.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	st.mu.Unlock()
 
 	if err != nil && m.logger != nil {
 		m.logger.Warn("[jethub] %s 远端目录拉取失败（回落兜底表）：%v", provider, err)
 	}
 	if err != nil || len(models) == 0 {
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录
+		}
 		return nil
 	}
 	return models

@@ -52,6 +52,13 @@ func init() {
 		return c.AccessToken, nil
 	})
 	RegisterCatalogInvalidator("qiniu", InvalidateQiniuCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("qiniu", func() {
+		qiniuCatalogCache.mu.Lock()
+		qiniuCatalogCache.fetched = time.Time{}
+		qiniuCatalogCache.failed = false
+		qiniuCatalogCache.mu.Unlock()
+	})
 }
 
 // maskQiniuKey 将合法 API Key 打码为 前4…后4，不合法返回空串。
@@ -283,9 +290,13 @@ func QiniuModelsFor(m *Manager) ModelTable {
 	if len(parsed) > 0 {
 		qiniuCatalogCache.models = parsed
 	}
+	kept := qiniuCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	qiniuCatalogCache.mu.Unlock()
 	if len(parsed) > 0 {
 		return parsed
+	}
+	if len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return qiniuFallbackModels()
 }

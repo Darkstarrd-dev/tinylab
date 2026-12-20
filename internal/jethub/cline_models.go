@@ -53,6 +53,13 @@ var clineCatalogCache = struct {
 
 func init() {
 	RegisterCatalogInvalidator("cline", InvalidateClineCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("cline", func() {
+		clineCatalogCache.Lock()
+		clineCatalogCache.fetched = time.Time{}
+		clineCatalogCache.failed = false
+		clineCatalogCache.Unlock()
+	})
 }
 
 // InvalidateClineCatalogCache 清空 Cline 远端模型目录缓存。
@@ -408,10 +415,14 @@ func (m *Manager) clineRemoteModels(ctx context.Context) ModelTable {
 	if hasRemoteData && len(table) > 0 {
 		clineCatalogCache.models = table
 	}
+	kept := clineCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	clineCatalogCache.Unlock()
 
 	if !hasRemoteData && m.logger != nil {
 		m.logger.Warn("[jethub] cline 远端模型目录拉取失败（回落兜底表）：rec=%v models=%v", recErr, idsErr)
+	}
+	if len(table) == 0 && len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return table
 }

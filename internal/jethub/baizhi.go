@@ -87,6 +87,13 @@ func init() {
 		return c.AccessToken, nil
 	})
 	RegisterCatalogInvalidator("baizhi", InvalidateBaizhiCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("baizhi", func() {
+		baizhiCatalogCache.mu.Lock()
+		baizhiCatalogCache.fetched = time.Time{}
+		baizhiCatalogCache.failed = false
+		baizhiCatalogCache.mu.Unlock()
+	})
 }
 
 // normalizeSessionCookie 归一用户粘贴或 CDP 捕获的 Cookie 串（baizhi 与 monkeycode 共用）。
@@ -391,9 +398,13 @@ func BaizhiModelsFor(m *Manager) ModelTable {
 	if len(parsed) > 0 {
 		baizhiCatalogCache.models = parsed
 	}
+	kept := baizhiCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	baizhiCatalogCache.mu.Unlock()
 	if len(parsed) > 0 {
 		return parsed
+	}
+	if len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录（路由项不掉静态兜底）
 	}
 	return baizhiFallbackModels()
 }

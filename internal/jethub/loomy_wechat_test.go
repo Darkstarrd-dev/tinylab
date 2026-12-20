@@ -239,6 +239,10 @@ func newLoomyWechatMock(t *testing.T, mock *loomyWechatMock) {
 // TestLoomyWechatFlowBindPhonePath: 扫码 → need_phone → 发码 → 验码 → 凭据落盘，
 // 且账号昵称用手机号尾号。
 func TestLoomyWechatFlowBindPhonePath(t *testing.T) {
+
+	// CAccount 签名凭据经环境变量注入（仓库不留明文）：测试里显式配置。
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_ID", "test-key-id")
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_SECRET", "test-key-secret")
 	mock := &loomyWechatMock{checkCode: []string{`{"code":"000000","data":{"session":"sess-1","userid":"u-9","phone":"13011111100"}}`}}
 	newLoomyWechatMock(t, mock)
 
@@ -298,6 +302,10 @@ func TestLoomyWechatFlowBindPhonePath(t *testing.T) {
 // TestLoomyWechatFlowSkipPath: 微信侧已绑手机号（bind=1）⇒ bind/skip 直接完成，
 // 无手机号时昵称回退到 accountID（不能是字面「Loomy 」）。
 func TestLoomyWechatFlowSkipPath(t *testing.T) {
+
+	// CAccount 签名凭据经环境变量注入（仓库不留明文）：测试里显式配置。
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_ID", "test-key-id")
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_SECRET", "test-key-secret")
 	mock := &loomyWechatMock{authBody: `{"code":"000000","data":{"rcode":"rc-1","bind":1,"nickname":"阿飞"}}`}
 	newLoomyWechatMock(t, mock)
 
@@ -327,6 +335,10 @@ func TestLoomyWechatFlowSkipPath(t *testing.T) {
 // TestLoomyWechatFlowVerifyRetry: 验证码输错**不终止**流程（就地重试），
 // 第二次成功后仍能落定（参考实现有同款用例）。
 func TestLoomyWechatFlowVerifyRetry(t *testing.T) {
+
+	// CAccount 签名凭据经环境变量注入（仓库不留明文）：测试里显式配置。
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_ID", "test-key-id")
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_SECRET", "test-key-secret")
 	mock := &loomyWechatMock{checkCode: []string{
 		`{"code":"020002","desc":"验证码错误"}`,
 		`{"code":"000000","data":{"session":"sess-2","userid":"u-2","phone":"13022222222"}}`,

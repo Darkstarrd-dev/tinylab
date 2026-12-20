@@ -25,6 +25,13 @@ var opencodeCatalogCache = struct {
 
 func init() {
 	RegisterCatalogInvalidator("opencode", InvalidateOpencodeCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("opencode", func() {
+		opencodeCatalogCache.mu.Lock()
+		opencodeCatalogCache.fetched = time.Time{}
+		opencodeCatalogCache.failed = false
+		opencodeCatalogCache.mu.Unlock()
+	})
 }
 
 // InvalidateOpencodeCatalogCache 清空 OpenCode 远端模型目录缓存。
@@ -129,9 +136,13 @@ func OpencodeModelsFor(m *Manager) ModelTable {
 	if len(out) > 0 {
 		opencodeCatalogCache.models = out
 	}
+	kept := opencodeCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	opencodeCatalogCache.mu.Unlock()
 	if len(out) > 0 {
 		return out
+	}
+	if len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return opencodeModels
 }

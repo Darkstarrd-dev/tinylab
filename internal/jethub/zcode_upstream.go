@@ -461,9 +461,13 @@ func ZcodeModelsFor(m *Manager) ModelTable {
 	if len(table) > 0 {
 		zcodeCatalogCache.models = table
 	}
+	kept := zcodeCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	zcodeCatalogCache.mu.Unlock()
 	if len(table) > 0 {
 		return table
+	}
+	if len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return zcodeFallbackModels()
 }

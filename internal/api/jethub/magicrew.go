@@ -122,7 +122,8 @@ func (h *Handler) magicrewClaim(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.writeClaimOutcome(w, req.AccountID, outcome)
 }
 
 func (h *Handler) magicrewRefresh(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +153,10 @@ func (h *Handler) magicrewOnboardingClaim(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
+	}
+	// 一次性任务同样只在真领到时强刷（ref 4bd15696 ①）。
+	if earned, ok := result["earned"].(float64); ok {
+		h.claimBalanceRefresh(req.AccountID, earned > 0)
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "result": result})
 }

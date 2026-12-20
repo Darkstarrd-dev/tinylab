@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -35,12 +36,38 @@ const (
 	loomySessionTTL = 1_209_600
 )
 
-// loomyProduct is the product config (AccessKey only signs CAccount SMS
-// endpoints; leaks touch no user data).
+// loomyProduct is the product config. ⚠️ AccessKeyID/AccessKeySecret **不在
+// 仓库里保留明文**（公开推送安全；上游 28191a7 同样把 accessKeyId 改为占位值）：
+// CAccount 签名凭据经环境变量注入（loomySigningConfig），未配置时短信/微信
+// 登录 fail-closed 并给出可操作提示；推理与余额查询不走该签名，不受影响。
 var loomyProduct = &loomyConfig{
 	APIBase: loomyAPIBase, AccountBase: loomyAccountBase,
-	AccessKeyID: "2thryby66wxi53sk", AccessKeySecret: "zsak6eadrbawz683wf5r3m2snrwj868r",
 	AppID: "GM3LOOMY",
+}
+
+// CAccount 签名凭据的环境变量名（短信/微信登录端点签名用）。
+const (
+	loomyAccessKeyIDEnv     = "TINYLAB_LOOMY_ACCESS_KEY_ID"
+	loomyAccessKeySecretEnv = "TINYLAB_LOOMY_ACCESS_KEY_SECRET"
+)
+
+// loomyAccessKeys 读取环境变量里的 CAccount 签名凭据（两侧都 TrimSpace；
+// 任一缺失即视为未配置）。
+func loomyAccessKeys() (string, string) {
+	return strings.TrimSpace(os.Getenv(loomyAccessKeyIDEnv)), strings.TrimSpace(os.Getenv(loomyAccessKeySecretEnv))
+}
+
+// loomySigningConfig 返回注入环境变量凭据后的产品配置。⚠️ **fail-closed**：
+// 任一凭据缺失时返回可操作错误（绝不拿空 key 去签名发请求——那会换一个
+// 与真因无关的服务端报错）。
+func loomySigningConfig() (*loomyConfig, error) {
+	id, secret := loomyAccessKeys()
+	if id == "" || secret == "" {
+		return nil, fmt.Errorf("Loomy 登录签名凭据未配置：请设置环境变量 %s 与 %s（向渠道方索取后重启应用）；仅短信/微信登录受影响，推理与余额查询不受影响", loomyAccessKeyIDEnv, loomyAccessKeySecretEnv)
+	}
+	cfg := *loomyProduct
+	cfg.AccessKeyID, cfg.AccessKeySecret = id, secret
+	return &cfg, nil
 }
 
 type loomyConfig struct {
@@ -219,6 +246,12 @@ func BuildLoomyAccountBody(param map[string]any) map[string]any {
 // postLoomyAccount posts one CAccount request (marshal ONCE, sign and send
 // the same string). Business errors surface the server desc.
 func (m *Manager) postLoomyAccount(ctx context.Context, path string, param map[string]any) (map[string]any, error) {
+	// ⚠️ 签名凭据经环境变量注入；未配置时 fail-closed（可操作文案），
+	// 绝不拿空 key 去签名。
+	cfg, err := loomySigningConfig()
+	if err != nil {
+		return nil, err
+	}
 	body, err := json.Marshal(BuildLoomyAccountBody(param))
 	if err != nil {
 		return nil, err
@@ -228,7 +261,7 @@ func (m *Manager) postLoomyAccount(ctx context.Context, path string, param map[s
 	if err != nil {
 		return nil, err
 	}
-	for k, v := range loomyAuthHeaders(loomyProduct, "POST", path, nil, serialized, "application/json") {
+	for k, v := range loomyAuthHeaders(cfg, "POST", path, nil, serialized, "application/json") {
 		req.Header.Set(k, v)
 	}
 	tctx, cancel := context.WithTimeout(ctx, loomyTimeout)

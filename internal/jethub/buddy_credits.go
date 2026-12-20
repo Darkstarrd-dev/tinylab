@@ -91,7 +91,10 @@ func (m *Manager) buddyPostCredit(ctx context.Context, cred *BuddyCredential, p 
 	var parsed map[string]any
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
-			return nil, fmt.Errorf("凭据已失效（HTTP %d），请重新登录该账号", resp.StatusCode)
+			// ⚠️ 读 WWW-Authenticate 的 error_description（ref a783d35e）：
+			// 会话被撤销时那句「Session has been revoked」只在这个响应头里，
+			// 响应体是个 HTML 页——不读头就会把「被撤销」误报成「过期」。
+			return nil, fmt.Errorf("%s", describeCredentialFailure(resp.StatusCode, resp.Header.Get("WWW-Authenticate")))
 		}
 		snippet := strings.Join(strings.Fields(string(data[:minInt(len(data), 80)])), " ")
 		return nil, fmt.Errorf("服务端返回了非 JSON 响应（HTTP %d）：%s", resp.StatusCode, snippet)

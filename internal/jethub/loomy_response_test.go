@@ -90,11 +90,14 @@ func TestLoomyInterceptResponseSSEUntouched(t *testing.T) {
 		Body:       io.NopCloser(strings.NewReader(sse)),
 	}
 	r, delay, err := m.loomyInterceptResponse(resp, "MiniMax-M3", true)
-	if err != nil || delay != 0 || r != nil {
+	// 契约（ref 571c819 模型改写守卫接入后）：拦截器 peek 首帧比对 model 后
+	// 以 MultiReader 还原**全部**已读字节——客户端读到的流必须与上游逐字节
+	// 一致（一字节不差，含 peek 掉的部分）。
+	if err != nil || delay != 0 || r == nil {
 		t.Fatalf("SSE stream must pass through untouched: r=%v delay=%d err=%v", r, delay, err)
 	}
-	rest, _ := io.ReadAll(resp.Body)
-	if string(rest) != sse {
-		t.Fatalf("SSE body should remain readable verbatim, got %q", string(rest))
+	got, _ := io.ReadAll(r)
+	if string(got) != sse {
+		t.Fatalf("SSE body should remain byte-identical, got %q", string(got))
 	}
 }

@@ -111,8 +111,10 @@ func lobsteraiExtractErrorPayload(payload string) (string, bool) {
 	return "", false
 }
 
-// lobsteraiPeekFirstDataLine 读取 SSE 流直到首条非空、非心跳的 data: 行，保留全部已消费字节。
-func lobsteraiPeekFirstDataLine(src io.Reader) (peeked []byte, payload string, err error) {
+// peekFirstMeaningfulSSEData 读取 SSE 流直到首条非空、非心跳的 data: 行，保留全部已消费字节。
+// （lobsterai 首版实现；loomy 的模型改写守卫共用——比 minimax 版 peekFirstSSEDataLine
+// 多跳过空行/心跳/[DONE]，并返回去掉 data: 前缀的 payload。）
+func peekFirstMeaningfulSSEData(src io.Reader) (peeked []byte, payload string, err error) {
 	var acc []byte
 	scanned := 0
 	buf := make([]byte, 8192)
@@ -220,7 +222,7 @@ func (m *Manager) lobsteraiInterceptResponse(resp *http.Response, accountID, ups
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if isStream || strings.Contains(ct, "text/event-stream") {
-		peeked, firstPayload, _ := lobsteraiPeekFirstDataLine(resp.Body)
+		peeked, firstPayload, _ := peekFirstMeaningfulSSEData(resp.Body)
 		if firstPayload != "" {
 			if errMsg, isErr := lobsteraiExtractErrorPayload(firstPayload); isErr {
 				if reason := lobsteraiRestrictionReasonFromText(firstPayload); reason != "" {

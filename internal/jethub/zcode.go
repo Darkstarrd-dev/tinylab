@@ -415,6 +415,13 @@ func init() {
 		return c.ZcodeJWT, nil
 	})
 	RegisterCatalogInvalidator("zcode", InvalidateZcodeCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("zcode", func() {
+		zcodeCatalogCache.mu.Lock()
+		zcodeCatalogCache.fetched = time.Time{}
+		zcodeCatalogCache.failed = false
+		zcodeCatalogCache.mu.Unlock()
+	})
 }
 
 // zcodeOpenURL opens a URL with the platform browser (thin wrapper so the

@@ -47,6 +47,16 @@ var modelscopeCatalogCache = struct {
 
 func init() {
 	RegisterCatalogInvalidator("modelscope", InvalidateModelscopeCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	// 槽按 region 划分：全部标记重取，既有目录保留。
+	RegisterCatalogRefresher("modelscope", func() {
+		modelscopeCatalogCache.mu.Lock()
+		for _, slot := range modelscopeCatalogCache.slots {
+			slot.fetched = time.Time{}
+			slot.failed = false
+		}
+		modelscopeCatalogCache.mu.Unlock()
+	})
 }
 
 // InvalidateModelscopeCatalogCache 清空魔搭远端模型目录缓存。
@@ -184,6 +194,10 @@ func (m *Manager) modelscopeModelsForRegion(ctx context.Context, rk string, cred
 	if len(remote) > 0 {
 		slot.models = remote
 	}
+	kept := slot.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	modelscopeCatalogCache.mu.Unlock()
+	if len(remote) == 0 && len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
+	}
 	return remote
 }

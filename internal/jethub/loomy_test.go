@@ -82,6 +82,10 @@ func TestParseLoomyEnvelope(t *testing.T) {
 // --- 短信登录流 mock（msgid 回传 + expires_at 本地 14 天推算） ---
 
 func TestLoomySmsLoginMock(t *testing.T) {
+
+	// CAccount 签名凭据经环境变量注入（仓库不留明文）：测试里显式配置。
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_ID", "test-key-id")
+	t.Setenv("TINYLAB_LOOMY_ACCESS_KEY_SECRET", "test-key-secret")
 	m := newTestManager(t).m
 	id, _ := NewAccountID("loomy")
 	_ = m.AddAccount(Account{ID: id, Provider: "loomy", Enabled: true, CredentialRef: "X"})

@@ -57,6 +57,13 @@ var lobsteraiCatalogCache = struct {
 
 func init() {
 	RegisterCatalogInvalidator("lobsterai", InvalidateLobsteraiCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("lobsterai", func() {
+		lobsteraiCatalogCache.Lock()
+		lobsteraiCatalogCache.fetched = time.Time{}
+		lobsteraiCatalogCache.failed = false
+		lobsteraiCatalogCache.Unlock()
+	})
 }
 
 // InvalidateLobsteraiCatalogCache 清空 LobsterAI 远端模型目录缓存。
@@ -417,9 +424,13 @@ func (m *Manager) lobsteraiRemoteModels(ctx context.Context) ModelTable {
 	if err == nil && len(table) > 0 {
 		lobsteraiCatalogCache.models = table
 	}
+	kept := lobsteraiCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	lobsteraiCatalogCache.Unlock()
 	if err != nil && m.logger != nil {
 		m.logger.Warn("[jethub] lobsterai 远端模型目录拉取失败（回落兜底表）：%v", err)
+	}
+	if len(table) == 0 && len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return table
 }

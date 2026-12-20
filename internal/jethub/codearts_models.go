@@ -52,6 +52,14 @@ var codeartsBenefitModels = struct {
 
 func init() {
 	RegisterCatalogInvalidator("codearts", InvalidateCodeArtsCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	// ⚠️ benefit 集合同步保留：取回成功才随目录一起替换。
+	RegisterCatalogRefresher("codearts", func() {
+		codeartsCatalogCache.mu.Lock()
+		codeartsCatalogCache.fetched = time.Time{}
+		codeartsCatalogCache.failed = false
+		codeartsCatalogCache.mu.Unlock()
+	})
 }
 
 // InvalidateCodeArtsCatalogCache 清空 CodeArts 远端模型目录与 benefit 集合的内存缓存。
@@ -472,12 +480,16 @@ func (m *Manager) codeartsRemoteModels(ctx context.Context) ModelTable {
 	if err == nil && len(models) > 0 {
 		codeartsCatalogCache.models = models
 	}
+	kept := codeartsCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	codeartsCatalogCache.mu.Unlock()
 
 	if err != nil && m.logger != nil {
 		m.logger.Warn("[jethub] codearts 远端目录拉取失败（回落兜底表）：%v", err)
 	}
 	if err != nil || len(models) == 0 {
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录
+		}
 		return nil
 	}
 	return models

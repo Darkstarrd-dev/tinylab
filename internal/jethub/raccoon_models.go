@@ -277,9 +277,13 @@ func (m *Manager) raccoonRemoteModels(ctx context.Context) []raccoonRemoteModel 
 	if err == nil && len(models) > 0 {
 		raccoonCatalogCache.models = models
 	}
+	kept := raccoonCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	raccoonCatalogCache.mu.Unlock()
-	if err != nil {
-		if m.logger != nil {
+	if len(models) == 0 {
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录
+		}
+		if err != nil && m.logger != nil {
 			m.logger.Warn("[jethub] raccoon 远端目录拉取失败（回落兜底表）: %v", err)
 		}
 		return nil

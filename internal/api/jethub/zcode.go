@@ -232,6 +232,8 @@ func (h *Handler) zcodeClaim(w http.ResponseWriter, r *http.Request) {
 	if len(messages) > 0 {
 		outcome.Message = strings.Join(messages, "；")
 	}
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.claimBalanceRefresh(req.AccountID, outcome.Kind == "claimed")
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome, "report": report})
 }
 

@@ -328,12 +328,35 @@ func init() {
 	RegisterCatalogInvalidator("raccoon", InvalidateRaccoonCatalogCache)
 	RegisterCatalogInvalidator("loomy", InvalidateLoomyCatalogCache)
 	RegisterCatalogInvalidator("accio", InvalidateAccioCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("raccoon", func() {
+		raccoonCatalogCache.mu.Lock()
+		raccoonCatalogCache.fetched = time.Time{}
+		raccoonCatalogCache.failed = false
+		raccoonCatalogCache.mu.Unlock()
+	})
+	RegisterCatalogRefresher("loomy", func() {
+		loomyCatalogCache.mu.Lock()
+		loomyCatalogCache.fetched = time.Time{}
+		loomyCatalogCache.failed = false
+		loomyCatalogCache.mu.Unlock()
+	})
+	RegisterCatalogRefresher("accio", func() {
+		accioCatalogCache.mu.Lock()
+		for _, slot := range accioCatalogCache.slots {
+			slot.fetched = time.Time{}
+			slot.failed = false
+		}
+		accioCatalogCache.mu.Unlock()
+	})
 }
 
 // RefreshAllCatalogs 刷新所有已注册动态模型目录 provider 的远端缓存并同步到注册表
 // （通过统一注册表遍历，新增动态目录不会再遗漏）。
 func (m *Manager) RefreshAllCatalogs(ctx context.Context) {
-	InvalidateCatalogCache("")
+	// ⚠️ 软刷新（ref badd46fa）：周期刷新失败保留既有目录——后台一次失败
+	// 不该把全部渠道的远端目录清空、掉回静态兜底表。
+	RefreshCatalogCache("")
 	m.mu.Lock()
 	hook := m.onAccountCredentialed
 	m.mu.Unlock()

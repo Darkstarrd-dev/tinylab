@@ -153,6 +153,73 @@ func InvalidateCatalogCache(provider string) {
 	}
 }
 
+// ── 目录「软刷新」注册表（ref badd46fa：刷新失败不清空既有缓存）──
+//
+// 与上方硬失效注册表的分工：
+//   - 硬失效（RegisterCatalogInvalidator）：**清空**目录缓存。账号登录/变动
+//     与测试 fixture 复位用——新账号的目录应彻底取代旧目录。
+//   - 软刷新（RegisterCatalogRefresher）：只把缓存标记为「需要重取」
+//     （fetched 归零 + failed 复位），**保留既有目录**。下一次读取强制回源：
+//     取到 ⇒ 新目录替换旧目录；取不到 ⇒ 旧目录继续服役（旧比没有强），
+//     面板与桥接路由项不会因一次刷新失败而整体掉回静态兜底表。
+//
+// 为什么必须两份：各家 fetch 完成路径本就只在成功时覆盖 models（16 家逐一
+// 核对过），唯一的破坏动作是硬失效里的 `models = nil`。手动强刷与 30 分钟
+// 周期刷新走软刷新；账号变动与测试继续走硬失效。
+//
+// ⚠️ 结构性防漏（对齐本注册表初衷）：新增动态目录 provider 时两处都要登记；
+// TestCatalogSoftRefreshCoversAllDynamicProviders 用注册表交叉断言兜底。
+
+var (
+	catalogRefresherMu sync.RWMutex
+	catalogRefreshers  = map[string]func(){}
+)
+
+// RegisterCatalogRefresher 登记一个动态模型目录 provider 的软刷新函数
+// （强制下次读取回源、失败保留旧目录）。供 API `?refresh=1` 与定时
+// RefreshAllCatalogs 统一遍历。
+func RegisterCatalogRefresher(provider string, fn func()) {
+	if provider == "" || fn == nil {
+		return
+	}
+	catalogRefresherMu.Lock()
+	catalogRefreshers[provider] = fn
+	catalogRefresherMu.Unlock()
+}
+
+// RefreshCatalogCache 软刷新单个 provider 的远端目录（保留既有目录，强制
+// 下次读取回源）；空串刷新全部。未登记软刷新的 provider 为 no-op。
+func RefreshCatalogCache(provider string) {
+	catalogRefresherMu.RLock()
+	if provider != "" {
+		fn := catalogRefreshers[provider]
+		catalogRefresherMu.RUnlock()
+		if fn != nil {
+			fn()
+		}
+		return
+	}
+	fns := make([]func(), 0, len(catalogRefreshers))
+	for _, fn := range catalogRefreshers {
+		fns = append(fns, fn)
+	}
+	catalogRefresherMu.RUnlock()
+	for _, fn := range fns {
+		fn()
+	}
+}
+
+// DynamicCatalogRefreshers 返回已登记软刷新的 provider 列表（结构性守卫测试用）。
+func DynamicCatalogRefreshers() []string {
+	catalogRefresherMu.RLock()
+	defer catalogRefresherMu.RUnlock()
+	out := make([]string, 0, len(catalogRefreshers))
+	for p := range catalogRefreshers {
+		out = append(out, p)
+	}
+	return out
+}
+
 // DynamicCatalogProviders 返回所有已注册远端模型目录缓存清理器的 provider 列表。
 func DynamicCatalogProviders() []string {
 	catalogInvalidatorsMu.RLock()

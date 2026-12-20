@@ -253,8 +253,18 @@ func TestBuddyAugmentHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(out) != string(body) {
-		t.Fatal("body must pass through unchanged")
+	// 契约（ref 6e40c8e9 接入后）：原字段逐字保留，唯一允许的变化是缺省
+	// prompt_cache_key 的**账户级**注入——客户端没带缓存键时补一个每账户
+	// 稳定值（跨账户隔离），带了就不动。
+	var outBody map[string]any
+	if err := json.Unmarshal(out, &outBody); err != nil {
+		t.Fatalf("augmented body must stay valid JSON: %v", err)
+	}
+	if outBody["model"] != "glm-5.2" {
+		t.Fatalf("original fields must pass through unchanged: %s", out)
+	}
+	if got := outBody["prompt_cache_key"]; got != buddyPromptCacheKey(id) {
+		t.Fatalf("missing prompt_cache_key must be injected per-account: %v", got)
 	}
 	if req.Header.Get("Authorization") != "Bearer wb-tok" {
 		t.Fatal("Bearer token missing")

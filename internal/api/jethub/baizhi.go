@@ -118,5 +118,6 @@ func (h *Handler) baizhiClaim(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.writeClaimOutcome(w, req.AccountID, outcome)
 }

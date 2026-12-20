@@ -366,8 +366,12 @@ func (m *Manager) loomyRemoteModels(ctx context.Context) []loomyRemoteModel {
 	if len(models) > 0 {
 		loomyCatalogCache.models = models
 	}
+	kept := loomyCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	loomyCatalogCache.mu.Unlock()
 	if len(models) == 0 {
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录（路由项不掉静态兜底）
+		}
 		if lastErr != nil && m.logger != nil {
 			m.logger.Warn("[jethub] loomy 远端目录拉取全部失败（回落兜底表）：%v", lastErr)
 		}

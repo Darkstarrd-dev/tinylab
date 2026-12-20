@@ -10,7 +10,8 @@ import (
 
 // TestWorkbuddyAugmentPreservesReasoningEffort: R7（ref e261cd6 / 1361706）
 // workbuddy 与 buddy 出站必须保留 reasoning_effort，以保证思考输出（thinking）正常工作；
-// 无脏 schema 与指纹时保持字节级透传。
+// 无脏 schema 与指纹时保持透传（唯一允许的变化：缺省 prompt_cache_key 的
+// 账户级注入，ref 6e40c8e9）。
 func TestWorkbuddyAugmentPreservesReasoningEffort(t *testing.T) {
 	m := newTestManager(t).m
 	id, ref := NewAccountID("workbuddy")
@@ -26,8 +27,23 @@ func TestWorkbuddyAugmentPreservesReasoningEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(out, body) {
-		t.Fatalf("clean body must stay byte-identical:\n got %s\nwant %s", out, body)
+	// 干净 body 的契约：原字段逐字不变；唯一允许的差异是注入的
+	// prompt_cache_key（每账户稳定值）。
+	var inBody, outBody map[string]any
+	if err := json.Unmarshal(body, &inBody); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(out, &outBody); err != nil {
+		t.Fatalf("clean body must stay valid JSON:\n got %s", out)
+	}
+	if got := outBody["prompt_cache_key"]; got != buddyPromptCacheKey(id) {
+		t.Fatalf("missing prompt_cache_key must be injected per-account: %v", got)
+	}
+	delete(outBody, "prompt_cache_key")
+	inBytes, _ := json.Marshal(inBody)
+	outBytes, _ := json.Marshal(outBody)
+	if !bytes.Equal(outBytes, inBytes) {
+		t.Fatalf("clean body must stay field-identical apart from prompt_cache_key:\n got %s\nwant %s", outBytes, inBytes)
 	}
 	if !strings.Contains(string(out), `"reasoning_effort":"high"`) {
 		t.Fatalf("workbuddy augment must PRESERVE reasoning_effort: %s", out)

@@ -89,6 +89,15 @@ var traeCatalogCache = struct {
 
 func init() {
 	RegisterCatalogInvalidator("trae", InvalidateTraeCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	// ⚠️ channels 通道映射随目录同步保留：成功路径里 channels 与 models
+	// 一起替换；刷新失败时旧映射继续为旧目录服务。
+	RegisterCatalogRefresher("trae", func() {
+		traeCatalogCache.Lock()
+		traeCatalogCache.fetched = time.Time{}
+		traeCatalogCache.failed = false
+		traeCatalogCache.Unlock()
+	})
 }
 
 // InvalidateTraeCatalogCache 清空 TRAE 远端模型目录缓存及通道映射。
@@ -586,9 +595,13 @@ func (m *Manager) traeRemoteModels(ctx context.Context) ModelTable {
 		traeCatalogCache.models = table
 		traeCatalogCache.channels = channels
 	}
+	kept := traeCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	traeCatalogCache.Unlock()
 	if err != nil && m.logger != nil {
 		m.logger.Warn("[jethub] trae 远端模型目录拉取失败（回落兜底表）：%v", err)
+	}
+	if len(table) == 0 && len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return table
 }

@@ -166,7 +166,8 @@ func (h *Handler) loomyClaim(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.writeClaimOutcome(w, req.AccountID, outcome)
 }
 
 // loomyBalance GET — two pools (permanent + daily) as separate packages.
@@ -211,6 +212,8 @@ func (h *Handler) loomyOnboardingClaim(w http.ResponseWriter, r *http.Request) {
 	if skipped == nil {
 		skipped = []string{}
 	}
+	// 一次性任务同样只在真领到时强刷（ref 4bd15696 ①）。
+	h.claimBalanceRefresh(req.AccountID, earned > 0)
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{
 		"claimed": claimed, "skipped": skipped, "earned": earned, "total": total,
 	})

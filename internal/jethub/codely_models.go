@@ -35,6 +35,13 @@ var codelyCatalogCache = struct {
 
 func init() {
 	RegisterCatalogInvalidator(codelyProviderID, InvalidateCodelyCatalogCache)
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher(codelyProviderID, func() {
+		codelyCatalogCache.Lock()
+		codelyCatalogCache.fetched = time.Time{}
+		codelyCatalogCache.failed = false
+		codelyCatalogCache.Unlock()
+	})
 }
 
 // InvalidateCodelyCatalogCache clears the in-memory Codely remote catalog cache.
@@ -131,9 +138,13 @@ func (m *Manager) codelyRemoteModels(ctx context.Context) []string {
 	if err == nil && len(models) > 0 {
 		codelyCatalogCache.models = models
 	}
+	kept := codelyCatalogCache.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	codelyCatalogCache.Unlock()
 	if err != nil && m.logger != nil {
 		m.logger.Warn("[jethub] codely 远端目录拉取失败（回落兜底表）：%v", err)
+	}
+	if len(models) == 0 && len(kept) > 0 {
+		return kept // 旧比没有强：刷新失败保留既有目录
 	}
 	return models
 }

@@ -380,9 +380,13 @@ func (m *Manager) qoderRemoteModels(ctx context.Context, provider string) []qode
 	if len(merged) > 0 {
 		slot.models = merged
 	}
+	kept := slot.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 	qoderCatalogCache.mu.Unlock()
 
 	if len(merged) == 0 {
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录
+		}
 		if lastErr != nil && m.logger != nil {
 			m.logger.Warn("[jethub] %s 远端目录拉取失败（回落增强静态表）：%v", provider, lastErr)
 		}
@@ -460,4 +464,17 @@ func QoderModelsFor(provider string) func(*Manager) ModelTable {
 func init() {
 	RegisterCatalogInvalidator("qoder", func() { InvalidateQoderCatalogCacheFor("qoder") })
 	RegisterCatalogInvalidator("qodercn", func() { InvalidateQoderCatalogCacheFor("qodercn") })
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("qoder", func() { softRefreshQoderSlot("qoder") })
+	RegisterCatalogRefresher("qodercn", func() { softRefreshQoderSlot("qodercn") })
+}
+
+// softRefreshQoderSlot 标记指定 qoder 族产品目录需要重取但保留既有目录。
+func softRefreshQoderSlot(provider string) {
+	qoderCatalogCache.mu.Lock()
+	defer qoderCatalogCache.mu.Unlock()
+	if s, ok := qoderCatalogCache.slots[provider]; ok {
+		s.fetched = time.Time{}
+		s.failed = false
+	}
 }

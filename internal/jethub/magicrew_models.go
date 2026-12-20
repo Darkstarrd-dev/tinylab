@@ -94,6 +94,19 @@ var magicrewCatalogCache = struct {
 func init() {
 	RegisterCatalogInvalidator("magicrew", func() { InvalidateMagicrewCatalogCacheFor("magicrew") })
 	RegisterCatalogInvalidator("magicrewintl", func() { InvalidateMagicrewCatalogCacheFor("magicrewintl") })
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("magicrew", func() { softRefreshMagicrewSlot("magicrew") })
+	RegisterCatalogRefresher("magicrewintl", func() { softRefreshMagicrewSlot("magicrewintl") })
+}
+
+// softRefreshMagicrewSlot 标记指定站点目录需要重取但保留既有目录。
+func softRefreshMagicrewSlot(provider string) {
+	magicrewCatalogCache.mu.Lock()
+	defer magicrewCatalogCache.mu.Unlock()
+	if slot, ok := magicrewCatalogCache.slots[provider]; ok {
+		slot.fetched = time.Time{}
+		slot.failed = false
+	}
 }
 
 // InvalidateMagicrewCatalogCacheFor 清空指定 Magicrew 站点的模型目录缓存。
@@ -197,9 +210,13 @@ func MagicrewModelsFor(provider string) func(*Manager) ModelTable {
 		if len(parsed) > 0 {
 			slot.models = parsed
 		}
+		kept := slot.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 		magicrewCatalogCache.mu.Unlock()
 		if len(parsed) > 0 {
 			return parsed
+		}
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录
 		}
 		return magicrewFallbackModels()
 	}

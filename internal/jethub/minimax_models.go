@@ -32,6 +32,19 @@ var minimaxCatalogCache = struct {
 func init() {
 	RegisterCatalogInvalidator("minimax", func() { InvalidateMinimaxCatalogCacheFor("minimax") })
 	RegisterCatalogInvalidator("minimaxintl", func() { InvalidateMinimaxCatalogCacheFor("minimaxintl") })
+	// 软刷新（ref badd46fa）：手动强刷/周期刷新失败保留既有目录。
+	RegisterCatalogRefresher("minimax", func() { softRefreshMinimaxSlot("minimax") })
+	RegisterCatalogRefresher("minimaxintl", func() { softRefreshMinimaxSlot("minimaxintl") })
+}
+
+// softRefreshMinimaxSlot 标记指定站点目录需要重取但保留既有目录。
+func softRefreshMinimaxSlot(provider string) {
+	minimaxCatalogCache.mu.Lock()
+	defer minimaxCatalogCache.mu.Unlock()
+	if slot, ok := minimaxCatalogCache.slots[provider]; ok {
+		slot.fetched = time.Time{}
+		slot.failed = false
+	}
 }
 
 // InvalidateMinimaxCatalogCacheFor 清空指定 MiniMax 站点的远端目录缓存（空串清全部）。
@@ -154,9 +167,13 @@ func MinimaxModelsFor(provider string) func(*Manager) ModelTable {
 		if len(parsed) > 0 {
 			slot.models = parsed
 		}
+		kept := slot.models // 失败时 = 旧目录（keep-on-failure，ref badd46fa）
 		minimaxCatalogCache.mu.Unlock()
 		if len(parsed) > 0 {
 			return parsed
+		}
+		if len(kept) > 0 {
+			return kept // 旧比没有强：刷新失败保留既有目录
 		}
 		// 保持 json import 干净使用
 		_ = json.Valid(nil)

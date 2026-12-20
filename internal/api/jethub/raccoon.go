@@ -180,7 +180,8 @@ func (h *Handler) raccoonClaim(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.writeClaimOutcome(w, req.AccountID, outcome)
 }
 
 // raccoonOnboardingClaim POST /raccoon/onboarding/claim — 与 loomy 的新手任务端点同形
@@ -205,6 +206,8 @@ func (h *Handler) raccoonOnboardingClaim(w http.ResponseWriter, r *http.Request)
 		claimed = append(claimed, "login-reward")
 		earned = outcome.Credit
 	}
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.claimBalanceRefresh(req.AccountID, outcome != nil && outcome.Kind == "claimed")
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"claimed": claimed, "earned": earned, "outcome": outcome})
 }
 
@@ -222,7 +225,8 @@ func (h *Handler) raccoonOnboarding(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	apibase.WriteJSON(w, http.StatusOK, map[string]any{"outcome": outcome})
+	// 真领到才强刷渠道级余额（ref 4bd15696 ①）。
+	h.writeClaimOutcome(w, req.AccountID, outcome)
 }
 
 // raccoonOnboardingStatus GET ?accountId=... — 查询一次性登录奖励是否已领（v2 收入账单）.

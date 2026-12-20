@@ -467,7 +467,10 @@ func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
 	gone := h.d.Manager.DeadModels(provider)
 	// 强制刷新：当请求 ?refresh=1 时通过统一注册表清空远端缓存并重新拉取
 	if r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("refresh") == "true" {
-		corejethub.InvalidateCatalogCache(provider)
+		// ⚠️ 软刷新而非硬失效（ref badd46fa）：只标记「需要重取」，**保留
+		// 既有目录**——回源失败时旧目录与路由项继续服役，不会整体掉回静态
+		// 兜底表（硬失效留给账号登录/变动场景）。
+		corejethub.RefreshCatalogCache(provider)
 		_ = h.d.Bridge.SyncKeys(provider)
 	}
 	// Dynamic model source wins (remote catalog with offline fallback);
