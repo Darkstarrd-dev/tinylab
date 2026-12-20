@@ -363,6 +363,14 @@ function __jethubAccountCard(provider, a) {
     badges += '<span class="badge badge-active">key</span>';
   }
   if (a.refreshable) badges += '<span class="badge badge-active">refresh</span>';
+  // R13: 受限账号（policyBlockedAtMs，如 LobsterAI 40302 风控）：
+  // ⚠️ 受限 ≠ 停用 —— enabled 保持不变（后端铁律：绝不改写 enabled），
+  // 标出来让用户明白「这个账号为什么不被选号/不被续期」。
+  if (a.policyBlockedAtMs && a.policyBlockedAtMs > 0) {
+    badges += '<span class="badge badge-inactive" data-tooltip="' +
+      escapeAttr(t('freeHubPolicyBlockedHint', [__jethubFormatTime(a.policyBlockedAtMs)])) + '">' +
+      escapeHtml(t('freeHubPolicyBlocked')) + '</span>';
+  }
   // opencode 匿名通道：它不需要 key、只用于免费模型，且额度按**出口 IP** 计。
   // 标出来是为了让用户知道「这条不是登录账号」，以及为什么给它们配不同代理才会
   // 各自获得独立额度（ref 的同款标签与 tooltip）。
@@ -1611,6 +1619,10 @@ async function jethubClaim(providerId, accountId) {
   try {
     var data = await apiPost('/jethub/' + encodeURIComponent(providerId) + '/claim', { accountId: accountId });
     var outcome = data.outcome || {};
+    // ⚠️ 余额强刷门控 =「本次真领到」（ref 4bd15696 ①，上游独立对抗审计）：
+    // already-claimed / inactive / failed 一律不触发余额回源——否则反复点 /
+    // 今日已领也每次强制回源，TTL 完全不参与。
+    var actuallyClaimed = outcome.kind === 'claimed';
     // 服务端的 outcome.message 是**判据所在**（例如 Qoder「今天的每日活动尚未
     // 刷新（每日 10:00 UTC+8）」与「今天已领取」是两件不同的事；误报已领会让人
     // 真的错过当天额度）。有 message 就照实显示，按 kind 决定色调。
@@ -1618,7 +1630,7 @@ async function jethubClaim(providerId, accountId) {
       var tone = outcome.kind === 'failed' ? 'error' : (outcome.kind === 'claimed' ? 'success' : 'info');
       toast(outcome.message, tone);
       var curP = __jethubState.providers.find(function(p) { return p.id === providerId; });
-      if (outcome.kind !== 'failed' && curP && curP.hasBalance && __jethubState.selected === providerId) {
+      if (actuallyClaimed && curP && curP.hasBalance && __jethubState.selected === providerId) {
         __jethubState.creditsLoading = false;
         __jethubLoadCredits(curP);
       }
@@ -1627,7 +1639,7 @@ async function jethubClaim(providerId, accountId) {
     var granted = (outcome.claimed !== undefined ? outcome.claimed : outcome.claimResults) || outcome.status;
     toast(t('freeHubClaimOk', [typeof granted === 'object' ? JSON.stringify(granted).slice(0, 120) : String(granted || t('freeHubClaimNone'))]), 'success');
     var curP2 = __jethubState.providers.find(function(p) { return p.id === providerId; });
-    if (curP2 && curP2.hasBalance && __jethubState.selected === providerId) {
+    if (actuallyClaimed && curP2 && curP2.hasBalance && __jethubState.selected === providerId) {
       __jethubState.creditsLoading = false;
       __jethubLoadCredits(curP2);
     }
@@ -1699,7 +1711,7 @@ var JETHUB_CLAIM_ALL_EXCLUDE = { zcode: true };
 
 async function jethubClaimAll() {
   toast(t('freeHubCheckinRunning'));
-  var ok = 0, fail = 0;
+  var ok = 0, fail = 0, claimedCount = 0;
   for (var i = 0; i < __jethubState.providers.length; i++) {
     var p = __jethubState.providers[i];
     if (!p.hasCredits || p.claimKind === 'onboarding' || JETHUB_CLAIM_ALL_EXCLUDE[p.id]) continue;
@@ -1713,7 +1725,11 @@ async function jethubClaimAll() {
         var res = await apiPost('/jethub/' + encodeURIComponent(p.id) + '/claim', { accountId: accounts[j].id });
         var outcome = (res && res.outcome) || {};
         if (outcome.kind === 'failed') fail++;
-        else ok++;
+        else {
+          ok++;
+          // 「本次真领到」计数（ref 4bd15696 ①）：already-claimed 不算。
+          if (outcome.kind === 'claimed') claimedCount++;
+        }
       } catch (e) {
         var msg = (e && e.message) || '';
         if (/already|claimed|已领|幂等|alreadyProcessed/i.test(msg)) ok++;
@@ -1722,7 +1738,11 @@ async function jethubClaimAll() {
     }
   }
   toast(t('freeHubCheckinDone', [String(ok), String(fail)]), fail > 0 ? 'error' : 'success');
-  var activeProvider = __jethubState.providers.find(function(p) { return p.id === __jethubState.selected; });
+  // ⚠️ 余额强刷门控 =「本轮至少真领到一个」（ref 4bd15696 ①）：全部
+  // already-claimed 时不做无谓的余额回源。
+  var activeProvider = claimedCount > 0
+    ? __jethubState.providers.find(function(p) { return p.id === __jethubState.selected; })
+    : null;
   if (activeProvider && activeProvider.hasBalance) {
     __jethubState.creditsLoading = false;
     await __jethubLoadCredits(activeProvider);

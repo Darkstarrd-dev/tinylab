@@ -133,19 +133,19 @@ check('account card marks credential-less placeholders; SMS modal creates the ac
   // The placeholder cleanup lives in the WAITING step now: the browser/session
   // chooser runs BEFORE the login RPC, so at that point no account exists and
   // cancelling must not touch the API.
-  const waitingModal = src.match(/function __jethubLoginWaitingModal[\s\S]*?\n\nfunction/);
+  const waitingModal = src.match(/function __jethubLoginWaitingModal[\s\S]*?\r?\n\r?\nfunction/);
   assert.ok(waitingModal && waitingModal[0].includes("apiDelete('/jethub/accounts/'"), 'the waiting modal cancel must delete the placeholder');
-  const chooseModal = src.match(/function __jethubLoginModal[\s\S]*?\n\n\/\//);
+  const chooseModal = src.match(/function __jethubLoginModal[\s\S]*?\r?\n\r?\n\/\//);
   assert.ok(chooseModal, '__jethubLoginModal found');
   assert.ok(!chooseModal[0].includes('apiDelete('), 'the choose step runs before the account exists: cancel must not delete anything');
-  const smsModal = src.match(/function __jethubSmsModal[\s\S]*?\n\nasync function/);
+  const smsModal = src.match(/function __jethubSmsModal[\s\S]*?\r?\n\r?\nasync function/);
   assert.ok(smsModal && smsModal[0].includes("apiDelete('/jethub/accounts/'"), 'SMS modal cancel must delete the placeholder');
   assert.ok(smsModal[0].includes('accountId: accountId'), 'SMS submit must send accountId');
 });
 
 check('login dialog uses the project custom-select component, not a native dropdown', () => {
   const src = fs.readFileSync(path.join(__dirname, 'static/jethub.js'), 'utf8');
-  const choose = src.match(/function __jethubLoginModal[\s\S]*?\n\n\/\//);
+  const choose = src.match(/function __jethubLoginModal[\s\S]*?\r?\n\r?\n\/\//);
   assert.ok(choose, '__jethubLoginModal found');
   assert.ok(choose[0].includes('renderCustomSelectHtml('), 'the browser/session pickers must use renderCustomSelectHtml (app.js component)');
   // `\s` (not `[\s>]`) so the design-comment's `<select>` mention is not a hit:
@@ -212,6 +212,8 @@ function makeSandbox() {
   // unit / windowDays / expiredTotal 的完整形状，用来验证单位标签、配额逐窗口、
   // 临时/长期分桶与「另有 N 已失效」这四条渲染支路。
   let balanceResponse = { balance: { total: 123.45 } };
+  // 签到响应可替换（ref 4bd15696 ① 余额强刷门控用例）：默认走通用形状。
+  let claimResponse = null;
   const providers = [
     { id: 'qoder', displayName: 'Qoder', accountCount: 1, enabledAccounts: 1, hasBalance: true, hasCredits: true, loginModes: ['url'], prefix: 'qd', bridged: true, supportsRateLimit: true, canLockPermanent: false, permanentLocked: false, proxyEnabled: true },
     // ⚠️ loomy 的 loginModes 是 ['url']（真实缺陷 18 后与后端一致）：面板走浏览器
@@ -246,7 +248,7 @@ function makeSandbox() {
     }
     return {};
   }
-  async function apiPost(p, body) { calls.apiPost.push([p, body]); if (p.endsWith('/login')) return { accountId: 'loomy-1', loginId: 'L1', loginUrl: 'http://127.0.0.1/free-hub-loomy-login.html?loginId=L1', loginMode: 'url' }; if (p.endsWith('/retest')) return { clearedCount: 1, accounts: [{ accountId: 'qoder-1', stillLimited: [{ modelId: 'qfmodel', message: 'HTTP 429: limited' }] }] }; return { ok: true, imported: 1, skipped: 0, outcome: { claimed: true } }; }
+  async function apiPost(p, body) { calls.apiPost.push([p, body]); if (p.endsWith('/login')) return { accountId: 'loomy-1', loginId: 'L1', loginUrl: 'http://127.0.0.1/free-hub-loomy-login.html?loginId=L1', loginMode: 'url' }; if (p.endsWith('/retest')) return { clearedCount: 1, accounts: [{ accountId: 'qoder-1', stillLimited: [{ modelId: 'qfmodel', message: 'HTTP 429: limited' }] }] }; if (p.endsWith('/claim') && claimResponse) return claimResponse; return { ok: true, imported: 1, skipped: 0, outcome: { claimed: true } }; }
   async function apiPut(p, body) {
     calls.apiPut.push([p, body]);
     // 排序端点回传**服务端重算过**的账号表（rotationOrder 由后端给）——与真实
@@ -310,6 +312,7 @@ function makeSandbox() {
         freeHubOnboarding: '新手任务', freeHubOnboardingHelp: '一次性新手任务', freeHubOnboardingDone: '新手任务：领取 {0} 项，获得 {1} 积分',
         freeHubFingerprint: '指纹', freeHubFingerprintHelp: '轮换指纹', freeHubFingerprintConfirm: '轮换？', freeHubFingerprintDone: '指纹已轮换（代次 {0}）',
         freeHubAnonymous: '匿名', freeHubAnonymousHint: '匿名通道：额度按出口 IP 计算',
+        freeHubPolicyBlocked: '受限', freeHubPolicyBlockedHint: '账号自 {0} 起被上游风控临时受限，已暂停自动选号与续期；账号本身未被停用。',
         freeHubAccountProxy: '代理', freeHubProxyHelp: '不设置则与其它账号共享本机出口 IP',
         freeHubProxyCurrent: '出口代理：{0}（点击修改）', freeHubAccountProxyHint: 'http://host:port',
         freeHubAccountProxySaved: '账号代理已保存', freeHubAccountProxyCleared: '账号代理已清除',
@@ -374,6 +377,7 @@ function makeSandbox() {
     __calls: calls, __providers: providers, __promptQueue: promptQueue, __layout: layout, __right: right, __page: page, __registry: registry,
     __setStatusResponse: (v) => { statusResponse = v; },
     __setBalanceResponse: (v) => { balanceResponse = v; },
+    __setClaimResponse: (v) => { claimResponse = v; },
   };
   promptQueue = ctx.__promptQueue;
   vm.createContext(ctx);
@@ -761,6 +765,17 @@ checkAsync('③ account card: 匿名标记 / 一次性奖励文案 / 新手任�
   // 每日签到与一次性任务**两个按钮并存**（不是二选一）。
   assert.ok(loomy.indexOf('jethubClaim(') !== -1 && loomy.indexOf('jethubClaimOnboarding(') !== -1,
     'daily claim and onboarding must be two independent buttons');
+
+  // R13: 受限账号（policyBlockedAtMs，如 LobsterAI 40302 风控）：徽标 + tooltip
+  // 解释「暂停选号与续期、账号未被停用」。⚠️ 受限 ≠ 停用 —— enabled 不被改写，
+  // 徽标也不能把账号显示成「已停用」。
+  const blocked = ctx.__jethubAccountCard(
+    { id: 'lobsterai', hasBalance: true, hasCredits: true, supportsRateLimit: true },
+    { id: 'la-1', nickname: 'Lobster', enabled: true, hasCredential: true, credentialRef: 'LA_ACCOUNT_1', policyBlockedAtMs: Date.now() - 3600e3 });
+  assert.ok(blocked.indexOf('>受限<') !== -1, 'policy-blocked account must be tagged, got ' + blocked);
+  assert.ok(blocked.indexOf('未被停用') !== -1, 'the tag must explain that the account is NOT disabled');
+  assert.ok(blocked.indexOf('>启用<') !== -1, 'a restricted account is still enabled: the status badge must not flip to disabled');
+  assert.ok(loomy.indexOf('>受限<') === -1, 'an unrestricted account must not carry the restricted tag');
 });
 
 checkAsync('③ opencode 出口代理：空串是「清除」而不是取消（PUT 体必须带上它）', async () => {
@@ -1100,6 +1115,51 @@ check('R12 new login handlers also use context.Background() and SettleAndCleanup
     const c = (i18nSrc.match(new RegExp(k + ':', 'g')) || []).length;
     assert.strictEqual(c, 2, k + ' must exist in BOTH en and cn dictionaries, got ' + c);
   }
+});
+
+// 余额强刷门控（ref 4bd15696 ①，上游独立对抗审计）：签到后的余额回源只在
+//「本次真领到」时触发。already-claimed / 反复点不得每次强制回源（TTL 完全
+// 不参与的缺陷形态）。
+checkAsync('⑩ claim balance-refresh gating: only kind=claimed re-fetches credits', async () => {
+  const ctx = makeSandbox();
+  ctx.openFreeHub();
+  await ticks(4);
+  ctx.__jethubState.selected = 'qoder'; // hasBalance: true
+  const balanceCalls = () => (ctx.__calls.apiGet || []).filter((p) => p.indexOf('/balance') !== -1).length;
+
+  // already-claimed（带 message 支路）：零余额回源。
+  ctx.__setClaimResponse({ outcome: { kind: 'already-claimed', message: '今天已领取' } });
+  let before = balanceCalls();
+  await ctx.jethubClaim('qoder', 'qoder-1');
+  await ticks(6);
+  assert.strictEqual(balanceCalls(), before, 'already-claimed must NOT re-fetch balances');
+
+  // already-claimed（无 message 通用支路）：同样零余额回源。
+  ctx.__setClaimResponse({ outcome: { kind: 'already-claimed' } });
+  before = balanceCalls();
+  await ctx.jethubClaim('qoder', 'qoder-1');
+  await ticks(6);
+  assert.strictEqual(balanceCalls(), before, 'already-claimed (no message) must NOT re-fetch balances');
+
+  // claimed（真领到）：触发余额回源（qoder 有 2 个带凭据账号 ⇒ +2 次）。
+  ctx.__setClaimResponse({ outcome: { kind: 'claimed', message: '签到成功' } });
+  before = balanceCalls();
+  await ctx.jethubClaim('qoder', 'qoder-1');
+  await ticks(8);
+  assert.ok(balanceCalls() > before, 'a real claim must re-fetch balances');
+
+  // claim-all：全部 already-claimed ⇒ 零余额回源；含 claimed ⇒ 回源。
+  ctx.__setClaimResponse({ outcome: { kind: 'already-claimed' } });
+  before = balanceCalls();
+  await ctx.jethubClaimAll();
+  await ticks(8);
+  assert.strictEqual(balanceCalls(), before, 'claim-all with only already-claimed must NOT re-fetch balances');
+
+  ctx.__setClaimResponse({ outcome: { kind: 'claimed', credit: 10 } });
+  before = balanceCalls();
+  await ctx.jethubClaimAll();
+  await ticks(8);
+  assert.ok(balanceCalls() > before, 'claim-all with a real claim must re-fetch balances');
 });
 
 (async () => {
