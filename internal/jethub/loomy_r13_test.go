@@ -16,6 +16,7 @@ func (l *captureLogger) Warn(format string, args ...any) {
 	l.warns = append(l.warns, fmt.Sprintf(format, args...))
 }
 func (l *captureLogger) Error(format string, args ...any) {}
+func (l *captureLogger) Debug(format string, args ...any) {}
 
 // newCaptureManager 返回带捕获 logger 的 Manager。
 func newCaptureManager(t *testing.T) (*Manager, *captureLogger) {

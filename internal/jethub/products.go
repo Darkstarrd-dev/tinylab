@@ -442,16 +442,30 @@ func (b *Bridge) MigrateEnableState() {
 	// 阶段 3（写）：B + D + 标记一次落盘（单次原子写，无中间崩溃窗口）。
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// 锁内复查（R2）：阶段 2 含网络回源（秒级窗口），期间并发 toggle /
+	// 备份导入 / 并行迁移可能已写入开关状态。只写 key 仍缺失的条目——
+	// 用户显式值（关闭存 false）与并行迁移的写入绝不覆盖。标记与写入
+	// 同在一次原子 saveAccountsLocked 落盘，故「标记已置位」蕴含「写入
+	// 已完成」，直接短路。语义不变：单次落盘、幂等。
+	if m.accounts.EnabledMigrated {
+		return
+	}
 	if m.accounts.EnabledProviders == nil {
 		m.accounts.EnabledProviders = map[string]bool{}
 	}
 	for provider := range grandfather {
+		if _, ok := m.accounts.EnabledProviders[provider]; ok {
+			continue // 窗口内已写入（用户显式开/关或并行迁移）——跳过
+		}
 		m.accounts.EnabledProviders[provider] = true
 	}
 	if m.accounts.EnabledModels == nil {
 		m.accounts.EnabledModels = map[string]map[string]bool{}
 	}
 	for provider, seed := range seeds {
+		if _, ok := m.accounts.EnabledModels[provider]; ok {
+			continue // 窗口内已写入（用户 toggle 或并行迁移）——跳过
+		}
 		m.accounts.EnabledModels[provider] = seed // 空种子也写：key 存在 = 已迁移
 	}
 	m.accounts.EnabledMigrated = true

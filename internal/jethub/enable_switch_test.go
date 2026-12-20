@@ -312,6 +312,88 @@ func TestSyncKeysModelWhitelist(t *testing.T) {
 	}
 }
 
+// TestMigrateEnableStatePhase3Recheck 覆盖 R2 竞态收口：阶段 2 含网络回源
+//（秒级窗口），期间并发 toggle 可能已写入显式值——阶段 3 的锁内复查必须
+// 跳过 key 已不再缺失的条目，绝不覆盖用户的显式状态（决策：显式 false 是
+// 用户的决定）。
+func TestMigrateEnableStatePhase3Recheck(t *testing.T) {
+	dir := t.TempDir()
+	key := seedLegacyState(t, dir, accountsFile{})
+	m, err := NewManager(dir, key, nil)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	b := NewBridge(m, newFakeRegistry())
+	raced := false
+	b.RegisterProduct(Product{
+		Provider: "trae", DisplayName: "Trae (race)", BaseURL: "https://example.com",
+		Models: ModelTable{{ID: "m1"}, {ID: "m2"}},
+		ModelsFor: func(mgr *Manager) ModelTable {
+			if !raced {
+				raced = true
+				// 模拟阶段 2 窗口内落地的并发 toggle：用户显式关闭 provider、
+				// 显式关闭 m1（均写显式值，不删 key）。
+				_ = mgr.SetProviderEnabled("trae", false)
+				_ = mgr.SetModelEnabled("trae", "m1", false)
+			}
+			return ModelTable{{ID: "m1"}, {ID: "m2"}}
+		},
+	})
+	b.MigrateEnableState()
+
+	if !raced {
+		t.Fatal("ModelsFor not reached — D seed path broken")
+	}
+	if m.IsProviderEnabled("trae") {
+		t.Fatal("explicit false written during the window must survive the phase-3 recheck")
+	}
+	if em := m.EnabledModelsFor("trae"); len(em) != 0 {
+		t.Fatalf("window-written EnabledModels entry must not be overwritten by the seed, got %v", em)
+	}
+	if !m.accounts.EnabledMigrated {
+		t.Fatal("migration flag must still be set after the recheck")
+	}
+}
+
+// TestMigrateEnableStatePhase3FlagRecheck 覆盖复查的标记路径：并行迁移已在
+// 窗口内完成（标记置位）→ 阶段 3 整体短路，不写 grandfather/种子。标记与
+// 写入同在一次原子落盘，故短路是安全的。
+func TestMigrateEnableStatePhase3FlagRecheck(t *testing.T) {
+	dir := t.TempDir()
+	key := seedLegacyState(t, dir, accountsFile{})
+	m, err := NewManager(dir, key, nil)
+	if err != nil {
+		t.Fatalf("new manager: %v", err)
+	}
+	b := NewBridge(m, newFakeRegistry())
+	raced := false
+	b.RegisterProduct(Product{
+		Provider: "trae", DisplayName: "Trae (race)", BaseURL: "https://example.com",
+		Models: ModelTable{{ID: "m1"}},
+		ModelsFor: func(mgr *Manager) ModelTable {
+			if !raced {
+				raced = true
+				// 模拟并行迁移在窗口内完成（标记与写入同一原子落盘）。
+				mgr.mu.Lock()
+				mgr.accounts.EnabledMigrated = true
+				mgr.mu.Unlock()
+			}
+			return ModelTable{{ID: "m1"}}
+		},
+	})
+	b.MigrateEnableState()
+
+	if !raced {
+		t.Fatal("ModelsFor not reached — D seed path broken")
+	}
+	if m.IsProviderEnabled("trae") {
+		t.Fatal("flag recheck must skip the grandfather write when a concurrent migration finished")
+	}
+	if _, ok := m.accounts.EnabledModels["trae"]; ok {
+		t.Fatal("flag recheck must skip the model seed when a concurrent migration finished")
+	}
+}
+
 // TestBackupEnableSwitchesRoundtrip 覆盖备份单测 (e)：新字段进备份；旧格式
 // （无字段）导入不炸且保持当前态；新格式导入整体替换。
 func TestBackupEnableSwitchesRoundtrip(t *testing.T) {

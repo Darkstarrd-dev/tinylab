@@ -319,6 +319,9 @@ type Logger interface {
 	Info(format string, args ...any)
 	Warn(format string, args ...any)
 	Error(format string, args ...any)
+	// Debug — feat/freehub-adjust R2：低频诊断日志（如无凭据目录回落）。
+	// console.Logger 已具备；实现此接口的测试 fake 须同步补齐。
+	Debug(format string, args ...any)
 }
 
 // NewManager creates a Manager rooted at dir (resolved by

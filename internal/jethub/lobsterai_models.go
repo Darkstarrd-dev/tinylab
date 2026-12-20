@@ -432,6 +432,10 @@ func (m *Manager) lobsteraiRemoteModels(ctx context.Context) ModelTable {
 	}
 	if cred == nil {
 		lobsteraiCatalogCache.Unlock()
+		// Debug（R2）：无凭据回落必须留日志（同 minimax_models.go 的理由）。
+		if m.logger != nil {
+			m.logger.Debug("[jethub] lobsterai 无可用凭据，模型目录回落静态兜底表（未实时刷新）")
+		}
 		return nil // 无凭据不缓存兜底
 	}
 	lobsteraiCatalogCache.inflight = true

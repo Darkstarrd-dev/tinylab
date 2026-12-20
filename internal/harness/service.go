@@ -653,7 +653,7 @@ type FreeHubListResponse struct {
 func (s *Service) FreeHubList() (*FreeHubListResponse, *APIError) {
 	out := &FreeHubListResponse{
 		ReadOnly: true,
-		Note:     "Free Hub providers are read-only: writes return 403 FREEHUB_READ_ONLY; invokes return 503 until the provider is ready (no auto-launch).",
+		Note:     "Free Hub providers are read-only: writes return 403 FREEHUB_READ_ONLY; invokes return 503 until the provider is ready.",
 	}
 	cfg := s.deps.Reg.Config()
 	for _, p := range cfg.Providers {

@@ -445,6 +445,12 @@ func MinimaxModelsFor(provider string) func(*Manager) ModelTable {
 		}
 		if cred == nil {
 			minimaxCatalogCache.mu.Unlock()
+			// Debug（R2）：无凭据回落必须留日志——否则用户无法区分「静态
+			// 兜底表（未实时刷新）」与「实时目录」（对齐需求 3 杜绝静默
+			// 不更新的意图）。
+			if m.logger != nil {
+				m.logger.Debug("[jethub] %s 无可用凭据，模型目录回落静态兜底表（未实时刷新）", provider)
+			}
 			return minimaxFallbackModels()
 		}
 		slot.inflight = true
