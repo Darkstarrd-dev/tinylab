@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-20，审核返工轮：0 P0 / 6 P1 / 5 P2 全部修复）：** 首版落地基础上的返工——`Service.sem` 改闭包捕获（acquireSlot 返回 release，消除与 rebuildSemaphore 的 data race 与跨通道错释放）；Invoke 失败路径（4xx/5xx）先 Collect 再判错，error.details 同时携带 status/body/traceId，REST 层合并而非覆盖；三处 `traces.Expect` 均配 `defer Cancel` 防 waiters 泄漏；FreeHub 判定（IsFreeHubProvider/FreeHubKind/IsBridgedAPIType）ToLower+TrimSpace 归一并拦截精确名；Combo availableModelCount 先解析前缀→真实 provider ID；`protocol=openai-compat` 过滤不再误匹配图像/向量模型；次级端口 harnessPortCur 只在监听成功后写入（失败可热重试）；MCP 严格 jsonrpc="2.0" 校验、空批处理 -32600、未知方法通知不响应、resources/read 失败走 JSON-RPC error -32002、initialize 按解析 method 签发会话头；响应头新增 X-TinyLab-Trace-Id（含 pinnedFinalize + CORS expose）；multipart 编辑部件按真实 data URL MIME 设置 Content-Type/扩展名；FreeHub 能力探测走进程内 proxy；ProviderUpdate 校验 BaseURL scheme、ProviderDelete 同步清理 manualPins/QuotaTracker、processing 条目 ReqPayload 过媒体净化、非钉选 Invoke 回填实际 KeyID。回归测试：`internal/harness/rework_regression_test.go` + `internal/app/harness_port_retry_test.go` + model_modality_test 增补。过程叙述见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-20，黑盒盲测补强轮：6 项高价值改进）：** 新增 `GET /.well-known/ai.json` 机器可读引导文档 + `GET /api/harness`（含尾斜杠）根摘要路由；`GET /mcp` Accept 协商（非 `text/event-stream` → 200 JSON 能力元信息，SSE → 立即 `: tinylab-mcp-ready` 首帧 + 20s 心跳）；Structured Trace 补齐 providerId（Registry 名称/前缀回查）与 token（respPayload usage 回填，OpenAI/Anthropic/Google 形状；proxy recorder 同步直落 `ProviderID`）；`model_invoke` 生成控制参数 maxTokens/max_tokens 别名/temperature/topP/stop/seed 按目标协议注入（openai-compat/responses/anthropic/google 各自正确位置，schema 同步声明）；耗尽错误诊断细化（details 增 keyCount/activeKeyCount/cooldownCount/nextRetryAfterSec/lastError/lastErrorCategory，上游不可达区分出新错误码 `UPSTREAM_UNREACHABLE`(502)）；availability_overview 与 model_list?onlyAvailable 统一 `isModelAvailable` 判定入口 + Provider 运行时健康态（healthStatus ready/degraded/exhausted/unready、cooldownKeyCount、nextCooldownResetSec、lastError）；桥接层 200 外壳包错误体归一化为 UPSTREAM_ERROR（Qoder 式 code/message 信封，保守两步判定不误伤正常响应）。过程叙述见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -40,19 +40,19 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 
 ## 5. 18 工具 / REST 端点
 
-统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 13 个：`UNAUTHORIZED`(401)/`AUTH_TOKEN_REQUIRED`(401)/`READ_ONLY_MODE`(403)/`FREEHUB_READ_ONLY`(403)/`NOT_FOUND`(404)/`CONFLICT`(409)/`VALIDATION_ERROR`(422)/`FREEHUB_NOT_READY`(503)/`RATE_LIMITED`(429)/`NO_AVAILABLE_KEY`(502)/`UPSTREAM_ERROR`(502)/`UPSTREAM_TIMEOUT`(504)/`INTERNAL_ERROR`(500)。
+统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 14 个：`UNAUTHORIZED`(401)/`AUTH_TOKEN_REQUIRED`(401)/`READ_ONLY_MODE`(403)/`FREEHUB_READ_ONLY`(403)/`NOT_FOUND`(404)/`CONFLICT`(409)/`VALIDATION_ERROR`(422)/`FREEHUB_NOT_READY`(503)/`RATE_LIMITED`(429)/`NO_AVAILABLE_KEY`(502)/`UPSTREAM_ERROR`(502)/`UPSTREAM_UNREACHABLE`(502，上游网络不可达——connection refused/DNS 失败/端口未监听，区别于 Key 配额耗尽；details 含 keyCount/lastErrorCategory 等诊断)/`UPSTREAM_TIMEOUT`(504)/`INTERNAL_ERROR`(500)。
 
 | 组 | 工具 | REST |
 |---|---|---|
-| A 可用性 | `availability_overview` | `GET /api/harness/availability` |
+| A 可用性 | `availability_overview`（每 Provider 附运行时健康态 healthStatus ready/degraded/exhausted/unready + cooldownKeyCount + nextCooldownResetSec + lastError；模型可用判定与 `model_list?onlyAvailable` 共用 `isModelAvailable` 单一入口：Provider 激活态 + 普通 Provider 活跃未全冷却 Key + FreeHub 桥接就绪态） | `GET /api/harness/availability` |
 | A FreeHub | `freehub_list` | `GET /api/harness/freehub` |
 | B Provider | `provider_list/get/create/update/delete` | `GET/POST /api/harness/providers`、`GET/PATCH/DELETE /api/harness/providers/{id}` |
 | C Key | `key_list/add/update/delete` | `GET/POST /api/harness/providers/{pid}/keys`、`PATCH/DELETE .../keys/{kid}`（删除同步清理 `Selector.manualPins` + `QuotaTracker`） |
 | D Model | `model_list/upsert/delete` | `GET /api/harness/models`（providerId/managementMode/onlyAvailable/protocol/capability/modalityProfile/kind/quotaType/includeCombos 筛选）、`PUT/DELETE /api/harness/providers/{pid}/models/{mid}` |
-| E 探测/调用 | `model_probe`（validate/key-test/protocol/capability/fetch-models）、`model_invoke`（text/multimodal/image-generate/image-edit/embedding，keyId 锁定，SSE 流 + `tinylab_trace` 尾事件） | `POST /api/harness/probe`、`POST /api/harness/invoke` |
+| E 探测/调用 | `model_probe`（validate/key-test/protocol/capability/fetch-models）、`model_invoke`（text/multimodal/image-generate/image-edit/embedding，keyId 锁定，SSE 流 + `tinylab_trace` 尾事件；生成控制参数 maxTokens（兼容 max_tokens 别名）/temperature/topP/stop/seed 按目标模型协议自动注入正确位置：openai-compat→max_tokens/temperature/top_p/stop/seed，openai-responses→max_output_tokens/temperature/top_p，anthropic→max_tokens/temperature/top_p/stop_sequences，google→generationConfig.{maxOutputTokens,temperature,topP,stopSequences}） | `POST /api/harness/probe`、`POST /api/harness/invoke` |
 | F Trace | `trace_list`、`trace_get`（structured/raw-jsonl/otlp-lite） | `GET /api/harness/traces`、`GET /api/harness/traces/{id}` |
 
-自发现：`GET /api/harness/schema`（工具/资源/错误码/能力词表全量 JSON）；MCP Resources：`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`。
+自发现：`GET /api/harness/schema`（工具/资源/错误码/能力词表全量 JSON）+ `GET /.well-known/ai.json`（机器可读引导文档：mcpEndpoint/schemaEndpoint/authRequired/信任边界/直连提示，不泄露 token）+ `GET /api/harness`（根摘要，指引各端点）；MCP Resources：`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`。
 
 **资源控制**：CRUD/MCP body 1 MiB；invoke body `MaxInvokeBodyMB`（默认 8）；探测/调用共享 semaphore（`MaxConcurrency`，默认 8，超限 `429 RATE_LIMITED`）；SSE 经 `ResponseController.SetWriteDeadline(0)` 豁免 WriteTimeout，context 超时 `StreamTimeoutSec`（默认 120s，上限 300s）。 Invoke 失败契约（返工轮定型）：上游 4xx/5xx 时仍返回结果对象，`error.details` 同时携带 `status`/`body`（捕获的响应体）/`traceId`（失败路径同样 Collect，waiters 不泄漏）；REST 层对 details 合并而非覆盖。combo fallback 时 `TraceID` 取最后一跳成功者（全失败取最后一跳，`pickTraceRecord`）；非钉选调用从 trace 记录回填实际使用的 `KeyID`。
 
@@ -77,12 +77,12 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 
 - 生产面：`recordUsage`/`writeRequestLog` 落盘前统一 `RedactBodyForTrace`（二进制占位/JSON 结构化遍历/正则扫荡/multipart 占位/1 MiB 截断）——红线第 4 条。
 - 内存面：proxy 净化后把 `usage.Entry` 经 `TraceSink` 投递 `TraceCache`（有界环形，记录已在 proxy 侧净化，缓存不再二次净化）；callID 经 `X-TinyLab-Trace-Call` 关联，`WaitCall` 安静窗口提前收口。
-- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）；导出 structured/raw-jsonl/otlp-lite。 响应头关联：携带 `X-TinyLab-Trace-Call` 的请求，proxy 响应带 `X-TinyLab-Trace-Id`（= reqID，正常路径与 pinnedFinalize 均设置；CORS expose 已暴露），客户端可免轮询直接关联 trace。
+- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）；导出 structured/raw-jsonl/otlp-lite。 字段映射补齐（黑盒补强第 2 项）：providerId 为空时按 Provider 名称/前缀从 Registry 回查；inputTokens/outputTokens 为 0 而 respPayload 存在 usage（OpenAI prompt_tokens/completion_tokens、Anthropic input_tokens/output_tokens、Google usageMetadata）时自动回填（`extractUsageTokens`，trace_get 与 trace_list 摘要同口径；proxy recorder 已同步直落 `ProviderID`，回查仅兜历史/磁盘记录）。 响应头关联：携带 `X-TinyLab-Trace-Call` 的请求，proxy 响应带 `X-TinyLab-Trace-Id`（= reqID，正常路径与 pinnedFinalize 均设置；CORS expose 已暴露），客户端可免轮询直接关联 trace。
 
 ## 9. MCP Streamable HTTP（`mcp_handler.go`）
 
 - `POST /mcp`：JSON-RPC 2.0 单条/批处理；通知返回 202；方法：`initialize`（协议版本 2025-03-26 + `Mcp-Session-Id` 下发——按**解析后的 method** 判定签发，参数含 "initialize" 字符串不误签）、`notifications/initialized`、`ping`、`tools/list`、`tools/call`（业务错误 → `result.isError`+`structuredContent`）、`resources/list`、`resources/read`（`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`）。协议错误：未知方法 `-32601`（**通知不响应**）、非法 JSON `-32700`、参数错误 `-32602`、`jsonrpc` 字段缺失/非 "2.0" 与空批处理 `-32600`（严格校验）、`resources/read` 目标不存在/读取失败 `-32002`（JSON-RPC error，非 result）。
-- `GET /mcp`：SSE keep-alive 流（服务端推送通道，注释帧心跳）。
+- `GET /mcp`：Accept 协商——未含 `text/event-stream` → 直接 200 JSON 能力元信息（mcpEndpoint/schemaUrl/protocolVersion + 调用提示，不挂起）；明确含 → SSE 流，立即写 `: tinylab-mcp-ready` 注释帧并 Flush（首字节零等待），随后每 20s 心跳注释直至 context 取消。
 - `DELETE /mcp`：会话关闭（幂等，恒 200）。
 - 鉴权与 REST 同一中间件；body 1 MiB。
 

@@ -285,7 +285,7 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 		// Monitor/Playground (with its error) instead of leaving only a
 		// bare 502 body. No key was selected, so the entry carries no
 		// key identity; the response still advertises the request ID.
-		at.h.recordNoKeyFailure(at.reqID, at.dispName, at.upstreamModel, "no available keys (all keys exhausted)", r.Header, at.sessionKey)
+		at.h.recordNoKeyFailure(at.reqID, at.providerID, at.dispName, at.upstreamModel, "no available keys (all keys exhausted)", r.Header, at.sessionKey)
 		return nil, attemptResult{next: outcomeStop, terminal: errNoKeysAvailable}
 	}
 	return sel, attemptResult{next: outcomeRetry}

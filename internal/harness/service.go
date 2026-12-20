@@ -342,9 +342,7 @@ func (s *Service) modelDTO(p config.Provider, m config.ModelDef) ModelDTO {
 		ProviderName:        p.Name,
 		CallName:            p.Prefix + "/" + m.ID,
 	}
-	if s.deps.Selector != nil {
-		dto.Available = s.deps.Selector.IsModelAvailable(p.ID, m.ID)
-	}
+	dto.Available = s.isModelAvailable(p, m)
 	return dto
 }
 
@@ -377,14 +375,107 @@ func (s *Service) providerDTO(p config.Provider, withModels bool) ProviderDTO {
 				dto.AvailableModels++
 			}
 		}
-	} else if s.deps.Selector != nil {
+	} else {
 		for _, m := range p.Models {
-			if s.deps.Selector.IsModelAvailable(p.ID, m.ID) {
+			if s.isModelAvailable(p, m) {
 				dto.AvailableModels++
 			}
 		}
 	}
 	return dto
+}
+
+// isModelAvailable 是单个 Provider/Model 可用性的统一判定入口（黑盒
+// 补强第 5 项）：availability_overview 与 model_list?onlyAvailable
+// 必须共用本函数，杜绝口径分歧。综合三层：
+//  1. Provider 激活态（未激活一律不可用）；
+//  2. FreeHub：桥接/就绪态即可用性（桥接 Key 由 Bridge 动态注册，
+//     静态配置无真实 Key 语义，不走 Selector 键控）；
+//  3. 普通 Provider：至少一个活跃且未全冷却/未全锁的 Key
+//     （Selector.IsModelAvailable：激活态 + Key 状态 + per-model 锁）。
+func (s *Service) isModelAvailable(p config.Provider, m config.ModelDef) bool {
+	if !p.IsActive {
+		return false
+	}
+	if IsFreeHubProvider(p) {
+		if s.deps.FreeHub == nil {
+			return false
+		}
+		ready, _ := s.freeHubReadyOf(p)
+		return ready
+	}
+	if s.deps.Selector == nil {
+		return false
+	}
+	return s.deps.Selector.IsModelAvailable(p.ID, m.ID)
+}
+
+// providerHealth 计算 Provider 运行时健康态（黑盒补强第 5 项）：
+//   - ready：有活跃 Key 且无一处于冷却/锁定；
+//   - degraded：部分活跃 Key 冷却中，仍有可用 Key；
+//   - exhausted：无活跃 Key，或全部活跃 Key 冷却/锁定；
+//   - unready：Provider 未激活，或 FreeHub 未就绪。
+//
+// 同时返回冷却 Key 数、最短冷却剩余秒（-1 = 无冷却）与最近错误摘要。
+func (s *Service) providerHealth(p config.Provider) (status string, cooldownCount int, nextResetSec int64, lastError string) {
+	nextResetSec = -1
+	if IsFreeHubProvider(p) {
+		if !p.IsActive || s.deps.FreeHub == nil {
+			return "unready", 0, -1, ""
+		}
+		ready, reason := s.freeHubReadyOf(p)
+		if !ready {
+			return "unready", 0, -1, reason
+		}
+		return "ready", 0, -1, ""
+	}
+	if !p.IsActive {
+		return "unready", 0, -1, ""
+	}
+	now := time.Now()
+	active := 0
+	for _, k := range p.Keys {
+		if !k.IsActive {
+			continue
+		}
+		active++
+		st := s.deps.Reg.GetKeyState(p.ID, k.ID)
+		if st == nil {
+			continue
+		}
+		st.Lock()
+		cooling := false
+		for _, until := range st.ModelLocks {
+			if until.After(now) {
+				cooling = true
+				if sec := int64(until.Sub(now).Seconds()); nextResetSec < 0 || sec < nextResetSec {
+					nextResetSec = sec
+				}
+			}
+		}
+		if lastError == "" {
+			for _, e := range st.ModelErrors {
+				if e != "" {
+					lastError = e
+					break
+				}
+			}
+		}
+		st.Unlock()
+		if cooling {
+			cooldownCount++
+		}
+	}
+	switch {
+	case active == 0:
+		return "exhausted", 0, nextResetSec, lastError
+	case cooldownCount == 0:
+		return "ready", 0, nextResetSec, lastError
+	case cooldownCount < active:
+		return "degraded", cooldownCount, nextResetSec, lastError
+	default:
+		return "exhausted", cooldownCount, nextResetSec, lastError
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -406,6 +497,11 @@ type ProviderAvailability struct {
 	ActiveKeyCount  int    `json:"activeKeyCount"`
 	ModelCount      int    `json:"modelCount"`
 	AvailableModels int    `json:"availableModelCount"`
+	// 运行时健康态（黑盒补强第 5 项）：ready / degraded / exhausted / unready。
+	HealthStatus         string `json:"healthStatus"`
+	CooldownKeyCount     int    `json:"cooldownKeyCount"`
+	NextCooldownResetSec *int64 `json:"nextCooldownResetSec,omitempty"`
+	LastError            string `json:"lastError,omitempty"`
 }
 
 // ComboAvailability 是可用性总览中的单 Combo 摘要。
@@ -447,12 +543,18 @@ func (s *Service) AvailabilityOverview() (*AvailabilityOverview, *APIError) {
 			pa.FreeHubReady = &ready
 			pa.FreeHubReason = reason
 		}
-		if s.deps.Selector != nil {
-			for _, m := range p.Models {
-				if s.deps.Selector.IsModelAvailable(p.ID, m.ID) {
-					pa.AvailableModels++
-				}
+		for _, m := range p.Models {
+			if s.isModelAvailable(p, m) {
+				pa.AvailableModels++
 			}
+		}
+		// 运行时健康态（与 model_list 共用 isModelAvailable 口径之外的
+		// Key 级视角：冷却/锁定/最近错误）。
+		var nextReset int64
+		pa.HealthStatus, pa.CooldownKeyCount, nextReset, pa.LastError = s.providerHealth(p)
+		if nextReset >= 0 {
+			sec := nextReset
+			pa.NextCooldownResetSec = &sec
 		}
 		out.Providers = append(out.Providers, pa)
 		totals["providers"]++
@@ -1805,7 +1907,7 @@ func (s *Service) probeCapabilityFreeHub(resp *ProbeResponse, p config.Provider,
 		kind = KindEmbedding
 		ireq.Input = "ping"
 	}
-	path, body, contentType, dispatch := buildInvokeBody(ireq, callName, kind)
+	path, body, contentType, dispatch := buildInvokeBody(ireq, callName, kind, s.targetProtocolFor(&p, req.ModelID))
 	if dispatch == "" {
 		return nil, NewAPIError(ErrCodeValidation, "cannot build probe request for capability "+capName)
 	}
@@ -1989,10 +2091,149 @@ type InvokeRequest struct {
 	Stream             bool             `json:"stream,omitempty"`
 	MaxTokens          int              `json:"maxTokens,omitempty"`
 	Temperature        *float64         `json:"temperature,omitempty"`
+	TopP               *float64         `json:"topP,omitempty"`
+	Stop               flexibleStrings  `json:"stop,omitempty"`
+	Seed               *int64           `json:"seed,omitempty"`
+	MaxTokensSnake     *int             `json:"max_tokens,omitempty"` // maxTokens 的 snake_case 别名（二者同用时 maxTokens 优先）
 	KeyID              string           `json:"keyId,omitempty"`
 	IncludeTrace       bool             `json:"includeTrace,omitempty"`
 	IncludeMediaBase64 bool             `json:"includeMediaBase64,omitempty"`
 	TimeoutSec         int              `json:"timeoutSec,omitempty"`
+}
+
+// flexibleStrings 接受 JSON 字符串或字符串数组（stop 参数两种形状都常见）。
+type flexibleStrings []string
+
+func (f *flexibleStrings) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "null" {
+		return nil
+	}
+	if strings.HasPrefix(s, "[") {
+		var arr []string
+		if err := json.Unmarshal(data, &arr); err != nil {
+			return err
+		}
+		*f = arr
+		return nil
+	}
+	var one string
+	if err := json.Unmarshal(data, &one); err != nil {
+		return err
+	}
+	if one == "" {
+		return nil
+	}
+	*f = []string{one}
+	return nil
+}
+
+// normalizeInvokeRequest 归一化生成控制参数：max_tokens 别名合并、
+// stop 字符串归一为数组。Invoke / InvokeStreamHTTP / REST SSE 入口共用。
+func normalizeInvokeRequest(req *InvokeRequest) {
+	if req.MaxTokens == 0 && req.MaxTokensSnake != nil {
+		req.MaxTokens = *req.MaxTokensSnake
+	}
+	req.MaxTokensSnake = nil
+}
+
+// injectGenParams 按目标协议把生成控制参数注入请求体的正确位置：
+//   - openai-compat：max_tokens / temperature / top_p / stop / seed
+//   - openai-responses：max_output_tokens / temperature / top_p
+//   - anthropic：max_tokens / temperature / top_p / stop_sequences
+//   - google：generationConfig.{maxOutputTokens, temperature, topP, stopSequences}
+//
+// 显式参数缺省时不注入任何键（零值 temperature=0 也如实注入，用指针
+// 区分"未传"与"传 0"）。未知协议回落 openai-compat 形状。
+func injectGenParams(body map[string]any, req *InvokeRequest, proto string) {
+	hasTemp := req.Temperature != nil
+	hasTopP := req.TopP != nil
+	hasStop := len(req.Stop) > 0
+	hasSeed := req.Seed != nil
+	if req.MaxTokens <= 0 && !hasTemp && !hasTopP && !hasStop && !hasSeed {
+		return
+	}
+	switch proto {
+	case ProtoOpenAIResponses:
+		if req.MaxTokens > 0 {
+			body["max_output_tokens"] = req.MaxTokens
+		}
+		if hasTemp {
+			body["temperature"] = *req.Temperature
+		}
+		if hasTopP {
+			body["top_p"] = *req.TopP
+		}
+	case ProtoAnthropic:
+		if req.MaxTokens > 0 {
+			body["max_tokens"] = req.MaxTokens
+		}
+		if hasTemp {
+			body["temperature"] = *req.Temperature
+		}
+		if hasTopP {
+			body["top_p"] = *req.TopP
+		}
+		if hasStop {
+			body["stop_sequences"] = []string(req.Stop)
+		}
+	case ProtoGoogle:
+		gc := map[string]any{}
+		if req.MaxTokens > 0 {
+			gc["maxOutputTokens"] = req.MaxTokens
+		}
+		if hasTemp {
+			gc["temperature"] = *req.Temperature
+		}
+		if hasTopP {
+			gc["topP"] = *req.TopP
+		}
+		if hasStop {
+			gc["stopSequences"] = []string(req.Stop)
+		}
+		if len(gc) > 0 {
+			body["generationConfig"] = gc
+		}
+	default: // openai-compat（含未知协议回落）
+		if req.MaxTokens > 0 {
+			body["max_tokens"] = req.MaxTokens
+		}
+		if hasTemp {
+			body["temperature"] = *req.Temperature
+		}
+		if hasTopP {
+			body["top_p"] = *req.TopP
+		}
+		if hasStop {
+			body["stop"] = []string(req.Stop)
+		}
+		if hasSeed {
+			body["seed"] = *req.Seed
+		}
+	}
+}
+
+// targetProtocolFor 解析调用目标的请求协议：优先模型显式 TextProtocol，
+// 其次 Protocols 中第一个非 image:/非 auto 的文本协议，缺省 openai-compat。
+func (s *Service) targetProtocolFor(p *config.Provider, modelID string) string {
+	if p == nil || modelID == "" {
+		return ProtoOpenAICompat
+	}
+	for _, m := range p.Models {
+		if m.ID != modelID {
+			continue
+		}
+		if m.TextProtocol != "" {
+			return m.TextProtocol
+		}
+		for _, pr := range m.Protocols {
+			if pr == "" || pr == "auto" || strings.HasPrefix(pr, "image:") || pr == ProtoOpenAIEmbedding {
+				continue
+			}
+			return pr
+		}
+	}
+	return ProtoOpenAICompat
 }
 
 // InvokeResult 是 model_invoke 的结果（非流式）。
@@ -2135,7 +2376,13 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 	}
 	defer release()
 
-	path, body, contentType, dispatch := buildInvokeBody(req, callName, kind)
+	normalizeInvokeRequest(req)
+	// 解析后的真实模型 ID（"prefix/model" 调用可能未显式传 modelId）。
+	modelID := req.ModelID
+	if modelDef.ID != "" {
+		modelID = modelDef.ID
+	}
+	path, body, contentType, dispatch := buildInvokeBody(req, callName, kind, s.targetProtocolFor(provider, modelID))
 	if dispatch == "" {
 		return nil, NewAPIError(ErrCodeValidation, "cannot build request body for kind "+kind)
 	}
@@ -2216,13 +2463,40 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 		if cw.status == http.StatusGatewayTimeout || cw.status == http.StatusRequestTimeout {
 			code = ErrCodeUpstreamTimeout
 		}
-		// traceId：4xx/5xx 同样携带（Collect 必须先于状态判定执行，
-		// 否则失败路径丢 traceId 且 waiters 泄漏）。
-		return out, NewAPIError(code, fmt.Sprintf("upstream returned %d", cw.status)).WithDetails(map[string]any{
+		details := map[string]any{
 			"status":  cw.status,
 			"body":    clipProbeText(string(respBody), 500),
 			"traceId": out.TraceID,
-		})
+		}
+		// 耗尽/不可达诊断：区分"真 Key 配额耗尽"与"上游网络不可达"
+		// （connection refused / DNS 失败 / 端口未监听），并附 key 状态。
+		if provider != nil && s.looksLikeExhaustion(cw.status, respBody, recs) {
+			s.enrichExhaustionDetails(details, provider, modelID, recs)
+			if cat, _ := details["lastErrorCategory"].(string); isUnreachableCategory(cat) {
+				code = ErrCodeUpstreamUnreachable
+				details["message"] = "upstream unreachable (" + cat + "), not a key quota exhaustion"
+			}
+		}
+		// traceId：4xx/5xx 同样携带（Collect 必须先于状态判定执行，
+		// 否则失败路径丢 traceId 且 waiters 泄漏）。
+		return out, NewAPIError(code, fmt.Sprintf("upstream returned %d", cw.status)).WithDetails(details)
+	}
+	// 桥接层 200 外壳包错误体归一化（如 Qoder 外层 HTTP 200 + 内嵌
+	// 403/code 信封）：无有效生成内容且检测到明确错误对象时，按
+	// UPSTREAM_ERROR 归一，避免外部 harness 误判成功。
+	if cw.status == http.StatusOK {
+		if retryAfter, ok := detectBridgeErrorEnvelope(respBody); ok {
+			details := map[string]any{
+				"status":  cw.status,
+				"body":    clipProbeText(string(respBody), 500),
+				"traceId": out.TraceID,
+				"reason":  "bridge returned HTTP 200 with an error envelope (no generated content)",
+			}
+			if retryAfter != "" {
+				details["retryAfter"] = retryAfter
+			}
+			return out, NewAPIError(ErrCodeUpstreamError, "upstream bridge error envelope inside HTTP 200").WithDetails(details)
+		}
 	}
 	if req.IncludeTrace {
 		out.Traces = recs
@@ -2241,18 +2515,238 @@ func pickTraceRecord(recs []TraceRecord) TraceRecord {
 	return recs[len(recs)-1]
 }
 
+// ---------------------------------------------------------------------------
+// 耗尽/不可达诊断（黑盒补强第 4 项）
+// ---------------------------------------------------------------------------
+
+// looksLikeExhaustion 报告失败响应是否形似"Key 耗尽"：proxy 在所有
+// Key 尝试失败后统一回 502 "all keys exhausted"（含网络不可达），
+// 或 429（配额/限速），或 trace 记录携带耗尽类错误。
+func (s *Service) looksLikeExhaustion(status int, body []byte, recs []TraceRecord) bool {
+	if status == http.StatusTooManyRequests || status == http.StatusBadGateway {
+		low := strings.ToLower(string(body))
+		if strings.Contains(low, "exhausted") || strings.Contains(low, "no available keys") ||
+			strings.Contains(low, "connection refused") || strings.Contains(low, "dial tcp") ||
+			strings.Contains(low, "no such host") || low == "" {
+			return true
+		}
+	}
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].Error != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// isUnreachableCategory 报告错误类别是否属于"上游网络不可达"
+// （连接拒绝/DNS 失败——端口未监听的典型形态），与真正的 Key
+// 配额耗尽区分开。
+func isUnreachableCategory(cat string) bool {
+	switch cat {
+	case "connection_refused", "dns_failure":
+		return true
+	}
+	return false
+}
+
+// isGenericExhaustionText 报告错误文本是否为终态泛化标记（不含现场
+// 失败原因）：proxy 在全部 Key 排除后补记的 "no available keys ..." /
+// "all keys exhausted"。
+func isGenericExhaustionText(errText string) bool {
+	low := strings.ToLower(errText)
+	return strings.Contains(low, "no available keys") || strings.Contains(low, "all keys exhausted")
+}
+
+// classifyErrorCategory 把错误文本归类为诊断类别。
+func classifyErrorCategory(errText string) string {
+	low := strings.ToLower(errText)
+	switch {
+	case strings.Contains(low, "no such host") || strings.Contains(low, "server misbehaving") ||
+		strings.Contains(low, "dns"):
+		return "dns_failure"
+	case strings.Contains(low, "connection refused") || strings.Contains(low, "connectex") ||
+		strings.Contains(low, "actively refused") || strings.Contains(low, "unreachable"):
+		return "connection_refused"
+	case strings.Contains(low, "timeout") || strings.Contains(low, "deadline exceeded") ||
+		strings.Contains(low, "i/o timeout"):
+		return "timeout"
+	case strings.Contains(low, "429") || strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "quota") || strings.Contains(low, "exhausted"):
+		return "rate_limit"
+	case strings.Contains(low, "401") || strings.Contains(low, "403") ||
+		strings.Contains(low, "unauthorized") || strings.Contains(low, "forbidden") ||
+		strings.Contains(low, "invalid api key") || strings.Contains(low, "authentication"):
+		return "auth_invalid"
+	case strings.Contains(low, "500") || strings.Contains(low, "502") || strings.Contains(low, "503") ||
+		strings.Contains(low, "504") || strings.Contains(low, "internal server error") ||
+		strings.Contains(low, "bad gateway") || strings.Contains(low, "service unavailable"):
+		return "upstream_5xx"
+	default:
+		return "unknown"
+	}
+}
+
+// enrichExhaustionDetails 往错误 details 里填充可执行诊断：keyCount /
+// activeKeyCount / cooldownCount / nextRetryAfterSec / lastErrorCategory /
+// lastError。Key 状态来自 Registry 运行时状态（ModelLocks/ModelErrors），
+// 错误文本优先取本请求 trace 记录（recordUsage 已做凭据脱敏），回退
+// 各 Key 的 ModelErrors。
+func (s *Service) enrichExhaustionDetails(details map[string]any, p *config.Provider, modelID string, recs []TraceRecord) {
+	details["keyCount"] = len(p.Keys)
+	active := 0
+	cooldownCount := 0
+	var nextResetSec int64 = -1
+	var lastError, lastErrorCategory string
+	now := time.Now()
+	for _, k := range p.Keys {
+		if !k.IsActive {
+			continue
+		}
+		active++
+		st := s.deps.Reg.GetKeyState(p.ID, k.ID)
+		if st == nil {
+			continue
+		}
+		st.Lock()
+		locked := false
+		var keyErr string
+		for model, until := range st.ModelLocks {
+			if until.After(now) {
+				locked = true
+				if sec := int64(until.Sub(now).Seconds()); nextResetSec < 0 || sec < nextResetSec {
+					nextResetSec = sec
+				}
+			}
+			if model == modelID && st.ModelErrors[model] != "" {
+				keyErr = st.ModelErrors[model]
+			}
+		}
+		if keyErr == "" && st.ModelErrors[modelID] != "" {
+			keyErr = st.ModelErrors[modelID]
+		}
+		if keyErr == "" {
+			for _, e := range st.ModelErrors {
+				if e != "" {
+					keyErr = e
+					break
+				}
+			}
+		}
+		st.Unlock()
+		if locked {
+			cooldownCount++
+		}
+		if keyErr != "" && lastError == "" {
+			lastError = keyErr
+		}
+	}
+	// 本请求 trace 记录的错误文本最贴近现场（已脱敏）。跳过终态泛化
+	// 标记（recordNoKeyFailure 在全部 Key 排除后补记，不含现场原因），
+	// 取最近一条真实错误。
+	for i := len(recs) - 1; i >= 0; i-- {
+		e := recs[i].Error
+		if e == "" || isGenericExhaustionText(e) {
+			continue
+		}
+		lastError = e
+		break
+	}
+	details["activeKeyCount"] = active
+	details["cooldownCount"] = cooldownCount
+	if nextResetSec >= 0 {
+		details["nextRetryAfterSec"] = nextResetSec
+	}
+	if lastError != "" {
+		lastErrorCategory = classifyErrorCategory(lastError)
+		details["lastError"] = clipProbeText(lastError, 300)
+		details["lastErrorCategory"] = lastErrorCategory
+	}
+}
+
+// ---------------------------------------------------------------------------
+// 桥接层 200 外壳包错误体归一化（黑盒补强第 6 项）
+// ---------------------------------------------------------------------------
+
+// detectBridgeErrorEnvelope 检测"外层 HTTP 200 但响应体是错误信封"的
+// 桥接层异常（如 Qoder 国际版 403/code:10605 + Retry-After）。
+//
+// 判定（保守，两步）：
+//  1. 必须含明确错误标记：非空 error 对象、非零 code（数字 ≠0 或非
+//     OK/success 字符串）、或内嵌 status/statusCode/status_code >= 400。
+//     无标记一律不报（正常响应即使带 data/usage 也不误伤）。
+//  2. 有标记时，若响应体同时携带 unmistakable 的成功内容（choices/
+//     content/candidates 非空数组、data 非空数组、output 非空）则仍不报
+//     （成功语义优先）；Qoder 式 data 为对象包装（非数组）不构成成功
+//     内容，照常归一。
+//
+// 返回归一化时的 retryAfter 提示（Retry-After 语义，取自体内字段；
+// 头部由调用方自行补充）。
+func detectBridgeErrorEnvelope(body []byte) (retryAfter string, ok bool) {
+	if len(body) == 0 || !json.Valid(body) {
+		return "", false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return "", false
+	}
+	// 步骤 1：明确错误标记。
+	errFound := false
+	if e, present := m["error"]; present && e != nil {
+		errFound = true
+	}
+	if c, present := m["code"]; present {
+		switch v := c.(type) {
+		case float64:
+			if v != 0 {
+				errFound = true
+			}
+		case string:
+			if v != "" && v != "0" && !strings.EqualFold(v, "ok") && !strings.EqualFold(v, "success") {
+				errFound = true
+			}
+		}
+	}
+	for _, k := range []string{"status", "statusCode", "status_code"} {
+		if f, isNum := m[k].(float64); isNum && f >= 400 {
+			errFound = true
+		}
+	}
+	if !errFound {
+		return "", false
+	}
+	// 步骤 2：携带成功内容（非空数组形态）则不报。
+	for _, k := range []string{"choices", "content", "candidates", "data", "output"} {
+		if arr, isArr := m[k].([]any); isArr && len(arr) > 0 {
+			return "", false
+		}
+	}
+	// retryAfter 提取（常见字段名）。
+	for _, k := range []string{"retryAfter", "retry_after", "retryAfterSec"} {
+		switch v := m[k].(type) {
+		case float64:
+			if v > 0 {
+				return fmt.Sprintf("%ds", int64(v)), true
+			}
+		case string:
+			if v != "" {
+				return v, true
+			}
+		}
+	}
+	return "", true
+}
+
 // buildInvokeBody 按 kind 构造上游请求：返回 (path, body, contentType, dispatch)。
 // dispatch ∈ {"", "chat", "images", "edits", "embeddings"}（"" = 构造失败）。
-func buildInvokeBody(req *InvokeRequest, callName, kind string) (string, []byte, string, string) {
+// proto 为目标模型的请求协议（生成控制参数按协议注入正确位置；
+// 仅 text/multimodal 消费，其余 kind 忽略）。
+func buildInvokeBody(req *InvokeRequest, callName, kind, proto string) (string, []byte, string, string) {
 	switch kind {
 	case KindText, KindMultimodal:
 		body := map[string]any{"model": callName, "messages": buildInvokeMessages(req)}
-		if req.MaxTokens > 0 {
-			body["max_tokens"] = req.MaxTokens
-		}
-		if req.Temperature != nil {
-			body["temperature"] = *req.Temperature
-		}
+		// 生成控制参数按目标协议注入（openai-compat 缺省形状）。
+		injectGenParams(body, req, proto)
 		raw, _ := json.Marshal(body)
 		return "/v1/chat/completions", raw, "application/json", "chat"
 	case KindImageGenerate:
@@ -2558,7 +3052,12 @@ func (s *Service) InvokeStreamHTTP(w http.ResponseWriter, r *http.Request, req *
 
 	streamReq := *req
 	streamReq.Stream = true
-	path, body, contentType, dispatch := buildInvokeBody(&streamReq, callName, kind)
+	normalizeInvokeRequest(req)
+	streamModelID := req.ModelID
+	if modelDef.ID != "" {
+		streamModelID = modelDef.ID
+	}
+	path, body, contentType, dispatch := buildInvokeBody(&streamReq, callName, kind, s.targetProtocolFor(provider, streamModelID))
 	if dispatch != "chat" {
 		return NewAPIError(ErrCodeInternal, "stream dispatch mismatch")
 	}
@@ -2661,8 +3160,135 @@ type TraceListResult struct {
 // TraceList 实现工具 trace_list（内存优先）。
 func (s *Service) TraceList(f TraceListFilter) (*TraceListResult, *APIError) {
 	items := s.traces.List(f)
+	// 字段映射补齐（黑盒补强第 2 项）：providerId 回查 + token 从
+	// respPayload 回填（记录字段为 0 而 usage 对象存在时）。
+	if len(items) > 0 {
+		byName, byPrefix := s.providerLookups()
+		for i := range items {
+			s.enrichTraceListItem(&items[i], byName, byPrefix)
+		}
+	}
 	out := &TraceListResult{Traces: items, Total: len(items), Source: "memory"}
 	return out, nil
+}
+
+// providerLookups 构造 Provider 名称/前缀 → 真实 ID 的索引（Trace 字段
+// 补齐用，一次构建多处查询）。
+func (s *Service) providerLookups() (byName, byPrefix map[string]string) {
+	byName = make(map[string]string)
+	byPrefix = make(map[string]string)
+	for _, p := range s.deps.Reg.Config().Providers {
+		if p.Name != "" {
+			byName[p.Name] = p.ID
+		}
+		if p.Prefix != "" {
+			byPrefix[p.Prefix] = p.ID
+		}
+	}
+	return byName, byPrefix
+}
+
+// resolveProviderID 按 Provider 名称/前缀回查真实 ID（记录字段为空时）。
+func resolveProviderID(name string, byName, byPrefix map[string]string) string {
+	if name == "" {
+		return ""
+	}
+	if id, ok := byName[name]; ok {
+		return id
+	}
+	if id, ok := byPrefix[name]; ok {
+		return id
+	}
+	// 名称已不存在（Provider 被删）：按前缀形态再试一次（"prefix/model"
+	// 的 prefix 部分）。
+	if i := strings.Index(name, "/"); i > 0 {
+		if id, ok := byPrefix[name[:i]]; ok {
+			return id
+		}
+	}
+	return ""
+}
+
+// enrichTraceListItem 补齐单条列表项的 providerId 与 token 统计。
+func (s *Service) enrichTraceListItem(item *TraceListItem, byName, byPrefix map[string]string) {
+	if item.ProviderID == "" {
+		item.ProviderID = resolveProviderID(item.Provider, byName, byPrefix)
+	}
+}
+
+// extractUsageTokens 从响应体提取 token 统计（兼容多协议 usage 形状）：
+//   - OpenAI：usage.prompt_tokens / usage.completion_tokens
+//   - Anthropic：usage.input_tokens / usage.output_tokens
+//   - Google：usageMetadata.promptTokenCount / usageMetadata.candidatesTokenCount
+//
+// 同时检查一层常见嵌套（response/result/body）。提取失败返回 ok=false。
+func extractUsageTokens(payload []byte) (inTok, outTok int, ok bool) {
+	if len(payload) == 0 || !json.Valid(payload) {
+		return 0, 0, false
+	}
+	var m map[string]any
+	if err := json.Unmarshal(payload, &m); err != nil {
+		return 0, 0, false
+	}
+	candidates := []map[string]any{m}
+	for _, k := range []string{"response", "result", "body"} {
+		if sub, isMap := m[k].(map[string]any); isMap {
+			candidates = append(candidates, sub)
+		}
+	}
+	for _, c := range candidates {
+		if u, isMap := c["usage"].(map[string]any); isMap {
+			prompt := jsonInt(u["prompt_tokens"])
+			completion := jsonInt(u["completion_tokens"])
+			input := jsonInt(u["input_tokens"])
+			output := jsonInt(u["output_tokens"])
+			if prompt > 0 || completion > 0 || input > 0 || output > 0 {
+				in, out := prompt, completion
+				if in == 0 {
+					in = input
+				}
+				if out == 0 {
+					out = output
+				}
+				return in, out, true
+			}
+		}
+		if um, isMap := c["usageMetadata"].(map[string]any); isMap {
+			prompt := jsonInt(um["promptTokenCount"])
+			cand := jsonInt(um["candidatesTokenCount"])
+			if prompt > 0 || cand > 0 {
+				return prompt, cand, true
+			}
+		}
+	}
+	return 0, 0, false
+}
+
+// jsonInt 把 JSON 数字值安全转为 int（非数字/缺失返回 0）。
+func jsonInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	}
+	return 0
+}
+
+// enrichTraceRecord 补齐单条记录的 providerId 与 token 统计（就地修改
+// 副本；内存缓存不被改写，磁盘/历史记录同样受益）。
+func (s *Service) enrichTraceRecord(rec *TraceRecord, byName, byPrefix map[string]string) {
+	if rec.ProviderID == "" {
+		rec.ProviderID = resolveProviderID(rec.Provider, byName, byPrefix)
+	}
+	if rec.InputTokens == 0 && rec.OutputTokens == 0 && len(rec.RespPayload) > 0 {
+		if inTok, outTok, ok := extractUsageTokens(rec.RespPayload); ok {
+			rec.InputTokens, rec.OutputTokens = inTok, outTok
+		}
+	}
 }
 
 // TraceGetResult 是 trace_get 的响应。
@@ -2698,6 +3324,10 @@ func (s *Service) TraceGet(id, format string) (*TraceGetResult, *APIError) {
 		}
 		source = "disk"
 	}
+	// 字段映射补齐（黑盒补强第 2 项）：providerId 为空时按 Provider
+	// 名称/前缀回查；token 为 0 而 respPayload 存在 usage 时回填。
+	byName, byPrefix := s.providerLookups()
+	s.enrichTraceRecord(&rec, byName, byPrefix)
 	out := &TraceGetResult{Format: format, Source: source}
 	switch format {
 	case "structured":

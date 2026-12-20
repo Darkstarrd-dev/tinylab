@@ -178,7 +178,11 @@ func TestModelUpsertOrthogonalWrite(t *testing.T) {
 // TestModelListCrossFilters 验证多维交叉筛选：capability × protocol ×
 // modalityProfile × kind × quotaType × managementMode × onlyAvailable。
 func TestModelListCrossFilters(t *testing.T) {
-	env := newTestEnv(t, testEnvOpts{FakeProxy: true, Providers: []config.Provider{
+	// 黑盒补强第 5 项后 FreeHub 模型可用性以桥接就绪态判定：
+	// 接入就绪的 fakeFreeHub，保持"全部可用"断言语义不变。
+	fh := newFakeFreeHub()
+	fh.SetJethubReady("jethub-x", true)
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, FreeHub: fh, Providers: []config.Provider{
 		{
 			ID: "p-manual", Name: "Manual", Prefix: "pm", BaseURL: "https://x", APIType: "openai", IsActive: true,
 			Keys: []config.Key{{ID: "k1", Key: "sk-1", Name: "K1", IsActive: true}},
@@ -249,7 +253,7 @@ func TestModelListCrossFilters(t *testing.T) {
 	if n := count(ModelListFilter{ManagementMode: "manual", Capability: "vision"}); n != 1 {
 		t.Fatalf("manual+vision = %d, want 1", n)
 	}
-	// onlyAvailable：有活跃 key 且无锁 → 可用。
+	// onlyAvailable：manual 4 模型（活跃 key 无锁）+ FreeHub 就绪 1 模型 = 5。
 	if n := count(ModelListFilter{OnlyAvailable: true}); n != 5 {
 		t.Fatalf("onlyAvailable = %d, want 5 (all keys active)", n)
 	}

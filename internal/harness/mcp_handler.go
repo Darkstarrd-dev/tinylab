@@ -336,10 +336,28 @@ func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
 	})
 }
 
-// handleMCPGetStream 处理 GET /mcp：服务端→客户端 SSE 流。本服务端不
-// 主动推送 JSON-RPC 消息，流以 keep-alive 注释帧保持打开，直到客户端
-// 断开或进程关闭。WriteTimeout 经 ResponseController 豁免。
+// handleMCPGetStream 处理 GET /mcp（黑盒补强第 1 项优化）：
+//   - 请求头未含 Accept: text/event-stream → 直接返回 200 JSON 能力
+//     元信息（mcpEndpoint/schemaUrl/protocolVersion + 调用提示），不挂起；
+//   - 明确含 Accept: text/event-stream → 建立 SSE，立即写入初始注释帧
+//     （: tinylab-mcp-ready）并 Flush，随后每 20s 心跳注释直至 context
+//     取消。本服务端不主动推送 JSON-RPC 消息。WriteTimeout 经
+//     ResponseController 豁免。
 func (s *Service) handleMCPGetStream(w http.ResponseWriter, r *http.Request) {
+	if !strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":            "TinyLab Harness MCP",
+			"version":         Version,
+			"mcpEndpoint":     "/mcp",
+			"method":          "POST",
+			"protocolVersion": "2025-03-26",
+			"schemaUrl":       "/api/harness/schema",
+			"hint":            "POST JSON-RPC 2.0 requests to /mcp (initialize, ping, tools/list, tools/call, resources/list, resources/read); send Accept: text/event-stream on GET /mcp to open the SSE channel",
+		})
+		return
+	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -349,9 +367,11 @@ func (s *Service) handleMCPGetStream(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
-	fmt.Fprint(w, ": tinylab-harness mcp stream open\n\n")
+	// 初始注释帧立即写出并 Flush：客户端建立连接后零等待收到首字节，
+	// 不会被误判为死连接。
+	fmt.Fprint(w, ": tinylab-mcp-ready\n\n")
 	flusher.Flush()
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {

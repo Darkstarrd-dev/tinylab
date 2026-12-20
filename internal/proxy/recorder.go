@@ -89,6 +89,7 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 		ID:            id,
 		Timestamp:     time.Now(),
 		Provider:      sel.Provider.Name,
+		ProviderID:    sel.Provider.ID,
 		Model:         model,
 		OriginalModel: originalModel,
 		KeyID:         sel.Key.ID,
@@ -165,11 +166,12 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 // cannot serve this path — it dereferences the selected key — so this writes
 // the same ring entry + request-done broadcast shape with no key identity,
 // keeping the request visible in Monitor and Playground with its error.
-func (h *Handler) recordNoKeyFailure(id, providerName, model, errMsg string, reqHeaders http.Header, sessionKey string) {
+func (h *Handler) recordNoKeyFailure(id, providerID, providerName, model, errMsg string, reqHeaders http.Header, sessionKey string) {
 	entry := usage.Entry{
 		ID:         id,
 		Timestamp:  time.Now(),
 		Provider:   providerName,
+		ProviderID: providerID,
 		Model:      model,
 		Status:     "error",
 		Error:      errMsg,

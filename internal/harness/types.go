@@ -26,36 +26,38 @@ import (
 
 // 统一错误码（REST HTTP 状态映射见 ErrCodeStatus）。
 const (
-	ErrCodeUnauthorized      = "UNAUTHORIZED"        // 401 Host/Origin/token 校验失败
-	ErrCodeAuthTokenRequired = "AUTH_TOKEN_REQUIRED" // 401 passwordEnabled 且未配置 token（fail-closed）
-	ErrCodeReadOnlyMode      = "READ_ONLY_MODE"      // 403 harness.readOnly 全局只读守卫
-	ErrCodeFreeHubReadOnly   = "FREEHUB_READ_ONLY"   // 403 FreeHub Provider 写操作拦截
-	ErrCodeNotFound          = "NOT_FOUND"           // 404
-	ErrCodeConflict          = "CONFLICT"            // 409
-	ErrCodeValidation        = "VALIDATION_ERROR"    // 422
-	ErrCodeFreeHubNotReady   = "FREEHUB_NOT_READY"   // 503 WebHub 浏览器会话未就绪等
-	ErrCodeRateLimited       = "RATE_LIMITED"        // 429 并发 semaphore 超限
-	ErrCodeNoAvailableKey    = "NO_AVAILABLE_KEY"    // 502 无可用 Key
-	ErrCodeUpstreamError     = "UPSTREAM_ERROR"      // 502 上游错误
-	ErrCodeUpstreamTimeout   = "UPSTREAM_TIMEOUT"    // 504 上游超时
-	ErrCodeInternal          = "INTERNAL_ERROR"      // 500
+	ErrCodeUnauthorized        = "UNAUTHORIZED"         // 401 Host/Origin/token 校验失败
+	ErrCodeAuthTokenRequired   = "AUTH_TOKEN_REQUIRED"  // 401 passwordEnabled 且未配置 token（fail-closed）
+	ErrCodeReadOnlyMode        = "READ_ONLY_MODE"       // 403 harness.readOnly 全局只读守卫
+	ErrCodeFreeHubReadOnly     = "FREEHUB_READ_ONLY"    // 403 FreeHub Provider 写操作拦截
+	ErrCodeNotFound            = "NOT_FOUND"            // 404
+	ErrCodeConflict            = "CONFLICT"             // 409
+	ErrCodeValidation          = "VALIDATION_ERROR"     // 422
+	ErrCodeFreeHubNotReady     = "FREEHUB_NOT_READY"    // 503 WebHub 浏览器会话未就绪等
+	ErrCodeRateLimited         = "RATE_LIMITED"         // 429 并发 semaphore 超限
+	ErrCodeNoAvailableKey      = "NO_AVAILABLE_KEY"     // 502 无可用 Key
+	ErrCodeUpstreamError       = "UPSTREAM_ERROR"       // 502 上游错误
+	ErrCodeUpstreamUnreachable = "UPSTREAM_UNREACHABLE" // 502 上游网络不可达（端口未监听/连接拒绝/DNS 失败），区别于 Key 配额耗尽
+	ErrCodeUpstreamTimeout     = "UPSTREAM_TIMEOUT"     // 504 上游超时
+	ErrCodeInternal            = "INTERNAL_ERROR"       // 500
 )
 
 // ErrCodeStatus 是错误码 → HTTP 状态码映射。
 var ErrCodeStatus = map[string]int{
-	ErrCodeUnauthorized:      401,
-	ErrCodeAuthTokenRequired: 401,
-	ErrCodeReadOnlyMode:      403,
-	ErrCodeFreeHubReadOnly:   403,
-	ErrCodeNotFound:          404,
-	ErrCodeConflict:          409,
-	ErrCodeValidation:        422,
-	ErrCodeFreeHubNotReady:   503,
-	ErrCodeRateLimited:       429,
-	ErrCodeNoAvailableKey:    502,
-	ErrCodeUpstreamError:     502,
-	ErrCodeUpstreamTimeout:   504,
-	ErrCodeInternal:          500,
+	ErrCodeUnauthorized:        401,
+	ErrCodeAuthTokenRequired:   401,
+	ErrCodeReadOnlyMode:        403,
+	ErrCodeFreeHubReadOnly:     403,
+	ErrCodeNotFound:            404,
+	ErrCodeConflict:            409,
+	ErrCodeValidation:          422,
+	ErrCodeFreeHubNotReady:     503,
+	ErrCodeRateLimited:         429,
+	ErrCodeNoAvailableKey:      502,
+	ErrCodeUpstreamError:       502,
+	ErrCodeUpstreamUnreachable: 502,
+	ErrCodeUpstreamTimeout:     504,
+	ErrCodeInternal:            500,
 }
 
 // APIError 是 Harness 统一业务错误（REST 信封 error 字段 / MCP
@@ -423,6 +425,9 @@ func integer(desc string) map[string]any {
 func boolean(desc string) map[string]any {
 	return map[string]any{"type": "boolean", "description": desc}
 }
+func number(desc string) map[string]any {
+	return map[string]any{"type": "number", "description": desc}
+}
 
 // HarnessTools 是 18 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
@@ -564,7 +569,7 @@ var HarnessTools = []ToolMeta{
 	},
 	{
 		Name:        "model_invoke",
-		Description: "全模态调用：text/multimodal/image-generate/image-edit/embedding；支持 keyId 钉选、REST SSE 实时流 + tinylab_trace 尾事件、includeTrace、includeMediaBase64。",
+		Description: "全模态调用：text/multimodal/image-generate/image-edit/embedding；支持 keyId 钉选、REST SSE 实时流 + tinylab_trace 尾事件、includeTrace、includeMediaBase64；生成控制参数（maxTokens/max_tokens、temperature、topP、stop、seed）按目标模型协议自动注入正确位置（openai-compat/openai-responses/anthropic/google）。",
 		InputSchema: obj(map[string]any{
 			"model":              str("调用名（prefix/model 或 combo 名；与 providerId+modelId 二选一）"),
 			"providerId":         str("Provider ID"),
@@ -578,6 +583,12 @@ var HarnessTools = []ToolMeta{
 			"keyId":              str("钉选 Key ID"),
 			"includeTrace":       boolean("响应附带 trace 记录"),
 			"includeMediaBase64": boolean("响应保留媒体 base64（默认净化）"),
+			"maxTokens":          integer("最大输出 token（text/multimodal；兼容 max_tokens 别名，二者同用时 maxTokens 优先）"),
+			"max_tokens":         integer("maxTokens 的 snake_case 别名"),
+			"temperature":        number("采样温度（0-2）"),
+			"topP":               number("top_p 核采样（0-1）"),
+			"stop":               str("停止序列（字符串或字符串数组；anthropic/google 目标映射为 stop_sequences/stopSequences）"),
+			"seed":               integer("确定性采样种子（仅 openai-compat 支持）"),
 		}),
 		REST: ToolREST{Method: "POST", Path: "/api/harness/invoke"},
 	},
@@ -648,6 +659,7 @@ var ErrorCodeDocs = []ErrorCodeDoc{
 	{ErrCodeRateLimited, 429, "探测/调用并发超限"},
 	{ErrCodeNoAvailableKey, 502, "无可用 Key"},
 	{ErrCodeUpstreamError, 502, "上游错误"},
+	{ErrCodeUpstreamUnreachable, 502, "上游网络不可达（connection refused / DNS 失败 / 端口未监听），非 Key 配额耗尽；details 含 keyCount/lastErrorCategory 等诊断"},
 	{ErrCodeUpstreamTimeout, 504, "上游超时"},
 	{ErrCodeInternal, 500, "内部错误"},
 }

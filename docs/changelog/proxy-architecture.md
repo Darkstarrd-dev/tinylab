@@ -1,3 +1,9 @@
+## 2026-12-20 — Harness 黑盒补强轮增补（usage.Entry 直落 ProviderID）
+
+- **背景**：黑盒实测发现 Structured Trace 的 providerId 恒空——`recordUsage` 构造 usage.Entry 时只落 `Provider`（名称）未落 `ProviderID`。
+- **修复**：`recorder.go` recordUsage Entry 增 `ProviderID: sel.Provider.ID`；`recordNoKeyFailure` 签名增 providerID 形参（唯一生产调用方 forward_retry.go 传 `at.providerID`，identity_header_test.go 同步）。Harness 侧另备名称/前缀回查兜底（历史/磁盘记录），见 docs/changelog/harness-architecture.md 同日条目。
+- **测试**：harness 集成回归 TestRealProxyTraceCarriesProviderID（真实 proxy 路径 trace providerId == prov-test）；proxy 既有套件全绿。
+
 ## 2026-12-20 — Harness 审核返工轮增补（X-TinyLab-Trace-Id + processing 条目净化）
 
 - **X-TinyLab-Trace-Id 响应头**：`setUpstreamIdentityHeaders` 追加设置（与 X-TinyLab-Request-Id 同值）；`pinnedFinalize` 在函数入口调用该函数（WriteHeader 前设置，错误分支 writeProxyError 同样生效）——Harness 客户端可从响应直接拿 traceId，免等 SSE 尾事件。`router_proxy.go` CORS `Access-Control-Expose-Headers` 同步暴露。

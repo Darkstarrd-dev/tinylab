@@ -1,3 +1,11 @@
+## 2026-12-20 — Harness 黑盒盲测补强轮（6 项高价值改进）
+
+- **范围**：@TinyLabAPI测试员 零源码黑盒实测结论（主人批准补强再合入），同一分支 feat/harness-mcp-api 新 commit。逐项实现与验收详见 docs/changelog/harness-architecture.md 同日条目；本文仅记模块地图影响。
+- **新增文件**：`internal/harness/blackbox_reinforce_test.go`。
+- **行为变化（对既有调用方可见）**：GET /mcp 无 `Accept: text/event-stream` 时返回 JSON 能力元信息（原为 SSE 挂起）；新端点 `GET /.well-known/ai.json`、`GET /api/harness`；新错误码 `UPSTREAM_UNREACHABLE`(502)（上游不可达不再误报为 Key 耗尽）；Invoke 失败 details 增 keyCount/cooldownCount/nextRetryAfterSec/lastErrorCategory 等诊断；availability_overview 每 Provider 增 healthStatus 等健康字段，模型可用判定与 model_list?onlyAvailable 统一（FreeHub 就绪态计入可用性）；model_invoke 新增 maxTokens/max_tokens/temperature/topP/stop/seed；桥接层 200 错误信封归一为 UPSTREAM_ERROR；trace providerId/token 字段补齐。
+- **proxy 变化**：usage.Entry 直落 ProviderID（recordNoKeyFailure 签名增参）。
+- **测试**：go build ./... 通过；目标 7 包 -race 全绿；全仓 -race 全绿。
+
 ## 2026-12-20 — Harness 审核返工轮（0 P0 / 6 P1 / 5 P2 全部修复）
 
 - **范围**：审核员结论返工（同一分支 feat/harness-mcp-api 新 commit）。逐项修复与验收见 docs/changelog/harness-architecture.md 同日返工条目（P1-1…P1-6、P2-1…P2-5）；本文仅记模块地图影响。

@@ -42,12 +42,17 @@ func (s *Service) Handler() http.Handler {
 func (s *Service) mount(r chi.Router) {
 	r.Group(func(r chi.Router) {
 		r.Use(AuthMiddleware(s.AuthConfig))
+		// --- 机器可读自发现入口（黑盒补强第 1 项）---
+		r.Get("/.well-known/ai.json", s.handleWellKnownAI)
 		// --- MCP Streamable HTTP（规范 2025-03-26） ---
 		r.Post("/mcp", s.handleMCP)
 		r.Get("/mcp", s.handleMCPGetStream)
 		r.Delete("/mcp", s.handleMCPDelete)
 		// --- Harness REST API ---
 		r.Route("/api/harness", func(r chi.Router) {
+			// 根摘要路由：GET /api/harness 与 /api/harness/ 均命中
+			// （chi Route 组内 "/" 同时匹配带/不带尾斜杠）。
+			r.Get("/", s.handleHarnessRoot)
 			r.Get("/schema", s.handleSchema)
 			r.Get("/availability", s.handleAvailability)
 			r.Get("/freehub", s.handleFreeHub)
@@ -404,4 +409,53 @@ func (s *Service) handleTraceGet(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSchema(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, s.Schema())
+}
+
+// handleWellKnownAI 处理 GET /.well-known/ai.json：机器可读引导文档
+// （黑盒补强第 1 项）。仅回环可达（AuthMiddleware 的 Host/Origin 校验），
+// 不泄露任何敏感信息（token 只暴露 authRequired 布尔）。
+func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
+	token, passwordEnabled := s.AuthConfig()
+	authRequired := token != "" || passwordEnabled
+	doc := map[string]any{
+		"name":            "TinyLab Harness",
+		"version":         Version,
+		"description":     "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、探测、全模态调用、Trace）。",
+		"mcpEndpoint":     "/mcp",
+		"mcpTransport":    "streamable-http",
+		"mcpMethods":      "POST /mcp（JSON-RPC 2.0：initialize、ping、tools/list、tools/call、resources/list、resources/read；GET /mcp 为 SSE 通道，DELETE /mcp 关闭会话）",
+		"protocolVersion": "2025-03-26",
+		"schemaEndpoint":  "/api/harness/schema",
+		"rootEndpoint":    "/api/harness",
+		"authRequired":    authRequired,
+		"auth": map[string]any{
+			"type": "bearer",
+			"note": "authRequired=true 时请求需携带 Authorization: Bearer <harness.token>；Host/Origin 必须为本机回环（127.0.0.1/localhost/[::1]）",
+		},
+		"trustBoundary":        "loopback-only：仅绑定 127.0.0.1，Host/Origin 回环白名单防 DNS Rebinding，不向局域网暴露",
+		"directConnectionNote": "Connect directly to loopback bypassing any system HTTP proxy",
+		"tools":                len(HarnessTools),
+		"resources":            len(MCPResources),
+	}
+	writeOK(w, doc)
+}
+
+// handleHarnessRoot 处理 GET /api/harness（与 /api/harness/）：根摘要
+// 路由，指引机器客户端到自发现入口（黑盒补强第 1 项）。
+func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, map[string]any{
+		"name":            "TinyLab Harness",
+		"version":         Version,
+		"protocolVersion": "2025-03-26",
+		"endpoints": map[string]any{
+			"mcp":          "POST /mcp（Streamable HTTP, JSON-RPC 2.0）",
+			"mcpStream":    "GET /mcp（Accept: text/event-stream 建立 SSE；否则返回能力元信息 JSON）",
+			"schema":       "GET /api/harness/schema",
+			"wellKnown":    "GET /.well-known/ai.json",
+			"availability": "GET /api/harness/availability",
+			"invoke":       "POST /api/harness/invoke",
+			"probe":        "POST /api/harness/probe",
+		},
+		"toolsCount": len(HarnessTools),
+	})
 }

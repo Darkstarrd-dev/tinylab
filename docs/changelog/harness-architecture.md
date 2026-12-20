@@ -2,6 +2,17 @@
 
 > 本文件存放 `docs/harness-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。
 
+## 2026-12-20 · 黑盒盲测补强轮（@TinyLabAPI测试员 零源码实测结论，主人批准，6 项）
+
+- **第 1 项（自发现入口 + GET /mcp 优化）**：新增 `GET /.well-known/ai.json`（`handleWellKnownAI`：服务名/版本/mcpEndpoint/schemaEndpoint/authRequired/信任边界/`directConnectionNote` 直连提示；不泄露 token，仅布尔）与 `GET /api/harness`（含尾斜杠）根摘要路由（`handleHarnessRoot`）；`handleMCPGetStream` Accept 协商：非 SSE → 200 JSON 能力元信息，SSE → 立即 `: tinylab-mcp-ready` 首帧 + Flush + 20s 心跳（原 15s）。
+- **第 2 项（Trace 字段映射）**：`service.go` 新增 `enrichTraceRecord`/`providerLookups`/`resolveProviderID`/`extractUsageTokens`/`jsonInt`——TraceGet（structured/raw-jsonl/otlp-lite 全格式）与 TraceList 摘要补齐 providerId（名称/前缀回查）与 token（respPayload usage：OpenAI/Anthropic/Google + 一层嵌套）；根因修复：`proxy/recorder.go` recordUsage 直落 `ProviderID: sel.Provider.ID`，recordNoKeyFailure 增 providerID 形参（调用方 forward_retry.go + identity_header_test.go 同步）。
+- **第 3 项（生成控制参数）**：`InvokeRequest` 增 TopP/Stop(flexibleStrings，string|[]string)/Seed/MaxTokensSnake(max_tokens 别名)；`normalizeInvokeRequest`（Invoke/InvokeStreamHTTP 入口归一）；`injectGenParams` 按 `targetProtocolFor`（模型 TextProtocol → Protocols 首个文本协议 → openai-compat 缺省）注入四协议各自正确位置；buildInvokeBody 增 proto 形参（3 调用点同步）；model_invoke ToolMeta schema 声明全部新参数。
+- **第 4 项（耗尽诊断 + 不可达区分）**：新错误码 `UPSTREAM_UNREACHABLE`(502)；`looksLikeExhaustion`/`enrichExhaustionDetails`/`classifyErrorCategory`/`isUnreachableCategory`/`isGenericExhaustionText`——details 增 keyCount/activeKeyCount/cooldownCount/nextRetryAfterSec（Registry KeyRuntimeState ModelLocks/ModelErrors）/lastError/lastErrorCategory；lastError 优先取本请求 trace 最近一条**非泛化**错误（跳过 recordNoKeyFailure 终态标记，现场 dial 错误不被掩盖）；connection_refused/dns_failure → UPSTREAM_UNREACHABLE。
+- **第 5 项（可用性口径统一 + 健康态）**：`isModelAvailable` 单一判定入口（激活态 + FreeHub 就绪态 + Selector 键控），modelDTO/AvailabilityOverview/providerDTO 三处共用；`providerHealth` → ProviderAvailability 增 healthStatus/cooldownKeyCount/nextCooldownResetSec/lastError。
+- **第 6 项（桥接 200 错误体归一）**：`detectBridgeErrorEnvelope` 保守两步判定（先错误标记：非空 error/非零 code/status>=400；再成功内容否决：choices/content/candidates/data/output 非空**数组**——Qoder 式 data 对象包装不构成成功内容）→ Invoke 非流式 200 响应归一为 UPSTREAM_ERROR（details 携原 body/traceId/retryAfter）。
+- **测试**：新增 `internal/harness/blackbox_reinforce_test.go`（13 个测试函数覆盖 6 项：well-known/root/GET-mcp 协商、usage 形状表、结构化补齐+真实路径 ProviderID、四协议注入+别名集成、分类表+冷却诊断+死端口不可达、口径统一+健康态、10 组信封判定表）。
+- **验收**：go build ./... 通过；目标 7 包 -race 全绿；全仓 -race 全绿（CC=C:/msys64/ucrt64/bin/gcc.exe）。
+
 ## 2026-12-20 · 审核返工轮（审核员结论：0 P0 / 6 P1 / 5 P2，全部修复）
 
 - **P1-1**：`Service.sem` data race——`acquireSlot` 原无锁读 `s.sem` 且 `releaseSlot` 二次读取（与 `rebuildSemaphore` 竞争 + 跨旧/新 channel 错释放）。改为加锁取局部引用、返回捕获该通道的 `release` 闭包，6 处调用点 `defer release()`。

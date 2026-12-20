@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-12-20，Harness 返工轮增补）：** 首版媒体净化红线/pinnedKeyID/multipart/TraceSink 基础上：`X-TinyLab-Trace-Id` 响应头（= reqID，`setUpstreamIdentityHeaders` 与 `pinnedFinalize` 均设置，CORS expose 同步）；在途 processing 条目 `ReqPayload` 过 `RedactBodyForTrace`（红线 4 对齐，实时暴露给 UI 的条目不携带多模态原文）。过程叙述见 docs/changelog/proxy-architecture.md。
+> **最后核对（2026-12-20，Harness 黑盒补强轮增补）：** 返工轮（X-TinyLab-Trace-Id 头 + processing 条目净化）基础上：usage.Entry 直落 `ProviderID`（recordUsage 取 `sel.Provider.ID`；recordNoKeyFailure 增 providerID 形参）——Harness Structured Trace 的 providerId 不再依赖名称回查（回查仅兜历史/磁盘记录）。过程叙述见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 
