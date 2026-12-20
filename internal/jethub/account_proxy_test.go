@@ -31,6 +31,7 @@ func TestOpencodeAccountProxyIsPerKey(t *testing.T) {
 	if err := b.SetPrefix("opencode", "oc"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "opencode")
 	prov, ok := b.reg.GetProvider(ProviderID("opencode"))
 	if !ok || len(prov.Keys) != 1 {
 		t.Fatalf("bridged provider missing/keys wrong: %+v", prov)

@@ -38,6 +38,11 @@ type BackupPayload struct {
 	Accounts       []accountEntry             `json:"accounts"`
 	DisabledModels map[string]map[string]bool `json:"disabledModels"`
 	PermanentLocks map[string]bool            `json:"permanentLocks,omitempty"`
+	// EnabledProviders / EnabledModels 是 tinylab 扩展（feat/freehub-adjust
+	// B+D）：启用开关状态。omitempty + 旧格式载荷无此二字段 → 旧版本导入时
+	// 保持当前态不变；旧构建读到未知字段按 JSON 惯例忽略（双向兼容不破）。
+	EnabledProviders map[string]bool            `json:"enabledProviders,omitempty"`
+	EnabledModels    map[string]map[string]bool `json:"enabledModels,omitempty"`
 	// LoomyPermanentLocked mirrors ref types.ts 的 legacy 兼容字段（指针区分
 	// 缺省与 false；原版 locksFromPayload 的三分支语义）。
 	LoomyPermanentLocked *bool `json:"loomyPermanentLocked,omitempty"`
@@ -87,6 +92,9 @@ func (m *Manager) ExportBackup() (*BackupPayload, []string) {
 		DisabledModels:       disabled,
 		PermanentLocks:       locks,
 		LoomyPermanentLocked: loomyLocked,
+		// tinylab 扩展：启用开关状态进备份（空表被 omitempty 省略）。
+		EnabledProviders: m.accounts.EnabledProviders,
+		EnabledModels:    m.accounts.EnabledModels,
 	}, warnings
 }
 
@@ -157,6 +165,18 @@ func (m *Manager) ImportBackup(payload *BackupPayload) (imported, skipped int, w
 		disabled = map[string]map[string]bool{}
 	}
 	m.accounts.DisabledModels = disabled
+
+	// 启用开关（tinylab 扩展）：载荷带字段时整体替换（与 disabledModels 同
+	// 语义）；旧格式载荷（字段缺失）= 保持当前态。无论哪种，导入都**重装**
+	// 一次性迁移标记——导入改变的就是「存量」，B/D 迁移要对着导入后的状态
+	// 重新跑一遍（导入处理随后调用 Bridge.MigrateEnableState + 重同步）。
+	if payload.EnabledProviders != nil {
+		m.accounts.EnabledProviders = payload.EnabledProviders
+	}
+	if payload.EnabledModels != nil {
+		m.accounts.EnabledModels = payload.EnabledModels
+	}
+	m.accounts.EnabledMigrated = false
 
 	// 「锁定永久积分」：镜像原版 locksFromPayload 的三分支语义——
 	//   ① 有 permanentLocks 表 → 消费该表（整体替换，脏值过滤）；

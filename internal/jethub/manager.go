@@ -170,6 +170,18 @@ type accountsFile struct {
 	// calls route through the global upstream proxy (per-provider Use Proxy
 	// toggle; absent = direct).
 	ProxyEnabled map[string]bool `json:"proxyEnabled,omitempty"`
+	// EnabledProviders 是 provider 级启用开关（feat/freehub-adjust B）：
+	// 缺失 = 默认关闭；显式 false 是用户手动关闭（一次性迁移绝不顶开）。
+	// 开启的 provider 由 SyncKeys 桥接；关闭的从注册表移除（前缀保留，
+	// 重新开启自动恢复）。
+	EnabledProviders map[string]bool `json:"enabledProviders,omitempty"`
+	// EnabledModels 是模型级启用开关（feat/freehub-adjust D）：provider →
+	// 模型 id → bool，缺失 = 默认关闭。它是**单一**模型开关——取代旧
+	// DisabledModels 黑名单（该字段仅为备份兼容保留，SyncKeys 不再消费）。
+	EnabledModels map[string]map[string]bool `json:"enabledModels,omitempty"`
+	// EnabledMigrated 是 B+D 启用态一次性迁移的标记（Bridge.MigrateEnableState）：
+	// 首次运行后开关状态完全由上面两张表管理，迁移不再重复运行。
+	EnabledMigrated bool `json:"enabledMigrated,omitempty"`
 }
 
 // Account is the public view of one account entry.
@@ -353,6 +365,12 @@ func NewManager(dir, legacyKey string, logger Logger) (*Manager, error) {
 	}
 	if m.accounts.ProxyEnabled == nil {
 		m.accounts.ProxyEnabled = map[string]bool{}
+	}
+	if m.accounts.EnabledProviders == nil {
+		m.accounts.EnabledProviders = map[string]bool{}
+	}
+	if m.accounts.EnabledModels == nil {
+		m.accounts.EnabledModels = map[string]map[string]bool{}
 	}
 	// Cosmetic preference: a missing/corrupt file degrades to the legacy
 	// default browser rather than failing startup.
@@ -838,6 +856,135 @@ func (m *Manager) Prefix(provider string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.accounts.Prefixes[provider]
+}
+
+// IsProviderEnabled 报告 provider 级启用开关（feat/freehub-adjust B）：
+// 缺失 = 默认关闭。关闭的 provider 由 SyncKeys 移出注册表（前缀保留）；
+// 重新开启后自动重建桥接。
+func (m *Manager) IsProviderEnabled(provider string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.accounts.EnabledProviders[provider]
+}
+
+// SetProviderEnabled 切换 provider 级启用开关并落盘。⚠️ 两个方向都写**显式值**
+// （关闭存 false 而非删 key）：一次性迁移把「key 缺失」视为未配置过、可能
+// grandfather 置开，而显式 false 是用户的决定，绝不顶开。落盘后触发凭据
+// hook（与 SetCredential 同路径 → Bridge.SyncKeys），门控即时生效。
+func (m *Manager) SetProviderEnabled(provider string, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.accounts.EnabledProviders == nil {
+		m.accounts.EnabledProviders = map[string]bool{}
+	}
+	m.accounts.EnabledProviders[provider] = enabled
+	if err := m.saveAccountsLocked(); err != nil {
+		return err
+	}
+	if m.onAccountCredentialed != nil {
+		go m.onAccountCredentialed(provider)
+	}
+	return nil
+}
+
+// HasRoutableAccount 报告 provider 是否有至少一个能进入 SyncKeys 选号池的账号
+// （Enabled && 未被 policy-block && 未被永久积分锁挡 && 有凭据 && 能取出
+// 非空 token）——最严格的「真能路由」口径。迁移（B）与 harness JethubReady
+// 用它，避免「有账号但一个都路由不了」被当成就绪。
+func (m *Manager) HasRoutableAccount(provider string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.hasRoutableAccountLocked(provider)
+}
+
+// hasRoutableAccountLocked 是 HasRoutableAccount 的持锁版本。调用方必须持有
+// m.mu；永久积分锁状态内联读取（IsBlockedByPermanentLock 会取同一把锁，
+// 持锁时不可调用）。判据与 Bridge.SyncKeys 选号池逐条对齐。
+func (m *Manager) hasRoutableAccountLocked(provider string) bool {
+	permLocked := m.accounts.PermanentLocks[provider]
+	for _, a := range m.accounts.Accounts {
+		if a.Provider != provider || !a.Enabled || a.PolicyBlockedAtMs > 0 {
+			continue
+		}
+		if permLocked {
+			tempCreditMu.RLock()
+			snap, ok := tempCreditState[a.ID]
+			tempCreditMu.RUnlock()
+			if ok && snap.Known && !snap.HasTemporary {
+				continue
+			}
+		}
+		cred, ok := m.credentials[provider][a.CredentialRef]
+		if !ok {
+			continue
+		}
+		if token, err := accessTokenOf(provider, cred); err == nil && token != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// IsModelEnabled 报告单个模型的启用开关（feat/freehub-adjust D；缺失 = 关闭）。
+func (m *Manager) IsModelEnabled(provider, modelID string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.accounts.EnabledModels[provider][modelID]
+}
+
+// SetModelEnabled 切换单个模型的启用开关（单一开关，决策 4——取代旧
+// DisabledModels 黑名单）并落盘。⚠️ 两个方向都写**显式值**（关闭存 false
+// 而非删条目）：per-provider map 的存在性是迁移标记，删掉最后一条会让
+// 一次性迁移把该 provider 的模型重新种子回来。
+func (m *Manager) SetModelEnabled(provider, modelID string, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	per := m.accounts.EnabledModels[provider]
+	if per == nil {
+		per = map[string]bool{}
+	}
+	per[modelID] = enabled
+	m.accounts.EnabledModels[provider] = per
+	return m.saveAccountsLocked()
+}
+
+// SetModelsEnabled 一次写入批量切换多个模型的开关（批量管理），落盘一次。
+func (m *Manager) SetModelsEnabled(provider string, modelIDs []string, enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(modelIDs) == 0 {
+		return nil
+	}
+	per := m.accounts.EnabledModels[provider]
+	if per == nil {
+		per = map[string]bool{}
+	}
+	changed := false
+	for _, id := range modelIDs {
+		if id == "" || per[id] == enabled {
+			continue
+		}
+		per[id] = enabled
+		changed = true
+	}
+	m.accounts.EnabledModels[provider] = per
+	if !changed {
+		return nil
+	}
+	return m.saveAccountsLocked()
+}
+
+// EnabledModelsFor 返回 provider 的**开启**快照（模型 id → true）。
+func (m *Manager) EnabledModelsFor(provider string) map[string]bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := map[string]bool{}
+	for id, v := range m.accounts.EnabledModels[provider] {
+		if v {
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // SetModelDisabled adds/removes one model on the provider blacklist.

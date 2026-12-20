@@ -88,6 +88,16 @@ func (f *fakeRegistry) ListProviders() []config.Provider {
 	return out
 }
 
+// activateProvider 把「直接搭账号+前缀」的测试setup带进开关落地后的世界：
+// 运行一次性启用态迁移（grandfather：前缀+可路由账号 → 开启；并把目录模型
+// 种子进 EnabledModels——升级前注册表里有什么，迁移后就开启什么），然后重
+// 同步桥接。开关落地前「有账号+前缀 ⇒ 已桥接」的旧测试在 SetPrefix 后调用
+// 它，即可保持原有断言不变。
+func activateProvider(b *Bridge, provider string) {
+	b.MigrateEnableState()
+	_ = b.SyncKeys(provider)
+}
+
 func TestProvidersMetadata(t *testing.T) {
 	metas := Providers()
 	if len(metas) != 28 {
@@ -280,6 +290,7 @@ func TestBridgeSetPrefixRegistersProvider(t *testing.T) {
 	if err := b.SetPrefix("codearts", "codearts"); err != nil {
 		t.Fatalf("set prefix: %v", err)
 	}
+	activateProvider(b, "codearts")
 	p, ok := reg.GetProvider("jethub-codearts")
 	if !ok {
 		t.Fatal("bridged provider not registered")
@@ -346,6 +357,7 @@ func TestBridgeClearPrefixRemovesProvider(t *testing.T) {
 	if err := b.SetPrefix("codearts", "c1"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "codearts")
 	if !reg.HasProvider("jethub-codearts") {
 		t.Fatal("expected bridged provider")
 	}
@@ -373,6 +385,9 @@ func TestBridgeRestoresFromStorage(t *testing.T) {
 	if err := b1.SetPrefix("codearts", "c1"); err != nil {
 		t.Fatal(err)
 	}
+	// 开关落地：迁移（grandfather + 模型种子）必须落盘——"新进程"的
+	// RestoreBridges 才能从 accounts.json 恢复出已桥接状态。
+	activateProvider(b1, "codearts")
 	// New "process": fresh manager over the same dir + fresh registry.
 	m2, err := NewManager(env.dir, env.key, nil)
 	if err != nil {

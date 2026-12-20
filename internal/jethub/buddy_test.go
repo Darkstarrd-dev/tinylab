@@ -226,6 +226,7 @@ func TestBridgeBuddyKeysAreAccessTokens(t *testing.T) {
 	if err := b.SetPrefix("buddy", "bb"); err != nil {
 		t.Fatalf("set prefix: %v", err)
 	}
+	activateProvider(b, "buddy")
 	p, ok := reg.GetProvider("jethub-buddy")
 	if !ok {
 		t.Fatal("bridged buddy provider missing")

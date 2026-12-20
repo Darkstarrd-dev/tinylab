@@ -74,6 +74,7 @@ func TestReorderAccountsIsTheRotationPriority(t *testing.T) {
 	if err := b.SetPrefix("codearts", "ca"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "codearts")
 	prov, ok := b.reg.GetProvider(ProviderID("codearts"))
 	if !ok {
 		t.Fatal("bridged provider missing")

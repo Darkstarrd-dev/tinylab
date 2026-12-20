@@ -384,6 +384,122 @@ func (m *Manager) RegisterProviderAugmenters() {
 	m.SetAugmenter("qurwork", m.qurworkAugment)
 }
 
+// MigrateEnableState 运行 B+D 启用态的**一次性**迁移（feat/freehub-adjust，
+// 决策 1+2）。app 在接线期（产品注册之后、RestoreBridges 之前）调用；备份
+// 导入处理在 ImportBackup（重装标记）之后也会调用：
+//
+//   - B：已有前缀且 ≥1 可路由账号（SyncKeys 选号池口径）的存量 provider 自动
+//     置开启——升级不静默切断既有路由。仅 EnabledProviders **key 缺失**的
+//     provider eligible：显式 false 是用户的决定，绝不顶开。
+//   - D：对 B 之后处于开启态的每个存量 provider，把**升级前注册表本会包含的
+//     模型集**（目录 − 旧 DisabledModels 黑名单 − 渠道可见性过滤 − dead
+//     models）种子进 EnabledModels。仅 EnabledModels **key 缺失**的 provider
+//     被种子；种子即使为空也写入（key 存在 = 「已迁移」标记，防止用户全部
+//     关闭后被迁移重新顶开）。
+//
+// 幂等性：EnabledMigrated 标记短路之后的一切运行；per-provider 的 key 缺失
+// 检查保护运行间隙写入的状态。迁移后新设前缀的 provider 不受影响（标记已
+// 置位）——新 provider 默认关闭，由用户显式开启。
+func (b *Bridge) MigrateEnableState() {
+	m := b.m
+
+	// 阶段 1（读快照）：迁移会改什么，全部先算出来。
+	m.mu.RLock()
+	if m.accounts.EnabledMigrated {
+		m.mu.RUnlock()
+		return
+	}
+	grandfather := map[string]bool{}
+	var seedCandidates []string
+	for provider, prefix := range m.accounts.Prefixes {
+		if prefix == "" {
+			continue
+		}
+		if _, ok := m.accounts.EnabledProviders[provider]; !ok && m.hasRoutableAccountLocked(provider) {
+			grandfather[provider] = true
+		}
+	}
+	for provider := range b.products {
+		if _, ok := m.accounts.EnabledModels[provider]; ok {
+			continue // 模型态已存在（已迁移或用户管理过）
+		}
+		if m.accounts.Prefixes[provider] == "" {
+			continue // 从未桥接 → 升级前注册表里没有它
+		}
+		if m.accounts.EnabledProviders[provider] || grandfather[provider] {
+			seedCandidates = append(seedCandidates, provider)
+		}
+	}
+	m.mu.RUnlock()
+
+	// 阶段 2（不持 manager 锁）：算模型种子——ModelsFor 可能回源远端目录并
+	// 取 manager 读锁，不能在 m.mu 下运行。
+	seeds := map[string]map[string]bool{}
+	for _, provider := range seedCandidates {
+		seeds[provider] = b.seedEnabledModels(provider)
+	}
+
+	// 阶段 3（写）：B + D + 标记一次落盘（单次原子写，无中间崩溃窗口）。
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.accounts.EnabledProviders == nil {
+		m.accounts.EnabledProviders = map[string]bool{}
+	}
+	for provider := range grandfather {
+		m.accounts.EnabledProviders[provider] = true
+	}
+	if m.accounts.EnabledModels == nil {
+		m.accounts.EnabledModels = map[string]map[string]bool{}
+	}
+	for provider, seed := range seeds {
+		m.accounts.EnabledModels[provider] = seed // 空种子也写：key 存在 = 已迁移
+	}
+	m.accounts.EnabledMigrated = true
+	if err := m.saveAccountsLocked(); err != nil && m.logger != nil {
+		m.logger.Warn("[jethub] persist enable-state migration: %v", err)
+	}
+}
+
+// seedEnabledModels 计算单个 provider 的 D 迁移种子：**升级前注册表本会包含
+// 的模型集**——完整候选表（动态目录或静态快照 → 渠道可见性过滤 → dead-model
+// 移除）再减去旧 DisabledModels 黑名单（那些模型升级前就被隐藏，单一开关
+// 语义下保持关闭，决策 4）。
+func (b *Bridge) seedEnabledModels(provider string) map[string]bool {
+	prod, ok := b.product(provider)
+	if !ok {
+		return map[string]bool{}
+	}
+	var models ModelTable
+	if prod.ModelsFor != nil {
+		models = prod.ModelsFor(b.m)
+	} else {
+		models = prod.Models
+	}
+	// 新切片：ModelsFor 可能返回包级表/缓存表的别名，过滤链会原地写。
+	cand := make(ModelTable, len(models))
+	copy(cand, models)
+	if prod.ModelFilter != nil {
+		cand = prod.ModelFilter(b.m, provider, cand)
+	}
+	if gone := b.m.deadModelsFor(provider); len(gone) > 0 {
+		filtered := make(ModelTable, 0, len(cand))
+		for _, md := range cand {
+			if !gone[md.ID] {
+				filtered = append(filtered, md)
+			}
+		}
+		cand = filtered
+	}
+	seed := map[string]bool{}
+	disabled := b.m.DisabledModels(provider)
+	for _, md := range cand {
+		if !disabled[md.ID] {
+			seed[md.ID] = true
+		}
+	}
+	return seed
+}
+
 // RestoreBridges re-registers every stored prefix found in accounts.json.
 // Called at app startup so a restart after bridging keeps {prefix}/{model}
 // callable without touching the Free Hub UI.

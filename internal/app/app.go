@@ -240,6 +240,10 @@ func (a *App) buildComponents() error {
 		a.selector.SetRateLimitObserver(func(keyID, modelID string, untilMs int64) {
 			_ = jethubMgr.UpdateModelRateLimit(keyID, modelID, untilMs)
 		})
+		// feat/freehub-adjust B+D：启用态一次性迁移（存量 前缀+可路由账号 的
+		// provider grandfather 置开；其注册表模型种子进 EnabledModels）——必须在
+		// RestoreBridges 之前，升级后首次 SyncKeys 才能看到迁移后的状态。
+		a.jethubBridge.MigrateEnableState()
 		a.jethubBridge.RestoreBridges()
 		// R1-2: codearts renewal scheduler — startup pass + 30min ticker
 		// (ref cf5edab / index.ts). Without it an expired token stays expired

@@ -332,6 +332,7 @@ func TestLobsteraiSyncKeysSkipsPolicyBlocked(t *testing.T) {
 	if err := b.SetPrefix("lobsterai", "lb"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "lobsterai")
 	if err := b.SyncKeys("lobsterai"); err != nil {
 		t.Fatal(err)
 	}

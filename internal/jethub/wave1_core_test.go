@@ -191,6 +191,10 @@ func TestPermanentLockFiltersBridgedKeys(t *testing.T) {
 		},
 	})
 
+	// 开关落地：一次性迁移把 loomy grandfather 开启（前缀+可路由账号）并
+	// 种子目录模型；随后 SyncKeys 才能桥接。
+	b.MigrateEnableState()
+
 	// 未锁定：两个账号都在路由池
 	if err := b.SyncKeys("loomy"); err != nil {
 		t.Fatalf("SyncKeys unlocked: %v", err)

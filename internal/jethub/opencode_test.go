@@ -418,6 +418,7 @@ func TestOpencodeBridgeAnonymousLastAndPaidVisibility(t *testing.T) {
 	if err := b.SetPrefix("opencode", "oc"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "opencode")
 	p, ok := reg.GetProvider("jethub-opencode")
 	if !ok {
 		t.Fatal("bridged provider not registered")
@@ -433,6 +434,17 @@ func TestOpencodeBridgeAnonymousLastAndPaidVisibility(t *testing.T) {
 	// 加一个 keyed 账号 ⇒ 全表可见，账号槽优先级 0（fill-first 先试账号）。
 	keyID, _, err := m.AddOpencodeAccount("sk-test-0001", "", false)
 	if err != nil {
+		t.Fatal(err)
+	}
+	// 开关落地后的语义：匿名阶段的迁移种子只含免费模型（ModelFilter 当时
+	// 隐藏了收费模型）——收费模型不会因加了 keyed 账号而自动开启，须用户
+	// 显式开启（单一开关，默认关）。这里模拟用户开启全表。
+	prodOC, _ := b.Product("opencode")
+	idsOC := make([]string, 0, len(prodOC.Models))
+	for _, md := range prodOC.Models {
+		idsOC = append(idsOC, md.ID)
+	}
+	if err := m.SetModelsEnabled("opencode", idsOC, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.SyncKeys("opencode"); err != nil {

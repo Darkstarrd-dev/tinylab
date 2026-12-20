@@ -1012,6 +1012,7 @@ func TestOfficeaceTokenExtractor(t *testing.T) {
 	if err := b.SetPrefix("officeace", "officeace"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "officeace")
 	p, ok := reg.GetProvider(ProviderID("officeace"))
 	if !ok || len(p.Keys) != 1 || p.Keys[0].Key != "maas-key-1" {
 		t.Fatalf("bridged key wrong: %+v ok=%v", p, ok)

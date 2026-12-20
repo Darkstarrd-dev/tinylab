@@ -206,6 +206,14 @@ func (b *Bridge) SyncKeys(provider string) error {
 	if !ok {
 		return fmt.Errorf("jethub: no product registered for %q", provider)
 	}
+	// B 门控（feat/freehub-adjust）：关闭的 provider 整体退出注册表——前缀
+	// 保留，重新开启时经同一 SyncKeys 路径自动重建（与下方「零可用 key」
+	// 的恢复机制同构）。效果：Settings->Provider 不显示、harness 不枚举、
+	// 路由不可用；Free Hub 面板管理面不受影响。
+	if !b.m.IsProviderEnabled(provider) {
+		b.removeBridgedProvider(provider)
+		return nil
+	}
 	// Prefix must be set to bridge.
 	if b.m.Prefix(provider) == "" {
 		b.removeBridgedProvider(provider)
@@ -295,13 +303,16 @@ func (b *Bridge) SyncKeys(provider string) error {
 		models = make([]config.ModelDef, len(prod.Models))
 		copy(models, prod.Models)
 	}
-	// Apply the model blacklist: hidden models are removed from the registry
-	// model list (visibility only — routing is not affected by prefix models).
-	disabled := b.m.DisabledModels(provider)
-	if len(disabled) > 0 {
+	// Apply the model whitelist — the single switch（决策 4）：注册表模型表 =
+	// 目录 ∩ EnabledModels（不在表内 = 未开启 = 不进注册表）。⚠️ 仅影响可见性
+	// ——routing is not affected by prefix models（决策 8，不拦截推理调用）。
+	// 旧 DisabledModels 黑名单自一次性迁移起不再单独消费（其效果已并入
+	// EnabledModels 的缺失态；字段本身仅为备份兼容保留）。
+	enabled := b.m.EnabledModelsFor(provider)
+	{
 		filtered := models[:0]
 		for _, md := range models {
-			if !disabled[md.ID] {
+			if enabled[md.ID] {
 				filtered = append(filtered, md)
 			}
 		}

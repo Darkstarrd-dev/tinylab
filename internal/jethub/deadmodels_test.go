@@ -219,6 +219,7 @@ func TestSyncKeysFiltersDeadModels(t *testing.T) {
 	if err := b.SetPrefix("cline", "cline"); err != nil {
 		t.Fatal(err)
 	}
+	activateProvider(b, "cline")
 
 	before := modelIDs(t, reg, "jethub-cline")
 	if !hasModel(before, "cline-free/mimo-v2.6-flash") {
