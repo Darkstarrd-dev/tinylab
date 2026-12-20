@@ -2836,6 +2836,12 @@ func detectBridgeErrorEnvelope(body []byte, hdr http.Header) bridgeEnvelopeInfo 
 // （key:value）三种形态。优先级：retryAfterSeconds/retryAfter(Sec)/
 // retry_after > waitTime 兜底；只填不覆盖已提取到的正值。
 func applyLenientRetryHints(info *bridgeEnvelopeInfo, text string) {
+	// 只扫描前 64 KiB（最终审核 P2-1）：retry 提示恒在信封体头部，
+	// 超大响应体（多 MiB 媒体 base64 等）全文正则扫描纯耗 CPU。
+	const lenientScanLimit = 64 << 10
+	if len(text) > lenientScanLimit {
+		text = text[:lenientScanLimit]
+	}
 	flat := strings.ReplaceAll(text, "\\", "")
 	if info.retryAfterSec == 0 {
 		if mm := reLenientRetryAfter.FindStringSubmatch(flat); mm != nil {
@@ -2881,7 +2887,7 @@ func detectSSEBridgeEnvelope(body []byte) bridgeEnvelopeInfo {
 		if payload == "" || payload == "[DONE]" {
 			continue
 		}
-		if info := detectPayloadEnvelope(payload); info.hit {
+		if info := detectPayloadEnvelope(payload, 0); info.hit {
 			return info
 		}
 	}
@@ -2891,7 +2897,12 @@ func detectSSEBridgeEnvelope(body []byte) bridgeEnvelopeInfo {
 // detectPayloadEnvelope 判定单个 SSE data 帧载荷：Qoder 信封帧
 // （{"headers":...,"body":"<内层>","statusCodeValue":N}）先查信封状态码
 // 再递归探测内层 body（字符串或对象）；非信封帧走常规 JSON/文本判定。
-func detectPayloadEnvelope(payload string) bridgeEnvelopeInfo {
+// depth 为递归深度（最终审核 P2-1：上限 maxEnvelopeDepth，防深层
+// 嵌套/恶意构造信封的无界递归）；达到上限后不再下钻内层 body，
+// 仅对外层 map 与内层原文做宽松嗅探。
+const maxEnvelopeDepth = 8
+
+func detectPayloadEnvelope(payload string, depth int) bridgeEnvelopeInfo {
 	trimmed := strings.TrimSpace(payload)
 	if trimmed == "" || trimmed[0] != '{' {
 		return sniffEnvelopeText(trimmed)
@@ -2916,11 +2927,19 @@ func detectPayloadEnvelope(payload string) bridgeEnvelopeInfo {
 			}
 		}
 		if inner != "" {
-			innerInfo := detectPayloadEnvelope(inner)
-			if innerInfo.hit {
-				info.hit = true
+			if depth < maxEnvelopeDepth {
+				innerInfo := detectPayloadEnvelope(inner, depth+1)
+				if innerInfo.hit {
+					info.hit = true
+				}
+				mergeInnerRetryHints(&info, innerInfo)
+			} else {
+				// 深度已达上限：不再下钻，对内层原文做宽松嗅探兜底。
+				if lenient := sniffEnvelopeText(inner); lenient.hit {
+					info.hit = true
+					mergeInnerRetryHints(&info, lenient)
+				}
 			}
-			mergeRetryHints(&info, innerInfo.retryAfterSec, innerInfo.isQueued)
 		}
 		if info.hit {
 			return info
@@ -3095,6 +3114,21 @@ func mergeRetryHints(info *bridgeEnvelopeInfo, sec int64, queued bool) {
 	}
 	if queued {
 		info.isQueued = true
+	}
+}
+
+// mergeInnerRetryHints 把内层探测结果合并进外层 info（最终审核 P2-1：
+// 连同 resourceLimited 一并合并，嵌套信封的 subCode=RESOURCE_LIMIT
+// 信号不再丢失）。
+func mergeInnerRetryHints(info *bridgeEnvelopeInfo, inner bridgeEnvelopeInfo) {
+	if info.retryAfterSec == 0 && inner.retryAfterSec > 0 {
+		info.retryAfterSec = inner.retryAfterSec
+	}
+	if inner.isQueued {
+		info.isQueued = true
+	}
+	if inner.resourceLimited {
+		info.resourceLimited = true
 	}
 }
 
@@ -3411,9 +3445,13 @@ func (s *Service) InvokeStreamHTTP(w http.ResponseWriter, r *http.Request, req *
 	w.Header().Set("X-Accel-Buffering", "no")
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 
+	// 先归一再值拷贝（最终审核 P1-2）：normalizeInvokeRequest 会把
+	// max_tokens/top_p snake 别名合并进 MaxTokens/TopP 并清空别名字段；
+	// 若先拷贝后归一只作用于 req，streamReq 副本仍带未合并的别名，
+	// 流式上游 body 将丢失这些参数。
+	normalizeInvokeRequest(req)
 	streamReq := *req
 	streamReq.Stream = true
-	normalizeInvokeRequest(req)
 	streamModelID := req.ModelID
 	if modelDef.ID != "" {
 		streamModelID = modelDef.ID

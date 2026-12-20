@@ -237,10 +237,15 @@ func (c *TraceCache) MarkError(id string, errText string) {
 	if !ok {
 		return
 	}
-	rec.Status = "error"
+	// copy-on-write 替换指针（最终审核 P1-1）：Get()/List() 在解锁后把
+	// 记录指针交给调用方读取，原地改写 *rec 会与这些解锁后的读形成
+	// Data Race。替换映射条目后，读侧已持有的旧指针永不再被写入。
+	cp := *rec
+	cp.Status = "error"
 	if errText != "" {
-		rec.Error = errText
+		cp.Error = errText
 	}
+	c.records[id] = &cp
 }
 
 // Get 按 ID 取记录（内存优先；miss 时返回 ok=false）。

@@ -2,6 +2,15 @@
 
 > 本文件存放 `docs/harness-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。
 
+## 2026-12-20 · 最终审核返工轮（TinyLab审核员复核 be3596b：2 P1 + 3 P2，主人批准）
+
+- **P1-1｜TraceCache.MarkError copy-on-write（internal/harness/trace_store.go）**：MarkError 由原地改写 *rec 改为 `cp := *rec; cp.Status="error"; …; c.records[id]=&cp` 替换指针——Get()/List() 在解锁后把记录指针交给调用方读取（List 的过滤循环在 mu.Unlock() 之后解引用 rec.Status/rec.Error 等），原地改写与这些读构成 Data Race。COW 后读侧已持有的旧指针永不再被写入。review_final_test.go `TestTraceCacheMarkErrorConcurrentGetList` 实证：回退为原地改写时 -race 报 5 处 DATA RACE，COW 后干净。
+- **P1-2｜InvokeStreamHTTP 归一顺序（internal/harness/service.go）**：原代码先 `streamReq := *req` 值拷贝再 `normalizeInvokeRequest(req)`（只归一原件），副本仍带未合并的 max_tokens/top_p snake 别名 → 流式上游 body 丢参数。改为先归一再拷贝。`TestInvokeStreamHTTPAliasParams` 捕获上游 body 断言 max_tokens=128/top_p=0.9/temperature/seed/stream 全部在位。
+- **P2-1｜信封探测加固（internal/harness/service.go）**：detectPayloadEnvelope 增 depth 参数与 maxEnvelopeDepth=8 上限（达限不再下钻内层 body，改对内层原文 sniffEnvelopeText 宽松嗅探兜底，防深层嵌套/恶意构造信封的无界递归）；applyLenientRetryHints 只扫描前 64 KiB（retry 提示恒在信封头部，超大响应体全文正则纯耗 CPU）；新增 mergeInnerRetryHints 把内层 resourceLimited 一并合并（原 mergeRetryHints 只带 sec/queued，嵌套信封的 subCode=RESOURCE_LIMIT 信号丢失）。
+- **P2-2｜MCP GET 流写错误检查（internal/harness/mcp_handler.go）**：handleMCPGetStream 的初始 ready 帧与 20s 心跳帧均检查 fmt.Fprint 返回错误，写失败（客户端断开等）立即 return，不再空转占用 handler。
+- **测试**：review_final_test.go 两函数（race 测试 + 流式别名测试）；全部既有用例（含四轮信封用例）回归通过。
+- **验收**：go build ./... 通过；./internal/harness 与 ./internal/app -race -count=1 全绿；go.mod/go.sum 零变更。
+
 ## 2026-12-20 · 四轮黑盒微修轮（第四轮快回归仅剩 1 个映射缺口，主人批准）
 
 - **微修｜Qoder 多层嵌套信封 retryAfterSec/waitTime 提取（internal/harness/service.go）**：四轮实测——Qoder 真实返回为多层嵌套信封（外层 SSE data.body 内嵌 403/10605/isQueued=true/subCode=RESOURCE_LIMIT/retryAfterSeconds=60/waitTime=60），已命中 UPSTREAM_ERROR 但 retryable=false 且 details 缺 retryAfterSec。根因：结构化提取只覆盖每层解析结果的**顶层键**与 message/msg/error.message 字符串，retry 提示嵌套在**非 message 对象**（如内层 `data:{...}`）或任意转义深度里时触达不到。修复：①`detectBridgeErrorEnvelope` 命中后对原始体全文跑 `applyLenientRetryHints`——剥离全部反斜杠（多层转义 `\"key\":value` 归一为 `key:value`）后正则提取：retryAfter 系（retryAfterSeconds/retryAfter(Sec)/retry_after，`(?:seconds?|sec)?` 后缀可选，裸 `retryAfter:60` 也中）优先、`waitTime` 兜底；`isQueued` 与 `subCode`（EqualFold RESOURCE_LIMIT）同样宽松提取；兼容转义引号 `\"retryAfterSeconds\":60`、非引号键值 `retryAfterSeconds=60`/`waitTime=60`/`isQueued=true`、Go map 渲染 `key:value` 三形态；只填不覆盖已提取正值。②`bridgeEnvelopeInfo` 增 `resourceLimited` 字段。③Invoke 200 分支 retryable 判定改为 `retryAfterSec>0 ∨ isQueued ∨ resourceLimited`，命中时 details 透出 `subCode:"RESOURCE_LIMIT"`（retryAfterSec/retryAfter 透出为既有行为）。

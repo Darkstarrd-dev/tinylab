@@ -369,7 +369,10 @@ func (s *Service) handleMCPGetStream(w http.ResponseWriter, r *http.Request) {
 	}
 	// 初始注释帧立即写出并 Flush：客户端建立连接后零等待收到首字节，
 	// 不会被误判为死连接。
-	fmt.Fprint(w, ": tinylab-mcp-ready\n\n")
+	if _, err := fmt.Fprint(w, ": tinylab-mcp-ready\n\n"); err != nil {
+		// 写失败（客户端已断开等）：立即退出，不再占用 handler。
+		return
+	}
 	flusher.Flush()
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
@@ -378,7 +381,9 @@ func (s *Service) handleMCPGetStream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-ticker.C:
-			fmt.Fprint(w, ": keepalive\n\n")
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}

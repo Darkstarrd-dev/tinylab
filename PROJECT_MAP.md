@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-20，Harness 四轮黑盒微修轮：Qoder 嵌套信封 retry 提取）：** `internal/harness/`（§13s）当前态 = 18 工具/端点单核 Service + 纯标准库 JSON-RPC 2.0 MCP + 回环独立鉴权 + FreeHub 只读守卫 + pinnedKeyID 探活 + 内存 TraceCache；本轮微修：桥接 200 外壳包信封 retry 提示增**宽松全文提取**（`applyLenientRetryHints`：反斜杠剥离 + 正则覆盖任意嵌套/转义深度——retryAfter 系优先、waitTime 兜底、isQueued/subCode=RESOURCE_LIMIT 同为 retryable 信号；修复四轮真实形态"嵌套 data 对象内 retryAfterSeconds 结构化提取触达不到 → retryable=false 且缺 retryAfterSec"），回归测试 `refine_round4_test.go`（一轮 `qoder-style` 用例断言随行为契约同步更新）。历史轮次（首轮实现 / 审核返工 / 盲测补强 / 二轮精修 / 三轮精修）叙述见 docs/changelog/PROJECT_MAP.md 与 docs/harness-architecture.md。
+> **最后核对（2026-12-20，Harness 最终审核返工轮）：** `internal/harness/`（§13s）当前态 = 18 工具/端点单核 Service + MCP Streamable HTTP + /api/harness REST + /.well-known/ai.json（含 buildCommit）。本轮：MarkError copy-on-write（trace_store.go，消 Data Race）、InvokeStreamHTTP 归一顺序（service.go，流式别名透传）、信封探测深度上限 8 + 宽松提取 64 KiB 截断 + resourceLimited 合并、MCP GET 流写失败即退；review_final_test.go 补 race 与别名回归。go.mod/go.sum 零变更。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
