@@ -68,6 +68,8 @@ func (a *App) startHarnessServer(port int) {
 // stopHarnessServerLocked 停止次级服务（调用方必须持有 harnessMu）。
 func (a *App) stopHarnessServerLocked() {
 	if a.harnessSrv == nil {
+		// 无服务可停也要保证端口状态归零（与 harnessSrv==nil 一致）。
+		a.harnessPortCur = 0
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
@@ -78,6 +80,9 @@ func (a *App) stopHarnessServerLocked() {
 	_ = a.harnessSrv.Close()
 	a.harnessSrv = nil
 	a.harnessLn = nil
+	// 端口状态归零：与 harnessSrv==nil 保持一致，applyHarnessConfig
+	// 据此允许同端口热重试（监听失败后再次 PATCH 同值也能重新启动）。
+	a.harnessPortCur = 0
 }
 
 // stopHarnessServer 是 stopHarnessServerLocked 的加锁入口。
@@ -103,7 +108,9 @@ func (a *App) applyHarnessConfig(hc config.HarnessConfig) {
 		Port:             hc.Port,
 	})
 	a.harnessMu.Lock()
-	changed := a.harnessPortCur != hc.Port
+	// 两种情况需要动作：端口值变化；或目标端口 >0 但次级服务未监听
+	// （上次启动失败/已被关闭——允许热重试）。
+	changed := a.harnessPortCur != hc.Port || (hc.Port > 0 && a.harnessSrv == nil)
 	a.harnessMu.Unlock()
 	if !changed {
 		return
@@ -112,8 +119,5 @@ func (a *App) applyHarnessConfig(hc config.HarnessConfig) {
 		a.startHarnessServer(hc.Port)
 	} else {
 		a.stopHarnessServer()
-		a.harnessMu.Lock()
-		a.harnessPortCur = 0
-		a.harnessMu.Unlock()
 	}
 }

@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-12-20，媒体净化红线 + pinnedKeyID 钉选 + multipart 支持 + TraceSink）：** 新增 `media_redact.go`（`RedactBodyForTrace`：二进制整体占位/JSON 结构化遍历 source.data·inline_data.data·b64_json·data URL/正则扫荡/multipart 占位/1 MiB 截断——`recordUsage` 与 `writeRequestLog` 在 ring/TraceCache/落盘前统一净化）；`pinned_key.go`（`WithPinnedKey` ctx 钉选：绕过轮转单次尝试不 failover，`retryState.pinned` 守卫 handleNetworkError/handle429/handleUpstreamError 不写生产冷却态，`errPinnedKeyNotFound` 终态 400）；`multipart.go`（`/v1/images/edits` multipart：model 字段字节级重写、`parsed=nil` 原样转发、不参与 Combo/QuickSlot；`upstream.go` 默认分支透传 multipart Content-Type）；`trace_sink.go`（`TraceSink` 回调承载 Harness TraceCache，记录已在 proxy 侧净化，`X-TinyLab-Trace-Call` 关联）。过程叙述见 docs/changelog/proxy-architecture.md。
+> **最后核对（2026-12-20，Harness 返工轮增补）：** 首版媒体净化红线/pinnedKeyID/multipart/TraceSink 基础上：`X-TinyLab-Trace-Id` 响应头（= reqID，`setUpstreamIdentityHeaders` 与 `pinnedFinalize` 均设置，CORS expose 同步）；在途 processing 条目 `ReqPayload` 过 `RedactBodyForTrace`（红线 4 对齐，实时暴露给 UI 的条目不携带多模态原文）。过程叙述见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 

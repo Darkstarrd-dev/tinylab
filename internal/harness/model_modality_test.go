@@ -309,3 +309,45 @@ func TestModelUpsertLegacyInferenceReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// TestComboAvailableModelCountResolvesPrefix 回归 P1-4：Combo 成员
+// "prefix/model" 在 provider ID != prefix 时，availableModelCount 必须先
+// 解析真实 provider ID 再查询 Selector（旧实现直接传前缀 → 恒 0）。
+func TestComboAvailableModelCountResolvesPrefix(t *testing.T) {
+	// defaultTestProvider：ID="prov-test"，Prefix="tp"（id != prefix），
+	// 双活跃 key、三模型——全部可用。
+	env := newTestEnv(t, testEnvOpts{
+		Providers: []config.Provider{defaultTestProvider()},
+		Combos: []config.Combo{{
+			ID: "c-mix", Name: "c-mix", Strategy: "fallback",
+			Models: []string{"tp/gpt-4o", "tp/gpt-4o-vision", "tp/text-embedding-3"},
+		}},
+	})
+
+	ov, apiErr := env.Svc.AvailabilityOverview()
+	if apiErr != nil {
+		t.Fatalf("availability_overview: %v", apiErr)
+	}
+	var ca *ComboAvailability
+	for i := range ov.Combos {
+		if ov.Combos[i].Name == "c-mix" {
+			ca = &ov.Combos[i]
+		}
+	}
+	if ca == nil {
+		t.Fatal("combo c-mix missing from availability_overview")
+	}
+	if ca.AvailableModels != 3 {
+		t.Fatalf("availability combo availableModelCount = %d, want 3（前缀必须解析为真实 provider ID）", ca.AvailableModels)
+	}
+
+	res, apiErr := env.Svc.ModelList(ModelListFilter{IncludeCombos: true})
+	if apiErr != nil {
+		t.Fatalf("model_list: %v", apiErr)
+	}
+	for i := range res.Combos {
+		if res.Combos[i].Name == "c-mix" && res.Combos[i].AvailableModels != 3 {
+			t.Fatalf("model_list combo availableModelCount = %d, want 3", res.Combos[i].AvailableModels)
+		}
+	}
+}

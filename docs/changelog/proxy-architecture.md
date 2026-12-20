@@ -1,3 +1,10 @@
+## 2026-12-20 — Harness 审核返工轮增补（X-TinyLab-Trace-Id + processing 条目净化）
+
+- **X-TinyLab-Trace-Id 响应头**：`setUpstreamIdentityHeaders` 追加设置（与 X-TinyLab-Request-Id 同值）；`pinnedFinalize` 在函数入口调用该函数（WriteHeader 前设置，错误分支 writeProxyError 同样生效）——Harness 客户端可从响应直接拿 traceId，免等 SSE 尾事件。`router_proxy.go` CORS `Access-Control-Expose-Headers` 同步暴露。
+- **processing 条目净化**：`forward_retry.go` 在途 `processingEntry.ReqPayload` 在 logredact 凭据掩码后追加 `RedactBodyForTrace`（按请求 Content-Type）——该条目经 EntryTracker/广播实时暴露给 UI，终态 recordUsage 的净化发生在响应结束之后，此前存在多模态原文窗口（安全红线 4 对齐）。
+- **测试**：harness 返工回归套件覆盖（rework_regression_test.go / harness_port_retry_test.go / model_modality_test 增补）；全仓 -race 全绿。
+
+
 ## 2026-12-20 — 媒体净化红线 + pinnedKeyID 钉选 + multipart 支持 + TraceSink（Harness 配套）
 
 - **范围**：AI 友好可用性管理端口（Harness）的 proxy 侧配套改动，安全红线第 4 条落地。

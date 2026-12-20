@@ -83,9 +83,11 @@ type App struct {
 	// secondary listener (harnessSrv) exists only when harness.port > 0.
 	harnessService *harness.Service
 	// harnessSrv/harnessLn are the optional dedicated 127.0.0.1 listener
-	// (harness.port > 0). harnessPortCur tracks the desired port for
-	// settings-PATCH-driven start/stop/restart. harnessSaveMu serializes
-	// harness-originated config saves against each other.
+	// (harness.port > 0). harnessPortCur tracks the port that is ACTUALLY
+	// listening (0 when not listening) — never pre-assigned before a
+	// successful listen, so a failed start stays retryable via settings
+	// PATCH. harnessSaveMu serializes harness-originated config saves
+	// against each other.
 	harnessSrv     *http.Server
 	harnessLn      net.Listener
 	harnessPortCur int
@@ -390,8 +392,9 @@ func (a *App) buildComponents() error {
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
 	// 次级 harness 监听端口（harness.port > 0）：独立 127.0.0.1 轻量
 	// HTTP server，仅挂载 /mcp + /api/harness/*（含端口冲突检测）。
+	// 注意：harnessPortCur 只在 startHarnessServer 监听成功后写入——
+	// 预赋值会在监听失败时造成状态失同步（无法热重试）。
 	if cfg.Harness.Port > 0 {
-		a.harnessPortCur = cfg.Harness.Port
 		a.startHarnessServer(cfg.Harness.Port)
 	}
 	// Wire the embedded games FS so POST /api/games/seed can materialize

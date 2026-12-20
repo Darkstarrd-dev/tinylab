@@ -176,19 +176,23 @@ func (s *Service) rebuildSemaphore(n int) {
 }
 
 // acquireSlot 尝试占用一个探测/调用并发名额；满员返回 false（→429）。
-func (s *Service) acquireSlot() bool {
+// 返回的 release 闭包捕获占槽时刻的通道引用：SetRuntimeConfig 热更新经
+// rebuildSemaphore 替换 s.sem 后，在途请求仍向旧通道释放——绝不跨旧/新
+// channel 错释放名额，也消除无锁读取 s.sem 与 rebuildSemaphore 的 data race。
+func (s *Service) acquireSlot() (bool, func()) {
+	s.semMu.Lock()
+	sem := s.sem
+	s.semMu.Unlock()
 	select {
-	case s.sem <- struct{}{}:
-		return true
+	case sem <- struct{}{}:
+		return true, func() {
+			select {
+			case <-sem:
+			default:
+			}
+		}
 	default:
-		return false
-	}
-}
-
-func (s *Service) releaseSlot() {
-	select {
-	case <-s.sem:
-	default:
+		return false, nil
 	}
 }
 
@@ -466,7 +470,8 @@ func (s *Service) AvailabilityOverview() (*AvailabilityOverview, *APIError) {
 			if s.deps.Selector != nil {
 				for _, ref := range c.Models {
 					if pid, mid, ok := splitModelRef(ref); ok {
-						if s.deps.Selector.IsModelAvailable(pid, mid) {
+						if realID, ok := s.resolveComboMemberProviderID(pid); ok &&
+							s.deps.Selector.IsModelAvailable(realID, mid) {
 							ca.AvailableModels++
 						}
 					}
@@ -667,7 +672,13 @@ func (s *Service) ProviderUpdate(id string, patch ProviderPatch) (*ProviderDTO, 
 		merged.Prefix = *patch.Prefix
 	}
 	if patch.BaseURL != nil {
-		merged.BaseURL = *patch.BaseURL
+		// BaseURL 形状校验：必须显式 http(s)://（空值/其他 scheme 拒绝，
+		// 与 provider_create 同口径）。
+		bu := strings.TrimSpace(*patch.BaseURL)
+		if !strings.HasPrefix(bu, "http://") && !strings.HasPrefix(bu, "https://") {
+			return nil, NewAPIError(ErrCodeValidation, "baseURL must start with http:// or https://")
+		}
+		merged.BaseURL = bu
 	}
 	if patch.APIType != nil {
 		if config.IsBridgedAPIType(*patch.APIType) {
@@ -707,6 +718,18 @@ func (s *Service) ProviderDelete(id string) (map[string]any, *APIError) {
 	}
 	if err := s.checkFreeHubWrite(*p); err != nil {
 		return nil, err
+	}
+	// 清理缺口对齐（与 key_delete 同口径）：Provider 删除时同步清理
+	// 手动钉选与 QuotaTracker 中该 Provider 全部 Key 的配额视图。
+	if s.deps.Selector != nil && s.deps.Selector.ManualKey(id) != "" {
+		s.deps.Selector.SetManualKey(id, "")
+	}
+	if s.deps.QuotaTracker != nil {
+		for _, k := range p.Keys {
+			for _, m := range p.Models {
+				s.deps.QuotaTracker.RemoveKey(p.Name, m.ID, k.ID)
+			}
+		}
 	}
 	if !s.deps.Reg.DeleteProvider(id) {
 		return nil, NewAPIError(ErrCodeInternal, "delete provider failed")
@@ -1003,8 +1026,11 @@ func (s *Service) ModelList(f ModelListFilter) (*ModelListResponse, *APIError) {
 			ca := ComboAvailability{Name: c.Name, Strategy: c.Strategy, Models: c.Models, Disabled: c.Disabled}
 			if s.deps.Selector != nil {
 				for _, ref := range c.Models {
-					if pid, mid, ok := splitModelRef(ref); ok && s.deps.Selector.IsModelAvailable(pid, mid) {
-						ca.AvailableModels++
+					if pid, mid, ok := splitModelRef(ref); ok {
+						if realID, ok := s.resolveComboMemberProviderID(pid); ok &&
+							s.deps.Selector.IsModelAvailable(realID, mid) {
+							ca.AvailableModels++
+						}
 					}
 				}
 			}
@@ -1028,7 +1054,22 @@ func containsString(ss []string, s string) bool {
 // modelMatchesProtocol 报告模型是否匹配协议过滤值（文本协议直接命中；
 // image:<p> 命中 ImgProtocol；探测协议集合命中任一）。
 func modelMatchesProtocol(md ModelDTO, proto string) bool {
-	if proto == md.TextProtocol || (md.TextProtocol == "" && proto == ProtoOpenAICompat) {
+	// 空 TextProtocol 默认 openai-compat 仅对文本类模型成立：图像模型
+	// （ImgProtocol 非空或 Kind=image）与向量模型（Kind=embedding 或
+	// 显式归属非 chat 协议如纯 openai-embedding）不得被 protocol=openai-compat
+	// 误匹配。
+	textLike := (md.Kind == "" || md.Kind == "text") && md.ImgProtocol == ""
+	if textLike {
+		for _, p := range md.Protocols {
+			switch p {
+			case "", "auto", ProtoOpenAICompat, ProtoOpenAIResponses, ProtoAnthropic, ProtoGoogle:
+				// chat 族协议：不影响文本类判定。
+			default:
+				textLike = false
+			}
+		}
+	}
+	if proto == md.TextProtocol || (md.TextProtocol == "" && proto == ProtoOpenAICompat && textLike) {
 		return true
 	}
 	if strings.HasPrefix(proto, "image:") && NormalizeProtocol(proto) == md.ImgProtocol {
@@ -1049,6 +1090,20 @@ func splitModelRef(ref string) (string, string, bool) {
 		return "", "", false
 	}
 	return ref[:i], ref[i+1:], true
+}
+
+// resolveComboMemberProviderID 把 Combo 成员引用里的前缀解析为 Provider
+// 真实 ID：Selector.IsModelAvailable 以真实 ID 为键，id != prefix 时直接
+// 传前缀会恒判不可用（availableModelCount 恒 0）。先按前缀查，查不到
+// 再按真实 ID 兜底（成员可能直接写 ID）。
+func (s *Service) resolveComboMemberProviderID(ref string) (string, bool) {
+	if p, ok := s.deps.Reg.GetProviderByPrefix(ref); ok && p != nil {
+		return p.ID, true
+	}
+	if _, ok := s.deps.Reg.GetProvider(ref); ok {
+		return ref, true
+	}
+	return "", false
 }
 
 // ModelUpsertRequest 是 model_upsert 的请求体。
@@ -1337,10 +1392,11 @@ func (s *Service) probeKeyTest(resp *ProbeResponse, p config.Provider, req Probe
 	if len(targets) == 0 {
 		return nil, NewAPIError(ErrCodeNoAvailableKey, "no active keys to test on provider "+p.ID)
 	}
-	if !s.acquireSlot() {
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
 		return nil, NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
 	}
-	defer s.releaseSlot()
+	defer release()
 
 	callName := p.Prefix + "/" + req.ModelID
 	body, _ := json.Marshal(map[string]any{
@@ -1359,6 +1415,8 @@ func (s *Service) pinnedProbeOnce(p config.Provider, modelID, callName string, k
 	res := KeyTestResult{KeyID: k.ID, KeyName: k.Name}
 	callID := s.newCallID()
 	ch := s.traces.Expect(callID, 2)
+	// 早退兜底：NewRequest 失败等路径未走到 Collect 时注销等待器。
+	defer s.traces.Cancel(callID)
 
 	ctx := context.Background()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tinylab.harness/v1/chat/completions", bytes.NewReader(body))
@@ -1451,10 +1509,11 @@ func (s *Service) probeProtocols(resp *ProbeResponse, p config.Provider, req Pro
 			candidates = []string{ProtoOpenAICompat, ProtoOpenAIResponses, ProtoAnthropic, ProtoGoogle}
 		}
 	}
-	if !s.acquireSlot() {
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
 		return nil, NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
 	}
-	defer s.releaseSlot()
+	defer release()
 
 	client := s.deps.Proxy.ManagementClient(p)
 	for _, proto := range candidates {
@@ -1578,10 +1637,16 @@ func (s *Service) probeCapability(resp *ProbeResponse, p config.Provider, req Pr
 	if !containsString(ValidCapabilities, capName) && capName != "text" {
 		return nil, NewAPIError(ErrCodeValidation, "unknown capability "+capName)
 	}
-	if !s.acquireSlot() {
+	// FreeHub Provider：能力探测走进程内 proxy（真实桥接路径），绝不
+	// 用 ManagementClient 直连上游（桥接 Provider 无真实 BaseURL/Key 语义）。
+	if IsFreeHubProvider(p) {
+		return s.probeCapabilityFreeHub(resp, p, req, capName)
+	}
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
 		return nil, NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
 	}
-	defer s.releaseSlot()
+	defer release()
 
 	key := firstActiveKey(p)
 	if key == "" && !IsFreeHubProvider(p) {
@@ -1686,6 +1751,93 @@ func (s *Service) probeCapability(resp *ProbeResponse, p config.Provider, req Pr
 	return resp, nil
 }
 
+// probeCapabilityFreeHub 对 FreeHub Provider 的能力探测走进程内 proxy
+// （与 model_invoke 同链路：真实桥接、WebHub 未就绪已在前置检查返回 503、
+// 绝不弹窗启动浏览器）。无极小探针载体的能力（video/audio/reasoning/tools）
+// 回落配置推断，与直连路径口径一致。
+func (s *Service) probeCapabilityFreeHub(resp *ProbeResponse, p config.Provider, req ProbeRequest, capName string) (*ProbeResponse, *APIError) {
+	cr := &CapabilityResult{Capability: capName}
+	resp.Capability = cr
+	switch capName {
+	case "text", "vision", "image-generate", "image-edit", "embedding":
+		// 可探测：继续构造最小请求。
+	default:
+		cr.Reason = "capability " + capName + " is inferred from configuration; no minimal probe exists"
+		if req.ModelID != "" {
+			if m, ok := findModel(p, req.ModelID); ok {
+				caps, _ := InferCapabilities(m)
+				cr.OK = containsString(caps, capName)
+			}
+		}
+		return resp, nil
+	}
+	if req.ModelID == "" {
+		return nil, NewAPIError(ErrCodeValidation, "modelId is required")
+	}
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
+		return nil, NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
+	}
+	defer release()
+
+	callName := p.Prefix + "/" + req.ModelID
+	ireq := &InvokeRequest{Model: callName, ProviderID: p.ID, ModelID: req.ModelID, N: 1}
+	var kind string
+	switch capName {
+	case "text":
+		kind = KindText
+		ireq.Prompt = "ping"
+	case "vision":
+		kind = KindMultimodal
+		ireq.Prompt = "What color is this image? Answer in one word."
+		ireq.Images = []string{tinyPNG1x1}
+	case "image-generate":
+		kind = KindImageGenerate
+		ireq.Prompt = "a red dot"
+		if m, ok := findModel(p, req.ModelID); ok && len(m.ImgSizes) > 0 {
+			ireq.Size = m.ImgSizes[0]
+		}
+	case "image-edit":
+		kind = KindImageEdit
+		ireq.Image = "data:image/png;base64," + tinyPNG16
+		ireq.Prompt = "make it slightly bigger"
+	case "embedding":
+		kind = KindEmbedding
+		ireq.Input = "ping"
+	}
+	path, body, contentType, dispatch := buildInvokeBody(ireq, callName, kind)
+	if dispatch == "" {
+		return nil, NewAPIError(ErrCodeValidation, "cannot build probe request for capability "+capName)
+	}
+	callID := s.newCallID()
+	// 等待器注册仅为 TraceSink 投递路径完整；能力探测不收取记录
+	// （CapabilityResult 无 traceId 字段），defer Cancel 防泄漏。
+	s.traces.Expect(callID, 4)
+	defer s.traces.Cancel(callID)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tinylab.harness"+path, bytes.NewReader(body))
+	if err != nil {
+		return nil, NewAPIError(ErrCodeInternal, err.Error())
+	}
+	if contentType != "" {
+		httpReq.Header.Set("Content-Type", contentType)
+	}
+	httpReq.Header.Set(proxy.TraceCallHeader, callID)
+	httpReq.Header.Set("X-TinyLab-Source", "harness")
+	cw := newCaptureWriter()
+	start := time.Now()
+	invokeDispatch(s.deps.Proxy, dispatch, cw, httpReq)
+	cr.Probed = true
+	cr.StatusCode = cw.status
+	cr.OK = cw.status >= 200 && cw.status < 300
+	cr.LatencyMs = time.Since(start).Milliseconds()
+	if !cr.OK {
+		cr.Error = clipProbeText(string(cw.body.Bytes()), 300)
+	}
+	return resp, nil
+}
+
 // doRawJSON 向 {base}{path} 发最小 JSON 请求（协议探测共用）。
 func doRawJSON(client *http.Client, base, path, apiKey string, body []byte, apiType string) (bool, int, string) {
 	httpReq, err := http.NewRequest(http.MethodPost, urlutil.BuildUpstreamURL(base, path), bytes.NewReader(body))
@@ -1765,10 +1917,11 @@ func (s *Service) fetchModels(resp *ProbeResponse, p config.Provider) (*ProbeRes
 	if key == "" {
 		return nil, NewAPIError(ErrCodeNoAvailableKey, "no active keys on provider "+p.ID)
 	}
-	if !s.acquireSlot() {
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
 		return nil, NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
 	}
-	defer s.releaseSlot()
+	defer release()
 	client := s.deps.Proxy.ManagementClient(p)
 	urlStr := urlutil.BuildUpstreamURL(strings.TrimRight(p.BaseURL, "/"), "/v1/models")
 	httpReq, err := http.NewRequest(http.MethodGet, urlStr, nil)
@@ -1976,10 +2129,11 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 			return nil, err
 		}
 	}
-	if !s.acquireSlot() {
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
 		return nil, NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
 	}
-	defer s.releaseSlot()
+	defer release()
 
 	path, body, contentType, dispatch := buildInvokeBody(req, callName, kind)
 	if dispatch == "" {
@@ -1988,6 +2142,8 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 
 	callID := s.newCallID()
 	ch := s.traces.Expect(callID, 8)
+	// 早退兜底：覆盖一切未走到 Collect 的 return 路径（waiters 泄漏防线）。
+	defer s.traces.Cancel(callID)
 
 	ctx := context.Background()
 	if req.TimeoutSec > 0 {
@@ -2039,6 +2195,18 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 	if kind == KindText || kind == KindMultimodal {
 		out.Text = extractChatText(out.Body)
 	}
+	// trace 关联：先收集（含 4xx/5xx 失败路径——recordUsage 对失败同样
+	// 经 TraceSink 投递），再判定是否映射为错误：失败路径也带 traceId，
+	// 且 waiters 必被 Collect 注销（defer Cancel 仅兜底更早的早退）。
+	recs := s.traces.Collect(callID, ch, 2*time.Second)
+	if len(recs) > 0 {
+		pick := pickTraceRecord(recs)
+		out.TraceID = pick.ID
+		// 非钉选调用：从 trace 记录回填实际使用的 Key（轮转选中者）。
+		if req.KeyID == "" && pick.KeyID != "" {
+			out.KeyID = pick.KeyID
+		}
+	}
 	if cw.status >= 400 {
 		// 上游错误：映射为统一错误码（仍携带完整结果供诊断）。
 		code := ErrCodeUpstreamError
@@ -2048,19 +2216,29 @@ func (s *Service) Invoke(req *InvokeRequest) (*InvokeResult, *APIError) {
 		if cw.status == http.StatusGatewayTimeout || cw.status == http.StatusRequestTimeout {
 			code = ErrCodeUpstreamTimeout
 		}
+		// traceId：4xx/5xx 同样携带（Collect 必须先于状态判定执行，
+		// 否则失败路径丢 traceId 且 waiters 泄漏）。
 		return out, NewAPIError(code, fmt.Sprintf("upstream returned %d", cw.status)).WithDetails(map[string]any{
-			"status": cw.status, "body": clipProbeText(string(respBody), 500),
+			"status":  cw.status,
+			"body":    clipProbeText(string(respBody), 500),
+			"traceId": out.TraceID,
 		})
-	}
-	// trace 关联：等待 recordUsage 经 TraceSink 投递（combo 多目标可能多条）。
-	recs := s.traces.Collect(callID, ch, 2*time.Second)
-	if len(recs) > 0 {
-		out.TraceID = recs[0].ID
 	}
 	if req.IncludeTrace {
 		out.Traces = recs
 	}
 	return out, nil
+}
+
+// pickTraceRecord 从多条记录（combo fallback 多目标）中选取代表记录：
+// 优先最后一跳成功者；全部失败时取最后一跳（最终失败点）。
+func pickTraceRecord(recs []TraceRecord) TraceRecord {
+	for i := len(recs) - 1; i >= 0; i-- {
+		if recs[i].Status == "success" {
+			return recs[i]
+		}
+	}
+	return recs[len(recs)-1]
 }
 
 // buildInvokeBody 按 kind 构造上游请求：返回 (path, body, contentType, dispatch)。
@@ -2126,10 +2304,17 @@ func buildMultipartEditBody(req *InvokeRequest, callName string) ([]byte, string
 	if imgField == "" {
 		return nil, "", fmt.Errorf("image-edit requires image (data URL or base64)")
 	}
-	imgBytes, err := decodeDataURL(imgField)
+	imgBytes, imgMime, err := decodeDataURLWithMime(imgField)
 	if err != nil {
 		return nil, "", err
 	}
+	// part 的 Content-Type 与文件扩展名按真实 data URL MIME 设置
+	// （非法/缺省回落 image/png）。
+	imgCT := imgMime
+	if !strings.HasPrefix(strings.ToLower(imgCT), "image/") {
+		imgCT = "image/png"
+	}
+	imgExt := mimeExt(imgCT)
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("model", callName)
@@ -2143,8 +2328,8 @@ func buildMultipartEditBody(req *InvokeRequest, callName string) ([]byte, string
 		_ = mw.WriteField("size", req.Size)
 	}
 	h := textproto.MIMEHeader{}
-	h.Set("Content-Disposition", `form-data; name="image"; filename="image.png"`)
-	h.Set("Content-Type", "image/png")
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="image.%s"`, imgExt))
+	h.Set("Content-Type", imgCT)
 	part, err := mw.CreatePart(h)
 	if err != nil {
 		return nil, "", err
@@ -2153,13 +2338,17 @@ func buildMultipartEditBody(req *InvokeRequest, callName string) ([]byte, string
 		return nil, "", err
 	}
 	if req.Mask != "" {
-		maskBytes, err := decodeDataURL(req.Mask)
+		maskBytes, maskMime, err := decodeDataURLWithMime(req.Mask)
 		if err != nil {
 			return nil, "", err
 		}
+		maskCT := maskMime
+		if !strings.HasPrefix(strings.ToLower(maskCT), "image/") {
+			maskCT = "image/png"
+		}
 		mh := textproto.MIMEHeader{}
-		mh.Set("Content-Disposition", `form-data; name="mask"; filename="mask.png"`)
-		mh.Set("Content-Type", "image/png")
+		mh.Set("Content-Disposition", fmt.Sprintf(`form-data; name="mask"; filename="mask.%s"`, mimeExt(maskCT)))
+		mh.Set("Content-Type", maskCT)
 		mpart, err := mw.CreatePart(mh)
 		if err != nil {
 			return nil, "", err
@@ -2172,16 +2361,43 @@ func buildMultipartEditBody(req *InvokeRequest, callName string) ([]byte, string
 	return buf.Bytes(), mw.FormDataContentType(), nil
 }
 
-// decodeDataURL 解析 data URL 或裸 base64 为字节。
-func decodeDataURL(v string) ([]byte, error) {
+// decodeDataURLWithMime 解析 data URL 或裸 base64 为字节，并返回 data URL
+// 声明的 MIME（裸 base64 或无 MIME 声明时为空串）。
+func decodeDataURLWithMime(v string) ([]byte, string, error) {
+	mime := ""
 	if strings.HasPrefix(v, "data:") {
 		idx := strings.Index(v, ";base64,")
 		if idx < 0 {
-			return nil, fmt.Errorf("only base64 data URLs are supported")
+			return nil, "", fmt.Errorf("only base64 data URLs are supported")
 		}
+		// "data:" 之后到 ";base64," 之前是媒体类型段（可能带参数）。
+		header := v[len("data:"):idx]
+		if semi := strings.Index(header, ";"); semi >= 0 {
+			header = header[:semi]
+		}
+		mime = strings.TrimSpace(header)
 		v = v[idx+len(";base64,"):]
 	}
-	return base64.StdEncoding.DecodeString(strings.TrimSpace(v))
+	b, err := base64.StdEncoding.DecodeString(strings.TrimSpace(v))
+	return b, mime, err
+}
+
+// mimeExt 返回 MIME 对应的文件扩展名（multipart part filename 用；未知回落 png）。
+func mimeExt(mime string) string {
+	switch strings.ToLower(strings.TrimSpace(mime)) {
+	case "image/jpeg", "image/jpg":
+		return "jpg"
+	case "image/webp":
+		return "webp"
+	case "image/gif":
+		return "gif"
+	case "image/bmp":
+		return "bmp"
+	case "image/tiff":
+		return "tiff"
+	default:
+		return "png"
+	}
 }
 
 // extractChatText 从 chat completions 响应提取助手文本（展示便利）。
@@ -2327,10 +2543,11 @@ func (s *Service) InvokeStreamHTTP(w http.ResponseWriter, r *http.Request, req *
 			return err
 		}
 	}
-	if !s.acquireSlot() {
+	slotOK, release := s.acquireSlot()
+	if !slotOK {
 		return NewAPIError(ErrCodeRateLimited, "probe/concurrency limit reached, retry later")
 	}
-	defer s.releaseSlot()
+	defer release()
 
 	// SSE 响应头 + WriteTimeout 豁免（改由 context 超时控制）。
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -2354,6 +2571,8 @@ func (s *Service) InvokeStreamHTTP(w http.ResponseWriter, r *http.Request, req *
 
 	callID := s.newCallID()
 	ch := s.traces.Expect(callID, 8)
+	// 早退兜底：NewRequest 失败等路径未走到 Collect 时注销等待器。
+	defer s.traces.Cancel(callID)
 
 	timeout := time.Duration(s.rt.Load().StreamTimeoutSec) * time.Second
 	if req.TimeoutSec > 0 {
@@ -2387,7 +2606,7 @@ func (s *Service) InvokeStreamHTTP(w http.ResponseWriter, r *http.Request, req *
 		"status": sw.status,
 	}
 	if len(recs) > 0 {
-		tail["traceId"] = recs[0].ID
+		tail["traceId"] = pickTraceRecord(recs).ID
 		if req.IncludeTrace {
 			tail["traces"] = recs
 		}

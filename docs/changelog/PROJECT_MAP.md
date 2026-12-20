@@ -1,3 +1,11 @@
+## 2026-12-20 — Harness 审核返工轮（0 P0 / 6 P1 / 5 P2 全部修复）
+
+- **范围**：审核员结论返工（同一分支 feat/harness-mcp-api 新 commit）。逐项修复与验收见 docs/changelog/harness-architecture.md 同日返工条目（P1-1…P1-6、P2-1…P2-5）；本文仅记模块地图影响。
+- **新增文件**：`internal/harness/rework_regression_test.go`、`internal/app/harness_port_retry_test.go`、`docs/changelog/harness-architecture.md`。
+- **行为变化（对既有调用方可见）**：MCP `jsonrpc` 字段严格校验（缺失 → -32600）、空批处理 -32600、resources/read 失败走 JSON-RPC error -32002、未知方法通知不响应；proxy 响应新增 `X-TinyLab-Trace-Id` 头（CORS expose）；Invoke 失败 details 恒含 traceId+body；Harness 非钉选调用结果回填实际 KeyID；`protocol=openai-compat` 模型过滤不再命中图像/向量模型；Combo availableModelCount 在 id != prefix 时不再恒 0。
+- **测试**：go build ./... 通过；`go test -race -count=1` 目标 7 包全绿；全仓 -race 全绿。
+
+
 ## 2026-12-20 — Harness AI 友好可用性管理端口（MCP Streamable HTTP + /api/harness REST）
 
 - **范围**：主人批准的最终修订版设计方案落地（worktree `harness-mcp-api`，分支 `feat/harness-mcp-api`）。

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/tinylab/tinylab/internal/fsutil"
 	"gopkg.in/yaml.v3"
@@ -362,8 +363,13 @@ func Save(path string, cfg *Config) error {
 
 // IsBridgedAPIType 报告 APIType 是否为动态桥接类型（Free Hub 家族）。
 // 桥接 Provider 由 jethub/webhub Bridge 在运行时注册，禁止写入 config.yaml。
+// ToLower+TrimSpace 归一后比较，杜绝大小写/空白变体绕过落盘过滤。
 func IsBridgedAPIType(apiType string) bool {
-	return apiType == "jethub" || apiType == "webhub"
+	switch strings.ToLower(strings.TrimSpace(apiType)) {
+	case "jethub", "webhub":
+		return true
+	}
+	return false
 }
 
 // stripBridgedProviders 返回剔除动态桥接 Provider（APIType jethub/webhub）

@@ -104,17 +104,27 @@ type Envelope struct {
 // IsFreeHubProvider 统一识别 Free Hub 家族 Provider：JetHub
 // （APIType="jethub"，ID 前缀 jethub-）与 WebHub（APIType="webhub"，
 // ID 前缀 webhub-）。FreeHub Provider 的一切写操作被守卫拦截。
+// APIType 与 ID 先做 ToLower+TrimSpace 归一，且同时拦截精确名
+// （"jethub"/"webhub"）与前缀（"jethub-"/"webhub-"），杜绝大小写/
+// 空白/精确名变体绕过写保护。
 func IsFreeHubProvider(p config.Provider) bool {
-	return p.APIType == "jethub" || p.APIType == "webhub" ||
-		strings.HasPrefix(p.ID, "jethub-") || strings.HasPrefix(p.ID, "webhub-")
+	apiType := strings.ToLower(strings.TrimSpace(p.APIType))
+	id := strings.ToLower(strings.TrimSpace(p.ID))
+	if apiType == "jethub" || apiType == "webhub" {
+		return true
+	}
+	return id == "jethub" || strings.HasPrefix(id, "jethub-") ||
+		id == "webhub" || strings.HasPrefix(id, "webhub-")
 }
 
 // FreeHubKind 返回 Provider 的 FreeHub 家族（"jethub"/"webhub"/""）。
 func FreeHubKind(p config.Provider) string {
-	if p.APIType == "jethub" || strings.HasPrefix(p.ID, "jethub-") {
+	apiType := strings.ToLower(strings.TrimSpace(p.APIType))
+	id := strings.ToLower(strings.TrimSpace(p.ID))
+	if apiType == "jethub" || id == "jethub" || strings.HasPrefix(id, "jethub-") {
 		return "jethub"
 	}
-	if p.APIType == "webhub" || strings.HasPrefix(p.ID, "webhub-") {
+	if apiType == "webhub" || id == "webhub" || strings.HasPrefix(id, "webhub-") {
 		return "webhub"
 	}
 	return ""

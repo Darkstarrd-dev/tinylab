@@ -36,6 +36,10 @@ const (
 	jsonrpcMethodNotFound = -32601
 	jsonrpcInvalidParams  = -32602
 	jsonrpcInternalError  = -32603
+	// jsonrpcResourceNotFound 是服务端自定义码（-32000~-32099）：
+	// resources/read 的目标资源不存在或读取失败（MCP 规范：资源读取
+	// 错误走 JSON-RPC error，而非 result）。
+	jsonrpcResourceNotFound = -32002
 )
 
 // mcpRequest 是一条 JSON-RPC 2.0 请求或通知。ID 用 RawMessage 保留
@@ -91,12 +95,6 @@ func (s *Service) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// initialize 签发会话 ID（响应头）。
-	isInit := strings.Contains(trimmed, `"initialize"`)
-	if isInit {
-		w.Header().Set("Mcp-Session-Id", newMcpSessionID())
-	}
-
 	if trimmed[0] == '[' {
 		// 批处理。
 		var reqs []mcpRequest
@@ -104,8 +102,30 @@ func (s *Service) handleMCP(w http.ResponseWriter, r *http.Request) {
 			writeJSONRPCError(w, nil, jsonrpcParseError, "invalid JSON batch: "+err.Error())
 			return
 		}
+		if len(reqs) == 0 {
+			// 空批处理是无效请求（JSON-RPC 2.0：批处理至少含一个成员）。
+			writeJSONRPCError(w, nil, jsonrpcInvalidRequest, "empty batch")
+			return
+		}
+		// 批内含 initialize：签发会话 ID（按解析后的 method 判定，
+		// 不做原始字符串匹配——避免误伤参数里含 "initialize" 的请求）。
+		isInit := false
+		for i := range reqs {
+			if reqs[i].Method == "initialize" {
+				isInit = true
+				break
+			}
+		}
+		if isInit {
+			w.Header().Set("Mcp-Session-Id", newMcpSessionID())
+		}
 		var responses []mcpResponse
 		for i := range reqs {
+			if reqs[i].JSONRPC != "2.0" {
+				responses = append(responses, mcpResponse{JSONRPC: "2.0", ID: reqs[i].ID,
+					Error: &mcpError{Code: jsonrpcInvalidRequest, Message: "jsonrpc must be \"2.0\""}})
+				continue
+			}
 			if resp := s.dispatchMCP(&reqs[i]); resp != nil {
 				responses = append(responses, *resp)
 			}
@@ -126,9 +146,14 @@ func (s *Service) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeJSONRPCError(w, nil, jsonrpcParseError, "invalid JSON: "+err.Error())
 		return
 	}
-	if req.JSONRPC != "" && req.JSONRPC != "2.0" {
+	// JSON-RPC 2.0 严格校验：jsonrpc 字段必须存在且为 "2.0"。
+	if req.JSONRPC != "2.0" {
 		writeJSONRPCError(w, req.ID, jsonrpcInvalidRequest, "jsonrpc must be \"2.0\"")
 		return
+	}
+	// initialize：签发会话 ID（按解析后的 method 判定）。
+	if req.Method == "initialize" {
+		w.Header().Set("Mcp-Session-Id", newMcpSessionID())
 	}
 	resp := s.dispatchMCP(&req)
 	if resp == nil {
@@ -160,6 +185,10 @@ func (s *Service) dispatchMCP(req *mcpRequest) *mcpResponse {
 	case "notifications/cancelled":
 		return nil
 	default:
+		if req.isNotification() {
+			// 未知方法的通知：JSON-RPC 2.0 规范不返回任何响应。
+			return nil
+		}
 		return &mcpResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
@@ -290,13 +319,12 @@ func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
 		data, apiErr = s.TraceGet(id, "structured")
 	default:
 		return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
-			Error: &mcpError{Code: jsonrpcInvalidParams, Message: "unknown resource: " + params.URI}}
+			Error: &mcpError{Code: jsonrpcResourceNotFound, Message: "unknown resource: " + params.URI}}
 	}
 	if apiErr != nil {
-		return mcpResult(req, map[string]any{
-			"isError": true,
-			"content": []any{map[string]any{"type": "text", "text": apiErr.Error()}},
-		})
+		// 资源读取失败：JSON-RPC error（MCP 规范），非 result。
+		return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
+			Error: &mcpError{Code: jsonrpcResourceNotFound, Message: apiErr.Error()}}
 	}
 	raw, _ := json.Marshal(data)
 	return mcpResult(req, map[string]any{

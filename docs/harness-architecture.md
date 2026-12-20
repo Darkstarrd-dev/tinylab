@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-20，首版落地）：** `internal/harness/` 单核 Service 双协议暴露——MCP Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方 SDK）+ Harness REST API（`/api/harness/*`，18 工具一一映射 + `/schema` 自发现 + SSE 实时流）；独立鉴权（回环白名单 + Bearer token + 密码开启 fail-closed）；FreeHub 只读守卫；`pinnedKeyID` 按 Key 探活；内存 TraceCache + 磁盘兜底。详见下文与 PROJECT_MAP.md §13s。
+> **最后核对（2026-12-20，审核返工轮：0 P0 / 6 P1 / 5 P2 全部修复）：** 首版落地基础上的返工——`Service.sem` 改闭包捕获（acquireSlot 返回 release，消除与 rebuildSemaphore 的 data race 与跨通道错释放）；Invoke 失败路径（4xx/5xx）先 Collect 再判错，error.details 同时携带 status/body/traceId，REST 层合并而非覆盖；三处 `traces.Expect` 均配 `defer Cancel` 防 waiters 泄漏；FreeHub 判定（IsFreeHubProvider/FreeHubKind/IsBridgedAPIType）ToLower+TrimSpace 归一并拦截精确名；Combo availableModelCount 先解析前缀→真实 provider ID；`protocol=openai-compat` 过滤不再误匹配图像/向量模型；次级端口 harnessPortCur 只在监听成功后写入（失败可热重试）；MCP 严格 jsonrpc="2.0" 校验、空批处理 -32600、未知方法通知不响应、resources/read 失败走 JSON-RPC error -32002、initialize 按解析 method 签发会话头；响应头新增 X-TinyLab-Trace-Id（含 pinnedFinalize + CORS expose）；multipart 编辑部件按真实 data URL MIME 设置 Content-Type/扩展名；FreeHub 能力探测走进程内 proxy；ProviderUpdate 校验 BaseURL scheme、ProviderDelete 同步清理 manualPins/QuotaTracker、processing 条目 ReqPayload 过媒体净化、非钉选 Invoke 回填实际 KeyID。回归测试：`internal/harness/rework_regression_test.go` + `internal/app/harness_port_retry_test.go` + model_modality_test 增补。过程叙述见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -9,7 +9,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - **单核双协议**：`internal/harness.Service` 是唯一实现；REST（`http.Handler`）与 MCP（JSON-RPC 2.0）都是它的薄外壳。
 - **零新增第三方依赖**：MCP Streamable HTTP 用标准库 `encoding/json` + `net/http` 实现（`mcp_handler.go`）。
 - **安全红线**（违反即返工级）：
-  1. 任何接口/Trace 不返回明文 API Key（DTO 只有掩码 + 8 位 SHA-256 指纹）；
+  1. 任何接口/Trace 不返回明文 API Key（DTO 只有掩码 + 12 位 SHA-256 指纹）；
   2. FreeHub（JetHub/WebHub）写操作一律 `403 FREEHUB_READ_ONLY`；WebHub 未就绪 `503 FREEHUB_NOT_READY`，绝不弹窗启动浏览器；
   3. `config.yaml` 落盘跳过 jethub/webhub 动态桥接 Provider（`config.stripBridgedProviders`）；
   4. 多模态数据进入 RingBuffer/TraceCache/落盘前必经 `proxy.RedactBodyForTrace` 净化。
@@ -54,7 +54,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 
 自发现：`GET /api/harness/schema`（工具/资源/错误码/能力词表全量 JSON）；MCP Resources：`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`。
 
-**资源控制**：CRUD/MCP body 1 MiB；invoke body `MaxInvokeBodyMB`（默认 8）；探测/调用共享 semaphore（`MaxConcurrency`，默认 8，超限 `429 RATE_LIMITED`）；SSE 经 `ResponseController.SetWriteDeadline(0)` 豁免 WriteTimeout，context 超时 `StreamTimeoutSec`（默认 120s，上限 300s）。
+**资源控制**：CRUD/MCP body 1 MiB；invoke body `MaxInvokeBodyMB`（默认 8）；探测/调用共享 semaphore（`MaxConcurrency`，默认 8，超限 `429 RATE_LIMITED`）；SSE 经 `ResponseController.SetWriteDeadline(0)` 豁免 WriteTimeout，context 超时 `StreamTimeoutSec`（默认 120s，上限 300s）。 Invoke 失败契约（返工轮定型）：上游 4xx/5xx 时仍返回结果对象，`error.details` 同时携带 `status`/`body`（捕获的响应体）/`traceId`（失败路径同样 Collect，waiters 不泄漏）；REST 层对 details 合并而非覆盖。combo fallback 时 `TraceID` 取最后一跳成功者（全失败取最后一跳，`pickTraceRecord`）；非钉选调用从 trace 记录回填实际使用的 `KeyID`。
 
 ## 6. FreeHub 只读守卫
 
@@ -77,11 +77,11 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 
 - 生产面：`recordUsage`/`writeRequestLog` 落盘前统一 `RedactBodyForTrace`（二进制占位/JSON 结构化遍历/正则扫荡/multipart 占位/1 MiB 截断）——红线第 4 条。
 - 内存面：proxy 净化后把 `usage.Entry` 经 `TraceSink` 投递 `TraceCache`（有界环形，记录已在 proxy 侧净化，缓存不再二次净化）；callID 经 `X-TinyLab-Trace-Call` 关联，`WaitCall` 安静窗口提前收口。
-- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）；导出 structured/raw-jsonl/otlp-lite。
+- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）；导出 structured/raw-jsonl/otlp-lite。 响应头关联：携带 `X-TinyLab-Trace-Call` 的请求，proxy 响应带 `X-TinyLab-Trace-Id`（= reqID，正常路径与 pinnedFinalize 均设置；CORS expose 已暴露），客户端可免轮询直接关联 trace。
 
 ## 9. MCP Streamable HTTP（`mcp_handler.go`）
 
-- `POST /mcp`：JSON-RPC 2.0 单条/批处理；通知返回 202；方法：`initialize`（协议版本 2025-03-26 + `Mcp-Session-Id` 下发）、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`；未知方法 `-32601`、非法 JSON `-32700`、参数错误 `-32602`。
+- `POST /mcp`：JSON-RPC 2.0 单条/批处理；通知返回 202；方法：`initialize`（协议版本 2025-03-26 + `Mcp-Session-Id` 下发——按**解析后的 method** 判定签发，参数含 "initialize" 字符串不误签）、`notifications/initialized`、`ping`、`tools/list`、`tools/call`（业务错误 → `result.isError`+`structuredContent`）、`resources/list`、`resources/read`（`tinylab://availability|freehub|providers|models|traces/recent|traces/{id}`）。协议错误：未知方法 `-32601`（**通知不响应**）、非法 JSON `-32700`、参数错误 `-32602`、`jsonrpc` 字段缺失/非 "2.0" 与空批处理 `-32600`（严格校验）、`resources/read` 目标不存在/读取失败 `-32002`（JSON-RPC error，非 result）。
 - `GET /mcp`：SSE keep-alive 流（服务端推送通道，注释帧心跳）。
 - `DELETE /mcp`：会话关闭（幂等，恒 200）。
 - 鉴权与 REST 同一中间件；body 1 MiB。

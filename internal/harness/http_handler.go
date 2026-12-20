@@ -340,13 +340,21 @@ func (s *Service) handleInvoke(w http.ResponseWriter, r *http.Request) {
 	}
 	result, apiErr := s.Invoke(&req)
 	if apiErr != nil {
-		// 上游错误：把已捕获的结果（状态/traceId）并入 details 供诊断。
+		// 上游错误：把已捕获的结果（状态/traceId）合并进 details 供诊断
+		// （合并而非覆盖：保留 Invoke 侧已放入的上游 body 等字段）。
 		if result != nil {
-			apiErr.Details = map[string]any{
-				"status":    result.Status,
-				"traceId":   result.TraceID,
-				"latencyMs": result.LatencyMs,
+			merged := make(map[string]any, 4)
+			if dm, ok := apiErr.Details.(map[string]any); ok {
+				for k, v := range dm {
+					merged[k] = v
+				}
 			}
+			merged["status"] = result.Status
+			if result.TraceID != "" {
+				merged["traceId"] = result.TraceID
+			}
+			merged["latencyMs"] = result.LatencyMs
+			apiErr.Details = merged
 		}
 		writeErr(w, apiErr)
 		return

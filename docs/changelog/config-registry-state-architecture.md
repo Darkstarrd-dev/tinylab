@@ -2,6 +2,11 @@
 
 > 本文件存放 `docs/config-registry-state-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。
 
+## 2026-12-20 · Harness 审核返工轮增补（IsBridgedAPIType 归一化）
+
+- **P1-3 关联**：`IsBridgedAPIType` 改为 ToLower+TrimSpace 归一后比较（" JETHub "/"WEBHUB" 等变体同样命中落盘剥离）；`harness.IsFreeHubProvider`/`FreeHubKind` 同口径归一并拦截精确名（id=="jethub"/"webhub"）。回归：rework_regression_test.go TestFreeHubGuardNormalization。
+
+
 ## 2026-12-20 · Harness 配置扩展（HarnessConfig / ModelDef.Capabilities / 桥接剥离 / token 加密）
 
 - **范围**：AI 友好可用性管理端口（MCP + /api/harness）的配置层落地，设计方案见主人批准的最终修订版。

@@ -424,6 +424,10 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	credential := sel.Key.Key
 	if len(at.bodyBytes) > 0 {
 		rb := []byte(logredact.MaskString(string(at.bodyBytes), credential))
+		// 红线 4 对齐：在途 processing 条目同样过媒体净化——它实时暴露给
+		// UI（EntryTracker/广播），不能携带多模态原文；终态 recordUsage 的
+		// 净化发生在响应结束之后。
+		rb = RedactBodyForTrace(rb, r.Header.Get("Content-Type"))
 		processingEntry.ReqPayload = captureBody(rb)
 	}
 	processingEntry.ReqHeaders = http.Header(at.h.maskHeaderMap(r.Header, credential))
@@ -712,6 +716,10 @@ func (h *Handler) broadcastTokens(id string, input, output int, firstContentMs .
 //     字节进 trace 记录。
 func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *rotation.SelectedKey, at *attemptContext, resp *http.Response, netErr error, reqBody []byte, upstreamURL string, startTime time.Time) attemptResult {
 	latencyMs := time.Since(startTime).Milliseconds()
+	// 身份头（X-TinyLab-Provider/Key/Request-Id/Trace-Id）：钉选探活同样
+	// 对外暴露关联头——Harness 客户端可从响应直接拿到 traceId，无需等
+	// SSE 尾事件。WriteHeader 前设置，错误分支（writeProxyError）同样生效。
+	setUpstreamIdentityHeaders(w, sel, at.reqID)
 
 	if netErr != nil {
 		// Client cancellation surfaces here as a Do error (context canceled).

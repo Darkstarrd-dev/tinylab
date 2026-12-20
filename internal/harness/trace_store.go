@@ -213,6 +213,15 @@ collect:
 	}
 }
 
+// Cancel 注销 callID 等待器（幂等；Collect 已注销时为 no-op）。
+// 调用方早退路径的兜底：任何 return 前未走到 Collect 的分支都必须
+// 注销等待器，否则 TraceCache.waiters 永久泄漏该 callID 的通道引用。
+func (c *TraceCache) Cancel(callID string) {
+	c.mu.Lock()
+	delete(c.waiters, callID)
+	c.mu.Unlock()
+}
+
 // Get 按 ID 取记录（内存优先；miss 时返回 ok=false）。
 func (c *TraceCache) Get(id string) (TraceRecord, bool) {
 	c.mu.Lock()
