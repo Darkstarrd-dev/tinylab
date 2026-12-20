@@ -132,7 +132,7 @@ MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之�
 | 工具 | REST | 说明 |
 |---|---|---|
 | `availability_overview` | `GET /api/harness/availability` | 每个 Provider 的 Key/模型计数、可用模型数、FreeHub 就绪状态、运行时健康（`healthStatus`: ready/degraded/exhausted/unready、`cooldownKeyCount`、`nextCooldownResetSec`、`lastError`）与 Combo 摘要 |
-| `freehub_list` | `GET /api/harness/freehub` | JetHub 只读视图：桥接 Provider、前缀、模型清单、就绪状态。绝不返回凭据 |
+| `freehub_list` | `GET /api/harness/freehub` | JetHub 只读视图：桥接 Provider、前缀、模型清单（仅**已启用** provider 与**已开启**模型）、就绪状态（已启用 + ≥1 可路由账号）。绝不返回凭据 |
 
 ### B. Provider CRUD（FreeHub 严禁写操作）
 
@@ -159,7 +159,7 @@ MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之�
 
 | 工具 | REST | 关键参数 |
 |---|---|---|
-| `model_list` | `GET /api/harness/models` | `providerId`、`managementMode`（manual/freehub/all）、`onlyAvailable`、`protocol`、`capability`、`modalityProfile`、`kind`（text/image/embedding）、`quotaType`、`includeCombos` |
+| `model_list` | `GET /api/harness/models` | `providerId`、`managementMode`（manual/freehub/all）、`onlyAvailable`、`protocol`、`capability`、`modalityProfile`、`kind`（text/image/embedding）、`quotaType`、`includeCombos`；jethub provider 仅列**已启用**的（其模型清单 = 已开启模型） |
 | `model_upsert` | `PUT /api/harness/providers/{providerId}/models/{modelId}` | `providerId`*、`modelId`*、`modalityProfile`（展开为 capabilities + kind）、`capabilities`（原子标签，显式覆盖） |
 | `model_delete` | `DELETE /api/harness/providers/{providerId}/models/{modelId}` | `providerId`*、`modelId`* |
 
@@ -315,7 +315,7 @@ curl --noproxy '*' "http://127.0.0.1:20128/api/harness/traces/<id>?format=otlp-l
 | `NOT_FOUND` | 404 | 目标资源不存在 |
 | `CONFLICT` | 409 | 资源冲突（如重复 ID/前缀） |
 | `VALIDATION_ERROR` | 422 | 请求参数校验失败（message 含具体字段） |
-| `FREEHUB_NOT_READY` | 503 | FreeHub Provider 未就绪（无可用账号）（**不会自动弹窗启动浏览器**）→ 先在 Free Hub 面板添加账号 |
+| `FREEHUB_NOT_READY` | 503 | FreeHub Provider 未就绪（未启用或无可路由账号）（**不会自动弹窗启动浏览器**）→ 先在 Free Hub 面板开启 provider / 添加账号 |
 | `RATE_LIMITED` | 429 | 并发 semaphore 超限（默认 8）→ 退避重试（`retryable: true`） |
 | `NO_AVAILABLE_KEY` | 502 | 无可用 Key |
 | `UPSTREAM_UNREACHABLE` | 502 | **上游网络不可达**（connection refused / DNS 失败 / 端口未监听），区别于 Key 配额耗尽 |

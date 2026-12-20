@@ -1,3 +1,15 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 B+D+E：FreeHub provider/模型启用开关 + MCP/API 口径收敛
+
+- **数据模型**（accounts.json）：`enabledProviders`（provider 级，缺失=关）/`enabledModels`（模型级，缺失=关）/`enabledMigrated`（一次性迁移标记）。切换写显式值（关闭存 false 不删 key）。
+- **B**：`SyncKeys` 门控——禁用 provider 整体退出注册表（前缀保留，重开自动恢复）；`SetProviderEnabled` 落盘 + 凭据 hook→SyncKeys；新端点 `PUT /api/jethub/providers/{id}/enabled`；`listProviders` 开启组在前 + DisplayName 字母序。
+- **D**：单一模型开关（取代旧 DisabledModels 黑名单——字段保留仅备份兼容，SyncKeys 不再消费）；注册表模型表 = 目录 ∩ EnabledModels；**仅列出/显示门控，不拦截推理**（决策 8）。PUT models `{modelId, enabled}`（旧 disabled 兼容映射，一版本后废弃）；batch-delete=批量关闭；DELETE models=全部开启。
+- **迁移**（`Bridge.MigrateEnableState`，双保险幂等）：grandfather 存量 前缀+可路由账号 的 provider（决策 1）；以其升级前注册表模型集种子模型开关（决策 2）；旧黑名单隐藏模型保持关闭。新设前缀的 provider 默认关闭。
+- **UI**：provider 开关 toggle + 左栏开/关徽标；模型行开启 toggle（取代 删除/恢复），未开启置灰 + 「未开启」徽标；provider 关闭时模型区标注「仅供管理查看」（决策 3 管理面保留）。i18n 双语。
+- **备份**：新字段进备份（omitempty）；导入整体替换/旧格式保持；导入重装迁移 + 立即迁移 + 重同步。
+- **E**：harness `FreeHubView.JethubEnabled` 复核启用态（防 SyncKeys 异步窗口）；model_list/availability/freehub_list 仅列已启用 provider；JethubReady 收紧为 已启用 + ≥1 可路由账号；provider_list/provider_get 管理视图不过滤。18 工具 / REST 路径 / 只读红线 / Key 只写不读不变。
+- **验证**：go build/vet 全绿；全量 -race 全绿；迁移单测 (a)-(e) + 门控端到端；node web/jethub.test.js 全绿（含新增 ⑤b 启用开关用例）；node --check jethub.js/i18n.js 通过。
+- 详见 docs/jethub-architecture.md §2.1（新增）与 harness-architecture/ai-harness-guide 同轮更新。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 整包移除（FreeHub = jethub 单一家族）
 
 - **范围**：`internal/webhub/`（24 文件）、`internal/api/webhub/`、`web/static/webhub.js` + `style-webhub.css` + `web/webhub.test.js`、`tools/gen-webhub-sites.go`、`docs/webhub-architecture.md` + `docs/webhub-upstream-sync.md` + `docs/archive/webhub-migration-plan.md` 全部删除。

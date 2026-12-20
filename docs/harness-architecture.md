@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-20，feat/freehub-adjust 阶段 A —— WebHub 移除）：** FreeHubView 收缩为仅 JethubReady（WebhubReady/FreeHubSnapshot 随 webhub 移除）；IsFreeHubProvider/FreeHubKind 不再识别 webhub APIType/前缀；FreeHubList 仅注册表视角（18 工具与 REST 路径不变，note 去掉 WebHub 503 描述）；只读红线 checkFreeHubWrite 与 FREEHUB_NOT_READY 守卫语义不变；freehub_test.go 重写为 jethub-only（只读断言原样保留）。上一轮（Harness 最终审核返工轮）过程叙述见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-20，feat/freehub-adjust 阶段 B+D+E —— 启用开关口径收敛）：** FreeHubView 新增 `JethubEnabled`（以 manager 真相复核注册表里的 jethub- provider，防 SyncKeys 异步 hook 的毫秒级残留窗口）；`model_list`/`availability_overview`/`freehub_list` 仅列**已启用** provider（其模型列表本身已是 目录 ∩ EnabledModels——D 门控在 SyncKeys 收口）；`JethubReady` 收紧为「已启用 + ≥1 可路由账号（SyncKeys 选号池口径）」；18 工具 / REST 路径 / 只读红线 checkFreeHubWrite 不变；freehub_test.go 新增启用态枚举门控两用例。上一轮（阶段 A WebHub 移除）过程叙述见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -63,6 +63,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - 写操作（provider/key/model create/update/delete/upsert）→ `403 FREEHUB_READ_ONLY`（在 Service 层第一道拦截）。
 - 探测/调用：JetHub 经进程内 ProxyHandler 真实桥接；未就绪 → `503 FREEHUB_NOT_READY`，**绝不触发登录/浏览器**。
 - `freehub_list` 只读视图：JetHub 桥接 Provider 的前缀/可用模型列表/就绪状态（webhub 条目已随模块移除）。
+- **枚举口径（feat/freehub-adjust B+D+E）**：`model_list` / `availability_overview` / `freehub_list` 仅列**已启用**的 jethub provider——`FreeHubView.JethubEnabled` 以 manager 真相复核（防 SyncKeys 异步 hook 的毫秒级注册表残留窗口）；其模型列表本身已是「目录 ∩ EnabledModels」（D 门控在 SyncKeys 收口）。`JethubReady` = 已启用 + ≥1 可路由账号（SyncKeys 选号池口径）。`provider_list`/`provider_get` 是管理视图，不做启用态过滤（决策 3 管理面保留）。
 
 ## 7. pinnedKeyID 探活闭环（`proxy/pinned_key.go` + `service.go`）
 

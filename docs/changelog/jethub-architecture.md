@@ -1,3 +1,14 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 B+D+E：provider/模型启用开关 + 口径收敛
+
+- **B（provider 开关）**：accounts.json 新增 `enabledProviders`（缺失=默认关闭；显式 false=用户关闭，迁移绝不顶开）。`SyncKeys` 入口门控：禁用 provider 经 `removeBridgedProvider` 整体退出注册表（前缀保留，重开自动恢复——与零 key 恢复机制同构）。`SetProviderEnabled` 落盘后走凭据 hook→SyncKeys（与 SetCredential 同路径）。新端点 `PUT /api/jethub/providers/{id}/enabled`。`listProviders` 排序：开启组在前 + DisplayName 字母序（大小写不敏感，ID tiebreak；决策 5，后端单一真相）。
+- **D（模型开关）**：accounts.json 新增 `enabledModels`（provider→modelId→bool，缺失=关闭）。**单一开关**（决策 4）：取代旧 `DisabledModels` 黑名单——SyncKeys 不再消费它（字段保留仅为备份兼容）。SyncKeys 模型表 = 目录 ∩ EnabledModels（渠道可见性过滤/dead models 照旧）。**仅列出/显示门控，不拦截推理**（决策 8）。PUT models 支持 `{modelId, enabled}`（旧 `disabled` 兼容映射 `enabled=!disabled`，一版本后废弃）；batch-delete=批量关闭；DELETE models=全部开启；listModels DTO 增 `enabled`（`disabled` 保留为 Deprecated 旧客户端兼容）。
+- **一次性迁移**（`Bridge.MigrateEnableState`，`EnabledMigrated` 标记 + per-provider key 缺失检查双保险幂等；app 接线期 + 备份导入 handler 调用）：B grandfather 存量「前缀 + ≥1 可路由账号」（SyncKeys 选号池口径）的 provider；D 以其升级前注册表模型集（目录 − 旧黑名单 − ModelFilter − dead models；空种子也写 = 已迁移标记）种子 EnabledModels。迁移后新设前缀的 provider 默认关闭。
+- **UI**（jethub.js + i18n 双语）：prefix 行 Save/Clear 右侧 provider 开关 toggle + 左栏开/关徽标；模型行每行一个开启 toggle（取代 删除/恢复 按钮），未开启模型置灰 + 「未开启」徽标；provider 关闭时模型区标注「仅供管理查看」（决策 3 管理面保留）；模型区标题显示 已开启/总数。
+- **备份**：`enabledProviders`/`enabledModels` 进备份（omitempty；旧构建忽略未知字段）；导入带字段整体替换、旧格式保持当前态；导入重装迁移标记 + handler 立即 MigrateEnableState + 重同步。
+- **E（harness 口径收敛）**：`FreeHubView` 新增 `JethubEnabled`（manager 真相复核，防 SyncKeys 异步 hook 毫秒级残留窗口）；`model_list`/`availability_overview`/`freehub_list` 仅列已启用 provider；`JethubReady` 收紧为「已启用 + ≥1 可路由账号」（`HasRoutableAccount`）；`provider_list`/`provider_get` 管理视图不做启用态过滤（决策 3）。18 工具 / REST 路径 / 只读红线不变。
+- **测试**：enable_switch_test.go（迁移 (a)(c)(d)、幂等 (b)、空种子防顶开、门控端到端、模型白名单、备份 (e)、选号池口径）；11 个既有 SyncKeys 测试经 `activateProvider`（迁移+重同步）接入新语义；opencode 可见性测试补「keyed 账号后显式开启收费模型」（单一开关语义）；harness freehub_test.go 增启用态枚举门控正反两用例。
+- 详见 docs/jethub-architecture.md §2.1 与 PROJECT_MAP.md 同轮条目。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
 
 - jethub 代码零改动（FreeHub = jethub 单一家族）；仅 browserlaunch 注释清理；缺陷 20–24 历史记录原样保留。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。

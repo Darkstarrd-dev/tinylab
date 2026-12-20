@@ -1,6 +1,6 @@
 # Free Hub (jethub) 架构
 
-> **最后核对：** 2026-12-20（**feat/freehub-adjust 阶段 A —— WebHub 移除**：jethub 代码零改动，仅 browserlaunch 注释清理；FreeHub = jethub 单一家族；缺陷 20–24 历史记录原样保留）。上一轮 R13 上游同步（pin `58b94521` → `badd46fa`，provider 26 → 28 家）过程叙述见 docs/changelog/jethub-architecture.md。
+> **最后核对：** 2026-12-20（**feat/freehub-adjust 阶段 B+D+E —— provider/模型启用开关**：accounts.json 两级开关 `enabledProviders`/`enabledModels`（默认关闭）+ 一次性 grandfather 迁移（§2.1）；SyncKeys 门控（禁用退出注册表）与模型白名单（目录 ∩ EnabledModels，仅列出/显示门控）；`PUT .../enabled` + models PUT enabled 语义；面板 toggle 与「未开启」标注；备份双向兼容；harness 枚举口径收敛）。上一轮（阶段 A WebHub 移除）：jethub 代码零改动，仅 browserlaunch 注释清理——过程叙述见 docs/changelog/jethub-architecture.md。
 > **R1 上游同步落地（2026-10-02，dsh-codearts-auth @ `e06283c` / 分支 `7dd3422`）：** codearts 4004.200 去 `maas_type` 同 Key 重试一次（§6.4，ref 3bf2be7）+ 输出上限收敛 65536（§6.4，ref 916c647/da0a2ad）+ 续期终态判据/refreshable 镜像/per-credential 串行/30min 调度器（§3.7，ref cf5edab）；qoder 每日活动 10:00（UTC+8）刷新窗口（§6.6，ref 1b65a5c）；minimax tool 孤儿剔除与 assistant/结果配对不变量（§6.1，ref c74e0c2）；cline 静态表并入 models.dev 18 条（§6.3，ref caf675e）；**新增 OpenCode Zen provider**（apikey 登录模式 §3.8 + 协议要点 §6.5，ref 分支 7dd3422；匿名通道已真机验证 200）。上游同步流程与 R1 待办勾销见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md)。
 >
 > **R2 落地（2026-10-02）：新增 ZCode provider（智谱 z.ai 免费额度通道）** —— 13 个 provider。Anthropic Messages 协议桥 + 3012 准入身份块/日期块（逐字内置、sha256 锁死）+ 官方 CLI 设备授权登录 + token 桶余额 + 本地载体页 captcha 的每日领取；真机验证：登录 init / 余额 / 目录 / 推理 200（无 3012）见 §6.7。⚠️ **R4-1（2026-10-05）删除了「导入官方客户端凭据」旁路**（安全/正确性/一致性三条理由见 §6.7）。上游同步中该 provider 原判「不搬」（captcha 依赖桌面窗口）—— R2 重估的依据与差异记录见 [`jethub-upstream-sync.md`](jethub-upstream-sync.md) §6 R2。
@@ -60,9 +60,23 @@
 
 - `credentials.json`：`{provider → credentialRef → 凭据 JSON}` 整体 AES-GCM 加密信封（`{"enc":"..."}`）；**加密密钥是 Free Hub 自持的 `{dir}/key`（0600，首次使用时生成）**。
 - ⚠️ **密钥归属（真实缺陷，2026-10-01）**：早期实现直接用 `config.Security.EncryptionKey`，而那把钥匙的生命周期属于**密码保护**——关闭密码保护会**清空**它（`api/settings/register.go`），设置密码又会**轮换**它。于是**任何未开密码保护的安装（默认状态）都无法保存凭据**：登录走到落盘一步必然报 `jethub: no encryption key available for credentials storage`（用户实测 minimax 报障）。现在密钥由 Free Hub 自持，与密码保护彻底解耦；传入的 config 密钥仅作**一次性迁移**用（若旧文件能用 config 密钥解开则采纳并改用自持密钥重加密，之后即使密码保护被关闭/轮换也不受影响）。
-- `accounts.json`：账号索引 + 模型黑名单 + 前缀映射 + `permanentLocks` + `proxyEnabled`（`accountsFile`，与原版 JetHubConfig 同构——§1.5 备份兼容前提）。**账号索引不需要密钥**（这也是为什么本缺陷下"账号能建、凭据存不下"的表现具有高度辨识度）。
+- `accounts.json`：账号索引 + 模型黑名单 + 前缀映射 + `permanentLocks` + `proxyEnabled` + **启用开关** `enabledProviders`/`enabledModels`/`enabledMigrated`（§2.1，feat/freehub-adjust B+D）（`accountsFile`，与原版 JetHubConfig 同构——§1.5 备份兼容前提）。**账号索引不需要密钥**（这也是为什么本缺陷下"账号能建、凭据存不下"的表现具有高度辨识度）。
 - 两者均 `fsutil.AtomicWrite` 原子写；`Manager` RWMutex 双锁。
 - `machine_id` 类设备标识是**插件生成并随凭据持久化的随机 UUID**（qoder）或确定性派生（trae），非硬件指纹。
+
+### 2.1 Provider/模型启用开关（feat/freehub-adjust B+D，默认关闭）
+
+两级开关（都在 `accounts.json`，都**默认关闭**，切换都写**显式值**——关闭存 false 而非删 key，key 缺失 = 未配置过）：
+
+- **provider 级** `enabledProviders: {provider → bool}`：`SyncKeys` 入口门控——禁用的 provider 经 `removeBridgedProvider` **整体退出注册表**（前缀保留，重新开启自动恢复，与「零可用 key」的恢复机制同构）。效果：禁用 provider 在 Settings->Provider 不显示、harness 不枚举、路由不可用；**Free Hub 面板管理面（登录/账号/积分/模型查看/再开启）全部保留**（决策 3，避免「关了就再也打不开」死锁）。
+- **模型级** `enabledModels: {provider → {modelId → bool}}`：**单一模型开关**（决策 4，取代旧 `DisabledModels` 黑名单——该字段仅为备份兼容保留，SyncKeys 不再消费）。SyncKeys 模型表 = **目录 ∩ EnabledModels**（渠道可见性过滤 / dead models 照旧生效）。⚠️ **仅列出/显示门控，不拦截推理调用**（决策 8，与「routing is not affected by prefix models」语义一致；不加代理路由层 gate）。
+- **一次性迁移**（`Bridge.MigrateEnableState`：app 接线期调用 + 备份导入处理调用；`EnabledMigrated` 标记 + per-provider key 缺失检查，双保险幂等）：
+  - B：已有**前缀 + ≥1 可路由账号**（SyncKeys 选号池口径：Enabled && 非 policy-block && 非永久锁挡 && 凭据存在 && 能取出 token）的存量 provider 自动置开启——升级不静默切断既有路由（决策 1）；显式 false（用户手动关闭）绝不顶开。
+  - D：对 B 之后开启的 provider，把**升级前注册表本会包含的模型集**（目录 − 旧黑名单 − ModelFilter − dead models）种子进 EnabledModels（决策 2）；空种子也写（key 存在 = 「已迁移」，防止用户全部关闭后被重新顶开）；旧黑名单隐藏过的模型保持关闭。
+  - 迁移后新设前缀的 provider 不受影响（标记已置位）——默认关闭，由用户显式开启。
+- **API**：`PUT /api/jethub/providers/{id}/enabled {enabled}`（`SetProviderEnabled` → 落盘 → 凭据 hook → SyncKeys）；`PUT /api/jethub/providers/{id}/models {modelId, enabled}`（旧 `disabled` 字段兼容映射 `enabled = !disabled`，一版本后废弃）；`batch-delete` = 批量关闭；`DELETE models` = 全部开启；`listProviders` 排序 = 开启组在前 + DisplayName 字母序（决策 5，后端单一真相）。
+- **UI**（jethub.js）：prefix 行 Save/Clear 右侧 provider 开关 toggle + 左栏开/关徽标；模型行每行一个开启 toggle（取代 删除/恢复 按钮），未开启模型置灰 + 「未开启」徽标（目录新模型默认未开启，列表不会显得坏了）；provider 关闭时模型区标注「仅供管理查看」。
+- **备份**：`enabledProviders`/`enabledModels` 进备份（omitempty；旧构建读到未知字段按 JSON 惯例忽略）；导入时带字段整体替换、旧格式（缺字段）保持当前态；导入**重装**迁移标记，handler 导入后立即 `MigrateEnableState` + 重同步。
 
 ## 3. Free Hub UI（Settings 内嵌）
 

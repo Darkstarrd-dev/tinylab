@@ -1,3 +1,7 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 B+D+E：启用开关口径收敛（本文档同轮）
+
+- `FreeHubView` 新增 `JethubEnabled`；`model_list`/`availability_overview`/`freehub_list` 仅列已启用 jethub provider（manager 真相复核，防 SyncKeys 异步窗口）；`JethubReady` 收紧为「已启用 + ≥1 可路由账号」；`provider_list`/`provider_get` 管理视图不过滤（决策 3）。18 工具 / REST 路径 / 只读红线不变。详见 docs/changelog/PROJECT_MAP.md 同轮条目与 docs/jethub-architecture.md §2.1。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
 
 - FreeHubView 收缩为仅 JethubReady；IsFreeHubProvider/FreeHubKind jethub-only；FreeHubList 仅注册表视角（SiteDomain/Connected 字段删除、note 去 WebHub 描述）；18 工具/REST 路径/只读红线不变；freehub_test.go 重写为 jethub-only（只读断言原样）。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。
