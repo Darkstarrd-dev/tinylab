@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,7 @@ func (h *Handler) Register(r chi.Router) {
 		r.Delete("/providers/{provider}/prefix", h.clearPrefix)
 		// Per-provider Use Proxy toggle (login/credits/inference outbound).
 		r.Put("/providers/{provider}/proxy", h.setProxyEnabled)
+		r.Put("/providers/{provider}/enabled", h.setProviderEnabled)
 		r.Get("/providers/{provider}/accounts", h.listAccounts)
 		r.Post("/providers/{provider}/accounts", h.createAccount)
 		// 拖拽排序：顺序即选号优先级（桥接按位置分配 Priority）。
@@ -54,7 +56,7 @@ func (h *Handler) Register(r chi.Router) {
 		r.Patch("/accounts/{accountID}", h.patchAccount)
 		r.Delete("/accounts/{accountID}", h.deleteAccount)
 		r.Get("/providers/{provider}/models", h.listModels)
-		r.Put("/providers/{provider}/models", h.setModelDisabled)
+		r.Put("/providers/{provider}/models", h.setModelEnabled)
 		r.Post("/providers/{provider}/models/batch-delete", h.batchDeleteModels)
 		r.Delete("/providers/{provider}/models", h.restoreDefaultModels)
 		// 登录浏览器/会话模式（+新建账号 弹窗）：可用浏览器列表 + 记住的偏好，
@@ -143,6 +145,9 @@ func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// 导入重装了一次性启用态迁移（ImportBackup 置位）：先对着导入后的状态
+	// 跑 B/D 迁移（grandfather + 模型种子），再重同步桥接。
+	h.d.Bridge.MigrateEnableState()
 	for _, p := range corejethub.Providers() {
 		if h.d.Manager.Prefix(p.ID) != "" {
 			_ = h.d.Bridge.SyncKeys(p.ID)
@@ -164,7 +169,10 @@ type providerDTO struct {
 	AccountCount    int      `json:"accountCount"`
 	EnabledAccounts int      `json:"enabledAccounts"`
 	Prefix          string   `json:"prefix"`
-	Bridged         bool     `json:"bridged"`
+	// Enabled — provider 级启用开关（feat/freehub-adjust B）：缺失 = 默认关闭。
+	// 关闭的 provider 由 SyncKeys 移出注册表（前缀保留），重新开启自动恢复。
+	Enabled bool `json:"enabled"`
+	Bridged bool `json:"bridged"`
 	// ProxyEnabled — 该 provider 的 Use Proxy 开关：登录/积分/推理出站是否走
 	// 全局上游代理（config.Proxy）。true 时新建账号的鉴权流、续期/签到/余额
 	// 请求与桥接后的 /v1/* 推理全部走代理；false 直连。
@@ -247,6 +255,7 @@ func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request) {
 			EnabledAccounts: h.d.Manager.EnabledAccountCount(meta.ID),
 			Prefix:          h.d.Manager.Prefix(meta.ID),
 		}
+		dto.Enabled = h.d.Manager.IsProviderEnabled(meta.ID)
 		dto.Bridged = dto.Prefix != "" && h.d.Bridge != nil && h.d.Bridge.HasBridgedProvider(meta.ID)
 		dto.ProxyEnabled = h.d.Manager.ProxyEnabled(meta.ID)
 		dto.SupportsRateLimit = !rateLimitExemptProviders[meta.ID]
@@ -259,6 +268,18 @@ func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request) {
 		dto.SupportsOnboardingTasks = onboardingTaskProviders[meta.ID] && dto.ClaimKind == "daily"
 		out = append(out, dto)
 	}
+	// 排序（决策 5）：开启者在前、关闭者在后，两组各自按 DisplayName 字母序
+	// （大小写不敏感，ID 作稳定 tiebreak）。后端单一真相，前端按 API 顺序渲染。
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Enabled != out[j].Enabled {
+			return out[i].Enabled
+		}
+		li, lj := strings.ToLower(out[i].DisplayName), strings.ToLower(out[j].DisplayName)
+		if li != lj {
+			return li < lj
+		}
+		return out[i].ID < out[j].ID
+	})
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"providers": out})
 }
 
@@ -283,6 +304,36 @@ func (h *Handler) setPrefix(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "prefix": h.d.Manager.Prefix(provider)})
+}
+
+type providerEnabledRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// setProviderEnabled PUT /api/jethub/providers/{provider}/enabled — provider 级
+// 启用开关（feat/freehub-adjust B）。关闭：桥接 provider 经 SyncKeys 移出注册表
+// （前缀保留；Free Hub 面板管理面保留，可随时重新开启——决策 3）。开启：凭据
+// hook → SyncKeys 自动重建桥接。
+func (h *Handler) setProviderEnabled(w http.ResponseWriter, r *http.Request) {
+	provider := chi.URLParam(r, "provider")
+	var req providerEnabledRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	if req.Enabled == nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	if _, ok := h.d.Bridge.Product(provider); !ok {
+		apibase.WriteAPIError(w, http.StatusNotFound, "no product registered for provider")
+		return
+	}
+	if err := h.d.Manager.SetProviderEnabled(provider, *req.Enabled); err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "enabled": *req.Enabled})
 }
 
 // clearPrefix DELETE /api/jethub/{provider}/prefix — unbridge.
@@ -456,8 +507,9 @@ func (h *Handler) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// listModels GET /api/jethub/{provider}/models — the static product table
-// with the per-model disabled flag for the UI blacklist toggles. `rate`
+// listModels GET /api/jethub/{provider}/models — the product catalog with
+// the per-model **enabled** flag for the UI enable toggles（单一开关，决策 4：
+// 未开启的模型不进注册表；面板里可见并标注「未开启」）. `rate`
 // carries the billing-rate suffix parsed from the product tables (原版倍率
 // 显示：x0.75 / 免费 / x0.2→x0.1；无倍率信息时为空串，不编造).
 func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
@@ -467,6 +519,9 @@ func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusNotFound, "no product registered for provider")
 		return
 	}
+	enabled := h.d.Manager.EnabledModelsFor(provider)
+	// 旧黑名单快照：仅为旧客户端兼容保留（Deprecated——SyncKeys 自一次性
+	// 迁移起不再消费它；新 UI 读 enabled 字段）。
 	disabled := h.d.Manager.DisabledModels(provider)
 	// Runtime-verified dead models (R5, ref f8748fa): 静态兜底表是编译期快照，
 	// 上游下架模型时它不会自己变 —— 实证记录过的模型不再播报。
@@ -490,10 +545,15 @@ func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
 		models = prod.ModelFilter(h.d.Manager, provider, models)
 	}
 	type modelEntry struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Rate     string `json:"rate,omitempty"`
-		Disabled bool   `json:"disabled"`
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Rate string `json:"rate,omitempty"`
+		// Enabled — 模型级启用开关（单一开关）：false = 未开启（默认态，
+		// 含目录新模型）。
+		Enabled bool `json:"enabled"`
+		// Disabled — Deprecated（旧黑名单字段，一个版本后移除）：旧客户端
+		// 兼容；与 enabled 无对应关系时以 enabled 为准。
+		Disabled bool `json:"disabled"`
 	}
 	out := make([]modelEntry, 0, len(models))
 	for _, md := range models {
@@ -501,7 +561,7 @@ func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		name, rate := modelDisplayParts(md)
-		out = append(out, modelEntry{ID: md.ID, Name: name, Rate: rate, Disabled: disabled[md.ID]})
+		out = append(out, modelEntry{ID: md.ID, Name: name, Rate: rate, Enabled: enabled[md.ID], Disabled: disabled[md.ID]})
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"models": out})
 }
@@ -647,29 +707,38 @@ func promotionActiveAt(start, end int, now time.Time) bool {
 	return minutes >= start || minutes < end
 }
 
-type setModelDisabledRequest struct {
-	ModelID  string `json:"modelId"`
-	Disabled *bool  `json:"disabled"`
+type setModelEnabledRequest struct {
+	ModelID string `json:"modelId"`
+	Enabled *bool  `json:"enabled"`
+	// Disabled — Deprecated（一个版本后移除）：旧黑名单字段，按 enabled =
+	// !disabled 映射到单一开关。旧客户端兼容用；新 UI 只发 enabled。
+	Disabled *bool `json:"disabled"`
 }
 
-// setModelDisabled PUT /api/jethub/{provider}/models — toggle the blacklist
-// and re-sync the bridged provider's registry model list.
-func (h *Handler) setModelDisabled(w http.ResponseWriter, r *http.Request) {
+// setModelEnabled PUT /api/jethub/providers/{provider}/models — toggle the
+// model-level enable switch（单一开关，决策 4）and re-sync the bridged
+// provider's registry model list. 仅列出/显示门控：不拦截推理调用（决策 8）。
+func (h *Handler) setModelEnabled(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
-	var req setModelDisabledRequest
+	var req setModelEnabledRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
-	if req.ModelID == "" || req.Disabled == nil {
-		apibase.WriteAPIError(w, http.StatusBadRequest, "modelId and disabled are required")
+	enabled := req.Enabled
+	if enabled == nil && req.Disabled != nil {
+		v := !*req.Disabled // 旧字段兼容映射（Deprecated）
+		enabled = &v
+	}
+	if req.ModelID == "" || enabled == nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "modelId and enabled are required")
 		return
 	}
 	if _, ok := h.d.Bridge.Product(provider); !ok {
 		apibase.WriteAPIError(w, http.StatusNotFound, "no product registered for provider")
 		return
 	}
-	if err := h.d.Manager.SetModelDisabled(provider, req.ModelID, *req.Disabled); err != nil {
+	if err := h.d.Manager.SetModelEnabled(provider, req.ModelID, *enabled); err != nil {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -677,14 +746,14 @@ func (h *Handler) setModelDisabled(w http.ResponseWriter, r *http.Request) {
 		_ = h.d.Bridge.SyncKeys(provider)
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{
-		"ok":             true,
-		"disabledModels": h.d.Manager.DisabledModels(provider),
+		"ok":            true,
+		"enabledModels": h.d.Manager.EnabledModelsFor(provider),
 	})
 }
 
 // batchDeleteModels POST /api/jethub/{provider}/models/batch-delete
-// {modelIds: [...]} — blacklist many models in one write (batch manage
-// 「删除所选」), then re-sync the bridged provider once.
+// {modelIds: [...]} — 旧「批量删除（隐藏）」端点；单一开关语义下映射为
+// **批量关闭**（Deprecated 名称保留一个版本兼容旧客户端），然后重同步一次。
 func (h *Handler) batchDeleteModels(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
 	var req struct {
@@ -698,7 +767,7 @@ func (h *Handler) batchDeleteModels(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusNotFound, "no product registered for provider")
 		return
 	}
-	if err := h.d.Manager.SetModelsDisabled(provider, req.ModelIDs, true); err != nil {
+	if err := h.d.Manager.SetModelsEnabled(provider, req.ModelIDs, false); err != nil {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -708,17 +777,34 @@ func (h *Handler) batchDeleteModels(w http.ResponseWriter, r *http.Request) {
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// restoreDefaultModels DELETE /api/jethub/{provider}/models — clear the whole
-// blacklist (原版「恢复默认」：所有模型回到显示列表).
+// restoreDefaultModels DELETE /api/jethub/{provider}/models — 旧「恢复默认」
+// 端点；单一开关语义下映射为**开启该 provider 目录的全部模型**（面板可见
+// 清单的「全部开启」等价物），然后重同步一次。
 func (h *Handler) restoreDefaultModels(w http.ResponseWriter, r *http.Request) {
 	provider := chi.URLParam(r, "provider")
-	if _, ok := h.d.Bridge.Product(provider); !ok {
+	prod, ok := h.d.Bridge.Product(provider)
+	if !ok {
 		apibase.WriteAPIError(w, http.StatusNotFound, "no product registered for provider")
 		return
 	}
-	if err := h.d.Manager.ClearDisabledModels(provider); err != nil {
-		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
-		return
+	// 与 listModels 同口径：动态目录优先 + 渠道可见性过滤（开启用户看得见的
+	// 全表；dead models 由 SyncKeys 继续过滤，开启与否无影响）。
+	models := prod.Models
+	if prod.ModelsFor != nil {
+		models = prod.ModelsFor(h.d.Manager)
+	}
+	if prod.ModelFilter != nil {
+		models = prod.ModelFilter(h.d.Manager, provider, models)
+	}
+	ids := make([]string, 0, len(models))
+	for _, md := range models {
+		ids = append(ids, md.ID)
+	}
+	if len(ids) > 0 {
+		if err := h.d.Manager.SetModelsEnabled(provider, ids, true); err != nil {
+			apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	if h.d.Manager.Prefix(provider) != "" {
 		_ = h.d.Bridge.SyncKeys(provider)
