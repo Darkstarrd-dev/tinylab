@@ -173,8 +173,14 @@ func (v *freeHubView) ClaimDaily(providerID, accountID string, includeOnboarding
 		ictx, icancel := context.WithTimeout(context.Background(), harnessClaimTimeout)
 		onb, onbErr := v.jethubMgr.ClaimOnboardingForAccount(ictx, accountID)
 		icancel()
-		onbView := harness.OnboardingView{Kind: "failed", Message: onbErr.Error()}
-		if onbErr == nil && onb != nil {
+		// ⚠️ 先判 error 再取消息：ClaimOnboardingForAccount 的成功路径恒返回
+		// nil error，若在其为 nil 时调 onbErr.Error() 会必然 panic（且 panic 在
+		// 上游奖励可能已发放之后）。onb==nil 分支纯防御（三家 core 在 err==nil
+		// 时恒返回非 nil outcome）。
+		onbView := harness.OnboardingView{Kind: "failed"}
+		if onbErr != nil {
+			onbView.Message = onbErr.Error()
+		} else if onb != nil {
 			onbView = harness.OnboardingView{Kind: onb.Kind, Earned: onb.Credit, Message: onb.Message}
 		}
 		view.Onboarding = &onbView
