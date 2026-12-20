@@ -1,3 +1,15 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 整包移除（FreeHub = jethub 单一家族）
+
+- **范围**：`internal/webhub/`（24 文件）、`internal/api/webhub/`、`web/static/webhub.js` + `style-webhub.css` + `web/webhub.test.js`、`tools/gen-webhub-sites.go`、`docs/webhub-architecture.md` + `docs/webhub-upstream-sync.md` + `docs/archive/webhub-migration-plan.md` 全部删除。
+- **装配层**：app.go 删 webhubManager/webhubBridge/webhubProfile 字段与初始化、SetWebHub 接线、关闭时 Sessions().Close()；bridge_augmenter.go 简化为 jethub-only（ownerFor/webhub 分派删除）；harness_freehub.go 删 webhubMgr/WebhubReady/FreeHubSnapshot；router.go 删 webhubapi handler 与注册；paths.go 删 ResolveWebHubDir；persistence.go IsBridgedAPIType 仅剩 jethub（**桥接 Provider 不落盘 config.yaml 行为不变**）；feature.go 最小构建资产去 webhub.js/style-webhub.css。
+- **harness**：IsFreeHubProvider/FreeHubKind 不再识别 webhub APIType/前缀；FreeHubView 接口仅剩 JethubReady；FreeHubList 仅注册表视角（FreeHubInfo 去 webhub 专属 SiteDomain/Connected 字段；note 文案去 WebHub 503 描述）。**18 工具 / REST 路径 / 只读红线 checkFreeHubWrite 不变**。
+- **proxy**：webhubTurnHeaderName 常量与种子逻辑删除；endpoint-less 桥接分支 serveBridgedWithoutEndpoint **整体删除**（jethub 恒有 InferURL 不走该分支，不留死代码）；isBridgedAugmenterType 仅 jethub。F-05 空白头基底、RetryDropHeaderMarker、NoDefaultAuthHeader 原样保留。
+- **前端**：index.html/index-nopg.html 删 css link + script 标签；i18n.js 删 webHub* 键（en+zh 各 ~25）；jethub.js 删三处 typeof-guarded webhub 钩子。
+- **测试**：freehub_test.go 重写为 jethub-only（**只读红线断言原样保留**；就绪→proxy+trace 覆盖并入 TestJethubNotReady503）；helpers_test.go fakeFreeHub 删 webhub 方法；rework_regression_test.go 守卫归一化删 webhub 变体 + 新增负断言（webhub 不再是 FreeHub 家族/桥接类型）；harness_persistence_test.go 删 webhub Provider；bridge_headers_test.go 删 webhubTurnHeaderName 条件；删 webhub_bridge_test.go / webhub_e2e_test.go。**覆盖等价性盘点**：jethub 桥接管线（augment→upstream→intercept）已有等价覆盖（augmenter_test.go 头替换/体改写/错误传播/非桥接跳过 + bridge_headers_test.go F-05 四用例 + customizer_test.go URL 覆盖/Interceptor 替换体/队列信号 + forward_finalization_test.go），被删测试为 webhub 专属 endpoint-less 路径（代码已不存在），无缺口。
+- **残留数据（主人决策 6）**：`{configDir}/webhub/` 磁盘数据（站点规则 + 浏览器 profile 登录态）**保留，不清理、不写任何清理代码**；用户可手动删除。参考克隆 `ref/universal-web-api`（及 zip 旧副本 `-main`）成为孤儿目录，可手动删除。
+- **历史记录保留**：PROJECT_MAP 缺陷 20–24 历史表、jethub-architecture 缺陷记录、ProjectAnalysis 轮次修复记录原样保留（历史叙述，非当前态声明）。
+- **验证**：go build ./... / go vet ./... / go test -count=1 ./... 全绿；node web/jethub.test.js 全绿；internal/ web/ tools/ 残留 grep 仅剩历史记录与注释级合理残留。
+
 ## 2026-12-20 — Harness 四轮黑盒微修轮（Qoder 嵌套信封 retry 提取）
 
 - `applyLenientRetryHints`（internal/harness/service.go）：桥接 200 信封命中后对原始体全文做宽松提取——反斜杠剥离 + 正则覆盖任意嵌套/转义深度（retryAfter 系优先 > waitTime 兜底；isQueued/subCode=RESOURCE_LIMIT 宽松识别），retryable 判定增 resourceLimited，details 透出 subCode。修复四轮实测"嵌套 data 对象内 retryAfterSeconds=60/waitTime=60/subCode=RESOURCE_LIMIT 触达不到 → retryable=false 且缺 retryAfterSec"。回归测试 `internal/harness/refine_round4_test.go`（三子例：三层嵌套真实形态/优先级/waitTime 兜底）；一轮 `TestBridge200ErrorEnvelopeNormalization` 的 `qoder-style` 用例断言由 "" 更新为 "60s"（旧断言固化的是修复前触达盲区，行为契约经主人批准变更）。详见 docs/changelog/harness-architecture.md 同轮条目。

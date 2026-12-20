@@ -1,3 +1,7 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
+
+- webhubTurnHeaderName 常量与种子逻辑删除；endpoint-less 桥接分支 serveBridgedWithoutEndpoint 整体删除；isBridgedAugmenterType 仅 jethub；F-05 空白头基底与 RetryDropHeaderMarker 原样。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。
+
 ## 2026-12-20 — Harness 黑盒补强轮增补（usage.Entry 直落 ProviderID）
 
 - **背景**：黑盒实测发现 Structured Trace 的 providerId 恒空——`recordUsage` 构造 usage.Entry 时只落 `Provider`（名称）未落 `ProviderID`。

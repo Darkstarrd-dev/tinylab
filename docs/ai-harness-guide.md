@@ -116,8 +116,8 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 | **零配置直连** | 未开密码且未配 token → 本机回环直接可用（`authRequired: false`） |
 | **只读模式** | `harness.readOnly == true` → 一切写操作 `403 READ_ONLY_MODE` |
 | **API Key 只写不读** | 任何接口/Trace **绝不返回 Key 明文**：`key_list` 等仅回掩码 + 指纹 + 健康元数据；`key_add`/`key_update` 的 `key` 字段只进不出 |
-| **FreeHub 严格只读** | JetHub（`APIType=jethub`，前缀 `jethub-`）与 WebHub（`APIType=webhub`，前缀 `webhub-`）的一切 Provider/Key/Model 写操作 → `403 FREEHUB_READ_ONLY`；仅开放状态/模型展示与经由真实代理的调用/测试/Trace |
-| **WebHub 不弹窗** | WebHub 浏览器会话未就绪时调用返回 `503 FREEHUB_NOT_READY`，**绝不自动启动浏览器** |
+| **FreeHub 严格只读** | JetHub（`APIType=jethub`，前缀 `jethub-`）的一切 Provider/Key/Model 写操作 → `403 FREEHUB_READ_ONLY`；仅开放状态/模型展示与经由真实代理的调用/测试/Trace |
+| **FreeHub 不弹窗** | FreeHub Provider 未就绪时调用返回 `503 FREEHUB_NOT_READY`，**绝不自动启动浏览器/触发登录** |
 | **Trace 媒体净化** | 多模态/图像/视频/multipart/二进制在写入 Trace 与请求日志前统一净化截断（`internal/proxy/media_redact.go`） |
 | **资源限制** | CRUD / MCP body 上限 1 MiB；`/api/harness/invoke` 上限 8 MiB（`harness.maxInvokeBodyMB` 可配）；探测与调用共享并发 semaphore（默认 8，超限 `429 RATE_LIMITED`） |
 
@@ -132,7 +132,7 @@ MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之�
 | 工具 | REST | 说明 |
 |---|---|---|
 | `availability_overview` | `GET /api/harness/availability` | 每个 Provider 的 Key/模型计数、可用模型数、FreeHub 就绪状态、运行时健康（`healthStatus`: ready/degraded/exhausted/unready、`cooldownKeyCount`、`nextCooldownResetSec`、`lastError`）与 Combo 摘要 |
-| `freehub_list` | `GET /api/harness/freehub` | JetHub + WebHub 只读视图：桥接 Provider、前缀、模型清单、账号/浏览器会话就绪状态。绝不返回凭据 |
+| `freehub_list` | `GET /api/harness/freehub` | JetHub 只读视图：桥接 Provider、前缀、模型清单、就绪状态。绝不返回凭据 |
 
 ### B. Provider CRUD（FreeHub 严禁写操作）
 
@@ -311,11 +311,11 @@ curl --noproxy '*' "http://127.0.0.1:20128/api/harness/traces/<id>?format=otlp-l
 | `UNAUTHORIZED` | 401 | Host/Origin 非本机回环或 token 校验失败 → 直连回环 + 正确 Bearer token |
 | `AUTH_TOKEN_REQUIRED` | 401 | `passwordEnabled` 已开启但未配置 `harness.token`（fail-closed）→ 在设置中配置 token 后以 `Authorization: Bearer` 访问 |
 | `READ_ONLY_MODE` | 403 | `harness.readOnly` 全局只读守卫拦截写操作 → 关闭只读或改走只读工具 |
-| `FREEHUB_READ_ONLY` | 403 | FreeHub（JetHub/WebHub）Provider 写操作一律拦截 → 改用普通 Provider；FreeHub 仅支持状态/模型展示与真实调用测试 |
+| `FREEHUB_READ_ONLY` | 403 | FreeHub（JetHub）Provider 写操作一律拦截 → 改用普通 Provider；FreeHub 仅支持状态/模型展示与真实调用测试 |
 | `NOT_FOUND` | 404 | 目标资源不存在 |
 | `CONFLICT` | 409 | 资源冲突（如重复 ID/前缀） |
 | `VALIDATION_ERROR` | 422 | 请求参数校验失败（message 含具体字段） |
-| `FREEHUB_NOT_READY` | 503 | WebHub 浏览器会话未就绪（**不会自动弹窗启动浏览器**）→ 先在 Web UI 手动就绪会话 |
+| `FREEHUB_NOT_READY` | 503 | FreeHub Provider 未就绪（无可用账号）（**不会自动弹窗启动浏览器**）→ 先在 Free Hub 面板添加账号 |
 | `RATE_LIMITED` | 429 | 并发 semaphore 超限（默认 8）→ 退避重试（`retryable: true`） |
 | `NO_AVAILABLE_KEY` | 502 | 无可用 Key |
 | `UPSTREAM_UNREACHABLE` | 502 | **上游网络不可达**（connection refused / DNS 失败 / 端口未监听），区别于 Key 配额耗尽 |

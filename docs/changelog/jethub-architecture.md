@@ -1,3 +1,7 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
+
+- jethub 代码零改动（FreeHub = jethub 单一家族）；仅 browserlaunch 注释清理；缺陷 20–24 历史记录原样保留。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。
+
 ## 2026-12-20 — R13 上游同步（pin `58b94521` → `badd46fa`）：既有渠道 P0–P2 修复 + 新增 deveco/qurwork 两家渠道（26 → 28 家）
 
 **范围**：同步 `ref/deepseek-harness-codearts` 自 `58b94521` 至 `badd46fa` 的 123 commits。分两批落地：既有渠道 P0–P2 修复 + 2 家新渠道全链路。

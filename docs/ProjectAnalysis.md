@@ -62,7 +62,7 @@
 |---|---|---|
 | "核心是 API 调度，优化它有乘数效应"（log.md:1082-1168） | **基本认同**。第 6 轮已核实：Assistant 回环主干、Gallery 进程内直调主干、Probe/测速有意旁路——乘数效应成立但有折扣（旁路不受重试/冷却保护） | ✅ 见 Q1 / §3.8 |
 | "WebView 可关闭、Go 常驻，类似 mihomo/Clash Verge"（log.md:998-1049） | **方向认同，细节待核实**。项目有 default/tray/webview/debug 多个构建变体 | 📄 `docs/build-variants.md`；❓ C1 |
-| "统一 Provider 协议 vs 每加一家复制一套逻辑"（log.md:1182-1198） | **前提基本不成立**：普通 provider 走 `entryFormat` 四分支统一构造（不是每家一套）；分化点在 **jethub/webhub 桥接**，它以"可选接口注入"方式接入（Augment/Customize/InterceptResponse），且存在请求头共享问题（F-05） | ✅ `upstream.go:74-252`（四分支 185-218；桥接分支 87-175） |
+| "统一 Provider 协议 vs 每加一家复制一套逻辑"（log.md:1182-1198） | **前提基本不成立**：普通 provider 走 `entryFormat` 四分支统一构造（不是每家一套）；分化点在 **jethub 桥接**（webhub 已于 2026-12-20 移除），它以"可选接口注入"方式接入（Augment/Customize/InterceptResponse），且存在请求头共享问题（F-05） | ✅ `upstream.go:74-252`（四分支 185-218；桥接分支 87-175） |
 | "请求生命周期含 缓存"（log.md:1245-1263） | **不成立**：主干上没有任何响应缓存查找/写入；唯一缓存是 Gemini `thought_signature`（功能性回填） | ✅ `forward_request.go` / `forward_retry.go` 全文无缓存逻辑；`forward_retry.go:160-162` 仅签名回填 |
 | "数据库损坏恢复"（log.md:803） | **不适用**：无数据库。等价问题是 `config.yaml` / `state.yaml` / `traces/*.jsonl` 损坏后的恢复 | 📄 AGENTS.md「关键设计决策 2」；见 Q2 |
 | "Capability System / 模型能力目录值得重构"（log.md:1220-1240） | **暂列为非目标**：偏功能扩展 | ❓ 低优先级 |
@@ -156,7 +156,7 @@ flowchart TD
 | 单目标重试 | `forward_retry.go`（`forwardWithRetry` + `forwardAttempt`） | 无限 `for` 循环；终止依赖：各错误分支向 `excludeKeyIDs` 追加，直至 `SelectKey` 失败；或有界计数器（queue ≤180、sameKey ≤4、stream_options 剥离 1 次）。第 16 轮（F-04）起单次 attempt 抽为 `forwardAttempt`（`attemptContext` 携参），返回三态 `attemptResult{next: retry/stop/abort, written, terminal}` |
 | 收尾 | `forwardAttempt` 单一 `defer` | `EntryTracker.Remove` + `DecInFlight` + `InflightUpdates.Signal()` 三件套由 attempt 函数内的**一个 `defer` 统一执行**（第 16 轮 F-04；原循环内手写约 10 处、marshal 分支漏 `DecInFlight` 的脆弱模式已消除）；key 选择失败路径不进 defer 作用域，无需清理 |
 | 上游构造 | `upstream.go:177-251` | Anthropic / Responses / Google / 默认 OpenAI 四分支；仅透传 `User-Agent` 与两个 ModelScope 头；`customheaders.Apply` + cline 特例 |
-| 桥接构造 | `upstream.go:87-175` | jethub/webhub：**客户端全部请求头作为出站头基底**；augmenter 可直接改 `r.Header`；`ResponseInterceptor` 可转为 Queue 重试 |
+| 桥接构造 | `upstream.go:87-175` | jethub：**客户端全部请求头作为出站头基底**；augmenter 可直接改 `r.Header`；`ResponseInterceptor` 可转为 Queue 重试 |
 | 流式回传 | `stream.go:43-154` | `Inflight.Register`（defer 注销）→ 写 200 → 清除写 deadline → 250ms ticker goroutine（`defer close(done)` 正确停止）→ `[DONE]` 后 500ms `AfterFunc` 关上游 body |
 | 上下文传播 | `forward_retry.go:237`、`upstream.go:121/205/212` | 上游请求使用客户端 `r.Context()`：**客户端断开 → 上游请求被取消**（Q4 前半部分答案） |
 

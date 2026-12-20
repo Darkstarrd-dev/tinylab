@@ -1,3 +1,7 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
+
+- FreeHubView 收缩为仅 JethubReady；IsFreeHubProvider/FreeHubKind jethub-only；FreeHubList 仅注册表视角（SiteDomain/Connected 字段删除、note 去 WebHub 描述）；18 工具/REST 路径/只读红线不变；freehub_test.go 重写为 jethub-only（只读断言原样）。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。
+
 # docs/changelog/harness-architecture.md — 变更日志
 
 > 本文件存放 `docs/harness-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。

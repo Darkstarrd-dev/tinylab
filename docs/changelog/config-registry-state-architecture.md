@@ -1,3 +1,7 @@
+## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
+
+- IsBridgedAPIType 仅剩 jethub（桥接 Provider 不落盘行为不变）；ResolveWebHubDir 删除；{configDir}/webhub/ 磁盘数据保留可手动清理。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。
+
 # config-registry-state-architecture.md — 变更日志
 
 > 本文件存放 `docs/config-registry-state-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。

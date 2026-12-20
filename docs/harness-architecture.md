@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-20，最终审核返工轮：MarkError COW + 流式别名归一 + 信封探测加固）：** `internal/harness/` 当前态 = 18 工具/端点单核 Service + MCP Streamable HTTP（2025-03-26）+ /api/harness REST + /.well-known/ai.json 自发现（含 buildCommit=vcs.revision 前 7 位）。本轮变更：TraceCache.MarkError 改 copy-on-write 替换指针（消除与 List 解锁后读指针的 Data Race，review_final_test.go race 测试实证）；InvokeStreamHTTP 先 normalizeInvokeRequest 再值拷贝（流式 body 不再丢 max_tokens/top_p 别名）；detectPayloadEnvelope 递归深度上限 8（超限对内层原文宽松嗅探兜底）+ applyLenientRetryHints 只扫前 64 KiB + mergeInnerRetryHints 合并 resourceLimited；handleMCPGetStream 写失败立即退出。安全红线不变（无明文 Key / FreeHub 只读 / WebHub 不弹窗 / Trace 媒体净化）。
+> **最后核对（2026-12-20，feat/freehub-adjust 阶段 A —— WebHub 移除）：** FreeHubView 收缩为仅 JethubReady（WebhubReady/FreeHubSnapshot 随 webhub 移除）；IsFreeHubProvider/FreeHubKind 不再识别 webhub APIType/前缀；FreeHubList 仅注册表视角（18 工具与 REST 路径不变，note 去掉 WebHub 503 描述）；只读红线 checkFreeHubWrite 与 FREEHUB_NOT_READY 守卫语义不变；freehub_test.go 重写为 jethub-only（只读断言原样保留）。上一轮（Harness 最终审核返工轮）过程叙述见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -10,8 +10,8 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - **零新增第三方依赖**：MCP Streamable HTTP 用标准库 `encoding/json` + `net/http` 实现（`mcp_handler.go`）。
 - **安全红线**（违反即返工级）：
   1. 任何接口/Trace 不返回明文 API Key（DTO 只有掩码 + 12 位 SHA-256 指纹）；
-  2. FreeHub（JetHub/WebHub）写操作一律 `403 FREEHUB_READ_ONLY`；WebHub 未就绪 `503 FREEHUB_NOT_READY`，绝不弹窗启动浏览器；
-  3. `config.yaml` 落盘跳过 jethub/webhub 动态桥接 Provider（`config.stripBridgedProviders`）；
+  2. FreeHub（JetHub）写操作一律 `403 FREEHUB_READ_ONLY`；未就绪 `503 FREEHUB_NOT_READY`，绝不触发登录/浏览器；
+  3. `config.yaml` 落盘跳过 jethub 动态桥接 Provider（`config.stripBridgedProviders`）；
   4. 多模态数据进入 RingBuffer/TraceCache/落盘前必经 `proxy.RedactBodyForTrace` 净化。
 
 ## 2. 端口模式
@@ -58,11 +58,11 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 
 ## 6. FreeHub 只读守卫
 
-`IsFreeHubProvider(p)`：`APIType∈{jethub,webhub}` 或 ID 前缀 `jethub-`/`webhub-`。
+`IsFreeHubProvider(p)`：`APIType==jethub` 或 ID 为 `jethub`/前缀 `jethub-`（大小写/空白归一；webhub 已移除）。
 
 - 写操作（provider/key/model create/update/delete/upsert）→ `403 FREEHUB_READ_ONLY`（在 Service 层第一道拦截）。
-- 探测/调用：JetHub 经进程内 ProxyHandler 真实桥接；WebHub 就绪（`ResolveSite` 成功）走真实调用，未就绪 → `503 FREEHUB_NOT_READY`，**绝不启动浏览器**（webhub 缺陷 24 约束）。
-- `freehub_list` 只读视图：JetHub 账号池状态/余额摘要 + WebHub 站点就绪态 + 各自可用模型列表。
+- 探测/调用：JetHub 经进程内 ProxyHandler 真实桥接；未就绪 → `503 FREEHUB_NOT_READY`，**绝不触发登录/浏览器**。
+- `freehub_list` 只读视图：JetHub 桥接 Provider 的前缀/可用模型列表/就绪状态（webhub 条目已随模块移除）。
 
 ## 7. pinnedKeyID 探活闭环（`proxy/pinned_key.go` + `service.go`）
 
