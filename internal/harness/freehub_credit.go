@@ -341,6 +341,21 @@ func effectiveClaimUnit(unit string) string {
 	return unit
 }
 
+// effectiveCoversToday 在**视图层**把 nil 解析为 ClaimOutcome 契约的显式含义
+// （coversToday 裁决续作，2026-12-21，管理员裁决 a）：nil = 属今日（契约缺省），
+// 视图显式化为 true——面向 AI 消费，显式 true/false 比「字段缺失+约定」更不易
+// 误读，与 unit ""→"credit" 是同一视图层归一模式（把契约缺省显式化）。
+// ⚠️ 归一**仅在 harness 视图层**：jethub 存储层保持如实（nil 原样落盘、
+// ClaimSnapshot 存储语义不变、各家 core claim 函数不动）；显式 false（如 qoder
+// 跨天轮次）原样保留。
+func effectiveCoversToday(c *bool) *bool {
+	if c == nil {
+		t := true
+		return &t
+	}
+	return c
+}
+
 // freeHubEnabledProviders 返回注册表中已启用的 jethub provider（枚举门控，
 // 与 freehub_list/availability_overview 同口径；禁用的不可见）。
 func (s *Service) freeHubEnabledProviders() []config.Provider {
@@ -414,7 +429,7 @@ func (s *Service) FreeHubBalance(req FreeHubBalanceRequest) (*FreeHubBalanceResp
 			latest := snaps[0]
 			view.LastClaim = &FreeHubLastClaimView{
 				AccountID: latest.AccountID, At: latest.At, BalanceAfter: latest.BalanceAfter,
-				Delta: latest.Delta, Unit: effectiveClaimUnit(latest.Unit), CoversToday: latest.CoversToday,
+				Delta: latest.Delta, Unit: effectiveClaimUnit(latest.Unit), CoversToday: effectiveCoversToday(latest.CoversToday),
 			}
 		}
 		out.Providers = append(out.Providers, view)

@@ -825,9 +825,10 @@ func TestFreeHubClaimSnapshotCarriesUnitCoversToday(t *testing.T) {
 }
 
 func TestFreeHubBalanceLastClaimUnitNormalized(t *testing.T) {
-	// P2-2：空 unit 快照（minimax 形态）→ lastClaim.unit 归一为 credit（与
-	// balance.groups[].unit 同口径）；coversToday 未设保持 nil（如实映射，
-	// 不谎造 true）。
+	// P2-2 + coversToday 裁决续作（管理员裁决 a）：空 unit 快照（minimax 形态，
+	// 无 unit / 无 coversToday 键）→ lastClaim.unit 归一为 credit（与
+	// balance.groups[].unit 同口径）、coversToday 视图层按契约 nil→true 显式化
+	// （存储层如实——jethub 仍落 nil，见 TestClaimSnapshotOldFormatDefaults）。
 	env := setupClaimEnv(t, testEnvOpts{})
 	fh := env.FH
 	ba := 371.05
@@ -844,7 +845,26 @@ func TestFreeHubBalanceLastClaimUnitNormalized(t *testing.T) {
 	if lc.Unit != "credit" {
 		t.Fatalf("lastClaim.unit = %q, want normalized credit", lc.Unit)
 	}
-	if lc.CoversToday != nil {
-		t.Fatalf("coversToday must stay nil (faithful) when unset, got %v", *lc.CoversToday)
+	if lc.CoversToday == nil || !*lc.CoversToday {
+		t.Fatalf("coversToday must be view-normalized to true when nil (contract nil=yes), got %v", lc.CoversToday)
+	}
+}
+
+func TestFreeHubBalanceLastClaimCoversTodayExplicitFalsePreserved(t *testing.T) {
+	// 裁决 a 的另一半：显式 false（如 qoder 跨天轮次）原样保留——视图层只
+	// 归一 nil，不动显式值。
+	env := setupClaimEnv(t, testEnvOpts{})
+	fh := env.FH
+	ba := 371.05
+	false := false
+	fh.RecordClaimSnapshot(ClaimSnapshotView{AccountID: claimAccOK, Provider: "jethub-minimax", At: 2000, BalanceAfter: &ba, Unit: "credit", Delta: 29, CoversToday: &false})
+	fh.SetBalanceSummary("jethub-minimax", BalanceSummaryView{Groups: []BalanceGroupView{{Unit: "credit", Total: 371.05}}}, nil)
+	resp, apiErr := env.Svc.FreeHubBalance(FreeHubBalanceRequest{ProviderID: "jethub-minimax"})
+	if apiErr != nil {
+		t.Fatal(apiErr)
+	}
+	lc := resp.Providers[0].LastClaim
+	if lc == nil || lc.CoversToday == nil || *lc.CoversToday != false {
+		t.Fatalf("explicit coversToday=false must be preserved, got %v", lc.CoversToday)
 	}
 }
