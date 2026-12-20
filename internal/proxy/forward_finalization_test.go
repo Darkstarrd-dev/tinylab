@@ -349,3 +349,59 @@ var (
 	_ RequestAugmenter    = (*queueRetryBridge)(nil)
 	_ ResponseInterceptor = (*queueRetryBridge)(nil)
 )
+
+// TestForwardWithRetry_QueueWaitBudgetTotal 验证排队等待**总预算**
+// （ref dd297ab）：单次等待受剩余预算约束、预算耗尽后仍发一次「最后一发」、
+// 再排队才 503 终态——总时长被预算约束，不随次数上限（180）无限增长。
+// 反向验证：去掉预算分支 ⇒ 180 次 × 500ms = 90s 才终态，本用例超时红。
+func TestForwardWithRetry_QueueWaitBudgetTotal(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer upstream.Close()
+
+	provider := config.Provider{
+		ID: "jethub-codearts", Name: "CodeArts (Free Hub)", Prefix: "codearts",
+		BaseURL: upstream.URL, APIType: "jethub", IsActive: true,
+		Keys:   []config.Key{{ID: "acct-1", Key: "tok-1", Name: "Account 1", IsActive: true, Priority: 1}},
+		Models: []config.ModelDef{{ID: "deepseek-v4-flash"}},
+	}
+	cfg := &config.Config{
+		Providers: []config.Provider{provider},
+		Rotation:  config.RotationConfig{Strategy: "fill-first", MaxRetries: 1, BackoffMaxSec: 300},
+	}
+	reg := registry.New(cfg)
+	rb := usage.New(100)
+	h := New(reg, rotation.New(reg, &cfg.Rotation), combo.New(reg), rb, usage.NewQuotaTracker(), console.New(100), 0)
+	// 注入小预算：120ms。桥接器每次都给 500ms 排队建议。
+	oldBudget := maxQueueWaitBudgetMS
+	maxQueueWaitBudgetMS = 120
+	t.Cleanup(func() { maxQueueWaitBudgetMS = oldBudget })
+	h.SetRequestAugmenter(&queueRetryBridge{delayMs: 500})
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	w := httptest.NewRecorder()
+	parsed := map[string]any{"model": "deepseek-v4-flash", "messages": []any{}}
+
+	start := time.Now()
+	ok, _ := h.forwardWithRetry(w, req, "jethub-codearts", "deepseek-v4-flash", "/v1/chat/completions", nil, parsed, false, 1, "", "CodeArts", combo.EntryFormatOpenAI, "", "")
+	elapsed := time.Since(start)
+
+	// 终态 503 是「已写响应」路径：契约返回 (true, reqID)。
+	if !ok {
+		t.Fatal("expected the terminal 503 to be written (ok=true)")
+	}
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", w.Code)
+	}
+	if body := w.Body.String(); !strings.Contains(body, "queue timeout") {
+		t.Fatalf("expected queue-timeout message, got %q", body)
+	}
+	// 预算 120ms：第一段等待被夹到 120ms（而非上游建议的 500ms），加上
+	// 「最后一发」的两次即时重发，总耗时应远小于无预算时的 90s。
+	if elapsed > 5*time.Second {
+		t.Fatalf("queue wait not bounded by budget: elapsed %v", elapsed)
+	}
+}

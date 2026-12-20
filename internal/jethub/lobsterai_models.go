@@ -320,7 +320,7 @@ func lobsteraiModelsToTable(models []lobsteraiRemoteModel, nowMs int64) ModelTab
 	return table
 }
 
-func (m *Manager) lobsteraiFetchRemoteModels(ctx context.Context, cred *LobsteraiCredential) (ModelTable, error) {
+func (m *Manager) lobsteraiFetchRemoteModels(ctx context.Context, accountID string, cred *LobsteraiCredential) (ModelTable, error) {
 	urlStr := lobsteraiProduct.Endpoint + lobsteraiModelsPath
 	if q := lobsteraiBuildModelsQuery(cred, lobsteraiProduct.ClientVersion); q != "" {
 		urlStr += "?" + q
@@ -344,6 +344,21 @@ func (m *Manager) lobsteraiFetchRemoteModels(ctx context.Context, cred *Lobstera
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// 403 + 40302（accountAccess 受限）⇒ 结构化限制错误（ref 1710a0c：
+		// 目录 40302 是**账号级**限制，不是网络/凭据故障）。⚠️ 只认
+		// code=40302 的 JSON 信封；普通 403 仍按状态码报错（dd7878f：
+		// 403 恢复旧路径）。
+		if resp.StatusCode == http.StatusForbidden {
+			var body map[string]any
+			if json.Unmarshal(raw, &body) == nil {
+				if reason := lobsteraiRestrictionReason(body); reason != "" {
+					// 目录侧的账号级限制：就地标该账号 policyBlockedAtMs
+					// （下一轮目录与访问/续期都会跳过它），返回安全文案。
+					m.markLobsteraiPolicyBlocked(accountID, reason)
+					return nil, fmt.Errorf("%s", reason)
+				}
+			}
+		}
 		return nil, fmt.Errorf("lobsterai: 远端模型目录 HTTP %d", resp.StatusCode)
 	}
 	parsed := parseLobsteraiModels(raw)
@@ -370,12 +385,19 @@ func (m *Manager) lobsteraiRemoteModels(ctx context.Context) ModelTable {
 		return nil // 并发去重：后来者直接回落兜底表
 	}
 	var cred *LobsteraiCredential
+	var credAccount string
 	for _, acc := range m.Accounts("lobsterai") {
 		if !acc.Enabled {
 			continue
 		}
+		// 受限账号跳过（ref 1710a0c：恢复前暂停重查——它的目录查询必然
+		// 再撞 40302）。
+		if acc.PolicyBlockedAtMs > 0 {
+			continue
+		}
 		if c, err := m.lobsteraiCredentialFor(acc.ID); err == nil && c.AccessToken != "" {
 			cred = c
+			credAccount = acc.ID
 			break
 		}
 	}
@@ -386,7 +408,7 @@ func (m *Manager) lobsteraiRemoteModels(ctx context.Context) ModelTable {
 	lobsteraiCatalogCache.inflight = true
 	lobsteraiCatalogCache.Unlock()
 
-	table, err := m.lobsteraiFetchRemoteModels(ctx, cred)
+	table, err := m.lobsteraiFetchRemoteModels(ctx, credAccount, cred)
 
 	lobsteraiCatalogCache.Lock()
 	lobsteraiCatalogCache.inflight = false

@@ -278,8 +278,9 @@ func TestQoderInterceptResponseHTTPQueueAndBilling(t *testing.T) {
 	// ② 顶层 code 是 403、10605 嵌在 message 里的双层形态（第三次回归）。
 	nested := `{"code":403,"message":"{\"code\":\"10605\",\"message\":\"{\\\"isQueued\\\":true,\\\"retryAfterSeconds\\\":30}\"}","type":"model_error"}`
 	_, ms2, err2 := m.qoderInterceptResponse(resp(403, nested), "qoder", "a1", "qfmodel", true)
-	if err2 != nil || ms2 != QueueMaxDelayMS {
-		t.Fatalf("nested 403 queue must clamp to 10s: ms=%d err=%v", ms2, err2)
+	// ⚠️ 不再封顶（ref dd297ab）：上游建议 30s 就等 30s（总预算由代理侧管）。
+	if err2 != nil || ms2 != 30000 {
+		t.Fatalf("nested 403 queue must honour the server's 30s: ms=%d err=%v", ms2, err2)
 	}
 	// ③ 计费 110 → 不可重试的 BillingLockError（不能落在 SERVER 白重试）。
 	_, _, err3 := m.qoderInterceptResponse(resp(403, `{"code":110,"message":"Billing daily count exceeded"}`), "qoder", "a1", "qfmodel", true)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -204,6 +205,55 @@ func codeartsEnvelopeCode(doc map[string]any) (int, bool) {
 	return 0, false
 }
 
+// codeartsStrictCode 严格解析业务码：只认 JSON 数值与**整数数字字符串**
+// （ref 38387b4：Number.isSafeInteger 口径）；其它形态（浮点字符串、
+// 布尔、对象等）一律非法。
+func codeartsStrictCode(v any) (int, bool) {
+	switch t := v.(type) {
+	case float64:
+		if t != math.Trunc(t) || math.IsInf(t, 0) || math.IsNaN(t) {
+			return 0, false
+		}
+		return int(t), true
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(t)); err == nil {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// codeartsCheckEnvelope 严格校验 ops 活动信封（ref 38387b4 unwrapSnapEnvelope
+// 的 requireEnvelope 形态）：活动/领取/确认**必须**有合法 code 与对象 data。
+//
+// ⚠️ 只有账户查询（statistics/plugin 裸对象）允许无 code；领取/确认缺
+// code 不能退化成裸对象成功——那会把「活动未开始/异常业务码」误报成
+// 「领取成功」。
+//
+// 返回：code（即便 !ok 也给出，供 40001 幂等判定）、data、失败文案、ok。
+func codeartsCheckEnvelope(doc map[string]any) (int, map[string]any, string, bool) {
+	if doc == nil {
+		return -1, nil, "响应不是对象", false
+	}
+	rawCode, present := doc["code"]
+	if !present || rawCode == nil {
+		return -1, nil, "响应缺少 code 字段", false
+	}
+	code, valid := codeartsStrictCode(rawCode)
+	if !valid {
+		return -1, nil, "响应 code 字段无效", false
+	}
+	if code != 0 {
+		msg := firstNonEmpty(strOf(doc["message"]), strOf(doc["msg"]), fmt.Sprintf("业务码 %d", code))
+		return code, nil, msg, false
+	}
+	dataMap, ok := doc["data"].(map[string]any)
+	if !ok {
+		return 0, nil, "响应缺少 data 字段", false
+	}
+	return 0, dataMap, "", true
+}
+
 // ClaimCodeArtsDaily executes the full daily check-in flow for one account:
 // 1) account-type info; 2) activity list; 3) claimable check; 4) claim (40001 → already-claimed);
 // 5) confirm when the response carries an id.
@@ -277,19 +327,27 @@ func (m *Manager) ClaimCodeArtsDaily(ctx context.Context, accountID string) (*Cl
 		}
 		return nil, err
 	}
-	if code, has := codeartsEnvelopeCode(claimResult); has && code != 0 {
+	// ⚠️ 领取响应严格校验（ref 38387b4）：必须有合法 code 与对象 data。
+	// 缺 code / 非法 code / 缺 data 一律 failed——绝不退化成「领取成功」。
+	code, dataMap, msg, ok := codeartsCheckEnvelope(claimResult)
+	if !ok {
 		if code == codeartsAlreadyClaimedCode {
 			return &ClaimOutcome{Kind: "already-claimed", Message: "今天已领取"}, nil
 		}
-		msg := firstNonEmpty(strOf(claimResult["message"]), strOf(claimResult["msg"]), fmt.Sprintf("业务码 %d", code))
 		return &ClaimOutcome{Kind: "failed", Message: msg}, nil
 	}
-	// Confirm when the server requires it (benefit.id != null); a confirm
-	// failure does NOT fail the claim (credits are already pending).
-	if dataMap, _ := claimResult["data"].(map[string]any); dataMap != nil {
-		if _, hasID := dataMap["id"]; hasID && dataMap["id"] != nil {
-			confirmBody := fmt.Sprintf(`{"campaignId":%q}`, campaignID)
-			_, _ = m.codeartsSignedPost(ctx, cred, codeartsSnapBase()+codeartsOpsConfirmPath, confirmBody, snapExtras)
+	// 服务端要求确认时才补 confirm（IDE 判据：benefit.id !== null）。
+	// ⚠️ 请求受理不等于已经到账（ref 38387b4）：确认失败必须如实透出，
+	// 不得计入领取收益或今日完成；本次**不**自动重发 claim（结果不确定
+	// 时不重复执行写操作）。
+	if id, hasID := dataMap["id"]; hasID && id != nil {
+		confirmBody := fmt.Sprintf(`{"campaignId":%q}`, campaignID)
+		confirmResult, cerr := m.codeartsSignedPost(ctx, cred, codeartsSnapBase()+codeartsOpsConfirmPath, confirmBody, snapExtras)
+		if cerr != nil {
+			return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("领取请求已受理，但积分确认失败，尚不能确认到账：%v。请在官方客户端核对待确认权益。", cerr)}, nil
+		}
+		if _, _, cmsg, cok := codeartsCheckEnvelope(confirmResult); !cok {
+			return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("领取请求已受理，但积分确认失败，尚不能确认到账：%s。请在官方客户端核对待确认权益。", cmsg)}, nil
 		}
 	}
 	return &ClaimOutcome{Kind: "claimed", Credit: claimCreditOf(claimResult, daily)}, nil

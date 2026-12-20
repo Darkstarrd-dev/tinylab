@@ -47,8 +47,17 @@ func (m *Manager) lobsteraiRequest(ctx context.Context, cred *LobsteraiCredentia
 		if resp.StatusCode == 401 || resp.StatusCode == 403 {
 			return nil, fmt.Errorf("凭据已失效（HTTP %d），请重新登录该账号", resp.StatusCode)
 		}
-		snippet := strings.Join(strings.Fields(string(data[:minInt(len(data), 80)])), " ")
+		// 非 JSON 响应（网关 HTML 等）：脱敏后才可外显（ref a47852c）。
+		snippet := lobsteraiSafeMessage(string(data[:minInt(len(data), 200)]), "", 120)
+		if snippet == "" {
+			return nil, fmt.Errorf("服务端返回了非 JSON 响应（HTTP %d）", resp.StatusCode)
+		}
 		return nil, fmt.Errorf("服务端返回了非 JSON 响应（HTTP %d）：%s", resp.StatusCode, snippet)
+	}
+	// 账号级限制识别（40302 / accountAccess.state / 受限话术）：结构化错误，
+	// 由调用方标 policyBlockedAtMs（绝不在这里改写账号状态）。
+	if reason := lobsteraiRestrictionReason(parsed); reason != "" {
+		return nil, &lobsteraiRestrictionError{Reason: reason}
 	}
 	return parsed, nil
 }
@@ -91,13 +100,18 @@ func (m *Manager) fetchLobsteraiSlot(ctx context.Context, cred *LobsteraiCredent
 // ClaimLobsteraiDaily runs the full three-step check-in. The seven-step
 // judgement keeps business states distinct from real failures.
 func (m *Manager) ClaimLobsteraiDaily(ctx context.Context, accountID string) (*ClaimOutcome, error) {
+	if acc, ok := m.FindAccount(accountID); ok {
+		if reason := lobsteraiPolicyBlockedReason(acc); reason != "" {
+			return &ClaimOutcome{Kind: "failed", Message: reason}, nil
+		}
+	}
 	cred, err := m.lobsteraiCredentialFor(accountID)
 	if err != nil {
 		return nil, err
 	}
 	slot, err := m.fetchLobsteraiSlot(ctx, cred)
 	if err != nil {
-		return nil, fmt.Errorf("活动槽位查询失败：%w", err)
+		return nil, m.handleLobsteraiRestriction(accountID, fmt.Errorf("活动槽位查询失败：%w", err))
 	}
 	if slot.SlotState != lobsteraiSlotAvailableState || slot.ActivityCode == "" {
 		return &ClaimOutcome{Kind: "inactive", Message: fmt.Sprintf("无可用活动（slotState=%s）", slot.SlotState)}, nil
@@ -109,11 +123,11 @@ func (m *Manager) ClaimLobsteraiDaily(ctx context.Context, accountID string) (*C
 		lobsteraiActivitiesPath+"/"+url.PathEscape(slot.ActivityCode)+"/context?"+q.encode(),
 		http.MethodGet, "")
 	if err != nil {
-		return nil, fmt.Errorf("活动上下文查询失败：%w", err)
+		return nil, m.handleLobsteraiRestriction(accountID, fmt.Errorf("活动上下文查询失败：%w", err))
 	}
 	ctxData, _, msg, ok := lobsteraiEnvelope(ctxBody)
 	if !ok {
-		return nil, fmt.Errorf("活动上下文失败：%s", msg)
+		return nil, fmt.Errorf("活动上下文失败：%s", lobsteraiSafeMessage(msg, "上游返回业务错误", 160))
 	}
 	state, _ := ctxData["state"].(map[string]any)
 	if state == nil {
@@ -140,11 +154,11 @@ func (m *Manager) ClaimLobsteraiDaily(ctx context.Context, accountID string) (*C
 		lobsteraiActivitiesPath+"/"+url.PathEscape(slot.ActivityCode)+"/actions/check_in",
 		http.MethodPost, string(claimPayload))
 	if err != nil {
-		return nil, err
+		return nil, m.handleLobsteraiRestriction(accountID, err)
 	}
 	claimData, code, msg, ok := lobsteraiEnvelope(claimBody)
 	if !ok {
-		return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("%s（code=%d）", msg, code)}, nil
+		return &ClaimOutcome{Kind: "failed", Message: fmt.Sprintf("%s（code=%d）", lobsteraiSafeMessage(msg, "签到失败", 160), code)}, nil
 	}
 	result, _ := claimData["result"].(map[string]any)
 	if result == nil {
@@ -170,17 +184,24 @@ func (m *Manager) ClaimLobsteraiDaily(ctx context.Context, accountID string) (*C
 // account). Face-value inference: same-group effective packages share a
 // fixed face; the group's max remaining acts as the face value.
 func (m *Manager) LobsteraiBalance(ctx context.Context, accountID string) (*CreditBalance, error) {
+	// 受限账号暂停访问（ref c86d0dd guardedLobsteraiFetch 同款：目录/积分/
+	// 签到三类 JSON 请求都暂停）。⚠️ 只看 policyBlockedAtMs，不看 enabled。
+	if acc, ok := m.FindAccount(accountID); ok {
+		if reason := lobsteraiPolicyBlockedReason(acc); reason != "" {
+			return nil, fmt.Errorf("%s", reason)
+		}
+	}
 	cred, err := m.lobsteraiCredentialFor(accountID)
 	if err != nil {
 		return nil, err
 	}
 	body, err := m.lobsteraiRequest(ctx, cred, lobsteraiProfilePath, http.MethodGet, "")
 	if err != nil {
-		return nil, err
+		return nil, m.handleLobsteraiRestriction(accountID, err)
 	}
 	data, _, msg, ok := lobsteraiEnvelope(body)
 	if !ok {
-		return nil, fmt.Errorf("余额查询失败：%s", msg)
+		return nil, fmt.Errorf("余额查询失败：%s", lobsteraiSafeMessage(msg, "上游返回业务错误", 160))
 	}
 	out := &CreditBalance{Packages: []CreditPackage{}}
 	items, _ := data["creditItems"].([]any)

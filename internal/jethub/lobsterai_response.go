@@ -177,14 +177,15 @@ func lobsteraiClassifyInStreamError(resp *http.Response, upstreamModel, msg stri
 	if lobsteraiIsSessionDead(msg) {
 		return nil, 0, fmt.Errorf("lobsterai: 账号认证失效（请重新登录）：%s", msg)
 	}
-	return nil, 0, fmt.Errorf("lobsterai: 上游流内错误：%s", msg)
+	// 错误文案脱敏后才可外显（ref a47852c：token/cookie/email/phone 等正则打码）。
+	return nil, 0, fmt.Errorf("lobsterai: 上游流内错误：%s", lobsteraiSafeMessage(msg, "上游返回未知错误", 160))
 }
 
 // lobsteraiInterceptResponse 是 LobsterAI 响应侧拦截器（供 Manager.InterceptResponse 分发）：
 //   - HTTP >= 400（含 400/402）：识别中文/英文额度耗尽返回 BillingLockError，其余归还 resp.Body；
 //   - HTTP 200 SSE：peek 首帧识别流内错误帧（额度/认证/业务错），正常流还原字节透传；
 //   - HTTP 200 非流式：检查非流式 JSON 错误信封，正常响应原样还原透传。
-func (m *Manager) lobsteraiInterceptResponse(resp *http.Response, upstreamModel string, isStream bool) (io.Reader, int64, error) {
+func (m *Manager) lobsteraiInterceptResponse(resp *http.Response, accountID, upstreamModel string, isStream bool) (io.Reader, int64, error) {
 	if resp == nil {
 		return nil, 0, nil
 	}
@@ -194,6 +195,17 @@ func (m *Manager) lobsteraiInterceptResponse(resp *http.Response, upstreamModel 
 			return nil, 0, nil
 		}
 		text := string(raw)
+		// 账号级限制识别（40302 / accountAccess.state / 受限话术；ref
+		// 1710a0c/c86d0dd）：标 policyBlockedAtMs（绝不改写 enabled）并透出
+		// 安全文案——该账号已被移出选号池，其它账号不受影响。
+		var body map[string]any
+		if json.Unmarshal(raw, &body) == nil {
+			if reason := lobsteraiRestrictionReason(body); reason != "" {
+				_ = resp.Body.Close()
+				m.markLobsteraiPolicyBlocked(accountID, reason)
+				return nil, 0, fmt.Errorf("%s", reason)
+			}
+		}
 		if lobsteraiIsHardCredit(resp.StatusCode, text) {
 			_ = resp.Body.Close()
 			return nil, 0, &upstreamerr.BillingLockError{
@@ -211,6 +223,11 @@ func (m *Manager) lobsteraiInterceptResponse(resp *http.Response, upstreamModel 
 		peeked, firstPayload, _ := lobsteraiPeekFirstDataLine(resp.Body)
 		if firstPayload != "" {
 			if errMsg, isErr := lobsteraiExtractErrorPayload(firstPayload); isErr {
+				if reason := lobsteraiRestrictionReasonFromText(firstPayload); reason != "" {
+					_ = resp.Body.Close()
+					m.markLobsteraiPolicyBlocked(accountID, reason)
+					return nil, 0, fmt.Errorf("%s", reason)
+				}
 				return lobsteraiClassifyInStreamError(resp, upstreamModel, errMsg)
 			}
 		}
@@ -223,6 +240,10 @@ func (m *Manager) lobsteraiInterceptResponse(resp *http.Response, upstreamModel 
 		return nil, 0, nil
 	}
 	if errMsg, isErr := lobsteraiExtractErrorPayload(string(raw)); isErr {
+		if reason := lobsteraiRestrictionReasonFromText(string(raw)); reason != "" {
+			m.markLobsteraiPolicyBlocked(accountID, reason)
+			return nil, 0, fmt.Errorf("%s", reason)
+		}
 		return lobsteraiClassifyInStreamError(resp, upstreamModel, errMsg)
 	}
 	return bytes.NewReader(raw), 0, nil

@@ -12,9 +12,25 @@ import (
 	"github.com/tinylab/tinylab/internal/util"
 )
 
-// maxQueueAttempts caps queue-wait resends per client request (the jethub
-// convention: 10s delay cap × 180 ≈ 30min upper bound).
+// maxQueueAttempts caps queue-wait resends per client request. ⚠️ 防御性兜底：
+// 单次等待已不再封顶 10s（ref dd297ab），总时长的真正约束是
+// maxQueueWaitBudgetMS；本上限只防「上游永远不给延迟字段 + 兜底等待」的
+// 极端空转。
 const maxQueueAttempts = 180
+
+// maxQueueWaitBudgetMS 是单个客户端请求的排队等待**总预算**（ms，默认 300s，
+// 对齐上游 DSH_QODER_QUEUE_TIMEOUT_MS 的缺省值，ref dd297ab）。
+//
+// 为什么必须有：单次等待的 10s 封顶删除后，一次等待可以等于上游建议的完整
+// 值（60s 起步），仅靠次数上限已约束不了总时长（180 × 60s = 3h）。
+// 预算语义（与上游一致）：
+//   - 单次等待 = min(上游建议, 剩余预算)；
+//   - 预算耗尽才是终态（503）；
+//   - 上一段等待刚好用尽预算 ⇒ 仍允许**一次**「最后一发」重发（否则最后
+//     那段等待就白等了——队列可能恰好在其中放行），最后一发再排队才终态。
+//
+// 声明为 var 仅供测试注入小预算（生产路径只读）。
+var maxQueueWaitBudgetMS = int64(300_000)
 
 // maxSameKeyRetries caps SameKeyRetryError resends per client request. The
 // bridge guards its own retry (e.g. CodeArts drops the rejected benefit
@@ -37,8 +53,17 @@ type retryState struct {
 	requestLogged  bool
 	// queueAttempts counts queue-wait resends (server-specified transient
 	// delays, e.g. Qoder 10605). Capped independently of maxRetries: queueing
-	// is normal operation, not a failure — 10s cap × 180 attempts ≈ 30min.
+	// is normal operation, not a failure. The real bound on total elapsed time
+	// is maxQueueWaitBudgetMS (queueWaitedMS below), not this counter.
 	queueAttempts int
+	// queueWaitedMS accumulates the actually-waited queue time (ms) for this
+	// client request; capped by maxQueueWaitBudgetMS (ref dd297ab).
+	queueWaitedMS int64
+	// queueFinalAttempt marks that the previous wait exhausted the budget and
+	// ONE final resend is still allowed (ref dd297ab finalAttemptPending):
+	// without it the last wait segment would be wasted — the queue may happen
+	// to release during it.
+	queueFinalAttempt bool
 	// sameKeyRetries counts SameKeyRetryError resends (bridge-applied fixes,
 	// e.g. dropping a rejected signed header once). Immediate, same key.
 	sameKeyRetries int

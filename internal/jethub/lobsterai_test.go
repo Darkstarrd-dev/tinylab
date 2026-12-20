@@ -492,7 +492,7 @@ func TestLobsteraiInterceptResponse(t *testing.T) {
 			Header:     http.Header{},
 			Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"` + msg + `"}}`)),
 		}
-		_, _, err := m.lobsteraiInterceptResponse(resp, "kimi-k3", true)
+		_, _, err := m.lobsteraiInterceptResponse(resp, "", "kimi-k3", true)
 		var ble *upstreamerr.BillingLockError
 		if !errors.As(err, &ble) {
 			t.Fatalf("msg=%q must yield BillingLockError, got %T (%v)", msg, err, err)
@@ -506,7 +506,7 @@ func TestLobsteraiInterceptResponse(t *testing.T) {
 		Header:     http.Header{},
 		Body:       io.NopCloser(strings.NewReader(origBody)),
 	}
-	r, _, err := m.lobsteraiInterceptResponse(resp400, "kimi-k3", false)
+	r, _, err := m.lobsteraiInterceptResponse(resp400, "", "kimi-k3", false)
 	if err != nil || r != nil {
 		t.Fatalf("non-quota 400 must pass through, got r=%v err=%v", r, err)
 	}
@@ -521,7 +521,7 @@ func TestLobsteraiInterceptResponse(t *testing.T) {
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader("data: {\"error\":{\"message\":\"免费额度已用完\"}}\n\n")),
 	}
-	_, _, err = m.lobsteraiInterceptResponse(sseQuota, "kimi-k3", true)
+	_, _, err = m.lobsteraiInterceptResponse(sseQuota, "", "kimi-k3", true)
 	var ble *upstreamerr.BillingLockError
 	if !errors.As(err, &ble) {
 		t.Fatalf("in-stream quota error must yield BillingLockError, got %v", err)
@@ -534,7 +534,7 @@ func TestLobsteraiInterceptResponse(t *testing.T) {
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
 		Body:       io.NopCloser(strings.NewReader(normalSSE)),
 	}
-	reader, _, err := m.lobsteraiInterceptResponse(sseOK, "kimi-k3", true)
+	reader, _, err := m.lobsteraiInterceptResponse(sseOK, "", "kimi-k3", true)
 	if err != nil || reader == nil {
 		t.Fatalf("normal SSE must pass through, reader=%v err=%v", reader, err)
 	}

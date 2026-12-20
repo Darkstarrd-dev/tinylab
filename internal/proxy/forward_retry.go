@@ -485,19 +485,53 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		}
 		// Server-specified queue delay (e.g. Qoder 10605): wait and resend
 		// with the SAME key. Not a key failure — no cooldown, no
-		// exclusion. Attempts are capped (10s cap × 180 ≈ 30min).
+		// exclusion. Bounded by the TOTAL time budget (maxQueueWaitBudgetMS,
+		// default 300s) — the per-wait 10s cap was removed upstream (ref
+		// dd297ab: capping a 60s queue into 6 resends makes every resend
+		// re-queue). Attempts remain a defensive cap only.
 		var qre *QueueRetryError
 		if errors.As(err, &qre) {
-			at.state.queueAttempts++
-			if at.state.queueAttempts > maxQueueAttempts {
-				writeProxyError(w, at.reqID, sel, http.StatusServiceUnavailable, fmt.Sprintf("upstream queue timeout (%d attempts)", maxQueueAttempts))
-				// Our retry budget is exhausted: this 503 is the final
-				// response (written=true) — the caller must not add a 502.
-				return attemptResult{next: outcomeStop, written: true}
-			}
 			wait := qre.RetryAfter
 			if wait <= 0 {
 				wait = time.Second
+			}
+			// ⚠️ 预算判定必须先于次数判定（ref dd297ab）：预算耗尽是终态语义，
+			// 次数上限只是防御性兜底——反过来写会让「180 次空转」在绝大多数
+			// 情况下先生效，使总预算形同虚设。
+			remaining := maxQueueWaitBudgetMS - at.state.queueWaitedMS
+			if remaining <= 0 {
+				if at.state.queueFinalAttempt {
+					// 消费「最后一发」资格：不再等待、立即重发一次（否则最后
+					// 那段等待就白等了——队列可能恰好在其中放行）。这一发之后
+					// 若仍排队，下面 else 分支落终态。
+					at.state.queueFinalAttempt = false
+					wait = 0
+				} else {
+					// 「最后一发」已经发过仍排队 ⇒ 排队真正终态（预算用尽后
+					// 还重发了一次，上游依旧排队，这就是终态证据）。
+					writeProxyError(w, at.reqID, sel, http.StatusServiceUnavailable,
+						fmt.Sprintf("upstream queue timeout (waited %dms over %d attempts)", at.state.queueWaitedMS, at.state.queueAttempts))
+					// Our retry budget is exhausted: this 503 is the final
+					// response (written=true) — the caller must not add a 502.
+					return attemptResult{next: outcomeStop, written: true}
+				}
+			} else {
+				if int64(wait.Milliseconds()) > remaining {
+					// 单次等待受**剩余预算**约束（不是固定常量）——这就是
+					// 「60s 队列不再被切成 6 段」的实现要点。
+					wait = time.Duration(remaining) * time.Millisecond
+				}
+				at.state.queueWaitedMS += wait.Milliseconds()
+				at.state.queueAttempts++
+				if at.state.queueAttempts > maxQueueAttempts {
+					writeProxyError(w, at.reqID, sel, http.StatusServiceUnavailable, fmt.Sprintf("upstream queue timeout (%d attempts)", maxQueueAttempts))
+					return attemptResult{next: outcomeStop, written: true}
+				}
+				if at.state.queueWaitedMS >= maxQueueWaitBudgetMS {
+					// 这一段等待刚好用尽预算 ⇒ 给下一轮发一次「最后一发」资格
+					// （不再等待、立即重发；见上）。
+					at.state.queueFinalAttempt = true
+				}
 			}
 			at.h.logger.Warn("[%s] %s/%s: 排队中（服务端要求等 %s，第 %d 次）→ 等待后重试同一 Key", at.logTag, at.dispName, at.upstreamModel, wait, at.state.queueAttempts)
 			select {

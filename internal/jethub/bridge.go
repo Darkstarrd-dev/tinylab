@@ -229,6 +229,13 @@ func (b *Bridge) SyncKeys(provider string) error {
 		if !a.Enabled {
 			continue
 		}
+		// 上游受限账号（policyBlockedAtMs，如 LobsterAI 40302）不进选号池：
+		// 继续发请求只会连续撞限制、加重风控（ref c86d0dd 暂停访问）。
+		// ⚠️ 与手动停用（Enabled=false，上面已过滤）是两回事：手动停用是
+		// 用户意图，上游受限是服务端事实，标记方绝不改写 Enabled。
+		if a.PolicyBlockedAtMs > 0 {
+			continue
+		}
 		// 永久积分锁（用户开启且已实测该账号零临时/每日积分）⇒ 跳过不进路由选号池，
 		// 避免烧掉永久积分。未查过余额的账号按未知放行，不误杀。
 		if b.m.IsBlockedByPermanentLock(provider, a.ID) {

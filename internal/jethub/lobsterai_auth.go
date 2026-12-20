@@ -141,13 +141,19 @@ func (m *Manager) lobsteraiRefreshOnce(ctx context.Context, cred *LobsteraiCrede
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("LobsterAI refresh 响应不是 JSON（HTTP %d）", resp.StatusCode)
 	}
+	// 账号级限制识别（40302 / accountAccess.state / 受限话术）：结构化错误，
+	// 由 RefreshLobsteraiAccount 标 policyBlockedAtMs。⚠️ 先于信封判定
+	// （上游同款：任何响应形态的受限都要识别，不等信封失败）。
+	if reason := lobsteraiRestrictionReason(parsed); reason != "" {
+		return nil, &lobsteraiRestrictionError{Reason: reason}
+	}
 	envData, envCode, envMsg, ok := lobsteraiEnvelope(parsed)
 	if !ok {
 		// LobsterAI 网关有时以 HTTP 200 包裹业务终态码 40100/40101。
 		if envCode == 40100 || envCode == 40101 {
 			return nil, ErrRefreshTokenExpired
 		}
-		return nil, fmt.Errorf("LobsterAI refresh 失败：%s", envMsg)
+		return nil, fmt.Errorf("LobsterAI refresh 失败：%s", lobsteraiSafeMessage(envMsg, "上游返回业务错误", 160))
 	}
 	payload := parseLobsteraiTokenPayload(envData)
 	if payload.AccessToken == "" {
@@ -237,8 +243,12 @@ func (m *Manager) CompleteLobsteraiLogin(accountID string, cred *LobsteraiCreden
 		return err
 	}
 	// 账号昵称 = 手机号掩码归一化（服务端把手机号当昵称下发）。
+	// 重新登录 ⇒ 清除上游受限标记（新凭据对应新的账号状态判定；旧标记只
+	// 应约束旧凭据）。⚠️ 仍不改写 Enabled。
 	_ = m.UpdateAccount(accountID, func(a *Account) {
 		a.Nickname = LobsteraiDisplayNickname(cred.Nickname, acc.ID)
+		a.PolicyBlockedAtMs = 0
+		a.PolicyBlockedMessage = ""
 	})
 	return nil
 }
@@ -251,6 +261,19 @@ func (m *Manager) RefreshLobsteraiAccount(ctx context.Context, accountID string)
 	if !ok {
 		return ErrNotFound
 	}
+	// 受限账号暂停续期（ref c86d0dd：policyBlockedAtMs 命中 ⇒ 不发续期请求）。
+	// ⚠️ 不看 enabled：手动停用的账号仍要能后台续期（凭据不能烂掉）。
+	if reason := lobsteraiPolicyBlockedReason(acc); reason != "" {
+		return fmt.Errorf("%s（已暂停续期）", reason)
+	}
+	// 并发续期按账号合并（ref a47852c runRefresh）：同账号第二个续期请求
+	// 不重复发 HTTP——在途成功则复用，在途失败才自己再走一次。
+	return lobsteraiRefreshGates.do(acc.CredentialRef, func() error {
+		return m.refreshLobsteraiAccountLocked(ctx, accountID, &acc)
+	})
+}
+
+func (m *Manager) refreshLobsteraiAccountLocked(ctx context.Context, accountID string, acc *Account) error {
 	mu := m.refreshLockFor("lobsterai", acc.CredentialRef)
 	mu.Lock()
 	defer mu.Unlock()
@@ -268,6 +291,10 @@ func (m *Manager) RefreshLobsteraiAccount(ctx context.Context, accountID string)
 	}
 	refreshed, err := m.lobsteraiRefreshOnce(ctx, &cred, lobsteraiProduct.ClientVersion)
 	if err != nil {
+		// 账号级限制：标 policyBlockedAtMs（绝不改写 enabled）并透出安全文案。
+		if handled := m.handleLobsteraiRestriction(accountID, err); handled != err {
+			return handled
+		}
 		if err == ErrRefreshTokenExpired {
 			// 判终态前先重读：若他处已轮换出新 refresh_token，不作废账号。
 			if latestRaw, exists := m.Credential(acc.Provider, acc.CredentialRef); exists {
@@ -279,6 +306,17 @@ func (m *Manager) RefreshLobsteraiAccount(ctx context.Context, accountID string)
 			_ = m.UpdateAccount(accountID, func(a *Account) { a.Refreshable = false })
 		}
 		return err
+	}
+	// 防跨账号覆盖（ref a47852c）：写盘前重读凭据并对账身份字段
+	// （uid / user_id / uuid）——续期在途期间账号被重新登录/换绑 ⇒ 身份
+	// 变了 ⇒ 丢弃本次续期结果，绝不把 A 账号的令牌写进 B 账号。
+	if latestRaw, exists := m.Credential(acc.Provider, acc.CredentialRef); exists {
+		var latest LobsteraiCredential
+		if jsonUnmarshal(latestRaw, &latest) == nil {
+			if latest.UID != cred.UID || latest.UserID != cred.UserID || latest.UUID != cred.UUID {
+				return fmt.Errorf("LobsterAI 登录状态已变更，已丢弃旧续期结果（防跨账号覆盖）")
+			}
+		}
 	}
 	credJSON, err := json.Marshal(refreshed)
 	if err != nil {
@@ -295,6 +333,10 @@ func (m *Manager) RefreshAllLobsterai(ctx context.Context) {
 			return
 		}
 		if !acc.Refreshable {
+			continue
+		}
+		// 上游受限账号暂停续期（ref c86d0dd refreshAll 的 policyBlockedAtMs 过滤）。
+		if acc.PolicyBlockedAtMs > 0 {
 			continue
 		}
 		exp := acc.ExpiresAt

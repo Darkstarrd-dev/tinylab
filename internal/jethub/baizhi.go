@@ -15,6 +15,7 @@ package jethub
 //     ② 手工粘贴 API Key（+ 可选 session_cookie）。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -442,10 +443,93 @@ func (m *Manager) baizhiInterceptResponse(clientReq *http.Request, resp *http.Re
 			Reason: fmt.Sprintf("baizhi: 积分/额度不足（HTTP 402）：%.160s", redactBaizhiText(string(raw))),
 		}
 	}
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+		// ⚠️ 400/422 先走文案通道，再归 invalid_request（ref eac699b + 0481f4c，
+		// 真实报障）：百智云把「余额不足」回成 **HTTP 400 + 文案**
+		// （{"type":"error","error":{"type":"invalid_request_error",
+		// "message":"余额不足"}}）。若状态码优先一律归 invalid_request，
+		// 额度错误永远触发不了换号冷却。
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		detail := strings.TrimSpace(string(raw))
+		// ① 上下文超限必须先判（ref 0481f4c 复审实测：注释承诺了、实现里没调
+		//    的教训）：命中一律 invalid_request（换号无用），绝不能在额度
+		//    判据里被抢走——否则「maximum context length … insufficient …」
+		//    会被误判成额度、把整池该模型封到次日。
+		if baizhiIsContextOverflow(detail) {
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
+			return nil, 0, nil
+		}
+		// ② 窄额度文案命中 ⇒ quota（BillingLockError：账号×模型锁至 UTC+8
+		//    次日 + 换号），判据见 baizhiQuotaText。
+		if baizhiQuotaText(strings.ToLower(detail)) {
+			_ = resp.Body.Close()
+			return nil, 0, &upstreamerr.BillingLockError{
+				Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
+				Reason: fmt.Sprintf("baizhi: 积分/额度不足（HTTP %d）：%.160s", resp.StatusCode, redactBaizhiText(detail)),
+			}
+		}
+		// ③ 其余（含上下文超限）归 invalid_request，正文还回交给通用分类。
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return nil, 0, nil
+	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return m.minimaxInterceptResponse(clientReq, resp, upstreamModel, isStream)
 	}
 	return nil, 0, nil
+}
+
+// baizhiContextOverflowRe 上下文超限话术（ref isBaizhiContextOverflow 的
+// baizhi 专属正则部分；分隔符放宽到 空格/下划线/连字符，覆盖
+// context_length_exceeded 一类的机器码形态）。
+var baizhiContextOverflowRe = regexp.MustCompile(`(?i)context[\s_-]?length|context[\s_-]?window|maximum context|上下文(?:长度|窗口|超长)`)
+
+// baizhiIsContextOverflow 判断错误文案是否为上下文超限（换号无用）。
+func baizhiIsContextOverflow(detail string) bool {
+	return baizhiContextOverflowRe.MatchString(detail)
+}
+
+// baizhiQuotaText 是 400/422 专属的**额度文案**判据（与 minimax / loomy
+// 同口径，ref eac699b + 0481f4c）。
+//
+// ⚠️ 判据必须窄：不能拿裸「insufficient」去判 400——「上下文窗口
+// insufficient」这类**请求错**会误判成额度，把一次参数错误写成次日 0 点
+// 冷却（「全池被封」的形态）。故：
+//   - insufficient 必须与「钱」义词（point/credit/balance/quota）共现；
+//   - ⚠️ **tokens? 不算「钱」义词**（2026-12-18 复审实测）：
+//     "insufficient tokens for model x" / "insufficient tokens to complete
+//     the request" 是**上下文/输入长度**的话术，曾被判成 quota ⇒ 换号 +
+//     写次日 0 点冷却（全池该模型封到次日）。max_tokens / input_tokens
+//     本来就只是参数字段名；
+//   - 中文用「余额/额度/积分 + 不足/耗尽」的组合，不是裸「余额」。
+func baizhiQuotaText(lower string) bool {
+	// ① insufficient 与钱义词共现（子串）。特意不含 tokens?（见上）。
+	if strings.Contains(lower, "insufficient") {
+		for _, w := range []string{"point", "credit", "balance", "quota"} {
+			if strings.Contains(lower, w) {
+				return true
+			}
+		}
+	}
+	// ② 明确额度短语（不含 insufficient）。
+	for _, p := range []string{
+		"credits exhausted", "balance is too low", "balance not enough",
+		"not enough balance", "not enough credit", "out of credits",
+	} {
+		if strings.Contains(lower, p) {
+			return true
+		}
+	}
+	// ③ 中文「钱义词 + 不足/耗尽」组合。
+	for _, w := range []string{"积分", "额度", "余额"} {
+		if strings.Contains(lower, w) && (strings.Contains(lower, "不足") || strings.Contains(lower, "耗尽")) {
+			return true
+		}
+	}
+	// ④ quota exceeded / exhausted。
+	if strings.Contains(lower, "quota") && (strings.Contains(lower, "exceeded") || strings.Contains(lower, "exhausted")) {
+		return true
+	}
+	return false
 }
 
 // --- 控制台 Cookie 请求（余额 / 每日签到 / 浏览器换 Key） ---

@@ -19,10 +19,15 @@ const (
 	BillingBusinessCode = "110"
 	// QueueMinDelayMS 为服务端返回 0ms 排队延迟时的最小安全退避间隔，避免 0ms 忙重试烧光配额。
 	QueueMinDelayMS = 500
-	// QueueMaxDelay caps ONE queue wait at 10s (user rule: <10s follows the
-	// server, ≥10s clamps — avoids a 30s UI freeze that cannot be told apart
-	// from a hang).
-	QueueMaxDelayMS = 10_000
+	// QueueFallbackDelayMS 是上游**一个延迟字段都没给**时的兜底单次等待（ms）。
+	//
+	// ⚠️ 这里曾经是「单次等待封顶 QueueMaxDelayMS = 10s」—— 已删除
+	// （ref dd297ab，用户原话「排队不能马上失败，要等」）：上游 10605 报文
+	// 建议等 60s 时被切成 6 轮 10s 重发，而每轮重发在服务端眼里都是
+	// **重新排队** ⇒ 越等越排不上。现在单次等待 = 上游说的值（只受代理侧
+	// 排队总预算 maxQueueWaitMS 约束），本常量只在报文里连延迟字段都没有
+	// 时兜底（10s：既不像 1s 那样把机会烧成忙重试，也不至于一次吃掉大半预算）。
+	QueueFallbackDelayMS = 10_000
 	// QueueMaxAttempts: 180 × 10s = 30 minutes (CodeArts convention).
 	QueueMaxAttempts = 180
 	// QoderBillingUTCOffset: billing day boundary is FIXED UTC+8 (the server
@@ -44,6 +49,10 @@ type QueueInfo struct {
 	WaitTime          int64
 	RetryAfterMs      int64 // retry_after_ms / retryAfterMs (ms-first priority)
 	HasDelay          bool
+	// HasRetryAfterSeconds 区分「显式 0」与「字段缺失」（Go int64 零值无法
+	// 自辨）：显式 0 → 抬到 QueueMinDelayMS；缺失 → 调用方走
+	// QueueFallbackDelayMS。
+	HasRetryAfterSeconds bool
 }
 
 // IsBillingBusinessCode: string or number encoding (110 / 112).
@@ -183,6 +192,7 @@ func ParseQueueError(body any) *QueueInfo {
 				out.QueueCount = v
 			case "retryAfterSeconds":
 				out.RetryAfterSeconds = v
+				out.HasRetryAfterSeconds = true
 			case "waitTime":
 				out.WaitTime = v
 			case "retry_after_ms", "retryAfterMs":
@@ -199,9 +209,16 @@ func ParseQueueError(body any) *QueueInfo {
 func isInf(f float64) bool { return f != f || f > 1e308 || f < -1e308 }
 
 // QueueDelayMS computes the wait for one queue round (ms); nil ⇒ caller
-// backoff. Priority: retry_after_ms → retryAfterMs → retryAfterSeconds×1000,
-// then clamp to [QueueMinDelayMS, QueueMaxDelayMS]. ⚠️ ILLEGAL values are IGNORED;
-// 服务端明确返回 0 时抬升至 QueueMinDelayMS（500ms）避免 0ms 忙重试。
+// fallback. Priority: retry_after_ms → retryAfterMs → retryAfterSeconds×1000.
+//
+// ⚠️ **原样返回，不封顶**（ref dd297ab）：旧实现在这里 clamp 到 10s，把上游
+// 「等 60 秒」压成 10 秒 ⇒ 一个队列被切成 6 次重发，每次重发都可能重新排到
+// 队尾。**封顶必须留给「总预算」去管**（proxy 侧 maxQueueWaitMS），不能在
+// 这里把上游的建议改小。
+//
+// ⚠️ **非法值一律忽略而不是当 0**：当 0 会变成「立即重试」的忙循环，把机会
+// 瞬间烧掉。服务端**明确**返回 0 时抬升至 QueueMinDelayMS（500ms）避免 0ms
+// 忙重试；**字段缺失**（ok=false）由调用方走 QueueFallbackDelayMS。
 func QueueDelayMS(info *QueueInfo) (int64, bool) {
 	if info == nil {
 		return 0, false
@@ -209,7 +226,7 @@ func QueueDelayMS(info *QueueInfo) (int64, bool) {
 	var raw int64 = -1
 	if info.HasDelay && info.RetryAfterMs >= 0 {
 		raw = info.RetryAfterMs
-	} else if info.RetryAfterSeconds >= 0 && (info.RetryAfterSeconds > 0 || info.HasDelay) {
+	} else if info.HasRetryAfterSeconds && info.RetryAfterSeconds >= 0 {
 		raw = info.RetryAfterSeconds * 1000
 	}
 	if raw < 0 {
@@ -217,9 +234,6 @@ func QueueDelayMS(info *QueueInfo) (int64, bool) {
 	}
 	if raw == 0 {
 		raw = QueueMinDelayMS
-	}
-	if raw > QueueMaxDelayMS {
-		raw = QueueMaxDelayMS
 	}
 	return raw, true
 }

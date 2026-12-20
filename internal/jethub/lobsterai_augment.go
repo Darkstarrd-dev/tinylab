@@ -1,6 +1,7 @@
 package jethub
 
 import (
+	"fmt"
 	"net/http"
 )
 
@@ -13,6 +14,12 @@ func (m *Manager) lobsteraiAugment(r *http.Request, body []byte, providerID, key
 	acc, ok := m.FindAccount(keyID)
 	if !ok || acc.Provider != "lobsterai" {
 		return nil, errAccountNotFound(keyID)
+	}
+	// 受限账号暂停访问（ref c86d0dd）：不再向被上游限制账号发出站请求
+	// （避免连续重试触发更重的风控）。⚠️ 只看 policyBlockedAtMs，不看
+	// enabled（手动停用账号本就不进选号池，见 Bridge.SyncKeys）。
+	if reason := lobsteraiPolicyBlockedReason(acc); reason != "" {
+		return nil, fmt.Errorf("%s", reason)
 	}
 	raw, ok := m.Credential("lobsterai", acc.CredentialRef)
 	if !ok {

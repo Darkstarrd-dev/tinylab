@@ -68,7 +68,7 @@ func TestParseQueueErrorNonQueue(t *testing.T) {
 	}
 }
 
-// --- QueueDelayMS：优先序 + 封顶 + 非法值忽略 ---
+// --- QueueDelayMS：优先序 + 不封顶 + 非法值忽略 ---
 
 func TestQueueDelayMS(t *testing.T) {
 	cases := []struct {
@@ -77,10 +77,16 @@ func TestQueueDelayMS(t *testing.T) {
 		want int64
 		ok   bool
 	}{
-		{"seconds", &QueueInfo{RetryAfterSeconds: 2, HasDelay: false}, 2000, true},
-		{"ms priority", &QueueInfo{RetryAfterMs: 1500, RetryAfterSeconds: 30, HasDelay: true}, 1500, true},
-		{"clamp 30s → 10s", &QueueInfo{RetryAfterSeconds: 30}, 10000, true},
-		{"illegal ignored", &QueueInfo{RetryAfterSeconds: -5}, 0, false},
+		{"seconds", &QueueInfo{RetryAfterSeconds: 2, HasRetryAfterSeconds: true}, 2000, true},
+		{"ms priority", &QueueInfo{RetryAfterMs: 1500, RetryAfterSeconds: 30, HasDelay: true, HasRetryAfterSeconds: true}, 1500, true},
+		// ⚠️ 不再封顶（ref dd297ab）：60s 就等 60s——封顶会把它切成 6 轮
+		// 重发，每轮重发在服务端眼里都是重新排队。反向验证：把 clamp 加回
+		// ⇒ 本条变红。
+		{"60s not capped", &QueueInfo{RetryAfterSeconds: 60, HasRetryAfterSeconds: true}, 60000, true},
+		{"30s not capped", &QueueInfo{RetryAfterSeconds: 30, HasRetryAfterSeconds: true}, 30000, true},
+		{"explicit 0 raises to min", &QueueInfo{RetryAfterMs: 0, HasDelay: true}, QueueMinDelayMS, true},
+		{"missing delay fields ⇒ caller fallback", &QueueInfo{}, 0, false},
+		{"illegal ignored", &QueueInfo{RetryAfterSeconds: -5, HasRetryAfterSeconds: true}, 0, false},
 		{"nil", nil, 0, false},
 	}
 	for _, c := range cases {

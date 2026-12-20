@@ -255,7 +255,7 @@ func (m *Manager) InterceptResponse(clientReq *http.Request, resp *http.Response
 		// SOLO 私有 SSE → OpenAI chunk；流内 4001/4027 确定性失败、4006/1005 额度锁。
 		return m.traeInterceptResponse(resp, upstreamModel, isStream)
 	case "lobsterai":
-		return m.lobsteraiInterceptResponse(resp, upstreamModel, isStream)
+		return m.lobsteraiInterceptResponse(resp, keyID, upstreamModel, isStream)
 	case "cline":
 		// cline 的 429 不发 Retry-After，解禁时长在正文 `Try again in 19h 39m`。
 		return m.clineInterceptResponse(resp, upstreamModel)
@@ -307,7 +307,9 @@ func (m *Manager) qoderInterceptResponse(resp *http.Response, provider, accountI
 		if info := ParseQueueError(text); info != nil {
 			ms, ok := QueueDelayMS(info)
 			if !ok {
-				ms = 1000
+				// 上游一个延迟字段都没给 ⇒ 兜底 10s（ref dd297ab：兜底语义
+				// 从「1s」改为 QueueFallbackDelayMS，避免把机会烧成忙重试）。
+				ms = QueueFallbackDelayMS
 			}
 			return nil, ms, nil // 排队 → 等待后同一 Key 重发
 		}

@@ -288,7 +288,9 @@ func qoderClassifyErrorFrame(inner string) (retryAfterMS int64, perr error, hand
 	if info := ParseQueueError(inner); info != nil {
 		ms, ok := QueueDelayMS(info)
 		if !ok {
-			ms = 1000 // 无合法延迟 → 1s 兜底（ref 惯例）
+			// 无合法延迟字段 → QueueFallbackDelayMS 兜底（ref dd297ab，
+			// 原 1s 兜底会把机会烧成忙重试）。
+			ms = QueueFallbackDelayMS
 		}
 		return ms, nil, true
 	}
