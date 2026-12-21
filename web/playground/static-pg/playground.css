@@ -1797,7 +1797,7 @@ html,body,.app{overflow:hidden !important;height:100% !important}
 #tr-s2-pattern-col .custom-select-menu{left:0;right:0;min-width:100%;max-height:min(52vh,380px);overflow-y:auto;overflow-x:hidden;}
 .tr-s2-controls1{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 16px;background:var(--glass-bg);border-bottom:1px solid var(--glass-border);flex-shrink:0;border-radius:0}
 .tr-s2-controls2{display:flex;gap:6px;padding:10px 16px;background:var(--glass-bg);border-bottom:1px solid var(--glass-border);flex-shrink:0;border-radius:0}
-.tr-s2-controls2 .tr-btn{flex:1;text-align:center}
+.tr-s2-controls2 .tr-btn{flex:1;text-align:center;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tr-s2-preview-section{flex:1 1 0;min-height:0;overflow:hidden;display:flex;flex-direction:column;padding:0;border-radius:0}
 .tr-s2-preview-head{display:flex;align-items:center;gap:8px;flex-shrink:0;margin-bottom:0;padding:8px 16px;background:var(--glass-bg);border-bottom:1px solid var(--glass-border)}
 .tr-s2-preview-kp{margin-left:12px;font-size:var(--font-badge);color:var(--text-secondary);cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
@@ -1820,7 +1820,7 @@ html,body,.app{overflow:hidden !important;height:100% !important}
 /* preview table */
 .tr-preview-wrap{max-height:none;overflow:auto;border:none;border-radius:0;background:var(--bg)}
 .tr-preview-table{border-collapse:collapse;width:100%;font-size:var(--font-badge);font-family:inherit}
-.tr-preview-table th{position:sticky;top:0;background:var(--glass-bg);color:var(--text-secondary);text-align:left;padding:6px 10px;border-bottom:1px solid var(--glass-border);font-weight:600;z-index:1}
+.tr-preview-table th{position:sticky;top:0;background:var(--bg);color:var(--text-secondary);text-align:left;padding:6px 10px;border-bottom:1px solid var(--glass-border);font-weight:600;z-index:1}
 .tr-preview-table td{padding:5px 10px;border-bottom:1px solid var(--glass-border);color:var(--text-secondary)}
 .tr-preview-table tr:hover td{background:var(--glass-hover)}
 .tr-col-idx{width:42px;text-align:right;color:var(--text-muted);user-select:none}

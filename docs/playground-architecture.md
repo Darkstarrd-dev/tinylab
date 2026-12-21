@@ -2,7 +2,7 @@
 
 > **文档定位：** Playground 前后端实现的 canonical 架构事实基线。
 > **当前导航覆盖（2026-08-08）：** 后续 Utility 重组已将顶层 Download/GIF 收入 Utility；F5 打开 Utility 菜单，F4 直达 Gallery。下方 2026-07-26 导航条目保留为历史叙述，不代表当前入口。
-> **最后核对（2026-11-20，单行摘要）：** 新增 Gallery Hash 排除功能（`{configDir}/excludehash.txt` TSV 原子持久化 + `config.yaml::galleryExclude` 向后兼容开关/范围），后端 `internal/gallery/exclude_store.go::ExcludeStore` + `zip.go::MatchZipEntries` 实现 `Size→CRC32→SHA-256` 级联预筛选，`internal/api/gallery/exclude_handlers.go` 挂 `/api/gallery/exclude-hashes{,/add,/remove,/check}` 4 路由；前端 `gallery-state.js` 分离 `rawItems`/`items`，`gallery-exclude.js` 在开包切换时按自然文件名升序切片做包级懒检定并就地投影过滤，Batch Convert 右侧新增 `#gallery-exclude-btn` 图标按钮及弹窗，`shortcuts.js` 绑定 `P`/`Alt+P`/`Ctrl+Alt+P`。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
+> **最后核对（2026-12-21，Text Review Step2 去重区改造：块级选择 + 首现/后现对比 + 不透明表头）：** Dedup Scan 按钮移入顶部按钮行（五按钮单行）；报告块级勾选，未勾选块经 `applyDedup` 新 `discardBlocks` 选项保留（首轮按块身份、复扫轮按 `blockSig` 内容签名过滤，不动点复扫不误删；广告行照常清除）；点击报告行右侧面板上下分块对比首现（保留）/后现（待删）（`trS2ShowDedupBlock`，与章节预览互斥还原 `trS2CloseDedupCmp`）；`.tr-preview-table th` sticky 背景改 `var(--bg)` 不透明（修复滚动内容透过表头，style-textreview.css + playground.css 双文件同步）；i18n +5 键（en/zh）；契约 21→23。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
 
 ## 1. 范围与结论
 
@@ -1109,7 +1109,7 @@ flowchart LR
 `internal/config.TextReviewConfig`（`Nodes`/`SplitPatterns`/`DefaultPromptPresetID`）持久化于 `config.yaml`；`finalizeConfig` 首启注入内置 split-pattern（nil 判断，用户清空为 `[]` 不再注入）；`internal/registry/text_review.go` 提供线程安全 CRUD；`internal/api/textreview/nodepersister.go` 在 ramp-down 时写回。
 
 - **历史前端锚点（迁移前）：** `web/playground/static-pg/editor_textreview.js`、`editor/editor_textreview_step1..4.js`、`editor/editor_textreview_state.js`、`editor/editor_textreview_split.js`、`editor/editor_textreview_diff.js`；旧 `pgJSFiles`/独立导航仅作背景。
-- **当前前端锚点：** `web/static/utility/editor/editor_textreview.js`、`editor_textreview_step1..4.js`、`editor_textreview_state.js`、`editor_textreview_split.js`（+`bare-num` 纯数字预设/`extractSplitCandidates`/`aiSplitChapters`）、`editor_textreview_diff.js`、`editor_textreview_dedup.js`（`TRDedup.scanDuplicates/applyDedup`）、`web/textreview-dedup-split.test.js`（13 契约），由 `RootStatic` 的 `/utility/editor/*` 脚本加载。
+- **当前前端锚点：** `web/static/utility/editor/editor_textreview.js`、`editor_textreview_step1..4.js`、`editor_textreview_state.js`、`editor_textreview_split.js`（+`bare-num` 纯数字预设/`extractSplitCandidates`/`aiSplitChapters`/`dedupeEmptyDuplicateChapters` 章节名去重）、`editor_textreview_diff.js`、`editor_textreview_dedup.js`（`TRDedup.scanDuplicates/applyDedup`+`discardBlocks` 块级保留）、`web/textreview-dedup-split.test.js`（23 契约），由 `RootStatic` 的 `/utility/editor/*` 脚本加载。
 - `internal/textreview/{session,scheduler,cleaner,proxy_call,streaming_writer,events}.go`：会话引擎
 - `internal/api/textreview/{register,sessions,nodepersister,export}.go`：HTTP handler + ramp-down 落盘 + Step2 导出（`export-split` 单章 zip / `export-combined` 合并 txt）
 - `internal/registry/text_review.go`：节点池/切分模式 CRUD
@@ -1134,12 +1134,12 @@ flowchart LR
 
 | 触发变更 | 涉及源码 |
 |---|---|
-| 修改切分算法/默认模式 | `editor_textreview_split.js`（`bare-num`/`extractSplitCandidates`/`aiSplitChapters`）、`editor_textreview_dedup.js`（去重）、`internal/config/defaults.go`（10 内置 + 存量 key 回填）、`internal/config/types.go`（`SplitPattern`）、`web/textreview-dedup-split.test.js` |
+| 修改切分算法/默认模式 | `editor_textreview_split.js`（`bare-num`/`extractSplitCandidates`/`aiSplitChapters`/`dedupeEmptyDuplicateChapters` 章节名去重）、`editor_textreview_dedup.js`（去重）、`internal/config/defaults.go`（10 内置 + 存量 key 回填）、`internal/config/types.go`（`SplitPattern`）、`web/textreview-dedup-split.test.js` |
 | 修改 diff 算法 | `editor_textreview_diff.js` |
 | 修改调度/ramp-down/重试 | `internal/textreview/scheduler.go`（`dispatch`/`runWorker`/`maxRetries`）、`nodepersister.go`（落盘）、`internal/config/types.go`（`TextReviewNode.Concurrency`/`Enabled`） |
 | 修改会话端点/SSE | `internal/api/textreview/sessions.go`、`internal/textreview/events.go`、`internal/api/router.go`（路由组） |
 | 修改节点池/切分模式 CRUD | `internal/registry/text_review.go`、`internal/api/textreview/register.go`、`internal/config/types.go`、`editor_textreview_step2.js`（trStep2RenderPatternSelect 统一刷新下拉/AI Split 模型弹窗） |
-| 修改 4 步向导交互 | `editor_textreview.js`、`editor_textreview_step1..4.js`、`editor_textreview_step2.js`（trStep2RenderPatternSelect/trS2AIModel/去重区 trStep2RenderDedup/Export 右侧 combine\|split toggle `trStep2OnExportMode`）、`editor_textreview_step3.js`、`editor_textreview_step4.js`、`editor_textreview_state.js`（`exportMode` 持久化）、`playground.css`（`.tr-s3`/`.tr-s4`/`.tr-s2-export-toggle`）、`web/static/i18n.js`（`trAISplitHint`/`trDedup*`/`trExportSplit/trExportCombine/trExportModeHint/trExportTxtSuccess`）、`web/static/style-textreview.css`（`.tr-s2-export-toggle`）、`web/static/index.html`/`index-nopg.html`（dedup 脚本挂载） |
+| 修改 4 步向导交互 | `editor_textreview.js`、`editor_textreview_step1..4.js`、`editor_textreview_step2.js`（trStep2RenderPatternSelect/trS2AIModel/去重区 trStep2RenderDedup（块级勾选 trS2DedupSel/首现后现对比 trS2ShowDedupBlock/trS2CloseDedupCmp）/Export 右侧 combine\|split toggle `trStep2OnExportMode`）、`editor_textreview_step3.js`、`editor_textreview_step4.js`、`editor_textreview_state.js`（`exportMode` 持久化）、`playground.css`（`.tr-s3`/`.tr-s4`/`.tr-s2-export-toggle`/`.tr-preview-table th` 不透明 sticky/`.tr-s2-controls2` 按钮 ellipsis）、`web/static/i18n.js`（`trAISplitHint`/`trDedup*`/`trExportSplit/trExportCombine/trExportModeHint/trExportTxtSuccess`）、`web/static/style-textreview.css`（`.tr-s2-export-toggle`/`.tr-dedup-cmp*`/`.tr-col-sel`/`.tr-row-dim`）、`web/static/index.html`/`index-nopg.html`（dedup 脚本挂载） |
 | 修改 Step2 导出（combine/split） | `internal/api/textreview/export.go`（`exportSplit` + `exportCombined`）+ `register.go`（两路由）+ `export_test.go`（成功+校验）+ `editor_textreview_step2.js`（toggle UI + 按 mode 走对应端点） |
 | 修改导航（历史 Gallery↔Editor 2-way） | `web/static/app.js`、`web/static/auth.js`、`web/static/shortcuts.js`、旧 `web/playground/static-pg/editor/*`（仅迁移背景）；当前 Utility 导航维护见 §17.1 与 `web/static/utility/editor/*` |
 

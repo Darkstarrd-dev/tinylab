@@ -179,6 +179,13 @@ function scanDuplicates(text, opts) {
   return { blocks: blocks, adLines: adLines, singleLineGroups: singleGroups, totalLines: n };
 }
 
+/** 块后现副本的归一化内容签名（discardBlocks 复扫轮过滤用；空白差异不影响相等） */
+function blockSig(lines, block) {
+  var s = [];
+  for (var li = block.bStart; li < block.bEnd && li < lines.length; li++) s.push(dedupNormLine(lines[li]));
+  return s.join('\n');
+}
+
 // ===================== 应用 =====================
 
 /**
@@ -186,6 +193,11 @@ function scanDuplicates(text, opts) {
  * 删除按行号降序标记，一次遍历完成；空行不单独计数。
  * 迭代至不动点：首轮贪心选大块后可能留下可删子块残留（如目标文本
  * 12884/12928 残留 9 行），复扫至无新块为止（通常 2 轮；设 5 轮上限）。
+ *
+ * @param opts.discardBlocks 用户明确保留不删的块（同一 report 的 DupBlock[]）：
+ *   首轮（report 与 text 同坐标系）按块精确身份 aStart/bStart 过滤；
+ *   复扫轮按后现副本归一化内容签名过滤，保证被丢弃的块不被不动点
+ *   复扫误删。广告行清除不受 discardBlocks 影响。
  */
 function applyDedup(text, report, opts) {
   var o = opts || {};
@@ -196,12 +208,39 @@ function applyDedup(text, report, opts) {
   var totalBlocks = 0;
   var totalAds = 0;
   var removedChars = 0;
+
+  // discardBlocks 双级过滤表：skipId 首轮按精确身份，skipSig 复扫轮按内容签名
+  var discard = o.discardBlocks || [];
+  var skipId = null;
+  var skipSig = null;
+  if (discard.length) {
+    skipId = Object.create(null);
+    skipSig = Object.create(null);
+    var origLines = cur.split(/\r?\n/);
+    for (var di = 0; di < discard.length; di++) {
+      var d = discard[di];
+      if (!d) continue;
+      skipId[d.aStart + ':' + d.bStart] = true;
+      skipSig[blockSig(origLines, d)] = true;
+    }
+  }
+
   for (var round = 0; round < 5; round++) {
-    if (!r) r = scanDuplicates(cur, scanOpts);
+    var rescan = !r;
+    if (rescan) r = scanDuplicates(cur, scanOpts);
     var lines = cur.split(/\r?\n/);
     var drop = new Array(lines.length);
     for (var i = 0; i < drop.length; i++) drop[i] = false;
     var blocks = r.blocks || [];
+    if (skipId) {
+      var kept = [];
+      for (var bk = 0; bk < blocks.length; bk++) {
+        var blk = blocks[bk];
+        var hit = rescan ? skipSig[blockSig(lines, blk)] : skipId[blk.aStart + ':' + blk.bStart];
+        if (!hit) kept.push(blk);
+      }
+      blocks = kept;
+    }
     for (var b = 0; b < blocks.length; b++) {
       for (var li = blocks[b].bStart; li < blocks[b].bEnd && li < drop.length; li++) {
         drop[li] = true;

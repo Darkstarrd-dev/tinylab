@@ -203,6 +203,126 @@ check('apply converges to fixpoint (no residual blocks)', () => {
   assert.strictEqual(r2.adLines.length, 0);
 });
 
+// --- chapter-title dedup (adjacent duplicate titles, one side zero-char) ---
+
+check('dedupe drops zero-char duplicate title (empty first)', () => {
+  const out = TR.dedupeEmptyDuplicateChapters([
+    { title: '第103章 嫉妒', content: 'a'.repeat(3350) },
+    { title: '第104章 隐瞒', content: '' },
+    { title: '第104章 隐瞒', content: 'b'.repeat(2370) },
+  ]);
+  assert.strictEqual(out.length, 2, JSON.stringify(out.map((c) => c.title)));
+  assert.strictEqual(out[1].title, '第104章 隐瞒');
+  assert.ok(out.every((c) => c.content.length > 0), 'zero-char duplicate must be gone');
+});
+
+check('dedupe drops zero-char duplicate title (empty second)', () => {
+  const out = TR.dedupeEmptyDuplicateChapters([
+    { title: 'A', content: 'body' },
+    { title: 'A', content: '' },
+  ]);
+  assert.strictEqual(out.length, 1);
+  assert.strictEqual(out[0].content, 'body');
+});
+
+check('dedupe keeps adjacent same-title chapters when both have content', () => {
+  const out = TR.dedupeEmptyDuplicateChapters([
+    { title: 'A', content: 'first' },
+    { title: 'A', content: 'second' },
+  ]);
+  assert.strictEqual(out.length, 2, 'non-zero duplicates must survive');
+});
+
+check('dedupe ignores non-adjacent same titles', () => {
+  const out = TR.dedupeEmptyDuplicateChapters([
+    { title: 'A', content: '' },
+    { title: 'B', content: 'b' },
+    { title: 'A', content: 'a' },
+  ]);
+  assert.strictEqual(out.length, 3, 'far-apart duplicates must survive');
+});
+
+check('dedupe collapses long runs and all-empty groups deterministically', () => {
+  const out = TR.dedupeEmptyDuplicateChapters([
+    { title: 'A', content: '' },
+    { title: 'A', content: '' },
+    { title: 'A', content: 'real' },
+    { title: 'B', content: '' },
+    { title: 'B', content: '' },
+  ]);
+  // realm-safe compare: vm-realm Array fails deepStrictEqual prototype check
+  assert.strictEqual(out.length, 2);
+  assert.strictEqual(out.map((c) => c.content).join('|'), 'real|',
+    'group keeps its content chapter; all-empty group keeps first');
+});
+
+check('dedupe is a no-op for <2 chapters', () => {
+  assert.deepStrictEqual(TR.dedupeEmptyDuplicateChapters([]), []);
+  const one = [{ title: 'A', content: 'x' }];
+  assert.strictEqual(TR.dedupeEmptyDuplicateChapters(one), one, 'short-circuit returns same array');
+});
+
+check('real split pipeline: duplicated title line with empty gap dedupes', () => {
+  const text = [
+    '第103章 嫉妒', '', '正文正文正文甲', '',
+    '第104章 隐瞒', '',
+    '第104章 隐瞒', '', '正文正文正文乙', '',
+    '第105章 展现实力', '', '正文正文正文丙',
+  ].join('\n');
+  const compiled = TR.compilePatterns(TR.DEFAULT_SPLIT_PATTERNS);
+  const re = compiled.find((p) => p.key === 'zhang').regex;
+  const raw = TR.splitChapters(text, re, true);
+  assert.ok(raw.some((c) => c.content.length === 0), 'split must produce the zero-char duplicate first');
+  const out = TR.dedupeEmptyDuplicateChapters(raw);
+  assert.strictEqual(out.map((c) => c.title).join('|'), '第103章 嫉妒|第104章 隐瞒|第105章 展现实力');
+  assert.ok(out.every((c) => c.content.length > 0));
+});
+
+// --- applyDedup block-level discard (discardBlocks) ---
+
+function twoDupBlockText() {
+  const b1 = lines(12, '块一');
+  const b2 = lines(12, '块二');
+  return [
+    ...b1, ...lines(30, '间隔甲'), ...b1.slice(),
+    ...lines(30, '间隔乙'),
+    ...b2, ...lines(30, '间隔丙'), ...b2.slice(),
+    '结尾内容',
+  ].join('\n');
+}
+
+check('applyDedup discardBlocks keeps discarded copies through fixpoint rescan', () => {
+  const text = twoDupBlockText();
+  const r = TD.scanDuplicates(text, {});
+  assert.strictEqual(r.blocks.length, 2, JSON.stringify(r.blocks.map((b) => b.lines)));
+  const blk1 = r.blocks.find((b) => b.preview.includes('块一'));
+  const blk2 = r.blocks.find((b) => b.preview.includes('块二'));
+  assert.ok(blk1 && blk2, 'both blocks must be found: ' + JSON.stringify(r.blocks.map((b) => b.preview)));
+  const res = TD.applyDedup(text, r, { discardBlocks: [blk2] });
+  // 勾选块：后现副本被删；丢弃块：两份副本都保留（不动点复扫不得误删）
+  assert.strictEqual(res.text.split('块一0').length - 1, 1, 'selected block second copy must be removed');
+  assert.strictEqual(res.text.split('块二0').length - 1, 2, 'discarded block copies must both survive');
+  assert.strictEqual(res.removedBlocks, 1, JSON.stringify(res));
+});
+
+check('applyDedup all-discarded still removes ad lines only', () => {
+  const text = [
+    ...lines(12, '块一'),
+    '将705u.com设为首页，每天第一时间获取更新。',
+    ...lines(30, '间隔甲'), ...lines(12, '块一'),
+    ...lines(30, '间隔乙'),
+    ...lines(12, '块二'), ...lines(30, '间隔丙'), ...lines(12, '块二'),
+  ].join('\n');
+  const r = TD.scanDuplicates(text, {});
+  assert.strictEqual(r.adLines.length, 1, 'ad line must be detected: ' + JSON.stringify(r.adLines));
+  const res = TD.applyDedup(text, r, { discardBlocks: r.blocks.slice() });
+  assert.strictEqual(res.removedBlocks, 0, JSON.stringify(res));
+  assert.strictEqual(res.removedAdLines, 1);
+  assert.ok(!res.text.includes('705u.com'), 'ad must still be removed');
+  assert.strictEqual(res.text.split('块一0').length - 1, 2, 'discarded blocks untouched');
+  assert.strictEqual(res.text.split('块二0').length - 1, 2, 'discarded blocks untouched');
+});
+
 if (failures) {
   console.error(failures + ' failure(s)');
   process.exit(1);

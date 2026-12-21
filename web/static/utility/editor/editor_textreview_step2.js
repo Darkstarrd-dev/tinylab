@@ -5,8 +5,11 @@
 // "自动检测" button (TR.detectChapterPattern), live preview table (TR
 // .splitChapters + TR.applyTitleTemplate), title-template input,
 // "AI 拆分" button (TR.aiSplitChapters: candidate-line extraction + single
-// LLM classification pass), dedup section (window.TRDedup.*: scan + preview
-// + apply, rewrites trState.rawText and re-splits).
+// LLM classification pass), chapter-title dedup (TR.dedupeEmptyDuplicateChapters:
+// 相邻同名章节其中一章 0 字时静默去除 0 字章节), dedup section
+// (window.TRDedup.*: scan + block-level selection + first/second occurrence
+// compare preview + apply, rewrites trState.rawText and re-splits; the scan
+// entry lives in the top button row, right of AI Split).
 // Mirrors editor.js style: 'use strict' + function + var.
 
 'use strict';
@@ -185,6 +188,14 @@ window.trRenderStep2 = function (panel, state) {
   aiBtn.addEventListener('click', trStep2AISplit);
   c2.appendChild(aiBtn);
 
+  // Dedup 扫描：按钮行第 5 个（不再单独占一行；无报告时下方 dedup 区为空）
+  var dedupScanBtn = document.createElement('button');
+  dedupScanBtn.type = 'button';
+  dedupScanBtn.className = 'tr-btn tr-btn-ghost';
+  dedupScanBtn.textContent = trT('trDedupScan') || 'Dedup Scan';
+  dedupScanBtn.addEventListener('click', trStep2DedupScan);
+  c2.appendChild(dedupScanBtn);
+
   leftPane.appendChild(c2);
 
   // --- Detect info hint ---
@@ -277,11 +288,13 @@ window.trRenderStep2 = function (panel, state) {
   var rightPane = document.createElement('div');
   rightPane.className = 'tr-right-pane';
   rightPane.innerHTML =
-    '<div class="tr-right-pane-head">' +
+    '<div class="tr-right-pane-head" id="tr-s2-pane-head">' +
       '<span class="tr-right-pane-title" id="tr-s2-detail-title">' + trEscapeHtml(trT('trChapterTitle') || '章节正文预览') + '</span>' +
       '<span class="tr-count" id="tr-s2-detail-len">0 ' + trEscapeHtml(trT('trCharCount') || '字') + '</span>' +
     '</div>' +
-    '<pre class="tr-review-content" id="tr-review-content"></pre>';
+    '<pre class="tr-review-content" id="tr-review-content"></pre>' +
+    // 去重块对比视图（首现/后现上下分块），默认隐藏，点击 dedup 报告行时展示
+    '<div class="tr-dedup-cmp" id="tr-s2-dedup-cmp" style="display:none"></div>';
   splitView.appendChild(rightPane);
 
   // --- Auto-detect on fresh entry (no existing chapters) ---
@@ -479,6 +492,10 @@ function trStep2DoSplit() {
   if (trState.titleTemplate) {
     chapters = window.TR.applyTitleTemplate(chapters, trState.titleTemplate);
   }
+  // 章节名去重：前后两章章节名一致且其中一章 0 字 → 静默去除 0 字章节
+  if (window.TR.dedupeEmptyDuplicateChapters) {
+    chapters = window.TR.dedupeEmptyDuplicateChapters(chapters);
+  }
   trState.chapters = chapters;
   trSave();
   trStep2RenderPreview();
@@ -525,6 +542,7 @@ function trStep2RenderPreview() {
 // trS2SelectChapter shows the chapter's original content in the right pane
 // so the user can preview a split chapter before cleaning.
 function trS2SelectChapter(idx) {
+  trS2CloseDedupCmp(); // 对比视图开着时先关闭并还原章节预览
   var chapters = trState.chapters || [];
   if (idx < 0 || idx >= chapters.length) return;
   var c = chapters[idx];
@@ -680,6 +698,10 @@ function trStep2ConfirmAISplit() {
     }
     if (trState.titleTemplate && window.TR.applyTitleTemplate) {
       chapters = window.TR.applyTitleTemplate(chapters, trState.titleTemplate);
+    }
+    // 章节名去重：与常规切分同规则（相邻同名 + 一方 0 字 → 去 0 字章节）
+    if (window.TR.dedupeEmptyDuplicateChapters) {
+      chapters = window.TR.dedupeEmptyDuplicateChapters(chapters);
     }
     trState.chapters = chapters;
     trSave();
@@ -897,27 +919,23 @@ function trStep2Export() {
   });
 }
 
-// ===================== Step2: dedup（重复块扫描 + 清除） =====================
+// ===================== Step2: dedup（重复块扫描 + 块级选择 + 对比预览 + 清除） =====================
 
 var trS2DedupReport = null;
+var trS2DedupSel = {};    // block idx -> bool；false=该块保留不删（未勾选），undefined 视为勾选
 
 /**
- * 去重区渲染：扫描按钮常驻；有报告时展示块列表（起点行号+行数+预览）与
- * 广告行数，应用/丢弃按钮。扫描耗时 <100ms，同步执行。
+ * 去重区渲染：扫描入口在顶部按钮行（AI Split 右侧）；有报告时展示块列表
+ * （勾选框 + 起点行号+行数+预览 + 字数），点击行在右侧上下分块对比首现/后现，
+ * 「应用去重」只删勾选块（未勾选块经 discardBlocks 传入，复扫轮也不会误删），
+ * 「丢弃」清空报告。扫描耗时 <100ms，同步执行。
  */
 function trStep2RenderDedup() {
   var box = document.getElementById('tr-s2-dedup');
   if (!box) return;
-  if (!window.TRDedup) {
+  if (!window.TRDedup || !trS2DedupReport) {
+    // 无报告：此区为空，不占高度（扫描按钮已移至顶部按钮行）
     box.innerHTML = '';
-    return;
-  }
-  if (!trS2DedupReport) {
-    box.innerHTML =
-      '<button type="button" class="tr-btn" id="tr-s2-dedup-scan">' +
-        trEscapeHtml(trT('trDedupScan') || '去重扫描') + '</button>';
-    var scanBtn = document.getElementById('tr-s2-dedup-scan');
-    if (scanBtn) scanBtn.addEventListener('click', trStep2DedupScan);
     return;
   }
   var r = trS2DedupReport;
@@ -929,12 +947,19 @@ function trStep2RenderDedup() {
   if (r.blocks.length) {
     html += '<table class="tr-preview-table"><thead><tr>' +
       '<th class="tr-col-idx">#</th>' +
+      '<th class="tr-col-sel">' + trEscapeHtml(trT('trDedupColRemove') || '删除') + '</th>' +
       '<th class="tr-col-title">' + trEscapeHtml(trT('trDedupBlock') || '重复块') + '</th>' +
       '<th class="tr-col-len">' + trEscapeHtml(trT('trCharCount') || '字') + '</th>' +
       '</tr></thead><tbody>';
     for (var i = 0; i < r.blocks.length; i++) {
       var b = r.blocks[i];
-      html += '<tr><td class="tr-col-idx">' + (i + 1) + '</td>' +
+      var off = trS2DedupSel[i] === false;
+      html += '<tr' + (off ? ' class="tr-row-dim"' : '') + ' style="cursor:pointer" onclick="trS2ShowDedupBlock(' + i + ')">' +
+        '<td class="tr-col-idx">' + (i + 1) + '</td>' +
+        '<td class="tr-col-sel" onclick="event.stopPropagation()">' +
+          '<input type="checkbox" title="' + trEscapeHtml(trT('trDedupColRemove') || '删除') + '"' +
+          (off ? '' : ' checked') + ' onchange="trS2DedupToggleSel(' + i + ', this.checked)">' +
+        '</td>' +
         '<td class="tr-col-title">' + trEscapeHtml('行' + (b.aStart + 1) + ' ⇄ 行' + (b.bStart + 1) + ' · ' + b.lines + '行 · ' + (b.preview || '')) + '</td>' +
         '<td class="tr-col-len">' + b.chars + '</td></tr>';
     }
@@ -945,20 +970,22 @@ function trStep2RenderDedup() {
       trEscapeHtml(trT('trDedupApply') || '应用去重') + '</button>' +
     '<button type="button" class="tr-btn tr-btn-ghost" id="tr-s2-dedup-drop">' +
       trEscapeHtml(trT('trDedupDrop') || '丢弃') + '</button>' +
-    '<button type="button" class="tr-btn" id="tr-s2-dedup-rescan">' +
-      trEscapeHtml(trT('trDedupScan') || '去重扫描') + '</button>' +
     '</div>';
   box.innerHTML = html;
   var applyBtn = document.getElementById('tr-s2-dedup-apply');
   if (applyBtn) applyBtn.addEventListener('click', trStep2DedupApply);
   var dropBtn = document.getElementById('tr-s2-dedup-drop');
-  if (dropBtn) dropBtn.addEventListener('click', function () { trS2DedupReport = null; trStep2RenderDedup(); });
-  var rescanBtn = document.getElementById('tr-s2-dedup-rescan');
-  if (rescanBtn) rescanBtn.addEventListener('click', trStep2DedupScan);
+  if (dropBtn) dropBtn.addEventListener('click', function () {
+    trS2DedupReport = null;
+    trS2DedupSel = {};
+    trS2CloseDedupCmp();
+    trStep2RenderDedup();
+  });
 }
 
 /**
  * 去重扫描：对 trState.rawText 跑 TRDedup.scanDuplicates，存报告并渲染。
+ * 每次扫描重置块级选择并关闭对比视图（旧行号已失效）。
  */
 function trStep2DedupScan() {
   if (!trState.rawText) {
@@ -970,17 +997,96 @@ function trStep2DedupScan() {
     return;
   }
   trS2DedupReport = window.TRDedup.scanDuplicates(trState.rawText, {});
+  trS2DedupSel = {};
+  trS2CloseDedupCmp();
   trStep2RenderDedup();
 }
 
 /**
- * 应用去重：TRDedup.applyDedup 重写 trState.rawText，清空报告，重新切分。
+ * 块级选择开关：勾选=应用时删除后现副本；取消勾选=该块保留（discard）。
+ * 仅更新选择表与行外观，不触碰报告与文本。
+ */
+function trS2DedupToggleSel(idx, checked) {
+  trS2DedupSel[idx] = !!checked;
+  var rows = document.querySelectorAll('#tr-s2-dedup tbody tr');
+  if (rows[idx]) rows[idx].classList.toggle('tr-row-dim', !checked);
+}
+
+/**
+ * 点击 dedup 报告行：右侧面板上下分两块对比该块首现（保留）/后现（待删），
+ * 供用户逐块确认；未勾选块在后现半区标题标注「将保留」。同时互斥清除
+ * 章节表/dedup 表的行高亮。
+ */
+function trS2ShowDedupBlock(idx) {
+  var r = trS2DedupReport;
+  if (!r || !r.blocks || !r.blocks[idx]) return;
+  var cmp = document.getElementById('tr-s2-dedup-cmp');
+  if (!cmp) return;
+  var b = r.blocks[idx];
+  var lines = String(trState.rawText || '').split(/\r?\n/);
+  function sliceText(s, e) { return lines.slice(s, Math.min(e, lines.length)).join('\n'); }
+  var off = trS2DedupSel[idx] === false;
+  cmp.innerHTML =
+    '<div class="tr-dedup-cmp-head">' +
+      '<span class="tr-right-pane-title">' + trEscapeHtml(trT('trDedupCmp') || '重复块对比') +
+        ' (' + (idx + 1) + '/' + r.blocks.length + ')</span>' +
+      '<span class="tr-count">行' + (b.aStart + 1) + ' ⇄ 行' + (b.bStart + 1) + ' · ' + b.lines + '行 · ' + b.chars + '字</span>' +
+    '</div>' +
+    '<div class="tr-dedup-cmp-half">' +
+      '<div class="tr-dedup-cmp-halfhead">' + trEscapeHtml(trT('trDedupFirst') || '首现（保留）') +
+        ' · 行' + (b.aStart + 1) + '–' + b.aEnd + '</div>' +
+      '<pre class="tr-review-content">' + trEscapeHtml(sliceText(b.aStart, b.aEnd)) + '</pre>' +
+    '</div>' +
+    '<div class="tr-dedup-cmp-half">' +
+      '<div class="tr-dedup-cmp-halfhead' + (off ? ' tr-dedup-cmp-keep' : ' tr-dedup-cmp-del') + '">' +
+        trEscapeHtml(trT('trDedupSecond') || '后现（应用后删除）') +
+        (off ? ' · ' + trEscapeHtml(trT('trDedupUnchecked') || '未勾选——将保留') : '') +
+        ' · 行' + (b.bStart + 1) + '–' + b.bEnd + '</div>' +
+      '<pre class="tr-review-content">' + trEscapeHtml(sliceText(b.bStart, b.bEnd)) + '</pre>' +
+    '</div>';
+  var head = document.getElementById('tr-s2-pane-head');
+  var pre = document.getElementById('tr-review-content');
+  if (head) head.style.display = 'none';
+  if (pre) pre.style.display = 'none';
+  cmp.style.display = 'flex';
+  // 互斥高亮：dedup 行 selected，章节表选择清除
+  var drows = document.querySelectorAll('#tr-s2-dedup tbody tr');
+  for (var i = 0; i < drows.length; i++) drows[i].classList.remove('selected');
+  if (drows[idx]) drows[idx].classList.add('selected');
+  var crows = document.querySelectorAll('#tr-s2-preview tbody tr');
+  for (var j = 0; j < crows.length; j++) crows[j].classList.remove('selected');
+}
+
+/** 关闭对比视图并还原右侧面板为章节预览结构（章节行点击/重扫/应用/丢弃时调用）。 */
+function trS2CloseDedupCmp() {
+  var cmp = document.getElementById('tr-s2-dedup-cmp');
+  if (!cmp || cmp.style.display === 'none') return;
+  cmp.style.display = 'none';
+  var head = document.getElementById('tr-s2-pane-head');
+  var pre = document.getElementById('tr-review-content');
+  if (head) head.style.display = '';
+  if (pre) pre.style.display = '';
+  var drows = document.querySelectorAll('#tr-s2-dedup tbody tr');
+  for (var i = 0; i < drows.length; i++) drows[i].classList.remove('selected');
+}
+
+/**
+ * 应用去重：TRDedup.applyDedup 重写 trState.rawText（未勾选块经
+ * discardBlocks 传入——首轮按精确身份、复扫轮按内容签名过滤，用户明确
+ * 保留的块不会被不动点复扫误删；广告行照常清除），清空报告，重新切分。
  */
 function trStep2DedupApply() {
   if (!trS2DedupReport || !trState.rawText) return;
-  var res = window.TRDedup.applyDedup(trState.rawText, trS2DedupReport, {});
+  var blocks = trS2DedupReport.blocks || [];
+  var discarded = [];
+  for (var i = 0; i < blocks.length; i++) {
+    if (trS2DedupSel[i] === false) discarded.push(blocks[i]);
+  }
+  var res = window.TRDedup.applyDedup(trState.rawText, trS2DedupReport, { discardBlocks: discarded });
   trState.rawText = res.text;
   trS2DedupReport = null;
+  trS2DedupSel = {};
+  trS2CloseDedupCmp();
   trSave();
   trStep2RenderDedup();
   trStep2DoSplit();

@@ -12,6 +12,7 @@
  *   TR.splitChapters(text, regex, keepPrologue, options?) // 按行扫描切分 -> SplitResult[]
  *   TR.toSearchRegex(source, flags?)  // 存储形正则（带 ^）-> 行内搜索形 RegExp|null
  *   TR.applyTitleTemplate(results, template, opts?) // 批量应用章节标题模板
+ *   TR.dedupeEmptyDuplicateChapters(results) // 章节名去重：相邻同名章节其中一章 0 字 → 静默去除 0 字章节
  *   TR.retentionRate(before, after)  // 字符保留率
  *   TR.stripChapterMarker(title)      // 剥除章号标记 -> 纯章名
  *   TR.normalizeParagraphs(content)   // 段落格式化
@@ -487,6 +488,47 @@ function applyTitleTemplate(results, template, opts) {
   });
 }
 
+// ===================== 章节名去重（静默去除 0 字重复章节） =====================
+
+/**
+ * 章节名去重：前后（相邻）两章章节名一致、且其中一章字数为 0 时，静默去除
+ * 字数为 0 的重复章节（其内容为空，去除无损）。连续多章同名按组处理：
+ * 组内存在有字章节时去除组内全部 0 字章节；整组均为 0 字时保留首章。
+ * 不相邻的同名章节不处理。字数口径与 Step2 预览一致（content.length）。
+ *
+ * @param results SplitResult[]（或任何带 title/content 的章节数组）
+ * @returns 新数组；无需去重（<2 章）时原样返回入参
+ */
+function dedupeEmptyDuplicateChapters(results) {
+  if (!results || results.length < 2) return results || [];
+  function charLen(c) { return (c && typeof c.content === 'string') ? c.content.length : 0; }
+  function titleOf(c) { return String((c && c.title) || '').trim(); }
+  var out = [];
+  var i = 0;
+  while (i < results.length) {
+    // 收集与当前章章节名一致的相邻连续段 [i, j)
+    var j = i + 1;
+    while (j < results.length && titleOf(results[j]) === titleOf(results[i])) j++;
+    if (j - i === 1) { out.push(results[i]); i = j; continue; }
+    var run = results.slice(i, j);
+    var hasContent = false;
+    for (var k = 0; k < run.length; k++) {
+      if (charLen(run[k]) > 0) { hasContent = true; break; }
+    }
+    if (hasContent) {
+      // 组内有字章节保留（原顺序），0 字重复章节全部静默去除
+      for (var m = 0; m < run.length; m++) {
+        if (charLen(run[m]) > 0) out.push(run[m]);
+      }
+    } else {
+      // 整组均为 0 字：保留首章，去除其余重复
+      out.push(run[0]);
+    }
+    i = j;
+  }
+  return out;
+}
+
 // ===================== exported API =====================
 
 window.TR = window.TR || {};
@@ -502,6 +544,7 @@ window.TR.retentionRate = retentionRate;
 window.TR.stripChapterMarker = stripChapterMarker;
 window.TR.normalizeParagraphs = normalizeParagraphs;
 window.TR.findTitleInLine = findTitleInLine;
+window.TR.dedupeEmptyDuplicateChapters = dedupeEmptyDuplicateChapters;
 
 // ===================== AI 标题拆分（候选行提取 + 行号切分） =====================
 

@@ -1,3 +1,20 @@
+## 2026-12-21 — Text Review Step2 去重区改造（五按钮行 + 块级选择 + 首现/后现对比 + 不透明表头）
+
+- `web/static/utility/editor/editor_textreview_step2.js`：Dedup Scan 按钮从去重区单独一行移入顶部 `tr-s2-controls2` 按钮行 AI Split 右侧（五按钮单行：Edit Patterns/Auto Detect/Re-split/AI Split/Dedup Scan；无报告时 `#tr-s2-dedup` 为空不占高度，报告区 rescan 按钮移除）；报告块新增 REMOVE 勾选列（`trS2DedupSel`，默认全勾选，取消勾选行 `.tr-row-dim` 压暗）；点击报告行 `trS2ShowDedupBlock(idx)` 在右侧面板上下分两块对比该块首现（保留）/后现（待删）（`#tr-s2-dedup-cmp`，未勾选块后现半区标题标注「将保留」），与章节表高亮互斥，`trS2CloseDedupCmp` 负责还原（章节行点击/重扫/应用/丢弃时调用）；`trStep2DedupApply` 把未勾选块作为 `discardBlocks` 传入 `applyDedup`。
+- `web/static/utility/editor/editor_textreview_dedup.js`：`applyDedup` 新增 `opts.discardBlocks`——首轮（report 与 text 同坐标系）按块精确身份 `aStart/bStart` 过滤，不动点复扫轮按 `blockSig`（后现副本去空白归一化内容签名，空白差异不影响相等）过滤，保证用户明确保留的块不被复扫误删；广告行清除不受 discardBlocks 影响。
+- CSS：`.tr-preview-table th` sticky 背景 `var(--glass-bg)`（rgba(255,255,255,0.035) 近透明→滚动内容透过表头）改 `var(--bg)`（不透明 radial-gradient 图像），style-textreview.css 与 playground.css 双文件同步；`.tr-s2-controls2 .tr-btn` 加 `min-width:0`+nowrap+ellipsis（五按钮窄屏优雅降级，双文件同步）；新增 `.tr-col-sel`/`.tr-row-dim`/`.tr-dedup-cmp*` 规则（style-textreview.css，playground.css 无对应旧规则无需同步）。
+- `web/static/i18n.js`：+5 键 en/zh（`trDedupColRemove`/`trDedupCmp`/`trDedupFirst`/`trDedupSecond`/`trDedupUnchecked`）。
+- `web/textreview-dedup-split.test.js`：+2 契约（discardBlocks 保留被丢弃块且复扫轮不误删；全块丢弃时仍只删广告行），21→23 全绿。
+- 浏览器实测（隔离实例 :20199，`-tags tray,playground` 构建，测毕即毁）：五按钮单行（offsetTop 一致）、扫描报告勾选列、行点击上下对比（首现白/后现红标题、内容一致校验）、章节表 scrollTop=300 后表头不透明截断行、取消勾选块 2 后应用→X 块后现删除/Z 块两副本保留/广告行删除/报告与对比视图复位、章节行点击还原预览——全部通过。
+- 文档同轮同步：`PROJECT_MAP.md`（顶部最后核对 + §24 Step2 速查行）、`docs/playground-architecture.md`（顶部最后核对 + 当前前端锚点 + 向导交互维护清单）。
+
+## 2026-12-21 — Text Review Step2 章节名去重（0 字重复章节静默去除）
+
+- `web/static/utility/editor/editor_textreview_split.js` 新增 `dedupeEmptyDuplicateChapters(results)`（导出 `TR.dedupeEmptyDuplicateChapters`）：前后（相邻）两章章节名一致且其中一章字数为 0 时，静默去除 0 字章节（其内容为空，去除无损）。连续多章同名按组处理——组内有字章节保留（原顺序）、组内 0 字章全部去除；整组均 0 字保留首章。不相邻同名章节不处理；字数口径与 Step2 预览一致（`content.length`），标题 trim 后比较；`<2` 章原样返回入参。
+- `web/static/utility/editor/editor_textreview_step2.js`：`trStep2DoSplit`（常规切分/自动检测/重新切分共用路径）与 `trStep2ConfirmAISplit`（AI 拆分）均在 `applyTitleTemplate` 之后调用去重，结果写入 `trState.chapters`——预览表、章节计数徽章、Step3 会话与导出同源生效。
+- `web/textreview-dedup-split.test.js` 新增 7 项契约（0 字重复在前/在后、相邻同名双有字保留、不相邻同名保留、连续同名组与全 0 字组、`<2` 章 no-op、真实切分管线端到端），契约数 14→21 全绿；vm-realm 数组不能用 `deepStrictEqual`（原型不同判不等），新断言改用 `join('|')`+`strictEqual`。
+- 文档同轮同步：`PROJECT_MAP.md`（顶部最后核对 + §24 Step2 速查行）、`docs/playground-architecture.md`（顶部最后核对 + Text Review 当前前端锚点 + 变更维护清单）。
+
 ## 2026-12-21 — Harness Combo & QuickSlot 管理（读取、增删、开关、排序）
 
 - `internal/registry/combos.go` 新增 `ReorderCombos(ids)`；`internal/registry/quickslots.go` 新增 `ReorderQuickSlots(ids)`（按指定顺序重排并重赋 1..N `Order`，未列出项按原序追加）。
