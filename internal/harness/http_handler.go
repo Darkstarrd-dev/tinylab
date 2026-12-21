@@ -79,6 +79,18 @@ func (s *Service) mount(r chi.Router) {
 			r.Post("/invoke", s.handleInvoke)
 			r.Get("/traces", s.handleTraceList)
 			r.Get("/traces/{id}", s.handleTraceGet)
+			r.Get("/combos", s.handleComboList)
+			r.Post("/combos", s.handleComboCreate)
+			r.Post("/combos/reorder", s.handleComboReorder)
+			r.Get("/combos/{id}", s.handleComboGet)
+			r.Patch("/combos/{id}", s.handleComboUpdate)
+			r.Delete("/combos/{id}", s.handleComboDelete)
+			r.Get("/quickslots", s.handleQuickSlotList)
+			r.Post("/quickslots", s.handleQuickSlotCreate)
+			r.Post("/quickslots/reorder", s.handleQuickSlotReorder)
+			r.Get("/quickslots/{id}", s.handleQuickSlotGet)
+			r.Patch("/quickslots/{id}", s.handleQuickSlotUpdate)
+			r.Delete("/quickslots/{id}", s.handleQuickSlotDelete)
 		})
 	})
 }
@@ -472,6 +484,152 @@ func (s *Service) handleTraceGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
+// G. Combo CRUD 与排序
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleComboList(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ComboList()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleComboGet(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ComboGet(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleComboCreate(w http.ResponseWriter, r *http.Request) {
+	var req ComboCreateRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ComboCreate(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeEnvelope(w, http.StatusCreated, Envelope{OK: true, Data: data})
+}
+
+func (s *Service) handleComboUpdate(w http.ResponseWriter, r *http.Request) {
+	var patch ComboPatch
+	if err := decodeHarnessJSON(w, r, &patch, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ComboUpdate(chi.URLParam(r, "id"), patch)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleComboDelete(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.ComboDelete(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleComboReorder(w http.ResponseWriter, r *http.Request) {
+	var req ReorderRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.ComboReorder(req.IDs)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
+// H. QuickSlot CRUD 与排序
+// ---------------------------------------------------------------------------
+
+func (s *Service) handleQuickSlotList(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.QuickSlotList()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleQuickSlotGet(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.QuickSlotGet(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleQuickSlotCreate(w http.ResponseWriter, r *http.Request) {
+	var req QuickSlotCreateRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.QuickSlotCreate(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeEnvelope(w, http.StatusCreated, Envelope{OK: true, Data: data})
+}
+
+func (s *Service) handleQuickSlotUpdate(w http.ResponseWriter, r *http.Request) {
+	var patch QuickSlotPatch
+	if err := decodeHarnessJSON(w, r, &patch, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.QuickSlotUpdate(chi.URLParam(r, "id"), patch)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleQuickSlotDelete(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.QuickSlotDelete(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleQuickSlotReorder(w http.ResponseWriter, r *http.Request) {
+	var req ReorderRequest
+	if err := decodeHarnessJSON(w, r, &req, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
+	data, apiErr := s.QuickSlotReorder(req.IDs)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+// ---------------------------------------------------------------------------
 // 自发现
 // ---------------------------------------------------------------------------
 
@@ -543,6 +701,8 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"schema":       "GET /api/harness/schema",
 			"wellKnown":    "GET /.well-known/ai.json",
 			"availability": "GET /api/harness/availability",
+			"combos":       "GET /api/harness/combos",
+			"quickslots":   "GET /api/harness/quickslots",
 			"invoke":       "POST /api/harness/invoke",
 			"probe":        "POST /api/harness/probe",
 		},

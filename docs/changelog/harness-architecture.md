@@ -1,3 +1,11 @@
+## 2026-12-21 — Harness Combo & QuickSlot 管理（读取、增删、开关、排序）
+
+- 新增 12 个工具与对应 REST 端点（工具总数 21→33，资源总数 6→8）：
+  - **Combo（6）**：`combo_list`（`GET /api/harness/combos`）、`combo_get`（`GET /api/harness/combos/{id}`）、`combo_create`（`POST /api/harness/combos`）、`combo_update`（`PATCH /api/harness/combos/{id}`，支持改名/策略/组内模型增删与重排 `models`/组合开关 `disabled`/单模型开关 `disabledModels`）、`combo_delete`（`DELETE /api/harness/combos/{id}`，同步清理 QuickSlot 陈旧引用）、`combo_reorder`（`POST /api/harness/combos/reorder`）。
+  - **QuickSlot（6）**：`quickslot_list`（`GET /api/harness/quickslots`，按 `order` 升序）、`quickslot_get`（`GET /api/harness/quickslots/{id}`）、`quickslot_create`（`POST /api/harness/quickslots`）、`quickslot_update`（`PATCH /api/harness/quickslots/{id}`，支持改名/槽内模型增删与重排 `models` [自动跟随原选中模型]/槽位开关 `disabled`/单模型开关 `disabledModels`/`order`/活跃模型 `selectedIndex` 与 `selectedModel` 切换）、`quickslot_delete`（`DELETE /api/harness/quickslots/{id}`）、`quickslot_reorder`（`POST /api/harness/quickslots/reorder`，批量重排并重赋连续 1..N `order`）。
+  - **MCP Resources（+2）**：`tinylab://combos`、`tinylab://quickslots`。
+- 所有写操作统一走 `checkWrite()`（受 `harness.readOnly` 守卫）并经 `saveConfig()` 持久化；测试见 `internal/harness/combos_quickslots_test.go`。
+
 ## 2026-12-21 — coversToday 裁决续作：lastClaim 视图层 nil→true 归一
 
 - 管理员裁决 a：`lastClaim` 视图把 `coversToday` nil→true 显式化（`effectiveCoversToday`，nil=yes）——面向 AI 消费显式值比「字段缺失+约定」更不易误读，与 unit ""→"credit" 视图归一同一模式。**存储层（jethub）保持如实**：nil 原样落盘、显式 false 保留。

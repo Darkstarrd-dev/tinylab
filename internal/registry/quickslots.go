@@ -132,6 +132,50 @@ func (r *Registry) DeleteQuickSlot(id string) bool {
 	return false
 }
 
+// ReorderQuickSlots reorders r.config.QuickSlots to follow ids and assigns
+// sequential 1-based Order values (1, 2, ...). Any existing quickslots not
+// listed in ids are preserved at the end in their previous Order sequence.
+// Duplicate or unknown IDs in ids are ignored.
+func (r *Registry) ReorderQuickSlots(ids []string) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	if len(r.config.QuickSlots) == 0 || len(ids) == 0 {
+		return
+	}
+	byID := make(map[string]config.QuickSlot, len(r.config.QuickSlots))
+	for _, qs := range r.config.QuickSlots {
+		byID[qs.ID] = qs
+	}
+	seen := make(map[string]bool, len(r.config.QuickSlots))
+	reordered := make([]config.QuickSlot, 0, len(r.config.QuickSlots))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		if qs, ok := byID[id]; ok {
+			reordered = append(reordered, qs)
+			seen[id] = true
+		}
+	}
+	// Preserve unlisted quickslots in ascending Order (stable).
+	rest := make([]config.QuickSlot, 0, len(r.config.QuickSlots)-len(reordered))
+	for _, qs := range r.config.QuickSlots {
+		if !seen[qs.ID] {
+			rest = append(rest, qs)
+		}
+	}
+	for i := 1; i < len(rest); i++ {
+		for j := i; j > 0 && rest[j].Order < rest[j-1].Order; j-- {
+			rest[j], rest[j-1] = rest[j-1], rest[j]
+		}
+	}
+	reordered = append(reordered, rest...)
+	for i := range reordered {
+		reordered[i].Order = i + 1
+	}
+	r.config.QuickSlots = reordered
+}
+
 // --- QuickSlot Presets ---
 
 // ListQuickSlotPresets returns all saved QuickSlot presets.

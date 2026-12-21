@@ -423,7 +423,7 @@ func number(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-// HarnessTools 是 21 个核心工具的元数据表（顺序即文档顺序）。
+// HarnessTools 是 33 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
 	{
 		Name:        "availability_overview",
@@ -636,6 +636,114 @@ var HarnessTools = []ToolMeta{
 		}, "id"),
 		REST: ToolREST{Method: "GET", Path: "/api/harness/traces/{id}"},
 	},
+	{
+		Name:        "combo_list",
+		Description: "列出全部 Combo（含策略、模型顺序、组合开关、单模型禁用清单与可用模型数）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/combos"},
+	},
+	{
+		Name:        "combo_get",
+		Description: "按 ID 获取单个 Combo 详情。",
+		InputSchema: obj(map[string]any{"id": str("Combo ID")}, "id"),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/combos/{id}"},
+	},
+	{
+		Name:        "combo_create",
+		Description: "创建 Combo（支持策略 fallback | round-robin | greedy-squirrel、有序模型列表、开关与禁用模型）。",
+		InputSchema: obj(map[string]any{
+			"id":             str("自定义 ID（省略自动生成）"),
+			"name":           str("Combo 名称（必填，唯一调用名）"),
+			"strategy":       str("fallback | round-robin | greedy-squirrel（缺省 fallback）"),
+			"models":         arr(str("有序模型引用（prefix/modelId）")),
+			"disabled":       boolean("是否禁用该 Combo（缺省 false）"),
+			"disabledModels": arr(str("单模型禁用列表")),
+		}, "name"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/combos"},
+	},
+	{
+		Name:        "combo_update",
+		Description: "部分更新 Combo：支持改名、切策略、模型增删与重排（models）、组合级开关（disabled）、单模型级开关（disabledModels）。",
+		InputSchema: obj(map[string]any{
+			"id":             str("Combo ID"),
+			"name":           str("Combo 名称"),
+			"strategy":       str("fallback | round-robin | greedy-squirrel"),
+			"models":         arr(str("有序模型引用列表（覆盖，用于增删或重排模型顺序）")),
+			"disabled":       boolean("组合级禁用开关"),
+			"disabledModels": arr(str("单模型禁用列表（覆盖，用于开关单个模型）")),
+		}, "id"),
+		REST: ToolREST{Method: "PATCH", Path: "/api/harness/combos/{id}"},
+	},
+	{
+		Name:        "combo_delete",
+		Description: "删除 Combo（同步清理 QuickSlot 中指向该 Combo 的陈旧引用）。",
+		InputSchema: obj(map[string]any{"id": str("Combo ID")}, "id"),
+		REST:        ToolREST{Method: "DELETE", Path: "/api/harness/combos/{id}"},
+	},
+	{
+		Name:        "combo_reorder",
+		Description: "按 ids 顺序重排 Combo 列表；未列出的既有 Combo 保持相对顺序追加在末尾。",
+		InputSchema: obj(map[string]any{
+			"ids": arr(str("按目标顺序排列的 Combo ID 列表")),
+		}, "ids"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/combos/reorder"},
+	},
+	{
+		Name:        "quickslot_list",
+		Description: "列出全部 QuickSlot（按 order 升序，含模型列表、开关状态、单模型禁用清单、order 与当前选中模型）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/quickslots"},
+	},
+	{
+		Name:        "quickslot_get",
+		Description: "按 ID 获取单个 QuickSlot 详情。",
+		InputSchema: obj(map[string]any{"id": str("QuickSlot ID")}, "id"),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/quickslots/{id}"},
+	},
+	{
+		Name:        "quickslot_create",
+		Description: "创建 QuickSlot（预设模型切换槽；order 省略时自动排在末尾）。",
+		InputSchema: obj(map[string]any{
+			"id":             str("自定义 ID（省略自动生成）"),
+			"name":           str("QuickSlot 名称（必填，唯一调用名）"),
+			"models":         arr(str("有序模型引用列表（prefix/modelId 或 combo 名）")),
+			"disabled":       boolean("是否禁用该 QuickSlot（缺省 false）"),
+			"disabledModels": arr(str("单模型禁用列表")),
+			"order":          integer("展示排序序号（缺省自动取 maxOrder+1）"),
+			"selectedIndex":  integer("当前选中模型索引（0-based，越界自动钳制）"),
+			"selectedModel":  str("按模型名指定当前选中模型（须存在于 models 中）"),
+		}, "name"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots"},
+	},
+	{
+		Name:        "quickslot_update",
+		Description: "部分更新 QuickSlot：支持改名、模型增删与重排（models，自动跟随原选中模型）、槽位级开关（disabled）、单模型级开关（disabledModels）、展示序号（order）与活跃模型切换（selectedIndex / selectedModel）。",
+		InputSchema: obj(map[string]any{
+			"id":             str("QuickSlot ID"),
+			"name":           str("QuickSlot 名称"),
+			"models":         arr(str("有序模型引用列表（覆盖，用于增删或重排槽内模型顺序）")),
+			"disabled":       boolean("槽位级禁用开关"),
+			"disabledModels": arr(str("单模型禁用列表（覆盖，用于开关单个模型）")),
+			"order":          integer("展示排序序号"),
+			"selectedIndex":  integer("切换当前选中模型索引（0-based，越界自动钳制）"),
+			"selectedModel":  str("按模型名切换当前选中模型（selectedIndex 缺省时生效）"),
+		}, "id"),
+		REST: ToolREST{Method: "PATCH", Path: "/api/harness/quickslots/{id}"},
+	},
+	{
+		Name:        "quickslot_delete",
+		Description: "删除 QuickSlot。",
+		InputSchema: obj(map[string]any{"id": str("QuickSlot ID")}, "id"),
+		REST:        ToolREST{Method: "DELETE", Path: "/api/harness/quickslots/{id}"},
+	},
+	{
+		Name:        "quickslot_reorder",
+		Description: "按 ids 顺序重排 QuickSlot 并重新分配连续的 1..N order 序号；未列出的既有槽位按原 order 顺延追加在末尾。",
+		InputSchema: obj(map[string]any{
+			"ids": arr(str("按目标顺序排列的 QuickSlot ID 列表")),
+		}, "ids"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots/reorder"},
+	},
 }
 
 // MCPResources 是 MCP resources/list 暴露的资源。
@@ -644,6 +752,8 @@ var MCPResources = []ResourceMeta{
 	{URI: "tinylab://freehub", Name: "freehub", Description: "Free Hub 只读视图（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://providers", Name: "providers", Description: "Provider 列表（JSON，无 Key 明文）", MimeType: "application/json"},
 	{URI: "tinylab://models", Name: "models", Description: "模型列表（JSON，含能力/协议维度）", MimeType: "application/json"},
+	{URI: "tinylab://combos", Name: "combos", Description: "Combo 列表（JSON）", MimeType: "application/json"},
+	{URI: "tinylab://quickslots", Name: "quickslots", Description: "QuickSlot 列表（JSON，按 order 升序）", MimeType: "application/json"},
 	{URI: "tinylab://traces/recent", Name: "traces-recent", Description: "最近 Trace 列表（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON）", MimeType: "application/json"},
 }

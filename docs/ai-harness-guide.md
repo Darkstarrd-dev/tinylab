@@ -15,7 +15,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 |---|---|---|
 | `/.well-known/ai.json` | GET | **机器可读引导文档**（惯例路径，AI Agent 第一跳）：服务名、版本、`buildCommit`（运行版本短 sha）、`mcpEndpoint`、`schemaEndpoint`、`authRequired`、信任边界、直连提示 |
 | `/api/harness` | GET | 根摘要路由：指向各入口的端点地图 |
-| `/api/harness/schema` | GET | **完整自发现 Schema**：21 工具/端点的参数 Schema、错误码表、modalityProfile 映射 |
+| `/api/harness/schema` | GET | **完整自发现 Schema**：33 工具/端点的参数 Schema、错误码表、modalityProfile 映射 |
 | `/mcp` | GET | MCP SSE 通道协商：不带 `Accept: text/event-stream` → 立即返回 200 JSON 能力元信息（不挂起）；带该 Accept 头 → 建立 SSE（首帧 `: tinylab-mcp-ready` 注释 + 每 20s 心跳） |
 
 `GET /.well-known/ai.json` 响应示例（统一信封包裹，字段与实现一致）：
@@ -41,8 +41,8 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
     },
     "trustBoundary": "loopback-only：仅绑定 127.0.0.1，Host/Origin 回环白名单防 DNS Rebinding，不向局域网暴露",
     "directConnectionNote": "Connect directly to loopback bypassing any system HTTP proxy",
-    "tools": 18,
-    "resources": 6
+    "tools": 33,
+    "resources": 8
   }
 }
 ```
@@ -75,7 +75,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 // ② 握手完成通知（无 id，服务端不回响应）
 { "jsonrpc": "2.0", "method": "notifications/initialized" }
 
-// ③ 列出工具（18 个，含完整 inputSchema）
+// ③ 列出工具（33 个，含完整 inputSchema）
 { "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
 
 // ④ 调用工具（业务错误走 result.isError，不是 JSON-RPC error）
@@ -93,7 +93,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 
 支持的方法：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。空批处理 `[]` 返回 `-32600`；未知方法的通知不返回响应；`resources/read` 失败返回 JSON-RPC error（`-32002`）。
 
-### 1.2 MCP Resources（6 个，只读 JSON）
+### 1.2 MCP Resources（8 个，只读 JSON）
 
 | URI | 内容 |
 |---|---|
@@ -101,6 +101,8 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 | `tinylab://freehub` | Free Hub 只读视图（JSON） |
 | `tinylab://providers` | Provider 列表（JSON，无 Key 明文） |
 | `tinylab://models` | 模型列表（JSON，含能力/协议维度） |
+| `tinylab://combos` | Combo 列表（JSON） |
+| `tinylab://quickslots` | QuickSlot 列表（JSON，按 order 升序） |
 | `tinylab://traces/recent` | 最近 Trace 列表（JSON） |
 | `tinylab://traces/{id}` | 单条 Trace 详情（JSON） |
 
@@ -124,7 +126,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 
 ---
 
-## 3. 21 个核心工具 / REST 端点速查表
+## 3. 33 个核心工具 / REST 端点速查表
 
 MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之等价（`{id}` 等占位符替换为实际值）。
 
@@ -209,6 +211,30 @@ MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之�
 `structured` 格式含 `providerId`、`inputTokens`/`outputTokens`/`totalTokens`（底层为 0 但响应含 usage 时自动回填，兼容 OpenAI/Anthropic/Google 三种 usage 形状）。
 
 **Trace 关联**：代理响应头 `X-TinyLab-Trace-Id` 与 Harness 的 traceId 同源；`model_invoke` 流式响应末尾附 `event: tinylab_trace` 尾事件（traceId + 摘要，`includeTrace` 时附完整记录）。
+
+### G. Combo 管理（读取、增删、开关、排序）
+
+| 工具 | REST | 关键参数 |
+|---|---|---|
+| `combo_list` | `GET /api/harness/combos` | —（按配置顺序返回全部 Combo，含策略、模型顺序、开关、单模型禁用列表与 `availableModelCount`） |
+| `combo_get` | `GET /api/harness/combos/{id}` | `id`* |
+| `combo_create` | `POST /api/harness/combos` | `name`*（唯一调用名）、`id`（省略自动生成）、`strategy`（`fallback` \| `round-robin` \| `greedy-squirrel`，缺省 `fallback`）、`models`（有序 `prefix/modelId` 列表）、`disabled`、`disabledModels` |
+| `combo_update` | `PATCH /api/harness/combos/{id}` | `id`* + 部分更新：`name`、`strategy`、`models`（覆盖，用于组内模型增删与重排）、`disabled`（组合级开关）、`disabledModels`（单模型级开关） |
+| `combo_delete` | `DELETE /api/harness/combos/{id}` | `id`*（同步清理 QuickSlot 中指向该 Combo 的陈旧引用） |
+| `combo_reorder` | `POST /api/harness/combos/reorder` | `ids`*（按目标顺序排列的 Combo ID 数组；未列出的既有项保序追加末尾） |
+
+### H. QuickSlot 管理（读取、增删、开关、排序与活跃模型切换）
+
+| 工具 | REST | 关键参数 |
+|---|---|---|
+| `quickslot_list` | `GET /api/harness/quickslots` | —（按 `order` 升序返回全部 QuickSlot，含 `selectedIndex` 与当前活跃模型 `selectedModel`） |
+| `quickslot_get` | `GET /api/harness/quickslots/{id}` | `id`* |
+| `quickslot_create` | `POST /api/harness/quickslots` | `name`*（唯一调用名）、`id`（省略自动生成）、`models`（有序 `prefix/modelId` 或 Combo 名列表）、`disabled`、`disabledModels`、`order`（省略自动取 `maxOrder+1`）、`selectedIndex` / `selectedModel` |
+| `quickslot_update` | `PATCH /api/harness/quickslots/{id}` | `id`* + 部分更新：`name`、`models`（覆盖，用于槽内模型增删与重排，自动跟随原选中模型）、`disabled`（槽位级开关）、`disabledModels`（单模型级开关）、`order`、`selectedIndex`（越界钳制）、`selectedModel`（按模型名切换） |
+| `quickslot_delete` | `DELETE /api/harness/quickslots/{id}` | `id`* |
+| `quickslot_reorder` | `POST /api/harness/quickslots/reorder` | `ids`*（按目标顺序重排 QuickSlot 并重赋连续 `1..N` 的 `order`；未列出的既有项按原序顺延追加末尾） |
+
+> 所有 Combo / QuickSlot 写操作受 `harness.readOnly` 全局只读守卫保护（开启时返回 `403 READ_ONLY_MODE`）。
 
 ---
 
@@ -304,6 +330,35 @@ curl --noproxy '*' -N -X POST http://127.0.0.1:20128/api/harness/invoke \
 curl --noproxy '*' "http://127.0.0.1:20128/api/harness/traces/<id>?format=structured"   # 结构化（含 providerId/tokens）
 curl --noproxy '*' "http://127.0.0.1:20128/api/harness/traces/<id>?format=raw-jsonl"    # 原始 JSONL
 curl --noproxy '*' "http://127.0.0.1:20128/api/harness/traces/<id>?format=otlp-lite"    # OTLP-lite 导出
+```
+
+### 4.5 Combo 与 QuickSlot 管理（增删、开关、排序）
+
+```bash
+# ① 创建 Combo（有序模型列表）
+curl --noproxy '*' -X POST http://127.0.0.1:20128/api/harness/combos \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"fast-chat","strategy":"fallback","models":["p1/model-a","p2/model-b"]}'
+
+# ② 修改 Combo：重排组内模型 + 禁用单个模型 + 开关整个 Combo
+curl --noproxy '*' -X PATCH http://127.0.0.1:20128/api/harness/combos/<comboId> \
+  -H 'Content-Type: application/json' \
+  -d '{"models":["p2/model-b","p1/model-a"],"disabledModels":["p1/model-a"],"disabled":false}'
+
+# ③ 重排 Combo 列表顺序
+curl --noproxy '*' -X POST http://127.0.0.1:20128/api/harness/combos/reorder \
+  -H 'Content-Type: application/json' \
+  -d '{"ids":["<comboId2>","<comboId1>"]}'
+
+# ④ 更新 QuickSlot：重排槽内模型（自动跟随原选中模型）、按名切换活跃模型、开关槽位
+curl --noproxy '*' -X PATCH http://127.0.0.1:20128/api/harness/quickslots/<qsId> \
+  -H 'Content-Type: application/json' \
+  -d '{"models":["p2/model-b","p1/model-a"],"selectedModel":"p2/model-b","disabled":false}'
+
+# ⑤ 批量重排 QuickSlot（同时重赋连续 1..N order）
+curl --noproxy '*' -X POST http://127.0.0.1:20128/api/harness/quickslots/reorder \
+  -H 'Content-Type: application/json' \
+  -d '{"ids":["<qsId2>","<qsId1>"]}'
 ```
 
 ---

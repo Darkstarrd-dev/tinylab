@@ -3914,6 +3914,78 @@ func (s *Service) CallTool(name string, arguments map[string]any) (any, *APIErro
 			return nil, NewAPIError(ErrCodeValidation, "id is required")
 		}
 		return s.TraceGet(id, strArg("format"))
+	case "combo_list":
+		return s.ComboList()
+	case "combo_get":
+		id := strArg("id")
+		if id == "" {
+			return nil, NewAPIError(ErrCodeValidation, "id is required")
+		}
+		return s.ComboGet(id)
+	case "combo_create":
+		var req ComboCreateRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ComboCreate(req)
+	case "combo_update":
+		id := strArg("id")
+		if id == "" {
+			return nil, NewAPIError(ErrCodeValidation, "id is required")
+		}
+		var patch ComboPatch
+		if err := rebind(&patch); err != nil {
+			return nil, err
+		}
+		return s.ComboUpdate(id, patch)
+	case "combo_delete":
+		id := strArg("id")
+		if id == "" {
+			return nil, NewAPIError(ErrCodeValidation, "id is required")
+		}
+		return s.ComboDelete(id)
+	case "combo_reorder":
+		var req ReorderRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ComboReorder(req.IDs)
+	case "quickslot_list":
+		return s.QuickSlotList()
+	case "quickslot_get":
+		id := strArg("id")
+		if id == "" {
+			return nil, NewAPIError(ErrCodeValidation, "id is required")
+		}
+		return s.QuickSlotGet(id)
+	case "quickslot_create":
+		var req QuickSlotCreateRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.QuickSlotCreate(req)
+	case "quickslot_update":
+		id := strArg("id")
+		if id == "" {
+			return nil, NewAPIError(ErrCodeValidation, "id is required")
+		}
+		var patch QuickSlotPatch
+		if err := rebind(&patch); err != nil {
+			return nil, err
+		}
+		return s.QuickSlotUpdate(id, patch)
+	case "quickslot_delete":
+		id := strArg("id")
+		if id == "" {
+			return nil, NewAPIError(ErrCodeValidation, "id is required")
+		}
+		return s.QuickSlotDelete(id)
+	case "quickslot_reorder":
+		var req ReorderRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.QuickSlotReorder(req.IDs)
 	default:
 		return nil, NewAPIError(ErrCodeNotFound, "unknown tool "+name)
 	}

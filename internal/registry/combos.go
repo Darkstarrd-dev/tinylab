@@ -85,3 +85,35 @@ func (r *Registry) GetComboByID(id string) (*config.Combo, bool) {
 	}
 	return nil, false
 }
+
+// ReorderCombos reorders r.config.Combos to follow ids; any existing combos
+// not listed in ids are preserved at the end in their original relative order.
+// Duplicate or unknown IDs in ids are ignored.
+func (r *Registry) ReorderCombos(ids []string) {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	if len(r.config.Combos) <= 1 || len(ids) == 0 {
+		return
+	}
+	byID := make(map[string]config.Combo, len(r.config.Combos))
+	for _, c := range r.config.Combos {
+		byID[c.ID] = c
+	}
+	seen := make(map[string]bool, len(r.config.Combos))
+	reordered := make([]config.Combo, 0, len(r.config.Combos))
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		if c, ok := byID[id]; ok {
+			reordered = append(reordered, c)
+			seen[id] = true
+		}
+	}
+	for _, c := range r.config.Combos {
+		if !seen[c.ID] {
+			reordered = append(reordered, c)
+		}
+	}
+	r.config.Combos = reordered
+}

@@ -209,7 +209,7 @@ func (s *Service) mcpInitialize(req *mcpRequest) *mcpResponse {
 			"name":    "tinylab-harness",
 			"version": Version,
 		},
-		"instructions": "TinyLab AI-friendly availability & management port. 21 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
+		"instructions": "TinyLab AI-friendly availability & management port. 33 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
 	})
 }
 
@@ -312,6 +312,10 @@ func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
 		data, apiErr = s.ProviderList()
 	case path == "models":
 		data, apiErr = s.ModelList(ModelListFilter{})
+	case path == "combos":
+		data, apiErr = s.ComboList()
+	case path == "quickslots":
+		data, apiErr = s.QuickSlotList()
 	case path == "traces/recent":
 		data, apiErr = s.TraceList(TraceListFilter{Limit: 50})
 	case strings.HasPrefix(path, "traces/"):

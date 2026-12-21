@@ -1,3 +1,9 @@
+## 2026-12-21 — Harness Combo & QuickSlot 管理（读取、增删、开关、排序）
+
+- `internal/registry/combos.go` 新增 `ReorderCombos(ids)`；`internal/registry/quickslots.go` 新增 `ReorderQuickSlots(ids)`（按指定顺序重排并重赋 1..N `Order`，未列出项按原序追加）。
+- `internal/harness/` 新增 `combos_quickslots.go` + `combos_quickslots_test.go`，新增 12 工具（Combo 6 + QuickSlot 6）与 2 个 MCP Resources（`tinylab://combos`、`tinylab://quickslots`），工具数 21→33、资源数 6→8；`http_handler.go` / `service.go` / `mcp_handler.go` / `types.go` / `auth_mcp_test.go` 同步接线。
+- 文档同轮同步：`docs/harness-architecture.md`、`PROJECT_MAP.md` 与 changelog。
+
 ## 2026-12-21 — coversToday 裁决续作：视图层 nil→true 归一（存储层如实）
 
 - 管理员裁决 a：harness `lastClaim` 视图把 `coversToday` nil→true 显式化（`effectiveCoversToday`）；jethub 存储层如实（nil 原样落盘、存储语义/core 函数不动），显式 false 保留。旧格式快照（无此键）读取 nil→视图显式 true。
