@@ -44,19 +44,19 @@ function renderQuickSlotListInline(quickslots) {
 
 function showAddQuickSlot() {
   var overlay = document.getElementById('modal-overlay');
-  overlay.innerHTML = '<div class="modal" style="max-width:520px">\
+  overlay.innerHTML = '<div class="modal modal-scrollable-list" style="max-width:520px">\
     <div class="modal-title">' + t('newQuickSlot') + '</div>\
     <div class="form-group" style="margin-bottom:14px"><label for="qs-name">' + t('name') + '</label><input id="qs-name" class="input" placeholder="' + t('name') + '"></div>\
     <div class="form-group" style="margin-bottom:14px"><label for="qs-order">' + t('quickSlotOrder') + '</label>\
       ' + renderStepperHtml('qs-order', 1, 1, 9, 1, 'max-width:140px;') + '\
       <div class="form-hint" style="margin-top:6px;margin-bottom:0">' + t('quickSlotOrderHint') + '</div>\
     </div>\
-    <div class="form-group" style="margin-bottom:14px">\
+    <div class="form-group modal-models-group" style="margin-bottom:14px">\
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">\
         <label style="margin-bottom:0">' + t('quickSlotModels') + '</label>\
         <button type="button" class="btn btn-sm" onclick="importModelsForQuickSlot()">' + t('importFromProvider') + '</button>\
       </div>\
-      <div id="qs-models-list"></div>\
+      <div id="qs-models-list" class="modal-models-list"></div>\
     </div>\
     <div class="modal-footer">\
       <button type="button" class="btn" onclick="closeModalOverlay()">' + t('cancel') + '</button>\
@@ -132,19 +132,19 @@ async function showEditQuickSlot(id) {
   var qs = (data.quickslots || []).find(function(x) { return x.id === id; });
   if (!qs) return;
   var overlay = document.getElementById('modal-overlay');
-  overlay.innerHTML = '<div class="modal" style="max-width:70vw;width:70vw">\
+  overlay.innerHTML = '<div class="modal modal-scrollable-list" style="max-width:70vw;width:70vw">\
     <div class="modal-title">' + t('quickSlotEdit') + '</div>\
     <div class="form-group" style="margin-bottom:14px"><label for="qs-name">' + t('name') + '</label><input id="qs-name" class="input" value="' + escapeHtml(qs.name) + '"></div>\
     <div class="form-group" style="margin-bottom:14px"><label for="qs-order">' + t('quickSlotOrder') + '</label>\
       ' + renderStepperHtml('qs-order', qs.order || 1, 1, 9, 1, 'max-width:140px;') + '\
       <div class="form-hint" style="margin-top:6px;margin-bottom:0">' + t('quickSlotOrderHint') + '</div>\
     </div>\
-    <div class="form-group" style="margin-bottom:14px">\
+    <div class="form-group modal-models-group" style="margin-bottom:14px">\
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">\
         <label style="margin-bottom:0">' + t('quickSlotModels') + '</label>\
         <button type="button" class="btn btn-sm" onclick="importModelsForQuickSlot()">' + t('importFromProvider') + '</button>\
       </div>\
-      <div id="qs-models-list"></div>\
+      <div id="qs-models-list" class="modal-models-list"></div>\
     </div>\
     <div class="modal-footer">\
       <button type="button" class="btn" onclick="closeModalOverlay()">' + t('cancel') + '</button>\

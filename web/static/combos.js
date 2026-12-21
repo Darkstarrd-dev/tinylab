@@ -64,7 +64,7 @@ async function toggleComboDisabled(id) {
 
 function showAddCombo() {
   var overlay = document.getElementById('modal-overlay');
-  overlay.innerHTML = '<div class="modal" style="max-width:520px">\
+  overlay.innerHTML = '<div class="modal modal-scrollable-list" style="max-width:520px">\
     <div class="modal-title">' + t('newCombo') + '</div>\
     <div class="form-group" style="margin-bottom:14px"><label for="c-name">' + t('name') + '</label><input id="c-name" class="input" placeholder="' + t('comboNamePlaceholder') + '"></div>\
     <div class="form-group" style="margin-bottom:14px"><label for="c-strategy">' + t('comboStrategy') + '</label>\
@@ -74,12 +74,12 @@ function showAddCombo() {
         { value: 'greedy-squirrel', label: t('greedySquirrelDesc') }
       ], 'fallback') + '\
     </div>\
-    <div class="form-group" style="margin-bottom:14px">\
+    <div class="form-group modal-models-group" style="margin-bottom:14px">\
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">\
         <label style="margin-bottom:0">' + t('comboModels') + '</label>\
         <button type="button" class="btn btn-sm" onclick="importModelsFromProvider(\'models\')">' + t('importFromProvider') + '</button>\
       </div>\
-      <div id="c-models-list"></div>\
+      <div id="c-models-list" class="modal-models-list"></div>\
     </div>\
     <div id="greedy-squirrel-hint" class="form-group" style="display:none;margin-bottom:14px">\
       <div class="form-hint" style="margin-top:0;margin-bottom:0">' + t('greedySquirrelHint') + '</div>\
@@ -148,7 +148,7 @@ async function showEditCombo(id) {
   const cb = (data.combos || []).find(function(x) { return x.id === id; });
   if (!cb) return;
   var overlay = document.getElementById('modal-overlay');
-  overlay.innerHTML = '<div class="modal" style="max-width:70vw;width:70vw">\
+  overlay.innerHTML = '<div class="modal modal-scrollable-list" style="max-width:70vw;width:70vw">\
     <div class="modal-title">' + t('comboEdit') + '</div>\
     <div class="form-group" style="margin-bottom:14px"><label for="c-name">' + t('name') + '</label><input id="c-name" class="input" value="' + escapeHtml(cb.name) + '"></div>\
     <div class="form-group" style="margin-bottom:14px"><label for="c-strategy">' + t('comboStrategy') + '</label>\
@@ -158,7 +158,7 @@ async function showEditCombo(id) {
         { value: 'greedy-squirrel', label: t('greedySquirrelDesc') }
       ], cb.strategy || 'fallback') + '\
     </div>\
-    <div class="form-group" style="margin-bottom:14px">\
+    <div class="form-group modal-models-group" style="margin-bottom:14px">\
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">\
         <label style="margin-bottom:0">' + t('comboModels') + '</label>\
         <div style="display:flex;gap:8px;align-items:center">\
@@ -167,7 +167,7 @@ async function showEditCombo(id) {
           <span id="combo-speed-test-status" style="margin-left:8px;font-size:12px;"></span>\
         </div>\
       </div>\
-      <div id="c-models-list"></div>\
+      <div id="c-models-list" class="modal-models-list"></div>\
     </div>\
     <div id="greedy-squirrel-hint" class="form-group" style="display:none;margin-bottom:14px">\
       <div class="form-hint" style="margin-top:0;margin-bottom:0">' + t('greedySquirrelHint') + '</div>\

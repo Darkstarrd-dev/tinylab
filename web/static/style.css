@@ -1150,6 +1150,12 @@ tbody tr:last-child td{border-bottom:none}
 .modal-title{font-size:calc(var(--font-base) + 3.5px);font-weight:var(--font-weight-bold);margin-bottom:12px;color:var(--text);flex-shrink:0}
 .modal-body{font-size:var(--font-base);color:var(--text-secondary);line-height:1.6;margin-bottom:16px;flex:1;overflow-x:hidden;overflow-y:auto;min-height:0;padding:2px 4px}
 .modal-footer{display:flex;justify-content:flex-end;gap:8px;margin-top:12px;padding-top:14px;border-top:1px solid var(--glass-border);flex-shrink:0}
+.modal.modal-scrollable-list{max-height:min(85vh,calc(100vh - 40px))}
+.modal.modal-scrollable-list > .form-group{flex-shrink:0}
+.modal.modal-scrollable-list > .form-group.modal-models-group{display:flex;flex-direction:column;flex:1 1 auto;min-height:0}
+.modal.modal-scrollable-list > .form-group.modal-models-group > :first-child{flex-shrink:0}
+.modal.modal-scrollable-list .modal-models-list{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;padding-right:4px}
+.modal.modal-scrollable-list .modal-models-list .model-row:last-child{margin-bottom:0}
 .modal-footer .btn:focus,.modal-footer .btn:focus-visible{outline:2px solid var(--text) !important;outline-offset:2px !important;box-shadow:0 0 0 2px var(--modal-bg), 0 0 0 4px var(--accent), 0 0 14px var(--accent-glow) !important;z-index:2}
 .import-model-item{color:var(--text-secondary);user-select:none}
 .import-model-item:hover{background:var(--glass-hover);border-color:var(--glass-border-hover)}
