@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-12-20，Harness 黑盒补强轮增补）：** 返工轮（X-TinyLab-Trace-Id 头 + processing 条目净化）基础上：usage.Entry 直落 `ProviderID`（recordUsage 取 `sel.Provider.ID`；recordNoKeyFailure 增 providerID 形参）——Harness Structured Trace 的 providerId 不再依赖名称回查（回查仅兜历史/磁盘记录）。过程叙述见 docs/changelog/proxy-architecture.md。
+> **最后核对（2026-12-22，local engine 阶段 2）：** 可选 `LocalEngineEnsurer` 在 `forwardWithRetry` 的 selectKey/重试循环前接入，覆盖 direct/Alias/QuickSlot/Combo；未绑定 provider fast path、无 active Key 占位、503 失败不污染 Key 状态和冷启动有限 WriteDeadline 均有 fake/httptest 回归。过程叙述见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 
@@ -694,6 +694,7 @@ go build -o tinylab .
 | 修改日志/追踪可观测性与 Key 脱敏 | `internal/logredact/logredact.go`（`MaskString`/`MaskHeaderMap`/`MaskHTTPHeaders`/`MaskURL`，固定 `******`）+ `internal/proxy/{request_log.go,recorder.go,forward.go,forward_retry.go,stream.go}` + `internal/api/trace/register.go`（动态保留全部 Trace 字段）+ `internal/api/probe/register.go`；普通 Header/Cookie/URL 参数保持原样，只有凭证值替换；改动必须同步 Recent Requests、Log Reader、Probe 展示与测试 |
 | 修改管理探测出站策略（F-06） | `internal/outbound/outbound.go`（`Policy` 全家）+ `internal/api/apibase/deps.go::ManagementClient` + `internal/config/types.go::Provider.AllowPrivateNetwork` + `internal/api/providers/register.go`（`probeUpstream`/`fetchProviderModels`）+ `internal/api/probe/register.go` + `internal/api/combos/register.go` + `internal/api/image/register.go`（`ssrfPolicy`）+ `internal/imagebatch/remote_generator.go`；测试 `internal/outbound/outbound_test.go`、`internal/api/probe_proto_test.go` |
 | Provider Hard Limit（RPM/TPM 自动节流） | `internal/proxy/hardlimit.go`（`HardLimiter`）+ `internal/proxy/forward_retry.go`（发送前 `WaitAndReserve`）+ `internal/proxy/recorder.go`（`Reconcile` 对账）+ `internal/config/types.go`+`validate.go` + `internal/api/providers/register.go` + `internal/registry/providers.go` + `web/static/providers.js`+`i18n.js` + `internal/proxy/hardlimit_test.go` |
+| 本地引擎就绪与冷启动 | `interfaces.go` 的窄接口 + `handler.go::SetLocalEngineEnsurer` + `forward_retry.go`（EnsureReady 前置、合成 Key、503）+`local_engine.go`（binding/budget/deadline）+ `upstream.go`（占位认证省略）；测试 `local_engine_test.go`，不启动真实引擎 |
 
 ### 17.1 追踪日志与读取 API 锚点
 

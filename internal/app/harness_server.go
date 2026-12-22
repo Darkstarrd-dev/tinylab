@@ -99,6 +99,9 @@ func (a *App) applyHarnessConfig(hc config.HarnessConfig) {
 	if a.harnessService == nil {
 		return
 	}
+	if a.localEngineManager != nil {
+		a.localEngineManager.SetReadOnly(hc.ReadOnly)
+	}
 	a.harnessService.SetRuntimeConfig(harness.RuntimeConfig{
 		Token:            hc.Token,
 		ReadOnly:         hc.ReadOnly,

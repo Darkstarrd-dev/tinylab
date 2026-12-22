@@ -1,0 +1,58 @@
+//go:build !tray
+
+package app
+
+import (
+	"context"
+	"testing"
+
+	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/console"
+)
+
+type fakeAppLocalEngineManager struct {
+	shutdownCalls int
+	readOnly      bool
+}
+
+func (f *fakeAppLocalEngineManager) EnsureReady(context.Context, string, string) error { return nil }
+func (f *fakeAppLocalEngineManager) ShutdownAll(context.Context) error {
+	f.shutdownCalls++
+	return nil
+}
+func (f *fakeAppLocalEngineManager) SetReadOnly(value bool) { f.readOnly = value }
+
+func TestShutdown_CallsLocalEngineShutdown(t *testing.T) {
+	manager := &fakeAppLocalEngineManager{}
+	a := &App{logger: console.New(100), localEngineManager: manager}
+	if err := a.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if manager.shutdownCalls != 1 {
+		t.Fatalf("ShutdownAll calls = %d, want 1", manager.shutdownCalls)
+	}
+}
+
+func TestEnableManagedLocalProviderNetwork(t *testing.T) {
+	cfg := &config.Config{
+		LocalEngines: config.LocalEnginesConfig{
+			Enabled: true,
+			Engines: config.EngineMap{
+				"engine":        {ID: "engine", ProviderID: "local", Executable: "fake", Port: 19112},
+				"remote-engine": {ID: "remote-engine", ProviderID: "remote", Executable: "fake", Port: 19113},
+			},
+		},
+		Providers: []config.Provider{
+			{ID: "local", BaseURL: "http://127.0.0.1:19112"},
+			{ID: "remote", BaseURL: "https://example.com"},
+			{ID: "unbound", BaseURL: "http://localhost:19112"},
+		},
+	}
+	enableManagedLocalProviderNetwork(cfg)
+	if !cfg.Providers[0].AllowPrivateNetwork {
+		t.Fatal("bound loopback provider was not allowed private network access")
+	}
+	if cfg.Providers[1].AllowPrivateNetwork || cfg.Providers[2].AllowPrivateNetwork {
+		t.Fatal("unbound or non-loopback provider policy was changed")
+	}
+}

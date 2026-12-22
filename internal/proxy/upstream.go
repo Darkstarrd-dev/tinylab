@@ -210,7 +210,9 @@ func (h *Handler) forwardUpstream(ctx context.Context, sel *rotation.SelectedKey
 		req, err = http.NewRequestWithContext(ctx, "POST", upstreamURL, bytes.NewReader(cleanBody))
 		if err == nil {
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("x-goog-api-key", sel.Key.Key)
+			if !isLocalEnginePlaceholder(sel) {
+				req.Header.Set("x-goog-api-key", sel.Key.Key)
+			}
 		}
 	default:
 		upstreamURL = urlutil.BuildUpstreamURL(sel.Provider.BaseURL, path)
@@ -225,7 +227,9 @@ func (h *Handler) forwardUpstream(ctx context.Context, sel *rotation.SelectedKey
 		if ct := headers.Get("Content-Type"); strings.HasPrefix(strings.ToLower(ct), "multipart/") {
 			req.Header.Set("Content-Type", ct)
 		}
-		req.Header.Set("Authorization", "Bearer "+sel.Key.Key)
+		if !isLocalEnginePlaceholder(sel) {
+			req.Header.Set("Authorization", "Bearer "+sel.Key.Key)
+		}
 	}
 
 	if err != nil {
@@ -283,7 +287,9 @@ func buildUpstreamRequest(ctx context.Context, sel *rotation.SelectedKey, body [
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if authBearer {
-		req.Header.Set("Authorization", "Bearer "+sel.Key.Key)
+		if !isLocalEnginePlaceholder(sel) {
+			req.Header.Set("Authorization", "Bearer "+sel.Key.Key)
+		}
 	} else {
 		setAnthropicHeaders(req, sel)
 	}
@@ -294,7 +300,9 @@ func buildUpstreamRequest(ctx context.Context, sel *rotation.SelectedKey, body [
 // headers to an outgoing upstream request. No Authorization header is set.
 func setAnthropicHeaders(req *http.Request, sel *rotation.SelectedKey) {
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", sel.Key.Key)
+	if !isLocalEnginePlaceholder(sel) {
+		req.Header.Set("x-api-key", sel.Key.Key)
+	}
 	version := sel.Provider.AnthropicVersion
 	if version == "" {
 		version = "2023-06-01"

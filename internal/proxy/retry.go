@@ -75,6 +75,11 @@ type retryState struct {
 	// 绝不污染生产冷却态。正常路径由 pinnedFinalize 提前接管，此标志是
 	// handleNetworkError/handle429/handleUpstreamError 的纵深防御。
 	pinned bool
+	// localEngineManaged marks a provider bound to the injected local-engine
+	// manager. localEngineNoKey selects the synthetic, non-cooling placeholder
+	// used only for a managed provider with no active keys.
+	localEngineManaged bool
+	localEngineNoKey   bool
 }
 
 // requestHeaders safely extracts request headers, returning nil when the

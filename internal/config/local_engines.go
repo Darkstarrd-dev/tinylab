@@ -16,6 +16,7 @@ const DefaultLocalEngineStartTimeoutSec = 60
 // EngineSpec values with id fields, which makes hand-written configs less
 // error-prone without changing the persisted map representation.
 type LocalEnginesConfig struct {
+	Enabled bool      `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Engines EngineMap `yaml:"engines,omitempty" json:"engines,omitempty"`
 }
 
@@ -80,19 +81,25 @@ func (c *LocalEnginesConfig) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("localEngines must be a mapping or a sequence")
 	}
+	canonical := false
 	for i := 0; i+1 < len(node.Content); i += 2 {
-		if node.Content[i].Value == "engines" {
-			if err := checkYAMLFields(node, map[string]bool{"engines": true}); err != nil {
-				return err
-			}
-			type plain LocalEnginesConfig
-			var decoded plain
-			if err := node.Decode(&decoded); err != nil {
-				return err
-			}
-			*c = LocalEnginesConfig(decoded)
-			return nil
+		key := node.Content[i].Value
+		if key == "engines" || (key == "enabled" && node.Content[i+1].Tag == "!!bool") {
+			canonical = true
+			break
 		}
+	}
+	if canonical {
+		if err := checkYAMLFields(node, map[string]bool{"engines": true, "enabled": true}); err != nil {
+			return err
+		}
+		type plain LocalEnginesConfig
+		var decoded plain
+		if err := node.Decode(&decoded); err != nil {
+			return err
+		}
+		*c = LocalEnginesConfig(decoded)
+		return nil
 	}
 	var engines EngineMap
 	if err := node.Decode(&engines); err != nil {

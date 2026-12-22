@@ -1,0 +1,69 @@
+package proxy
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/rotation"
+)
+
+const (
+	localEnginePlaceholderKeyID            = "local-engine"
+	defaultLocalEngineColdStartWriteBudget = 2 * time.Minute
+)
+
+func (h *Handler) localEngineManaged(providerID string) bool {
+	if h.localEngineEnsurer == nil {
+		return false
+	}
+	if binding, ok := h.localEngineEnsurer.(LocalEngineBinding); ok {
+		return binding.IsLocalEngineProvider(providerID)
+	}
+	// A directly injected custom ensurer explicitly opts into the hook. The
+	// app's Manager additionally implements LocalEngineBinding for the
+	// zero-work unbound-provider fast path.
+	return true
+}
+
+// prepareLocalEngineColdStart relaxes only a streaming response that actually
+// needs a start/switch. The deadline is bounded, not left open-ended; the
+// normal stream path clears it again after upstream headers arrive.
+func (h *Handler) prepareLocalEngineColdStart(w http.ResponseWriter, providerID, modelID string, isStream bool) {
+	if !isStream {
+		return
+	}
+	budget := defaultLocalEngineColdStartWriteBudget
+	if cold, ok := h.localEngineEnsurer.(LocalEngineColdStartBudget); ok {
+		budget = cold.LocalEngineColdStartBudget(providerID, modelID)
+	}
+	if budget <= 0 {
+		return
+	}
+	rc := http.NewResponseController(w)
+	// Clear first so a short server WriteTimeout cannot win the race with the
+	// cold-start budget, then install the finite budget.
+	_ = rc.SetWriteDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Now().Add(budget))
+}
+
+func localEnginePlaceholder(provider config.Provider) *rotation.SelectedKey {
+	key := config.Key{ID: localEnginePlaceholderKeyID, Name: "local", IsActive: true, Priority: 1}
+	return &rotation.SelectedKey{Provider: provider, Key: key, KeyName: key.Name}
+}
+
+func localEngineNeedsPlaceholder(provider config.Provider) bool {
+	if !provider.IsActive {
+		return false
+	}
+	for _, key := range provider.Keys {
+		if key.IsActive {
+			return false
+		}
+	}
+	return true
+}
+
+func isLocalEnginePlaceholder(sel *rotation.SelectedKey) bool {
+	return sel != nil && sel.Key.ID == localEnginePlaceholderKeyID && sel.Key.Key == ""
+}

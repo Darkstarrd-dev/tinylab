@@ -161,6 +161,23 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		state.pinned = true
 	}
 
+	// Resolve the binding once per forwardWithRetry. Direct, alias, QuickSlot
+	// and Combo requests all converge here, before selectKey and before any
+	// retry can touch key health state.
+	state.localEngineManaged = h.localEngineManaged(providerID)
+	if state.localEngineManaged && at.pinnedKeyID == "" {
+		h.prepareLocalEngineColdStart(w, providerID, upstreamModel, isStream)
+		if err := h.localEngineEnsurer.EnsureReady(r.Context(), providerID, upstreamModel); err != nil {
+			if r.Context().Err() != nil {
+				return false, ""
+			}
+			msg := "local engine not ready: " + err.Error()
+			h.recordNoKeyFailure(reqID, providerID, dispName, upstreamModel, msg, r.Header, sessionKey)
+			writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
+			return true, reqID
+		}
+	}
+
 	// Inject stream_options.include_usage so upstreams that support it report
 	// real token usage at stream end — without it the Recent output column
 	// stays 0 for gateways that only emit usage in the terminal chunk.
@@ -244,6 +261,14 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 			}
 		}
 		return nil, attemptResult{next: outcomeStop, terminal: errPinnedKeyNotFound}
+	}
+	if at.state.localEngineManaged {
+		if provider, ok := at.h.providers.GetProvider(at.providerID); ok && localEngineNeedsPlaceholder(*provider) {
+			// A local engine is not an account pool. Use one synthetic identity
+			// for observability and finalize without key cooldown/failover.
+			at.state.localEngineNoKey = true
+			return localEnginePlaceholder(*provider), attemptResult{next: outcomeRetry}
+		}
 	}
 	sel, err := at.h.keySel.SelectKey(at.providerID, at.upstreamModel, at.state.excludeKeyIDs)
 	if err == nil {
@@ -471,7 +496,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	}
 	// ⛓ 钉选模式终态接管：单次尝试、不进入重试/冷却/配额锁状态机，
 	// 上游响应（或网络错误）原样交给调用方并记录 usage/trace。
-	if at.pinnedKeyID != "" {
+	if at.pinnedKeyID != "" || at.state.localEngineNoKey {
 		return at.h.pinnedFinalize(w, r, sel, at, resp, err, upstreamBody, upstreamURL, startTime)
 	}
 	if err != nil {
@@ -750,6 +775,13 @@ func (h *Handler) broadcastTokens(id string, input, output int, firstContentMs .
 //     字节进 trace 记录。
 func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *rotation.SelectedKey, at *attemptContext, resp *http.Response, netErr error, reqBody []byte, upstreamURL string, startTime time.Time) attemptResult {
 	latencyMs := time.Since(startTime).Milliseconds()
+	if at.state.localEngineNoKey && at.isStream {
+		// The cold-start budget has done its job once the upstream response
+		// exists; do not truncate the established local SSE stream.
+		if rc := http.NewResponseController(w); rc != nil {
+			_ = rc.SetWriteDeadline(time.Time{})
+		}
+	}
 	// 身份头（X-TinyLab-Provider/Key/Request-Id/Trace-Id）：钉选探活同样
 	// 对外暴露关联头——Harness 客户端可从响应直接拿到 traceId，无需等
 	// SSE 尾事件。WriteHeader 前设置，错误分支（writeProxyError）同样生效。

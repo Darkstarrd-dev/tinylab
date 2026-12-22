@@ -28,6 +28,7 @@ import (
 	"github.com/tinylab/tinylab/internal/harness"
 	"github.com/tinylab/tinylab/internal/hotkey"
 	"github.com/tinylab/tinylab/internal/jethub"
+	"github.com/tinylab/tinylab/internal/localengine"
 	"github.com/tinylab/tinylab/internal/petstate"
 	"github.com/tinylab/tinylab/internal/proxy"
 	"github.com/tinylab/tinylab/internal/registry"
@@ -53,20 +54,21 @@ type App struct {
 	configDir  string
 	addr       string
 
-	logger        *console.Logger
-	usageBuf      *usage.RingBuffer
-	pgUsageBuf    *usage.RingBuffer // Playground 来源请求专用 ring
-	quotaTracker  *usage.QuotaTracker
-	reg           *registry.Registry
-	selector      *rotation.Selector
-	comboRes      *combo.Resolver
-	proxyHandler  *proxy.Handler
-	downloadMgr   *download.Manager
-	apiRouter     *api.Router
-	archiveRunner *archivetool.Runner
-	stateManager  *state.Manager
-	statePath     string
-	sm            *ServerManager
+	logger             *console.Logger
+	usageBuf           *usage.RingBuffer
+	pgUsageBuf         *usage.RingBuffer // Playground 来源请求专用 ring
+	quotaTracker       *usage.QuotaTracker
+	reg                *registry.Registry
+	selector           *rotation.Selector
+	comboRes           *combo.Resolver
+	proxyHandler       *proxy.Handler
+	localEngineManager localEngineManager
+	downloadMgr        *download.Manager
+	apiRouter          *api.Router
+	archiveRunner      *archivetool.Runner
+	stateManager       *state.Manager
+	statePath          string
+	sm                 *ServerManager
 	// Free Hub (jethub) components; nil when the storage dir cannot be created.
 	jethubManager *jethub.Manager
 	jethubBridge  *jethub.Bridge
@@ -158,6 +160,8 @@ func New(configPath string) (*App, error) {
 func (a *App) buildComponents() error {
 	cfg := a.cfg
 
+	enableManagedLocalProviderNetwork(cfg)
+
 	a.logger = console.New(cfg.ConsoleLogMaxLines)
 	a.usageBuf = usage.New(cfg.UsageRingSize)
 	// Playground 请求量由用户主动发起，可控；独立 ring 容量 50 足够，且始终捕获详情
@@ -169,8 +173,18 @@ func (a *App) buildComponents() error {
 	a.comboRes = combo.New(a.reg)
 	a.comboRes.SetLogger(a.logger)
 
+	if cfg.LocalEngines.Enabled {
+		a.localEngineManager = localengine.NewManager(
+			localengine.WithEngines(cfg.LocalEngines.Engines),
+			localengine.WithReadOnly(cfg.Harness.ReadOnly),
+		)
+	}
+
 	a.proxyHandler = proxy.New(a.reg, a.selector, a.comboRes, a.usageBuf, a.quotaTracker, a.logger, cfg.Server.UpstreamTimeoutSec)
 	a.proxyHandler.SetPgUsage(a.pgUsageBuf)
+	if a.localEngineManager != nil {
+		a.proxyHandler.SetLocalEngineEnsurer(a.localEngineManager)
+	}
 	if err := a.proxyHandler.SetProxy(cfg.Proxy.Enabled, cfg.Proxy.Host, cfg.Proxy.Port); err != nil {
 		a.logger.Warn("invalid upstream proxy config: %v", err)
 	}
@@ -595,6 +609,13 @@ func (a *App) Shutdown(_ context.Context) error {
 		if err := a.archiveRunner.Close(); err != nil {
 			a.logger.Warn("failed to close archive runner: %v", err)
 		}
+	}
+	if a.localEngineManager != nil {
+		localCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := a.localEngineManager.ShutdownAll(localCtx); err != nil {
+			a.logger.Warn("local engine shutdown incomplete: %v", err)
+		}
+		cancel()
 	}
 	a.logger.Info("stopped")
 	// Tray/webview builds force-exit to prevent zombie processes (message

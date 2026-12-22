@@ -77,6 +77,9 @@ type Handler struct {
 	// When non-nil it rewrites outbound requests for providers marked
 	// APIType=="jethub" just before they are sent (see forwardUpstream).
 	augmenter RequestAugmenter
+	// localEngineEnsurer is injected by the app composition root. It is nil
+	// for ordinary TinyLab deployments and adds no request-path work.
+	localEngineEnsurer LocalEngineEnsurer
 	// traceSink 是可选的内存 Trace 消费面（harness.TraceCache 实现
 	// proxy.TraceSink）。recordUsage / recordNoKeyFailure 在净化完成后
 	// 回调它；atomic 因为 app 组装期注册与请求路径并发读取。
@@ -478,6 +481,11 @@ func (h *Handler) SetPgUsage(r UsageRecorder) {
 // pattern: the proxy holds the narrow interface only, never the owner package.
 func (h *Handler) SetRequestAugmenter(a RequestAugmenter) {
 	h.augmenter = a
+}
+
+// SetLocalEngineEnsurer injects the optional local-engine readiness hook.
+func (h *Handler) SetLocalEngineEnsurer(e LocalEngineEnsurer) {
+	h.localEngineEnsurer = e
 }
 
 // SweepStaleEntries removes orphan in-flight processing entries older than maxAge,

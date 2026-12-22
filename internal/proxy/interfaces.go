@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"time"
@@ -21,6 +22,24 @@ type Logger interface {
 	Error(format string, args ...any)
 	Warn(format string, args ...any)
 	Debug(format string, args ...any)
+}
+
+// LocalEngineEnsurer makes a bound local engine ready before key selection.
+// Implementations must not start or stop anything for an unbound provider.
+type LocalEngineEnsurer interface {
+	EnsureReady(ctx context.Context, providerID, modelID string) error
+}
+
+// LocalEngineBinding is an optional fast-path query. When implemented, the
+// proxy does not even call EnsureReady for unbound providers.
+type LocalEngineBinding interface {
+	IsLocalEngineProvider(providerID string) bool
+}
+
+// LocalEngineColdStartBudget optionally supplies a bounded streaming write
+// deadline extension. Zero disables the extension for an already-ready engine.
+type LocalEngineColdStartBudget interface {
+	LocalEngineColdStartBudget(providerID, modelID string) time.Duration
 }
 
 // KeySelector is the key-picking + failure-feedback capability.

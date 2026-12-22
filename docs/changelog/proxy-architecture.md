@@ -1,3 +1,9 @@
+## 2026-12-22 — local engine 阶段 2：前置就绪、无 Key 占位与冷启动 deadline
+
+- `forwardWithRetry` 在 selectKey/重试前调用可选 `LocalEngineEnsurer`；direct/Alias/QuickSlot/Combo 共收敛于此，未绑定 provider 由 binding 接口 fast path 跳过。
+- EnsureReady 失败写 503 并直接返回，不调用 SelectKey，不污染 Key 冷却/配额状态；托管 provider 无 active Key 时使用非冷却合成身份，且不会生成 Bearer/x-api-key/x-goog-api-key 认证头。
+- 流式冷启动用 ResponseController 清除旧 deadline 后設置有限预算，已建立响应后清除；普通请求行为不变。fake/httptest 回归覆盖路由、认证、失败和 deadline。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
 
 - webhubTurnHeaderName 常量与种子逻辑删除；endpoint-less 桥接分支 serveBridgedWithoutEndpoint 整体删除；isBridgedAugmenterType 仅 jethub；F-05 空白头基底与 RetryDropHeaderMarker 原样。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。

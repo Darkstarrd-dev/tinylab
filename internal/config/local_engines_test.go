@@ -37,6 +37,7 @@ func TestLocalEnginesCanonicalRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 	input := []byte(`localEngines:
+  enabled: true
   engines:
     infernix:
       executable: C:/fake/infernix.exe
@@ -66,6 +67,9 @@ func TestLocalEnginesCanonicalRoundTrip(t *testing.T) {
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.LocalEngines.Enabled {
+		t.Fatal("localEngines.enabled did not round-trip")
 	}
 	spec := cfg.LocalEngines.Engines["infernix"]
 	if spec.Executable != "C:/fake/infernix.exe" || spec.Port != 19091 || spec.ProviderID != "infernix" {
@@ -104,6 +108,11 @@ func TestLocalEnginesAcceptsSequenceAndDirectMapForms(t *testing.T) {
       - name: default
         args: ["--fake"]
 `,
+		"direct map with enabled as an engine id": `localEngines:
+  enabled:
+    executable: C:/fake/fake.exe
+    port: 19092
+`,
 	}
 	for name, input := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -115,7 +124,11 @@ func TestLocalEnginesAcceptsSequenceAndDirectMapForms(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			spec, ok := cfg.LocalEngines.Engines["fake"]
+			engineID := "fake"
+			if name == "direct map with enabled as an engine id" {
+				engineID = "enabled"
+			}
+			spec, ok := cfg.LocalEngines.Engines[engineID]
 			if !ok || spec.Port != 19092 {
 				t.Fatalf("engine not normalized: %+v", cfg.LocalEngines.Engines)
 			}

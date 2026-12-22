@@ -1,6 +1,6 @@
-# Local engine core manager — 阶段 1 架构基线
+# Local engine core manager — 阶段 1/2 架构基线
 
-> **最后核对（2026-12-22，阶段 1）：** `internal/config` 只定义可选 `localEngines`；`internal/localengine` 负责内存状态、所有权和 Windows Job Object runner。本阶段不接入 `internal/app`、`internal/harness` 或 `internal/proxy`，不实现 Idle Auto-Unload、Web UI，也不启动真实 infernix/basalt。
+> **最后核对（2026-12-22，阶段 2）：** 阶段 1 的配置、状态机和 Windows Job Object runner保留；app 按 `localEngines.enabled` 装配管理器，proxy 在 selectKey/重试前调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`。仅 fake/httptest 验证，不实现 Idle Auto-Unload、Web UI、Harness engine API，也不启动真实 infernix/basalt。
 
 ## 1. 边界与启动契約
 
@@ -32,3 +32,11 @@
 纯内存 fake starter/probeCoverage 状态机、单flight、group、readOnly、preflight顺序和 ring log。Windows 测试只使用 `TestHelperProcess` 父→子→孙进程树和动态 loopback 端口，覆盖 TerminateJobObject、KILL_ON_JOB_CLOSE 和外部独立监听进程存活。不得触碰现有 infernix、basalt 或 8080。
 
 用户独立 harness 的后续实机步骤和结果回填字段见 [`localengine-test-plan.md`](localengine-test-plan.md)；本阶段不执行也不承诺云端自动回填。
+
+## 5. 阶段 2 集成契约
+
+- `internal/app` 仅在 `localEngines.enabled=true` 时创建管理器，注入 `proxy.LocalEngineEnsurer`，并把 `harness.readOnly` 同步给管理器；`App.Shutdown` 在 `forceExitIfNeeded` 之前调用 `ShutdownAll`。
+- direct、Alias、QuickSlot 和 Combo 最终都经过 `forwardWithRetry`。绑定 provider 的请求先 `EnsureReady`，未绑定 provider 由 `IsLocalEngineProvider` 快路径跳过；失败返回 503，不进入 Key 选择或冷却写入。
+- 托管 provider 没有 active Key 时使用合成身份，不发送 Authorization/x-api-key/x-goog-api-key，也不写 Key 冷却/配额状态；真实 Key 即使 ID 与占位 ID 相同也保留认证。
+- 只有已绑定且 BaseURL 为 loopback 的 provider 才开启私网管理探测；非 loopback 和未绑定 providerPolicy 不变。
+- 流式冷启动先用 `ResponseController` 清除既有写 deadline，再設置有限预算；已建立上游响应后清除，普通请求和已 ready 模型不增加开销。

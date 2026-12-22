@@ -1,3 +1,8 @@
+## 2026-12-22 — local engine 阶段 2 配置开关
+
+- `LocalEnginesConfig` 增加 `enabled`（omitempty），canonical YAML 支持 `enabled + engines`，同时保留直接 ID map/sequence 兼容解码；旧配置和空段行为不变。
+- app 仅在 `enabled=true` 时创建本地引擎管理器；配置定义仍不持久化运行时进程状态到 state.yaml。
+
 ## 2026-12-22 — local engine 阶段 1 配置层
 
 - `Config.LocalEngines`/`local_engines.go` 增加可选 EngineSpec/ProfileSpec 模型、严格 unknown-field 和 loopback/port/override 校验，以及旧配置零值兼容与空段 omitempty 测试。

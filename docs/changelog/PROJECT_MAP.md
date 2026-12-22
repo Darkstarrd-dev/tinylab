@@ -1,3 +1,9 @@
+## 2026-12-22 — local engine 阶段 2：Proxy/App 集成与冷启动阻塞解除
+
+- `internal/app` 按 `localEngines.enabled` 初始化管理器，注入 proxy narrow Ensurer，同步 harness readOnly，并在 `forceExitIfNeeded` 前调用 `ShutdownAll`；仅对已绑定 loopback provider 开放私网管理探测。
+- `internal/proxy` 在 selectKey/重试前调用 `EnsureReady`，覆盖 direct/Alias/QuickSlot/Combo；未绑定 provider 零额外调用，失败返回 503 且不进入 Key 冷却。无 active Key 使用合成身份且省略认证，流式冷启动使用有界 ResponseController WriteDeadline。
+- 新增 fake/httptest 回归测试；`go build ./...` 与 `go test -count=1 ./internal/localengine ./internal/config ./internal/proxy ./internal/app` 均通过。未触碰 infernix、basalt 或 8080，也未做 merge/push/部署。
+
 ## 2026-12-22 — local engine 阶段 1
 
 - 新增 `internal/config/local_engines.go`、`Config.LocalEngines` 及严格兼容测试；新增 `internal/localengine` 内存状态机、所有权、singleflight/group、环形日志、loopback probe 和 Windows Job Object runner。

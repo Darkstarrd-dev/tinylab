@@ -1,6 +1,6 @@
-# Local engine 阶段 1 测试流程（用户独立 harness）
+# Local engine 阶段 1/2 测试流程（用户独立 harness）
 
-> **状态（2026-12-22）：** 本阶段只执行假引擎/`TestHelperProcess` 测试，不启动、停止、重启或探测现有 infernix、basalt，也不访问 8080。下方实机矩阵仅供用户重启后的独立 harness 手动执行和回填；不假设云端或第三方服务会自动执行或回填。
+> **状态（2026-12-22）：** 阶段 1/2 只执行假引擎/`TestHelperProcess`/httptest 测试，不启动、停止、重启或探测现有 infernix、basalt，也不访问 8080。下方实机矩阵仅供用户重启后的独立 harness 手动执行和回填；不假设云端或第三方服务会自动执行或回填。
 
 ## 1. 本阶段已执行的假引擎验证
 
@@ -10,6 +10,14 @@
 | Windows 进程树与 Job | `go test -count=1 -run 'TestWindows|TestHelperProcess' -v ./internal/localengine` | 通过：父/子/孙进程终止、KILL_ON_JOB_CLOSE、外部监听进程存活 |
 | 全量编译 | `go build ./...` | 通过（exit 0） |
 | Race（仅目标包） | `CC="C:/msys64/ucrt64/bin/gcc.exe" CGO_ENABLED=1 go test -race -count=1 ./internal/localengine ./internal/config` | 通过（exit 0，仅目标包） |
+
+### 1.1 阶段 2 Proxy/App 集成验证（已执行）
+
+| 验证 | 命令 | 结果 |
+|---|---|---|
+| 全量编译 | `go build ./...` | 通过（exit 0） |
+| 目标包测试 | `go test -count=1 ./internal/localengine ./internal/config ./internal/proxy ./internal/app` | 通过（exit 0；localengine/config/proxy/app） |
+| 覆盖点 | fake Ensurer + httptest | direct/Alias/QuickSlot/Combo、未绑定 fast path、无 active Key 且省略认证、EnsureReady 503 不写 Key 冷却、冷启动 deadline、App Shutdown hook |
 
 ## 2. 用户独立 harness 后续执行步骤
 

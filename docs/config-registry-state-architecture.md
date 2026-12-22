@@ -1,4 +1,4 @@
-> **最后核对（2026-12-22，local engine 阶段 1）：** `Config.LocalEngines` 及 `local_engines.go` 为可选严格校验配置，旧配置零损坏；运行时所有权仅属 `internal/localengine`，不写 state.yaml。过程叙述见 docs/changelog/config-registry-state-architecture.md。
+> **最后核对（2026-12-22，local engine 阶段 2）：** `Config.LocalEngines` 增加可选 `enabled` 开关并保持旧配置零损坏；app 仅在启用时装配管理器，运行时所有权仍仅属 `internal/localengine`，不写 state.yaml。过程叙述见 docs/changelog/config-registry-state-architecture.md。
 >
 > **最后核对（2026-09-07，删除后 QuickSlot/Playground 残留修复）：** `registry/combos.go::DeleteCombo` 成功路径补 `sweepStaleQuickSlotModelsLocked()`——删 combo 按名清 quickslot 引用（combo 名是 quickslot 存活判定口径之一），与 `DeleteProvider`/`DeleteModel` 的 `sweepStaleRefsLocked()` 对齐；`sweep_test.go` 新增 `TestDeleteComboSweepsQuickSlots`（删 c1 后 q1 无 `C1` 残留且 `SelectedIndex` 合法）。前端三处删模型路径（`providers-models.js::deleteModelDetail`/`batchKeepSelected`/`batchRemoveSelected`）与 `providers.js::deleteProviderFromList` 成功后无条件调 `renderHeaderQuickSlots()`——此前独立 Providers 页无 `#combo-list` 不触发 `renderEndpoint`，header 按钮残留已删模型名。
 >
@@ -69,7 +69,7 @@ AGENTS.md 不精确之处（以本文源码锚点为准）：
 
 **关键约束：** rotation 经 `KeyStateProvider` 接口（`GetKeyState`，由 `*registry.Registry` 结构性满足）取得 `*keystate.KeyRuntimeState` 后只**可变**、不拥有（rotation-architecture.md §3.3）；combo 经由各自的 resolver 持有 `comboState`，只在状态变更后触发持久化回调。config 全包无自有并发锁（见第 19 节），调用方负责串行化配置读写。
 
-`localEngines` 只属于 config 包的定义层；`internal/localengine` 的进程/状态所有权不持久化到 `state.yaml`，也不改变 registry/state 的既有边界。
+`localEngines`（含 `enabled`）只属于 config 包的定义层；`internal/localengine` 的进程/状态所有权不持久化到 `state.yaml`，也不改变 registry/state 的既有边界。
 
 ### 3.2 所有权图
 

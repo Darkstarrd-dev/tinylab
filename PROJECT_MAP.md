@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-22，local engine 阶段 1）：** 新增可选 `Config.LocalEngines`及 `internal/localengine` 内存状态/所有权/Windows Job runner；仅假引擎及 TestHelperProcess 验证，不接入 app/harness/proxy，不触碰现有 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-22，local engine 阶段 2）：** app 按 `localEngines.enabled` 初始化管理器并注入 proxy，`ShutdownAll` 位于 `forceExitIfNeeded` 前；proxy 在 selectKey/重试前 EnsureReady，支持无 active Key 占位、loopback 私网放行和冷启动 WriteDeadline。仅 fake/httptest 验证，不触碰现有 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
@@ -59,6 +59,7 @@
 |---|---|---|
 | `app.go` | — | `New()` 装配全部运行时组件（`buildComponents`），owns 生命周期与 graceful shutdown；绑定 `a.proxyHandler.SetQuickSlotOnlyProvider(a.apiRouter.QuickSlotOnly)`、`a.proxyHandler.SetLogRequestsProvider(a.apiRouter.LogRequests)`、`a.proxyHandler.SetRequestLogDir(filepath.Join(a.configDir, "request-logs"))`；从 `cfg.Trace` 加载 `TraceConfig`（`Enabled`/`RetainDays`/`MaxDiskMB`）注入 `apibase.Deps.Trace`；`app.go:191` 启动 `go a.proxyHandler.SweepTraces(a.shutdownCtx, cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)` 后台保留清理 goroutine；`buildComponents` 创建归档 runner（`config.ResolveArchiveTempDir` + `archivetool.NewRunner`，workspace 失败只禁归档并 `Warn`，7z/rar 缺失不阻塞启动）+ `Scavenge(time.Now())` 回收过期资产/崩溃遗留，经 `a.apiRouter.SetArchiveRunner` 注入 router，`Shutdown` 时 `archiveRunner.Close()`；`Run` 接线 Systray 全局热键（§13r：`hotkey.SetActionHandler(ActionOpenBrowser)` + `hotkey.SetBindings(cfg.Shortcuts)` + `hotkey.Start(logger)`，`Shutdown` → `hotkey.Stop()`） |
 | `host.go` | — | `HostContext`：把 logger / ConsoleURL / ServerManager / Quit 传给 host 循环 |
+| `local_engine.go` / `local_engine_test.go` | app 侧本地引擎管理器窄接口、`ShutdownAll` 钩子测试及仅对已绑定 loopback Provider 开放私网管理探测的策略 |
 | `server_manager.go` | — | `ServerManager`：HTTP 优雅重启、端口热切换不重启进程；`net.Listen` + `Serve` 模式，集成端口冲突检测与解决 |
 | `harness_server.go` | — | Harness 次级独立端口服务生命周期（2026-12-20 新增）：`startHarnessServer`/`stopHarnessServer`（`harness.port>0` 时 127.0.0.1 轻量 http.Server，仅挂载 `/mcp`+`/api/harness/*`，接入 `resolvePortConflict` 冲突协商；WriteTimeout=0 由 handler context 超时控制 SSE）+ `applyHarnessConfig`（settings PATCH 热更新 token/readOnly/限流并起停次级端口）；`App.Shutdown` 纳入 500ms 优雅关闭 |
 | `harness_freehub.go` | — | `freeHubView`：app 层为 `internal/harness` 提供的 FreeHub 就绪视图 + **claim/余额数据面桥接**（`JethubReady`=manager 接线+有账号；`ProviderClaimMeta`/`ProviderBalanceSummary`/`ClaimDaily`/`AccountBalance`/`RecordClaimSnapshot`/`LastClaimSnapshots` 六方法——jethub 类型→harness 本地类型转换，AccountView 只含 id/nickname/enabled/hasCredential **绝不含凭据材料**；只读查询**绝不触发登录/浏览器**；claim 是显式上游操作，走与 web handler 同一套 core claim 函数，真领到时负责渠道级余额缓存失效副作用） |
@@ -106,11 +107,11 @@
 
 ---
 
-### 3.1 Local engines 配置（阶段 1）
+### 3.1 Local engines 配置（阶段 1/2）
 
 | 文件 | 职责 |
 |---|---|
-| `local_engines.go` / `Config.LocalEngines` | 可选 `localEngines` schema：`EngineSpec`/`ProfileSpec`、严格未知字段及 loopback/port/override 校验、zero-value defaults；旧配置零损坏，空段 `omitempty` 不落盘 |
+| `local_engines.go` / `Config.LocalEngines` | 可选 `localEngines` schema：`enabled` + `engines`、`EngineSpec`/`ProfileSpec`、严格未知字段及 loopback/port/override 校验、zero-value defaults；旧配置零损坏，空段 `omitempty` 不落盘 |
 | `local_engines_test.go` | 旧配置兼容、canonical/sequence/direct-map 解码、严格校验及 Save/Load 往返 |
 
 ---
@@ -182,6 +183,7 @@ OpenAI 兼容透传 + SSE 流式转发 + 重试/故障转移 + 用量记录。�
 |---|---|
 | `handler.go` | `Handler`（基于接口装配，非具体类型；字段拆为窄能力：`reg ModelResolver` 保留供测试 + `quickSlots`/`providers`/`keyState`/`aliases`/`comboList` registry 侧 5 窄字段 + `keySel`/`nim`/`cooldown`/`quotaLock`/`rotSet` selector 侧 5 窄字段；`New` 签名不变）：路由 `/v1/*`，构造 HTTP client（普通/流式/管理 + 代理变体；**F-03**：`newUpstreamTransport` 克隆 `http.DefaultTransport` 建双专属 Transport——direct `Proxy=nil` 不响应 `HTTP(S)_PROXY` 环境变量、proxy 仅认 `SetProxy` 显式设置，`MaxIdleConns=256`/`MaxIdleConnsPerHost=32` + 30s 拨号/10s TLS/90s 空闲超时，主干不再共享 `http.DefaultTransport` 池；回归 `upstream_transport_test.go`）；**R4-0：`keyProxyMu`/`keyProxyClients` + `keyProxyClientsFor(raw)`** —— per-key 出口代理按**代理串**缓存一对 client（每个代理串一份独立 Transport，连接池按出口隔离；非法串忽略并回落直连且不缓存），供 `upstreamClientFor`/`streamClientFor` 的 per-key 分支使用（**默认 `Key.Proxy` 为空 ⇒ 原路径逐字节不变**；回归 `perkey_proxy_test.go`）；`pgUsage UsageRecorder` + `SetPgUsage`：Playground 专用 ring 注入；Anthropic 入口 `Messages`（`POST /v1/messages`，`handleProxy(..., EntryFormatAnthropic)`）；OpenAI Responses 入口 `Responses`（`POST /v1/responses`，`handleProxy(..., EntryFormatOpenAIResponses)`）；OpenAI Embeddings 入口 `Embeddings`（`POST /v1/embeddings`，`handleProxy(..., EntryFormatOpenAI)`）；Google GenerateContent 入口 `GenerateContent`（`POST /v1/generateContent`，`handleProxy(..., EntryFormatGoogle)`）；`quickSlotOnlyProvider func() bool` + `SetQuickSlotOnlyProvider` + `quickSlotOnly()` 方法，供 `ListModels` 过滤；`logRequestsProvider`/`requestLogDir`/`SetLogRequestsProvider`/`logRequests()`/`SetRequestLogDir`/`TracesDir`/`TraceMgmtCall`/`SweepTraces` 字段与方法 |
 | `handler.go::ImageTask` | Batch/Manual async image-task GET adapter: parses `/v1/tasks/{taskId}?model=...` and delegates to `TaskGet`, preserving provider/key resolution and ModelScope task headers |
+| `local_engine.go` / `local_engine_test.go` | 可选 LocalEngineEnsurer/Binding/ColdStartBudget 注入、无 active Key 合成身份与认证省略、有限冷启动 deadline；fake/httptest 覆盖直连/Alias/QuickSlot/Combo、503 和未绑定 fast path |
 | `interfaces.go` | handler 依赖的能力接口。接口隔离：`KeyProvider` 拆为 5 窄接口 + composite——`KeySelector`/`NIMProvider`/`CooldownManager`/`QuotaLocker`/`RotationSettings`（24-52）组合为 `KeyProvider`（56-62）；`ModelResolver` 同拆 5 窄接口 + composite——`QuickSlotResolver`/`ProviderResolver`/`KeyStateAccessor`/`AliasResolver`/`ComboLister`（65-91）组合为 `ModelResolver`（100-106）；另有 `Logger`（16-21）、`ComboResolver`（111-114，`Resolve(name, entryFormat)`）、`UsageRecorder`（118-120）、`QuotaTracker`（125-128）。`Handler` 持有窄字段，`New` 入参仍为 `ModelResolver`/`KeyProvider` composite（向后兼容，行为不变）。`CooldownManager` 的 `SonestCooldown`（`*rotation.Selector` 结构性满足，供 forward_retry 冷却等待） |
 | `forward.go` | 转发路径共享叶级工具：`resolveDisplayModel`（日志显示名）、`requestCallerTag`+`maskAuth`+`clipStr`（控制台请求者标识：`src=`/masked `auth=`/`ua=`/`from=`，全 key 恒掩码，~80 字节硬上限）、`generateToolCallID`/`ensureToolCallIDs`（tool_call id 回填防御）、`writeError`/`maskURL`（响应）、`backfillThoughtSignatures`/`hasThoughtSignature`（Gemini `thought_signature` 回填）、`sessionKeyFromMessages`+`extractMessageContent`+`truncateRunes`+`reqLogTag`（会话连续性指纹：system+首条 user 内容各截 4096 rune 后 FNV-1a 64→8 hex，空=单发/未分组；`reqLogTag` 把 `|sess:<key>` 拼进 `[reqID]` 控制台日志标签，空 key 时仅 `[reqID]`） |
 | `forward_request.go` | `(h *Handler) handleProxy`：`/v1/*` 请求解析/归一化入口（`MaxBytesReader` 32 MiB、`json.Unmarshal`、`model` 校验、quickslot 解析、combo 名分发、`SplitModel`+`GetProviderByPrefix`+`ResolveModelAlias`），带 `entryFormat` 参数；**软策略**：客户端用什么协议入口请求就按该协议转发，proxy 不因 `provider.APIType` 拒绝请求；`forwardWithRetry` 失败时若客户端 ctx 已取消则跳过 502 写出（F-01） |
@@ -925,13 +927,14 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 ---
 
 
-## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1）
+## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1/2）
 
-架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。仅内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；不改 app/harness/proxy 装配，不实现 Idle Auto-Unload、Web UI 或真实引擎启动。
+架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。阶段 1 提供内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；阶段 2 由 app 按 `enabled` 装配，proxy 通过窄接口调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`。不实现 Idle Auto-Unload、Web UI、Harness engine API 或真实 infernix/basalt 启动。
 
 | 文件 | 职责 |
 |---|---|
 | `manager.go` / `types.go` / `log.go` | stopped/starting/ready/stopping/error/external_occupied 状态机、group 锁与单flight、所有权快照、环形日志 |
+| `ensure.go` / `ensure_test.go` | provider→engine 绑定快路径、`EnsureReady`、冷启动预算与 `ShutdownAll`；未绑定 provider zero-work 且只停止自身管理进程 |
 | `preflight.go` / `probe.go` | 目标路径/override preflight、仅回环 HTTP/TCP 健康探活及只读端口占用诊断 |
 | `runner_windows.go` / `port_owner_windows.go` | CREATE_SUSPENDED 创建、独立 Job/KILL_ON_JOB_CLOSE、TerminateJobObject 等待、TCP owner PID 查询 |
 | `manager_test.go` / `runner_windows_test.go` | 纯内存并发测试及仅 TestHelperProcess 的 Windows 进程树/外部端口集成测试 |
@@ -1189,6 +1192,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 ---
 
 | 新增本地引擎核心管理器阶段 1 | localengine-architecture、config-registry-state | `internal/config/local_engines.go`、`internal/config/types.go`、`internal/localengine/`（manager/preflight/probe/Windows runner 及测试） |
+| 新增本地引擎 Proxy/App 集成阶段 2 | localengine-architecture、proxy-architecture、config-registry-state | `internal/app/app.go`、`internal/app/harness_server.go`、`internal/app/local_engine.go`、`internal/localengine/ensure.go`、`internal/proxy/{interfaces,handler,forward_retry,retry,upstream,local_engine}.go` 及 fake/httptest 测试 |
 
 ## 同步约束（重申）
 
