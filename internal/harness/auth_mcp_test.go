@@ -245,12 +245,12 @@ func TestMCPProtocol(t *testing.T) {
 		t.Fatalf("ping result missing: %v", out)
 	}
 
-	// tools/list：33 个工具（原 21 + combo 6 + quickslot 6）。
+	// tools/list：39 个工具（原 33 + local engine 6）。
 	_, out = rpc(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
 	resMap, _ := out["result"].(map[string]any)
 	tools, _ := resMap["tools"].([]any)
-	if len(tools) != 33 {
-		t.Fatalf("tools/list = %d tools, want 33", len(tools))
+	if len(tools) != 39 {
+		t.Fatalf("tools/list = %d tools, want 39", len(tools))
 	}
 	firstTool, _ := tools[0].(map[string]any)
 	if firstTool["name"] != "availability_overview" || firstTool["inputSchema"] == nil {
@@ -286,12 +286,12 @@ func TestMCPProtocol(t *testing.T) {
 		t.Fatalf("expected isError for unknown tool: %v", resMap)
 	}
 
-	// resources/list：8 个资源（原 6 + combos + quickslots）。
+	// resources/list：9 个资源（原 8 + engines）。
 	_, out = rpc(`{"jsonrpc":"2.0","id":7,"method":"resources/list"}`)
 	resMap, _ = out["result"].(map[string]any)
 	resources, _ := resMap["resources"].([]any)
-	if len(resources) != 8 {
-		t.Fatalf("resources/list = %d, want 8", len(resources))
+	if len(resources) != 9 {
+		t.Fatalf("resources/list = %d, want 9", len(resources))
 	}
 
 	// resources/read：tinylab://availability。

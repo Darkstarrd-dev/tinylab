@@ -15,7 +15,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 |---|---|---|
 | `/.well-known/ai.json` | GET | **机器可读引导文档**（惯例路径，AI Agent 第一跳）：服务名、版本、`buildCommit`（运行版本短 sha）、`mcpEndpoint`、`schemaEndpoint`、`authRequired`、信任边界、直连提示 |
 | `/api/harness` | GET | 根摘要路由：指向各入口的端点地图 |
-| `/api/harness/schema` | GET | **完整自发现 Schema**：33 工具/端点的参数 Schema、错误码表、modalityProfile 映射 |
+| `/api/harness/schema` | GET | **完整自发现 Schema**：39 工具/端点的参数 Schema、错误码表、modalityProfile 映射 |
 | `/mcp` | GET | MCP SSE 通道协商：不带 `Accept: text/event-stream` → 立即返回 200 JSON 能力元信息（不挂起）；带该 Accept 头 → 建立 SSE（首帧 `: tinylab-mcp-ready` 注释 + 每 20s 心跳） |
 
 `GET /.well-known/ai.json` 响应示例（统一信封包裹，字段与实现一致）：
@@ -27,7 +27,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
     "name": "TinyLab Harness",
     "version": "1.0.0",
     "buildCommit": "194c4b0",
-    "description": "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、探测、全模态调用、Trace）。",
+    "description": "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、本地引擎控制、探测、全模态调用、Trace）。",
     "mcpEndpoint": "/mcp",
     "mcpTransport": "streamable-http",
     "mcpMethods": "POST /mcp（JSON-RPC 2.0：initialize、ping、tools/list、tools/call、resources/list、resources/read；GET /mcp 为 SSE 通道，DELETE /mcp 关闭会话）",
@@ -41,8 +41,8 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
     },
     "trustBoundary": "loopback-only：仅绑定 127.0.0.1，Host/Origin 回环白名单防 DNS Rebinding，不向局域网暴露",
     "directConnectionNote": "Connect directly to loopback bypassing any system HTTP proxy",
-    "tools": 33,
-    "resources": 8
+    "tools": 39,
+    "resources": 9
   }
 }
 ```
@@ -75,7 +75,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 // ② 握手完成通知（无 id，服务端不回响应）
 { "jsonrpc": "2.0", "method": "notifications/initialized" }
 
-// ③ 列出工具（33 个，含完整 inputSchema）
+// ③ 列出工具（39 个，含完整 inputSchema）
 { "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
 
 // ④ 调用工具（业务错误走 result.isError，不是 JSON-RPC error）
@@ -93,7 +93,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 
 支持的方法：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`。空批处理 `[]` 返回 `-32600`；未知方法的通知不返回响应；`resources/read` 失败返回 JSON-RPC error（`-32002`）。
 
-### 1.2 MCP Resources（8 个，只读 JSON）
+### 1.2 MCP Resources（9 个，只读 JSON）
 
 | URI | 内容 |
 |---|---|
@@ -103,6 +103,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 | `tinylab://models` | 模型列表（JSON，含能力/协议维度） |
 | `tinylab://combos` | Combo 列表（JSON） |
 | `tinylab://quickslots` | QuickSlot 列表（JSON，按 order 升序） |
+| `tinylab://engines` | 本地引擎只读状态列表（JSON） |
 | `tinylab://traces/recent` | 最近 Trace 列表（JSON） |
 | `tinylab://traces/{id}` | 单条 Trace 详情（JSON） |
 
@@ -126,7 +127,7 @@ TinyLab 主服务默认监听 `http://127.0.0.1:20128`（跟随 `server.port` �
 
 ---
 
-## 3. 33 个核心工具 / REST 端点速查表
+## 3. 39 个核心工具 / REST 端点速查表
 
 MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之等价（`{id}` 等占位符替换为实际值）。
 
@@ -235,6 +236,19 @@ MCP `tools/call` 的 `name` 与下表工具名一一对应；REST 路径与之�
 | `quickslot_reorder` | `POST /api/harness/quickslots/reorder` | `ids`*（按目标顺序重排 QuickSlot 并重赋连续 `1..N` 的 `order`；未列出的既有项按原序顺延追加末尾） |
 
 > 所有 Combo / QuickSlot 写操作受 `harness.readOnly` 全局只读守卫保护（开启时返回 `403 READ_ONLY_MODE`）。
+
+### I. 本地引擎控制面（阶段 3）
+
+| 工具 | REST | 关键参数 / 行为 |
+|---|---|---|
+| `engine_list` | `GET /api/harness/engines` | 只读列表，含 `enabled`、`controlEnabled`、`readOnly` 和按 ID 排序的引擎快照 |
+| `engine_status` | `GET /api/harness/engines/{id}/status` | `engineId`（MCP） / 路径 `{id}`（REST），只读状态 |
+| `engine_start` | `POST /api/harness/engines/{id}/start` | 白名单 `engineId/profile/modelId/forceSwitch/overrides`；复用 Manager preflight、互斥组和单flight |
+| `engine_stop` | `POST /api/harness/engines/{id}/stop` | 只停止本 Manager 拥有的 Job；`ErrNotRunning` 幂等成功，外部占用返回错误且不 terminate |
+| `engine_stop_all` | `POST /api/harness/engines/stop-all` | 复用 Manager `ShutdownAll`，不探测或终止外部进程 |
+| `engine_logs` | `GET /api/harness/engines/{id}/logs` | 读取有界环形日志；MCP `engineId` 可省略读全局日志 |
+
+`availability_overview` 附带只读 `engineState`，与 `engine_list` 同源。`harness.readOnly` 或 `localEngines.enabled=false` 时，列表/状态/日志仍可读，启停返回 `403 READ_ONLY_MODE` 或 `403 ENGINE_CONTROL_DISABLED`。
 
 ---
 
@@ -381,6 +395,14 @@ curl --noproxy '*' -X POST http://127.0.0.1:20128/api/harness/quickslots/reorder
 | `UPSTREAM_ERROR` | 502 | 上游错误（含桥接层 200 外壳包错误信封的归一化） |
 | `UPSTREAM_TIMEOUT` | 504 | 上游超时（`retryable: true`） |
 | `INTERNAL_ERROR` | 500 | 内部错误 |
+| `ENGINE_CONTROL_DISABLED` | 403 | 本地引擎控制未启用，仅列表/状态/日志只读 |
+| `ENGINE_BUSY` | 409 | 互斥组忙或 `wait_then_reject` 切换被拒绝 |
+| `ENGINE_EXTERNAL_NOT_MANAGED` | 409 | 停止目标不是本 Manager 拥有的进程；外部进程不会被终止 |
+| `ENGINE_PORT_OCCUPIED_EXTERNAL` | 409 | 启动目标端口被外部进程占用 |
+| `ENGINE_START_FAILED` | 500 | 本地引擎启动失败 |
+| `ENGINE_STOP_FAILED` | 500 | 本地引擎停止失败 |
+| `ENGINE_NOT_READY` | 503 | 本地引擎健康探活未就绪 |
+| `ENGINE_PREFLIGHT_FAILED` | 422 | executable/workingDir/requiredPaths/allowedOverrides preflight 失败 |
 
 **`error.details` 可操作诊断字段**（`UPSTREAM_ERROR` / `UPSTREAM_UNREACHABLE` / 耗尽类错误时携带）：
 

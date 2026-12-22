@@ -1,4 +1,4 @@
-// service.go — Harness 单核 Service：21 个工具/REST 端点的共享实现。
+// service.go — Harness 单核 Service：39 个工具/REST 端点的共享实现。
 //
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
@@ -69,7 +69,7 @@ type FreeHubInfo struct {
 	Ready      bool     `json:"ready"`
 	Reason     string   `json:"reason,omitempty"`
 	Models     []string `json:"models,omitempty"`
-	Accounts   int      `json:"accounts,omitempty"`   // jethub：账号数
+	Accounts   int      `json:"accounts,omitempty"` // jethub：账号数
 	Bridged    bool     `json:"bridged"`
 }
 
@@ -118,6 +118,8 @@ type Deps struct {
 	SaveConfig func(*config.Config) error
 	// FreeHub 就绪/视图表面（可空：未接线时 FreeHub 调用一律 503）。
 	FreeHub FreeHubView
+	// LocalEngine 是本地引擎 Manager 的窄只读/启停接口（可空：控制未启用）。
+	LocalEngine LocalEngineView
 	// TraceCacheMax 内存 Trace 缓存上限（<=0 用默认）。
 	TraceCacheMax int
 }
@@ -574,12 +576,14 @@ type AvailabilityOverview struct {
 	Combos      []ComboAvailability    `json:"combos"`
 	Totals      map[string]int         `json:"totals"`
 	Harness     map[string]any         `json:"harness"`
+	EngineState EngineListResponse     `json:"engineState"`
 }
 
 // AvailabilityOverview 实现工具 availability_overview。
 func (s *Service) AvailabilityOverview() (*AvailabilityOverview, *APIError) {
 	cfg := s.deps.Reg.Config()
 	out := &AvailabilityOverview{GeneratedAt: time.Now()}
+	out.EngineState = *s.EngineList()
 	totals := map[string]int{}
 	for _, p := range cfg.Providers {
 		// feat/freehub-adjust E：对 manager 真相复核启用开关——禁用的 provider
@@ -3986,6 +3990,40 @@ func (s *Service) CallTool(name string, arguments map[string]any) (any, *APIErro
 			return nil, err
 		}
 		return s.QuickSlotReorder(req.IDs)
+	case "engine_list":
+		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineList(), nil
+	case "engine_status":
+		var req EngineLogsRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineStatus(req.EngineID)
+	case "engine_start":
+		var req EngineStartRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineStart(context.Background(), req)
+	case "engine_stop":
+		var req EngineStopRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineStop(context.Background(), req.EngineID)
+	case "engine_stop_all":
+		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineStopAll(context.Background())
+	case "engine_logs":
+		var req EngineLogsRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineLogs(req.EngineID)
 	default:
 		return nil, NewAPIError(ErrCodeNotFound, "unknown tool "+name)
 	}

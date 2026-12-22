@@ -1,0 +1,488 @@
+package harness
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/localengine"
+)
+
+type fakeHarnessEngineView struct {
+	mu            sync.Mutex
+	instances     map[string]localengine.Instance
+	logs          map[string][]localengine.LogEntry
+	startIDs      []string
+	startOptions  []localengine.StartOptions
+	stopIDs       []string
+	stopAllCalls  int
+	startErr      error
+	stopErr       error
+	stopAllErr    error
+	notRunning    bool
+	externalAlive bool
+}
+
+func newFakeHarnessEngineView() *fakeHarnessEngineView {
+	return &fakeHarnessEngineView{
+		instances: map[string]localengine.Instance{
+			"alpha": {EngineID: "alpha", State: localengine.StateReady, PID: 123, Endpoint: "127.0.0.1:19299"},
+		},
+		logs: map[string][]localengine.LogEntry{
+			"alpha": {{Timestamp: time.Now(), Level: "info", Message: "ready"}},
+			"":      {{Timestamp: time.Now(), Level: "info", Message: "manager ready"}},
+		},
+		externalAlive: true,
+	}
+}
+
+func (f *fakeHarnessEngineView) Snapshot() map[string]localengine.Instance {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]localengine.Instance, len(f.instances))
+	for id, instance := range f.instances {
+		out[id] = instance
+	}
+	return out
+}
+
+func (f *fakeHarnessEngineView) Get(id string) (localengine.Instance, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	instance, ok := f.instances[id]
+	return instance, ok
+}
+
+func (f *fakeHarnessEngineView) Logs(id string) []localengine.LogEntry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]localengine.LogEntry(nil), f.logs[id]...)
+}
+
+func (f *fakeHarnessEngineView) Start(_ context.Context, id string, options ...localengine.StartOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.startIDs = append(f.startIDs, id)
+	if len(options) > 0 {
+		f.startOptions = append(f.startOptions, options[0])
+	}
+	if f.startErr != nil {
+		return f.startErr
+	}
+	instance, ok := f.instances[id]
+	if !ok {
+		return fmt.Errorf("%w: %s", localengine.ErrEngineNotFound, id)
+	}
+	instance.State = localengine.StateReady
+	instance.PID = 123
+	if len(options) > 0 {
+		instance.ModelID = options[0].ModelID
+	}
+	f.instances[id] = instance
+	return nil
+}
+
+func (f *fakeHarnessEngineView) Stop(_ context.Context, id string, _ ...bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopIDs = append(f.stopIDs, id)
+	if f.stopErr != nil {
+		return f.stopErr
+	}
+	if f.notRunning {
+		return localengine.ErrNotRunning
+	}
+	instance, ok := f.instances[id]
+	if !ok {
+		return fmt.Errorf("%w: %s", localengine.ErrEngineNotFound, id)
+	}
+	instance.State = localengine.StateStopped
+	instance.PID = 0
+	f.instances[id] = instance
+	return nil
+}
+
+func (f *fakeHarnessEngineView) ShutdownAll(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopAllCalls++
+	if f.stopAllErr != nil {
+		return f.stopAllErr
+	}
+	for id, instance := range f.instances {
+		instance.State = localengine.StateStopped
+		instance.PID = 0
+		f.instances[id] = instance
+	}
+	return nil
+}
+
+func (f *fakeHarnessEngineView) setStartErr(err error) {
+	f.mu.Lock()
+	f.startErr = err
+	f.mu.Unlock()
+}
+
+func (f *fakeHarnessEngineView) setStopErr(err error, notRunning bool) {
+	f.mu.Lock()
+	f.stopErr = err
+	f.notRunning = notRunning
+	f.mu.Unlock()
+}
+
+func (f *fakeHarnessEngineView) lastStartOptions() localengine.StartOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.startOptions) == 0 {
+		return localengine.StartOptions{}
+	}
+	return f.startOptions[len(f.startOptions)-1]
+}
+
+func (f *fakeHarnessEngineView) stopCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.stopIDs)
+}
+
+func callEngineMCP(t *testing.T, env *testEnv, name string, arguments map[string]any) map[string]any {
+	t.Helper()
+	w, out := doHarnessRequest(t, env, http.MethodPost, "/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": name, "arguments": arguments},
+	}, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("%s MCP status = %d, body = %s", name, w.Code, w.Body.String())
+	}
+	result, ok := out["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("%s MCP response missing result: %v", name, out)
+	}
+	return result
+}
+
+func requireMCPErrorCode(t *testing.T, result map[string]any, want string) {
+	t.Helper()
+	if isError, _ := result["isError"].(bool); !isError {
+		t.Fatalf("expected MCP business error %s, result = %v", want, result)
+	}
+	structured, _ := result["structuredContent"].(map[string]any)
+	apiErr, _ := structured["error"].(map[string]any)
+	code, _ := apiErr["code"].(string)
+	if code != want {
+		t.Fatalf("MCP error code = %q, want %q", code, want)
+	}
+}
+
+func TestEngineRESTAndMCPContract(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+
+	w, body := doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("engine list status = %d", w.Code)
+	}
+	data := body["data"].(map[string]any)
+	if data["controlEnabled"] != true || len(data["engines"].([]any)) != 1 {
+		t.Fatalf("engine list data = %v", data)
+	}
+
+	w, body = doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/alpha/status", nil, "")
+	if w.Code != http.StatusOK || body["data"].(map[string]any)["state"] != "ready" {
+		t.Fatalf("engine status = %d %v", w.Code, body)
+	}
+	w, body = doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/alpha/logs", nil, "")
+	if w.Code != http.StatusOK || len(body["data"].(map[string]any)["logs"].([]any)) != 1 {
+		t.Fatalf("engine logs = %d %v", w.Code, body)
+	}
+
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/start", map[string]any{
+		"profile": "default", "modelId": "model-b", "forceSwitch": true,
+		"overrides": map[string]string{"--model": "model-b"},
+	}, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("engine start = %d %v", w.Code, body)
+	}
+	opts := view.lastStartOptions()
+	if opts.Profile != "default" || opts.ModelID != "model-b" || !opts.ForceSwitch || opts.Overrides["--model"] != "model-b" {
+		t.Fatalf("start options not forwarded: %+v", opts)
+	}
+
+	for _, name := range []string{"engine_list", "engine_status", "engine_start", "engine_stop", "engine_stop_all", "engine_logs"} {
+		args := map[string]any{}
+		switch name {
+		case "engine_status", "engine_stop", "engine_logs":
+			args["engineId"] = "alpha"
+		case "engine_start":
+			args["engineId"] = "alpha"
+			args["modelId"] = "model-c"
+		}
+		result := callEngineMCP(t, env, name, args)
+		if isError, _ := result["isError"].(bool); isError {
+			t.Fatalf("%s MCP failed: %v", name, result)
+		}
+		if result["structuredContent"] == nil {
+			t.Fatalf("%s MCP missing structuredContent", name)
+		}
+	}
+
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/stop", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("engine stop = %d %v", w.Code, body)
+	}
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/stop-all", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("engine stop-all = %d %v", w.Code, body)
+	}
+
+	w, body = doHarnessRequest(t, env, http.MethodGet, "/api/harness/schema", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("schema status = %d", w.Code)
+	}
+	schema := body["data"].(map[string]any)
+	toolNames := map[string]bool{}
+	for _, item := range schema["tools"].([]any) {
+		toolNames[item.(map[string]any)["name"].(string)] = true
+	}
+	for _, name := range []string{"engine_list", "engine_status", "engine_start", "engine_stop", "engine_stop_all", "engine_logs"} {
+		if !toolNames[name] {
+			t.Errorf("schema missing tool %s", name)
+		}
+	}
+	resourceNames := map[string]bool{}
+	for _, item := range schema["resources"].([]any) {
+		resourceNames[item.(map[string]any)["uri"].(string)] = true
+	}
+	if !resourceNames["tinylab://engines"] {
+		t.Fatal("schema missing tinylab://engines")
+	}
+
+	w, body = doHarnessRequest(t, env, http.MethodGet, "/api/harness/availability", nil, "")
+	engineState := body["data"].(map[string]any)["engineState"].(map[string]any)
+	if engineState["controlEnabled"] != true || len(engineState["engines"].([]any)) != 1 {
+		t.Fatalf("availability engineState = %v", engineState)
+	}
+}
+
+func TestEngineReadOnlyDisabledAndValidationGuards(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	readOnly := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view, ReadOnly: true})
+	for _, path := range []string{"/api/harness/engines/alpha/start", "/api/harness/engines/alpha/stop", "/api/harness/engines/stop-all"} {
+		w, body := doHarnessRequest(t, readOnly, http.MethodPost, path, nil, "")
+		if w.Code != http.StatusForbidden || errorCode(t, body) != ErrCodeReadOnlyMode {
+			t.Fatalf("readOnly %s = %d %v", path, w.Code, body)
+		}
+	}
+	for _, path := range []string{"/api/harness/engines", "/api/harness/engines/alpha/status", "/api/harness/engines/alpha/logs"} {
+		w, _ := doHarnessRequest(t, readOnly, http.MethodGet, path, nil, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("readOnly read %s = %d", path, w.Code)
+		}
+	}
+	requireMCPErrorCode(t, callEngineMCP(t, readOnly, "engine_start", map[string]any{"engineId": "alpha"}), ErrCodeReadOnlyMode)
+
+	disabled := newTestEnv(t, testEnvOpts{FakeProxy: true})
+	for _, path := range []string{"/api/harness/engines/alpha/start", "/api/harness/engines/alpha/stop", "/api/harness/engines/stop-all"} {
+		w, body := doHarnessRequest(t, disabled, http.MethodPost, path, nil, "")
+		if w.Code != http.StatusForbidden || errorCode(t, body) != ErrCodeEngineControlDisabled {
+			t.Fatalf("disabled %s = %d %v", path, w.Code, body)
+		}
+	}
+	w, body := doHarnessRequest(t, disabled, http.MethodGet, "/api/harness/engines", nil, "")
+	if w.Code != http.StatusOK || body["data"].(map[string]any)["controlEnabled"] != false {
+		t.Fatalf("disabled list = %d %v", w.Code, body)
+	}
+	w, body = doHarnessRequest(t, disabled, http.MethodGet, "/api/harness/availability", nil, "")
+	engineState := body["data"].(map[string]any)["engineState"].(map[string]any)
+	if engineState["controlEnabled"] != false {
+		t.Fatalf("disabled availability engineState = %v", engineState)
+	}
+
+	w, body = doHarnessRequest(t, disabled, http.MethodPost, "/api/harness/engines/alpha/start", map[string]any{"unknown": true}, "")
+	if w.Code != http.StatusUnprocessableEntity || errorCode(t, body) != ErrCodeValidation {
+		t.Fatalf("unknown REST field = %d %v", w.Code, body)
+	}
+	w, body = doHarnessRequest(t, disabled, http.MethodPost, "/api/harness/engines/alpha/start", map[string]any{"engineId": "beta"}, "")
+	if w.Code != http.StatusUnprocessableEntity || errorCode(t, body) != ErrCodeValidation {
+		t.Fatalf("path/body id mismatch = %d %v", w.Code, body)
+	}
+	requireMCPErrorCode(t, callEngineMCP(t, disabled, "engine_start", map[string]any{"engineId": "alpha", "unknown": true}), ErrCodeValidation)
+}
+
+func TestEngineLifecycleErrorSemanticsAndIdempotentStop(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+
+	view.setStartErr(fmt.Errorf("%w: bad override", localengine.ErrPreflight))
+	w, body := doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/start", nil, "")
+	if w.Code != http.StatusUnprocessableEntity || errorCode(t, body) != ErrCodeEnginePreflightFailed {
+		t.Fatalf("preflight error = %d %v", w.Code, body)
+	}
+	view.setStartErr(localengine.ErrSwitchRejected)
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/start", nil, "")
+	if w.Code != http.StatusConflict || errorCode(t, body) != ErrCodeEngineBusy {
+		t.Fatalf("busy error = %d %v", w.Code, body)
+	}
+	view.setStartErr(localengine.ErrExternalOccupied)
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/start", nil, "")
+	if w.Code != http.StatusConflict || errorCode(t, body) != ErrCodeEnginePortOccupiedExternal {
+		t.Fatalf("external start error = %d %v", w.Code, body)
+	}
+	view.setStartErr(localengine.ErrHealthTimeout)
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/start", nil, "")
+	if w.Code != http.StatusServiceUnavailable || errorCode(t, body) != ErrCodeEngineNotReady {
+		t.Fatalf("not-ready error = %d %v", w.Code, body)
+	}
+
+	view.setStopErr(localengine.ErrExternalOccupied, false)
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/stop", nil, "")
+	if w.Code != http.StatusConflict || errorCode(t, body) != ErrCodeEngineExternalNotManaged {
+		t.Fatalf("external stop error = %d %v", w.Code, body)
+	}
+	view.mu.Lock()
+	externalAlive := view.externalAlive
+	view.mu.Unlock()
+	if !externalAlive || view.stopCount() != 1 {
+		t.Fatalf("external process was not preserved: alive=%v stops=%d", externalAlive, view.stopCount())
+	}
+
+	view.setStopErr(localengine.ErrNotRunning, true)
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/stop", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("idempotent stop = %d %v", w.Code, body)
+	}
+}
+
+// harnessManagerProcess is a fake owned process used with the real Manager;
+// it never starts an OS process.
+type harnessManagerProcess struct {
+	mu        sync.Mutex
+	pid       uint32
+	stopCalls int
+	waitCh    chan struct{}
+	once      sync.Once
+}
+
+func newHarnessManagerProcess(pid uint32) *harnessManagerProcess {
+	return &harnessManagerProcess{pid: pid, waitCh: make(chan struct{})}
+}
+
+func (p *harnessManagerProcess) PID() uint32 { return p.pid }
+func (p *harnessManagerProcess) Stop(context.Context) error {
+	p.mu.Lock()
+	p.stopCalls++
+	p.mu.Unlock()
+	p.once.Do(func() { close(p.waitCh) })
+	return nil
+}
+func (p *harnessManagerProcess) Wait(ctx context.Context) error {
+	select {
+	case <-p.waitCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (p *harnessManagerProcess) Close() error {
+	p.once.Do(func() { close(p.waitCh) })
+	return nil
+}
+func (p *harnessManagerProcess) stops() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stopCalls
+}
+
+type harnessManagerProbe struct {
+	mu     sync.Mutex
+	status localengine.PortStatus
+}
+
+func (p *harnessManagerProbe) Probe(context.Context, string, int) (localengine.PortStatus, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.status, nil
+}
+func (p *harnessManagerProbe) set(status localengine.PortStatus) {
+	p.mu.Lock()
+	p.status = status
+	p.mu.Unlock()
+}
+
+type harnessManagerStarter struct {
+	process *harnessManagerProcess
+	probe   *harnessManagerProbe
+}
+
+func (s *harnessManagerStarter) Start(context.Context, localengine.LaunchSpec) (localengine.Process, error) {
+	s.probe.set(localengine.PortStatus{Occupied: true, PID: s.process.PID()})
+	return s.process, nil
+}
+
+func TestEngineHarnessReusesManagerExternalProtection(t *testing.T) {
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "fake-engine.exe")
+	if err := os.WriteFile(executable, []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	required := filepath.Join(dir, "required.model")
+	if err := os.WriteFile(required, []byte("model"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe := &harnessManagerProbe{}
+	process := newHarnessManagerProcess(4242)
+	starter := &harnessManagerStarter{process: process, probe: probe}
+	spec := config.EngineSpec{
+		ID: "alpha", Executable: executable, WorkingDir: dir, Host: "127.0.0.1", Port: 19299,
+		StartTimeoutSec: 1, HealthCheck: config.HealthCheckSpec{Type: "tcp", IntervalMs: 1},
+		RequiredPaths: []string{required},
+	}
+	manager := localengine.NewManager(
+		localengine.WithEngines(config.EngineMap{"alpha": spec}),
+		localengine.WithStarter(starter),
+		localengine.WithPortProbe(probe),
+		localengine.WithHealthChecker(localengine.HealthCheckerFunc(func(context.Context, string, int, config.HealthCheckSpec) error { return nil })),
+	)
+	t.Cleanup(func() {
+		probe.set(localengine.PortStatus{})
+		_ = manager.ShutdownAll(context.Background())
+	})
+	if err := manager.Start(context.Background(), "alpha"); err != nil {
+		t.Fatalf("fake manager start: %v", err)
+	}
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: manager})
+
+	// PID 9999 represents an independent external listener. Manager.Stop must
+	// return before calling Process.Stop on the owned fake process.
+	probe.set(localengine.PortStatus{Occupied: true, PID: 9999})
+	w, body := doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/stop", nil, "")
+	if w.Code != http.StatusConflict || errorCode(t, body) != ErrCodeEngineExternalNotManaged {
+		t.Fatalf("external manager stop = %d %v", w.Code, body)
+	}
+	if process.stops() != 0 {
+		t.Fatalf("owned process Stop called for external listener: %d", process.stops())
+	}
+
+	probe.set(localengine.PortStatus{})
+	w, body = doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/stop", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("owned manager stop = %d %v", w.Code, body)
+	}
+	if process.stops() != 1 {
+		t.Fatalf("owned process stop calls = %d, want 1", process.stops())
+	}
+}
+
+func TestEngineUnknownIDIsNotFound(t *testing.T) {
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: newFakeHarnessEngineView()})
+	w, body := doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/missing/status", nil, "")
+	if w.Code != http.StatusNotFound || errorCode(t, body) != ErrCodeNotFound {
+		t.Fatalf("unknown status = %d %v", w.Code, body)
+	}
+}

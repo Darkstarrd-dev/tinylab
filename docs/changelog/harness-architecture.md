@@ -1,3 +1,9 @@
+## 2026-12-22 — local engine Harness 控制面（阶段 3）
+
+- 新增 6 个 engine 工具及 REST/MCP 端点，经窄接口 `LocalEngineView` 复用 `localengine.Manager`；工具总数 33→39、资源总数 8→9、错误码 14→22。
+- 增加只读 `tinylab://engines` 和 `availability_overview.engineState`；readOnly/控制关闭时仅允许列表/状态/日志，启停返回 403。
+- 新增 `engines.go`/`engines_test.go`：REST/MCP 契约、鉴权、白名单参数、错误语义、幂等停止、自发现和 fake Manager 外部进程保护测试。
+
 ## 2026-12-21 — Harness Combo & QuickSlot 管理（读取、增删、开关、排序）
 
 - 新增 12 个工具与对应 REST 端点（工具总数 21→33，资源总数 6→8）：

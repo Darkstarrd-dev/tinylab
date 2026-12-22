@@ -58,6 +58,12 @@ func (s *Service) mount(r chi.Router) {
 			r.Get("/", s.handleHarnessRoot)
 			r.Get("/schema", s.handleSchema)
 			r.Get("/availability", s.handleAvailability)
+			r.Get("/engines", s.handleEngineList)
+			r.Get("/engines/{id}/status", s.handleEngineStatus)
+			r.Post("/engines/{id}/start", s.handleEngineStart)
+			r.Post("/engines/{id}/stop", s.handleEngineStop)
+			r.Post("/engines/stop-all", s.handleEngineStopAll)
+			r.Get("/engines/{id}/logs", s.handleEngineLogs)
 			r.Get("/freehub", s.handleFreeHub)
 			r.Get("/freehub/balance", s.handleFreeHubBalance)
 			r.Post("/freehub/claim", s.handleFreeHubClaim)
@@ -667,7 +673,7 @@ func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
 		"name":            "TinyLab Harness",
 		"version":         Version,
 		"buildCommit":     buildCommitID(),
-		"description":     "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、探测、全模态调用、Trace）。",
+		"description":     "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、本地引擎控制、探测、全模态调用、Trace）。",
 		"mcpEndpoint":     "/mcp",
 		"mcpTransport":    "streamable-http",
 		"mcpMethods":      "POST /mcp（JSON-RPC 2.0：initialize、ping、tools/list、tools/call、resources/list、resources/read；GET /mcp 为 SSE 通道，DELETE /mcp 关闭会话）",
@@ -701,6 +707,7 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"schema":       "GET /api/harness/schema",
 			"wellKnown":    "GET /.well-known/ai.json",
 			"availability": "GET /api/harness/availability",
+			"engines":      "GET /api/harness/engines；POST /api/harness/engines/{id}/start|stop、POST /api/harness/engines/stop-all",
 			"combos":       "GET /api/harness/combos",
 			"quickslots":   "GET /api/harness/quickslots",
 			"invoke":       "POST /api/harness/invoke",

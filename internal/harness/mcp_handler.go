@@ -209,11 +209,11 @@ func (s *Service) mcpInitialize(req *mcpRequest) *mcpResponse {
 			"name":    "tinylab-harness",
 			"version": Version,
 		},
-		"instructions": "TinyLab AI-friendly availability & management port. 33 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
+		"instructions": "TinyLab AI-friendly availability & management port. 39 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
 	})
 }
 
-// mcpToolsList 返回 21 个工具的元数据（MCP 线格式：name/description/inputSchema）。
+// mcpToolsList 返回工具元数据（MCP 线格式：name/description/inputSchema）。
 func (s *Service) mcpToolsList(req *mcpRequest) *mcpResponse {
 	tools := make([]map[string]any, 0, len(HarnessTools))
 	for _, t := range HarnessTools {
@@ -316,6 +316,8 @@ func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
 		data, apiErr = s.ComboList()
 	case path == "quickslots":
 		data, apiErr = s.QuickSlotList()
+	case path == "engines":
+		data = s.EngineList()
 	case path == "traces/recent":
 		data, apiErr = s.TraceList(TraceListFilter{Limit: 50})
 	case strings.HasPrefix(path, "traces/"):

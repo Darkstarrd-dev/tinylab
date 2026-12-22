@@ -1,3 +1,9 @@
+## 2026-12-22 — local engine 阶段 3：Harness 控制面与最终验证
+
+- `internal/harness` 新增 `engines.go`/`engines_test.go`，通过 `LocalEngineView` 接入 Manager，暴露 6 个 engine REST/MCP 工具、`tinylab://engines` 和只读 `availability.engineState`；工具 33→39、资源 8→9、错误码 14→22。
+- app 按已有 Manager 能力注入 Harness view，不改变 host/shutdown 模式；启停复用 preflight、互斥组、singleflight、Job Object 和外部进程保护。
+- 同步 `docs/harness-architecture.md`、`docs/localengine-architecture.md`、`docs/ai-harness-guide.md`、`docs/localengine-test-plan.md` 及对应 changelog。仅 fake/httptest/TestHelperProcess 验证，不部署、不重启、不推送。
+
 ## 2026-12-22 — local engine 阶段 2：Proxy/App 集成与冷启动阻塞解除
 
 - `internal/app` 按 `localEngines.enabled` 初始化管理器，注入 proxy narrow Ensurer，同步 harness readOnly，并在 `forceExitIfNeeded` 前调用 `ShutdownAll`；仅对已绑定 loopback provider 开放私网管理探测。

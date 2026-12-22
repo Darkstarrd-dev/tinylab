@@ -1,6 +1,6 @@
-# Local engine core manager — 阶段 1/2 架构基线
+# Local engine core manager — 阶段 1/2/3 架构基线
 
-> **最后核对（2026-12-22，阶段 2）：** 阶段 1 的配置、状态机和 Windows Job Object runner保留；app 按 `localEngines.enabled` 装配管理器，proxy 在 selectKey/重试前调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`。仅 fake/httptest 验证，不实现 Idle Auto-Unload、Web UI、Harness engine API，也不启动真实 infernix/basalt。
+> **最后核对（2026-12-22，阶段 3）：** 阶段 1/2 的配置、状态机、Windows Job Object 和 Proxy/App 集成保留；Harness 通过窄接口 `LocalEngineView` 暴露 6 个 REST/MCP engine 工具，启停仍全部复用 Manager。仅 fake/httptest/TestHelperProcess 验证，不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
 
 ## 1. 边界与启动契約
 
@@ -40,3 +40,11 @@
 - 托管 provider 没有 active Key 时使用合成身份，不发送 Authorization/x-api-key/x-goog-api-key，也不写 Key 冷却/配额状态；真实 Key 即使 ID 与占位 ID 相同也保留认证。
 - 只有已绑定且 BaseURL 为 loopback 的 provider 才开启私网管理探测；非 loopback 和未绑定 providerPolicy 不变。
 - 流式冷启动先用 `ResponseController` 清除既有写 deadline，再設置有限预算；已建立上游响应后清除，普通请求和已 ready 模型不增加开销。
+
+## 6. 阶段 3 Harness 控制面契约
+
+- `internal/harness.LocalEngineView` 由 `*localengine.Manager` 直接实现；app 仅在 Manager 存在且实现该接口时注入，未启用 `localEngines.enabled` 时保持 nil。
+- REST 与 MCP 共用 `EngineList/EngineStatus/EngineStart/EngineStop/EngineStopAll/EngineLogs`，并挂载 `tinylab://engines` 只读资源；`availability_overview.engineState` 是同一只读快照。
+- `engine_start` 白名单为 `engineId/profile/modelId/forceSwitch/overrides`，严格拒绝未知 JSON 字段；`overrides` 的 allowedOverrides 校验和目标 preflight 由 Manager 执行，Harness 不绕过。
+- `harness.readOnly` 返回 `403 READ_ONLY_MODE`；控制未启用返回 `403 ENGINE_CONTROL_DISABLED`。列表/状态/日志不触发启停守卫。
+- 错误语义：`ENGINE_BUSY`、`ENGINE_EXTERNAL_NOT_MANAGED`、`ENGINE_PORT_OCCUPIED_EXTERNAL`、`ENGINE_START_FAILED`、`ENGINE_STOP_FAILED`、`ENGINE_NOT_READY`、`ENGINE_PREFLIGHT_FAILED`。Stop 的 `ErrNotRunning` 是幂等成功；外部占用绝不转换为进程终止。

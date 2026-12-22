@@ -1,7 +1,7 @@
 // Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
 // Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
 // SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
-// Service。21 个工具/端点一一映射，另提供 GET /api/harness/schema
+// Service。39 个工具/端点一一映射，另提供 GET /api/harness/schema
 // 自发现与 MCP Resources。
 //
 // 安全红线（违反即返工）：
@@ -26,38 +26,54 @@ import (
 
 // 统一错误码（REST HTTP 状态映射见 ErrCodeStatus）。
 const (
-	ErrCodeUnauthorized        = "UNAUTHORIZED"         // 401 Host/Origin/token 校验失败
-	ErrCodeAuthTokenRequired   = "AUTH_TOKEN_REQUIRED"  // 401 passwordEnabled 且未配置 token（fail-closed）
-	ErrCodeReadOnlyMode        = "READ_ONLY_MODE"       // 403 harness.readOnly 全局只读守卫
-	ErrCodeFreeHubReadOnly     = "FREEHUB_READ_ONLY"    // 403 FreeHub Provider 写操作拦截
-	ErrCodeNotFound            = "NOT_FOUND"            // 404
-	ErrCodeConflict            = "CONFLICT"             // 409
-	ErrCodeValidation          = "VALIDATION_ERROR"     // 422
-	ErrCodeFreeHubNotReady     = "FREEHUB_NOT_READY"    // 503 FreeHub Provider 未就绪等
-	ErrCodeRateLimited         = "RATE_LIMITED"         // 429 并发 semaphore 超限
-	ErrCodeNoAvailableKey      = "NO_AVAILABLE_KEY"     // 502 无可用 Key
-	ErrCodeUpstreamError       = "UPSTREAM_ERROR"       // 502 上游错误
-	ErrCodeUpstreamUnreachable = "UPSTREAM_UNREACHABLE" // 502 上游网络不可达（端口未监听/连接拒绝/DNS 失败），区别于 Key 配额耗尽
-	ErrCodeUpstreamTimeout     = "UPSTREAM_TIMEOUT"     // 504 上游超时
-	ErrCodeInternal            = "INTERNAL_ERROR"       // 500
+	ErrCodeUnauthorized               = "UNAUTHORIZED"                  // 401 Host/Origin/token 校验失败
+	ErrCodeAuthTokenRequired          = "AUTH_TOKEN_REQUIRED"           // 401 passwordEnabled 且未配置 token（fail-closed）
+	ErrCodeReadOnlyMode               = "READ_ONLY_MODE"                // 403 harness.readOnly 全局只读守卫
+	ErrCodeFreeHubReadOnly            = "FREEHUB_READ_ONLY"             // 403 FreeHub Provider 写操作拦截
+	ErrCodeNotFound                   = "NOT_FOUND"                     // 404
+	ErrCodeConflict                   = "CONFLICT"                      // 409
+	ErrCodeValidation                 = "VALIDATION_ERROR"              // 422
+	ErrCodeFreeHubNotReady            = "FREEHUB_NOT_READY"             // 503 FreeHub Provider 未就绪等
+	ErrCodeRateLimited                = "RATE_LIMITED"                  // 429 并发 semaphore 超限
+	ErrCodeNoAvailableKey             = "NO_AVAILABLE_KEY"              // 502 无可用 Key
+	ErrCodeUpstreamError              = "UPSTREAM_ERROR"                // 502 上游错误
+	ErrCodeUpstreamUnreachable        = "UPSTREAM_UNREACHABLE"          // 502 上游网络不可达（端口未监听/连接拒绝/DNS 失败），区别于 Key 配额耗尽
+	ErrCodeUpstreamTimeout            = "UPSTREAM_TIMEOUT"              // 504 上游超时
+	ErrCodeInternal                   = "INTERNAL_ERROR"                // 500
+	ErrCodeEngineControlDisabled      = "ENGINE_CONTROL_DISABLED"       // 403 本地引擎控制未启用
+	ErrCodeEngineBusy                 = "ENGINE_BUSY"                   // 409 互斥组或模型切换忙
+	ErrCodeEngineExternalNotManaged   = "ENGINE_EXTERNAL_NOT_MANAGED"   // 409 停止目标不是本管理器拥有的进程
+	ErrCodeEnginePortOccupiedExternal = "ENGINE_PORT_OCCUPIED_EXTERNAL" // 409 外部进程占用目标端口
+	ErrCodeEngineStartFailed          = "ENGINE_START_FAILED"           // 500 启动失败
+	ErrCodeEngineStopFailed           = "ENGINE_STOP_FAILED"            // 500 停止失败
+	ErrCodeEngineNotReady             = "ENGINE_NOT_READY"              // 503 健康探活未就绪
+	ErrCodeEnginePreflightFailed      = "ENGINE_PREFLIGHT_FAILED"       // 422 preflight 失败
 )
 
 // ErrCodeStatus 是错误码 → HTTP 状态码映射。
 var ErrCodeStatus = map[string]int{
-	ErrCodeUnauthorized:        401,
-	ErrCodeAuthTokenRequired:   401,
-	ErrCodeReadOnlyMode:        403,
-	ErrCodeFreeHubReadOnly:     403,
-	ErrCodeNotFound:            404,
-	ErrCodeConflict:            409,
-	ErrCodeValidation:          422,
-	ErrCodeFreeHubNotReady:     503,
-	ErrCodeRateLimited:         429,
-	ErrCodeNoAvailableKey:      502,
-	ErrCodeUpstreamError:       502,
-	ErrCodeUpstreamUnreachable: 502,
-	ErrCodeUpstreamTimeout:     504,
-	ErrCodeInternal:            500,
+	ErrCodeUnauthorized:               401,
+	ErrCodeAuthTokenRequired:          401,
+	ErrCodeReadOnlyMode:               403,
+	ErrCodeFreeHubReadOnly:            403,
+	ErrCodeNotFound:                   404,
+	ErrCodeConflict:                   409,
+	ErrCodeValidation:                 422,
+	ErrCodeFreeHubNotReady:            503,
+	ErrCodeRateLimited:                429,
+	ErrCodeNoAvailableKey:             502,
+	ErrCodeUpstreamError:              502,
+	ErrCodeUpstreamUnreachable:        502,
+	ErrCodeUpstreamTimeout:            504,
+	ErrCodeInternal:                   500,
+	ErrCodeEngineControlDisabled:      403,
+	ErrCodeEngineBusy:                 409,
+	ErrCodeEngineExternalNotManaged:   409,
+	ErrCodeEnginePortOccupiedExternal: 409,
+	ErrCodeEngineStartFailed:          500,
+	ErrCodeEngineStopFailed:           500,
+	ErrCodeEngineNotReady:             503,
+	ErrCodeEnginePreflightFailed:      422,
 }
 
 // APIError 是 Harness 统一业务错误（REST 信封 error 字段 / MCP
@@ -423,7 +439,7 @@ func number(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-// HarnessTools 是 33 个核心工具的元数据表（顺序即文档顺序）。
+// HarnessTools 是 39 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
 	{
 		Name:        "availability_overview",
@@ -744,6 +760,48 @@ var HarnessTools = []ToolMeta{
 		}, "ids"),
 		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots/reorder"},
 	},
+	{
+		Name:        "engine_list",
+		Description: "本地引擎只读列表：启用/控制状态、readOnly 与每个引擎的生命周期快照。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines"},
+	},
+	{
+		Name:        "engine_status",
+		Description: "按 engineId 查询本地引擎状态，只读。",
+		InputSchema: obj(map[string]any{"engineId": str("本地引擎 ID")}, "engineId"),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines/{id}/status"},
+	},
+	{
+		Name:        "engine_start",
+		Description: "通过本地引擎 Manager 启动/切换：profile/modelId/forceSwitch/overrides；preflight、互斥组和所有权检查全部复用 Manager。",
+		InputSchema: obj(map[string]any{
+			"engineId":    str("本地引擎 ID"),
+			"profile":     str("可选 Profile 名称"),
+			"modelId":     str("可选目标模型 ID"),
+			"forceSwitch": boolean("是否强制停止同组旧实例（默认 false）"),
+			"overrides":   map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "仅允许 allowedOverrides 中的结构化参数"},
+		}, "engineId"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/engines/{id}/start"},
+	},
+	{
+		Name:        "engine_stop",
+		Description: "停止本管理器拥有的引擎 Job；外部进程不会被 terminate，幂等停止返回当前状态。",
+		InputSchema: obj(map[string]any{"engineId": str("本地引擎 ID")}, "engineId"),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/engines/{id}/stop"},
+	},
+	{
+		Name:        "engine_stop_all",
+		Description: "停止所有本管理器拥有的引擎 Job；不探测或 terminate 外部进程。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/engines/stop-all"},
+	},
+	{
+		Name:        "engine_logs",
+		Description: "读取单个引擎的有界环形日志；engineId 为空时读全局环形日志。",
+		InputSchema: obj(map[string]any{"engineId": str("本地引擎 ID；省略读全局日志")}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines/{id}/logs"},
+	},
 }
 
 // MCPResources 是 MCP resources/list 暴露的资源。
@@ -754,6 +812,7 @@ var MCPResources = []ResourceMeta{
 	{URI: "tinylab://models", Name: "models", Description: "模型列表（JSON，含能力/协议维度）", MimeType: "application/json"},
 	{URI: "tinylab://combos", Name: "combos", Description: "Combo 列表（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://quickslots", Name: "quickslots", Description: "QuickSlot 列表（JSON，按 order 升序）", MimeType: "application/json"},
+	{URI: "tinylab://engines", Name: "engines", Description: "本地引擎只读状态列表（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://traces/recent", Name: "traces-recent", Description: "最近 Trace 列表（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON）", MimeType: "application/json"},
 }
@@ -795,4 +854,12 @@ var ErrorCodeDocs = []ErrorCodeDoc{
 	{ErrCodeUpstreamUnreachable, 502, "上游网络不可达（connection refused / DNS 失败 / 端口未监听），非 Key 配额耗尽；details 含 keyCount/lastErrorCategory 等诊断"},
 	{ErrCodeUpstreamTimeout, 504, "上游超时"},
 	{ErrCodeInternal, 500, "内部错误"},
+	{ErrCodeEngineControlDisabled, 403, "localEngines.enabled 未启用，仅列表/状态/日志只读"},
+	{ErrCodeEngineBusy, 409, "本地引擎互斥组忙或 wait_then_reject 切换被拒绝"},
+	{ErrCodeEngineExternalNotManaged, 409, "停止目标不属于本管理器，绝不 terminate 外部进程"},
+	{ErrCodeEnginePortOccupiedExternal, 409, "目标端口被外部进程占用"},
+	{ErrCodeEngineStartFailed, 500, "本地引擎启动失败"},
+	{ErrCodeEngineStopFailed, 500, "本地引擎停止失败"},
+	{ErrCodeEngineNotReady, 503, "本地引擎健康探活未就绪"},
+	{ErrCodeEnginePreflightFailed, 422, "本地引擎 executable/workingDir/requiredPaths/allowedOverrides preflight 失败"},
 }

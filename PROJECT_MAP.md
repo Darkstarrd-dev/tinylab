@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-22，local engine 阶段 2）：** app 按 `localEngines.enabled` 初始化管理器并注入 proxy，`ShutdownAll` 位于 `forceExitIfNeeded` 前；proxy 在 selectKey/重试前 EnsureReady，支持无 active Key 占位、loopback 私网放行和冷启动 WriteDeadline。仅 fake/httptest 验证，不触碰现有 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-22，local engine 阶段 3）：** Harness Through `LocalEngineView` 暴露 6 个 engine REST/MCP 工具、`tinylab://engines` 和只读 `availability.engineState`；启停复用 Manager 的 preflight/互斥组/Job Object/外部进程保护，readOnly 或控制关闭时启停 403。工具 33→39、资源 8→9、错误码 14→22；仅 fake/httptest/TestHelperProcess 验证，不触碰 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
@@ -908,28 +908,29 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 
 ## 13s. `internal/harness/` — AI 友好可用性管理端口（MCP + Harness REST API，2026-12-20 新增）
 
-双协议共享单核 `Service` 的 AI 管理端口：MCP Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，**零第三方 SDK**）+ Harness REST API（`/api/harness/*`，33 工具一一映射 + `GET /api/harness/schema` 自发现 + SSE 实时流）。架构基线见 [`docs/harness-architecture.md`](docs/harness-architecture.md)。
+双协议共享单核 `Service` 的 AI 管理端口：MCP Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，**零第三方 SDK**）+ Harness REST API（`/api/harness/*`，39 工具一一映射 + `GET /api/harness/schema` 自发现 + SSE 实时流）。架构基线见 [`docs/harness-architecture.md`](docs/harness-architecture.md)。
 
 | 文件 | 职责 |
 |---|---|
-| `types.go` | 统一信封/错误码（14 个）、`IsFreeHubProvider`/`FreeHubKind`、能力建模（9 原子标签 × 7 `modalityProfile` 映射 × 协议词表正交；`InferCapabilities` 历史配置只读推断 `capabilitySource=explicit/inferred`）、DTO（`ProviderDTO`/`KeyMetaDTO` 掩码+指纹绝无明文/`ModelDTO`）、33 工具与 8 MCP 资源元数据、schema 文档结构 |
+| `types.go` | 统一信封/错误码（22 个）、`IsFreeHubProvider`/`FreeHubKind`、能力建模（9 原子标签 × 7 `modalityProfile` 映射 × 协议词表正交；`InferCapabilities` 历史配置只读推断 `capabilitySource=explicit/inferred`）、DTO（`ProviderDTO`/`KeyMetaDTO` 掩码+指纹绝无明文/`ModelDTO`）、39 工具与 9 MCP 资源元数据、schema 文档结构 |
 | `auth.go` | 独立鉴权中间件（与 Web UI Cookie/CSRF 无关）：Host/Origin 回环白名单（防 DNS Rebinding）+ `Bearer <token>` 常量时间校验 + `passwordEnabled && token==""` fail-closed（401 `AUTH_TOKEN_REQUIRED`） |
 | `trace_store.go` | `TraceCache`：有界环形内存缓存（实现 `proxy.TraceSink`，记录已在 proxy 侧净化）+ callID 等待器（安静窗口提前收口）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）+ 三种导出格式（structured/raw-jsonl/otlp-lite） |
-| `service.go` | 单核 Service：核心操作实现（可用性总览、FreeHub 只读视图、Provider/Key/Model CRUD、`model_probe` 五模式含 pinnedKeyID 探活与 `recommendedAction`、`model_invoke` 全模态调用含 SSE 流桥、Trace 查询导出）+ FreeHub 写守卫/readOnly 守卫/并发 semaphore + `CallTool` 33 工具分发器 + 极小 PNG 探针（标准库 encoder 运行期生成） |
+| `service.go` | 单核 Service：核心操作实现（可用性总览含只读 `engineState`、FreeHub 只读视图、Provider/Key/Model CRUD、`model_probe` 五模式含 pinnedKeyID 探活与 `recommendedAction`、`model_invoke` 全模态调用含 SSE 流桥、Trace 查询导出）+ FreeHub 写守卫/readOnly 守卫/并发 semaphore + `CallTool` 39 工具分发器 + 极小 PNG 探针（标准库 encoder 运行期生成） |
+| `engines.go` | **本地引擎 Harness 控制面（阶段 3）**：窄接口 `LocalEngineView`、6 个共享 Service 方法、严格白名单 JSON、REST handlers 与 Manager 错误语义映射；不直接启动/终止进程 |
 | `freehub_credit.go` | **FreeHub claim/credit AI 控制面（2026-12-21 新增）**：`freehub_balance`（渠道级聚合 + lastClaim 快照；**两维度分离**——响应无任何模型可用性字段，note 明示口径）/`freehub_claim`（JethubEnabled + 账号级 enabled∧凭据门控；dryRun 零上游；zcode 结构化 skipped；领后余额活查询 + 快照与双降级）/`freehub_claim_all`（≥500ms 串行 + 120s 预算 + 单账号失败不阻断）+ FreeHubView 本地类型（ClaimMeta/AccountView/ClaimOutcomeView/ClaimSnapshotView 等，**无凭据材料、无模型可用性字段**） |
 | `combos_quickslots.go` | **Combo 与 QuickSlot AI 控制面（2026-12-21 新增）**：12 工具（`combo_list/get/create/update/delete/reorder` + `quickslot_list/get/create/update/delete/reorder`）及 `ComboDTO`/`QuickSlotDTO`；支持模型增删与排序、组合/槽位级与单模型级开关、QuickSlot `selectedIndex`/`selectedModel` 切换（重排 models 时自动跟随原选中模型）与列表批量重排（1..N `order`）；写操作受 `harness.readOnly` 守卫 |
 | `http_handler.go` | REST 路由挂载（`RegisterRoutes` 主服务复用 / `Handler` 次级独立端口）+ 统一信封写出 + per-route body 上限（CRUD/MCP 1 MiB，invoke 可配 `MaxInvokeBodyMB`） |
-| `mcp_handler.go` | MCP Streamable HTTP：POST /mcp（单条/批处理/通知 202）、GET /mcp（SSE keep-alive 流）、DELETE /mcp（幂等 200）；`initialize`（2025-03-26 + `Mcp-Session-Id`）、`ping`、`tools/list`、`tools/call`（业务错误 → `result.isError`+`structuredContent`）、`resources/list`、`resources/read`（`tinylab://availability|freehub|providers|models|combos|quickslots|traces/recent|traces/{id}`） |
-| `helpers_test.go` 等测试套件 | 验收测试：`key_lifecycle_test.go`、`freehub_test.go`、`freehub_credit_test.go`、`combos_quickslots_test.go`（Combo/QuickSlot 增删改查、开关、重排、readOnly 守卫、REST/MCP 端到端）、`model_modality_test.go`、`multimodal_trace_test.go`、`auth_mcp_test.go` |
+| `mcp_handler.go` | MCP Streamable HTTP：POST /mcp（单条/批处理/通知 202）、GET /mcp（SSE keep-alive 流）、DELETE /mcp（幂等 200）；`initialize`（2025-03-26 + `Mcp-Session-Id`）、`ping`、`tools/list`、`tools/call`（业务错误 → `result.isError`+`structuredContent`）、`resources/list`、`resources/read`（`tinylab://availability|freehub|providers|models|combos|quickslots|engines|traces/recent|traces/{id}`） |
+| `engines_test.go` / `helpers_test.go` 等测试套件 | 验收测试：`key_lifecycle_test.go`、`freehub_test.go`、`freehub_credit_test.go`、`combos_quickslots_test.go`、`engines_test.go`（REST/MCP 契约、鉴权/readOnly/禁用、白名单、错误语义、幂等停止、fake Manager 外部进程保护）、`model_modality_test.go`、`multimodal_trace_test.go`、`auth_mcp_test.go` |
 
 **接线**：`internal/app/app.go`（构建 Service + `SetHarness`/`SetHarnessApplyFn` + 次级端口起停 + Shutdown）、`internal/api/router.go`（chi 根挂载 `/mcp`+`/api/harness/*`，静态路由优先于 `/api` 挂载通配，不经 Web UI 鉴权组与 1 MiB 中间件）、`internal/api/settings/register.go`（GET/PATCH harness 段，token 仅回显 `hasToken`）、`internal/registry`（`PasswordProtectionEnabled` 热路径直读、`UpsertModel`）。
 
 ---
 
 
-## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1/2）
+## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1/2/3）
 
-架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。阶段 1 提供内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；阶段 2 由 app 按 `enabled` 装配，proxy 通过窄接口调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`。不实现 Idle Auto-Unload、Web UI、Harness engine API 或真实 infernix/basalt 启动。
+架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。阶段 1 提供内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；阶段 2 由 app 按 `enabled` 装配，proxy 通过窄接口调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`；阶段 3 由 Harness 通过 `LocalEngineView` 复用同一 Manager 控制面。不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
 
 | 文件 | 职责 |
 |---|---|
@@ -1014,14 +1015,14 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | `docs/config-registry-state-architecture.md` | **当前/权威** | Config/Registry/State 基础设施架构基线（三层归属边界、原子持久化、AES-GCM 加密、双锁模型、reload merge、回调去抖、源码锚点） |
 | `docs/manuel/` | **当前/权威** | Docs 网页截图素材库：四级 `00_common/01_monitor/02_settings/03_playground/04_utility/05_gallery/06_demo`，`138 场景 × zh/en = 276 PNG + 276 WEBP(70) + 276 MD`，`PNG 2880×1800` + `WEBP 70` 平均 `902KB→81KB`（11:1），`generate.md` 方法沉淀（清单推导/拍摄/SEED/文档/转码/验收/变更清单），`README.md` 命名/视口/双语/验收（含 webp），`00_index.md` 138 清单（F1→F6），`scripts/capture.mjs`（`--base/--out/--live`，`headless:shell` 每场景 `navigateTo`/`pgSetMode`）+ `convert-webp.mjs`（`ffmpeg -quality 70` 优先，回退 `sharp`）+ `SEED.md`；来源 `index.html:66-92/app-router:9-26/app-demo:6-10/shortcuts:23-73` |
 | `docs/build-variants.md` | **当前/权威** | 构建变体矩阵（default/tray/webview/debug × playground/strip，13 产物，图标/体积） |
-| `docs/localengine-architecture.md` | **当前/阶段 1** | 本地引擎配置、状态机、所有权、Windows Job Object 与安全边界 |
+| `docs/localengine-architecture.md` | **当前/阶段 1/2/3** | 本地引擎配置、状态机、所有权、Windows Job Object、Proxy/App 与 Harness 控制面安全边界 |
 | `docs/localengine-test-plan.md` | **用户独立 harness** | 假引擎已执行记录及后续手动实机矩阵/结果回填字段；不假设自动执行或回填 |
 | `docs/jethub-architecture.md` | **与源码同步** | Free Hub（jethub）架构基线：落地形态与模块边界（`internal/jethub` + `internal/api/jethub` + `web/static/jethub.js`）、存储层、registry 桥接机制（前缀 + `APIType=jethub` + 账号→Keys 复用 rotation）、代理三个可选增强接口（`RequestAugmenter`/`RequestCustomizer`/`ResponseInterceptor` + `internal/upstreamerr` 类型化重试信号）、Qoder WASM 桥（31 导入/双返回布局/三大实测坑）、19 provider 端点-协议族-签名头族-积分矩阵、备份双向兼容格式、错误语义表（排队/计费/认证/重复）。含变更维护清单 |
 | `docs/jethub-upstream-sync.md` | **当前/常驻（周期性）** | Free Hub 上游同步计划（dsh-codearts-auth → TinyLab）：判定原则（搬/不搬 + 三条硬判据）、每轮 SOP（拉取/分诊/待办/实施/收口，命令级）、同步纪律（ref 允许 fetch/checkout、pin 语义、凭据形状→备份兼容、新增 provider 落地清单）、不搬清单、待办与实施记录（逐轮实施清单见轮次日志；R3-3 Gemini Code Assist provider（第 14 家，**R5 已整体移除**）；R3-4 zcode 双通道经用户决定不搬；**R4-0 账号卡片信息全量对齐（P0–P2，用户报障驱动）+ R4-1 删除 zcode「读本机客户端凭据」路径（BREAKING，用户决定）+ R4-2 3012 是 405 / 日期块非判据的订正**；**R7 MiniMax 国际版 + ModelScope + AutoClaw**；**R10 Codely 新 provider + ZCode 405/18 头/营销投放 + codearts 窗口 + cline 预算 + ModelScope 快照**）、轮次日志。当前 pin `9ffd65e`（R10 分诊与实施完成；master 87 + 分支 66 commits） |
 | `docs/archive/jethub-migration-plan.md` | **已完成/归档** | Jet Hub 插件移植实施计划——P1–P6 全部落地（提交链见其 §11 执行日志；实发推理 e2e 为唯一显式保留开放项，随时可补）。架构基线与变更维护入口见 [`docs/jethub-architecture.md`](jethub-architecture.md)（§13n/§13n.1/§18.2 为源码锚点正文） |
-| `docs/harness-architecture.md` | **当前/权威** | Harness AI 管理端口架构基线（§13s `internal/harness/`）：双协议单核 Service、33 工具契约、鉴权/FreeHub 守卫/媒体净化红线 |
-| `docs/ai-harness-guide.md` | **当前/权威** | Harness 外部接入使用说明（AI Agent/MCP 客户端/自动化）：自发现入口、MCP 接入示例、安全边界、21 工具速查、典型工作流、错误码诊断；README §7 引用 |
-| `docs/changelog/` | **冷归档** | `PROJECT_MAP.md` / `proxy-architecture.md` / `playground-architecture.md` / `config-registry-state-architecture.md` / `rotation-architecture.md` / `jethub-architecture.md` 的「最后核对」流水归档：历史变更过程叙述，事实以对应文档正文当前态为准；日常阅读与 AI 加载无需读取。新变更过程叙述按 AGENTS.md「最后核对行维护规则」追加到对应文件顶部 |
+| `docs/harness-architecture.md` | **当前/权威** | Harness AI 管理端口架构基线（§13s `internal/harness/`）：双协议单核 Service、39 工具契约、鉴权/FreeHub 守卫/本地引擎控制面/媒体净化红线 |
+| `docs/ai-harness-guide.md` | **当前/权威** | Harness 外部接入使用说明（AI Agent/MCP 客户端/自动化）：自发现入口、MCP 接入示例、安全边界、39 工具速查、典型工作流、错误码诊断；README §7 引用 |
+| `docs/changelog/` | **冷归档** | `PROJECT_MAP.md` / `proxy-architecture.md` / `playground-architecture.md` / `config-registry-state-architecture.md` / `rotation-architecture.md` / `jethub-architecture.md` / `harness-architecture.md` / `localengine-architecture.md` 的「最后核对」流水归档：历史变更过程叙述，事实以对应文档正文当前态为准；日常阅读与 AI 加载无需读取。新变更过程叙述按 AGENTS.md「最后核对行维护规则」追加到对应文件顶部 |
 
 ---
 
@@ -1193,6 +1194,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 
 | 新增本地引擎核心管理器阶段 1 | localengine-architecture、config-registry-state | `internal/config/local_engines.go`、`internal/config/types.go`、`internal/localengine/`（manager/preflight/probe/Windows runner 及测试） |
 | 新增本地引擎 Proxy/App 集成阶段 2 | localengine-architecture、proxy-architecture、config-registry-state | `internal/app/app.go`、`internal/app/harness_server.go`、`internal/app/local_engine.go`、`internal/localengine/ensure.go`、`internal/proxy/{interfaces,handler,forward_retry,retry,upstream,local_engine}.go` 及 fake/httptest 测试 |
+| 新增本地引擎 Harness 控制面阶段 3 | harness-architecture、localengine-architecture | `internal/harness/{engines.go,engines_test.go,types.go,service.go,http_handler.go,mcp_handler.go}`、`internal/app/app.go` 及 fake/httptest/TestHelperProcess 测试 |
 
 ## 同步约束（重申）
 

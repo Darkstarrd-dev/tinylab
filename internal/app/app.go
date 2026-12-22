@@ -353,6 +353,10 @@ func (a *App) buildComponents() error {
 	// Wire the Harness service (MCP + /api/harness) before Routes(). The
 	// FreeHub view bridges the jethub manager for readiness +
 	// read-only snapshots (nil managers degrade to 503 FREEHUB_NOT_READY).
+	var localEngineView harness.LocalEngineView
+	if a.localEngineManager != nil {
+		localEngineView, _ = a.localEngineManager.(harness.LocalEngineView)
+	}
 	a.harnessService = harness.NewService(harness.Deps{
 		Reg:          a.reg,
 		Selector:     a.selector,
@@ -366,7 +370,8 @@ func (a *App) buildComponents() error {
 			defer a.harnessSaveMu.Unlock()
 			return config.Save(a.configPath, c)
 		},
-		FreeHub: newFreeHubView(a.jethubManager),
+		FreeHub:     newFreeHubView(a.jethubManager),
+		LocalEngine: localEngineView,
 	})
 	a.harnessService.SetRuntimeConfig(harness.RuntimeConfig{
 		Token:            cfg.Harness.Token,

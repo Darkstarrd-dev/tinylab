@@ -53,6 +53,8 @@ type testEnvOpts struct {
 	FakeProxy bool
 	// FreeHub 注入 FreeHub 就绪/视图替身。
 	FreeHub FreeHubView
+	// LocalEngine 注入本地引擎 Manager 替身。
+	LocalEngine LocalEngineView
 	// UpstreamHandler 覆盖默认上游行为。
 	UpstreamHandler http.HandlerFunc
 	// Providers/Combos 注入注册表（缺省建一个双 key 测试 provider）。
@@ -138,6 +140,9 @@ func newTestEnv(t *testing.T, opts testEnvOpts) *testEnv {
 		if fh, ok := opts.FreeHub.(*fakeFreeHub); ok {
 			env.FH = fh
 		}
+	}
+	if opts.LocalEngine != nil {
+		deps.LocalEngine = opts.LocalEngine
 	}
 	maxConc := opts.MaxConcurrency
 	if maxConc <= 0 {
