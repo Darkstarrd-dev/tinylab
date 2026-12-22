@@ -17,6 +17,10 @@ func (m *Manager) IsLocalEngineProvider(providerID string) bool {
 	return ok
 }
 
+func supportsModelOverride(spec config.EngineSpec) bool {
+	return overrideAllowed(spec.AllowedOverrides, "--model") || overrideAllowed(spec.AllowedOverrides, "model")
+}
+
 // EnsureReady starts or switches the engine bound to providerID when needed.
 // An unbound provider is a no-op, which lets the proxy avoid all local-engine
 // work for ordinary providers. Model changes retain Start's wait_then_reject
@@ -26,15 +30,19 @@ func (m *Manager) EnsureReady(ctx context.Context, providerID, modelID string) e
 	if !ok {
 		return nil
 	}
-	opts := StartOptions{ModelID: modelID}
-	if err := validateStartOptions(opts); err != nil {
+	if err := validateStartOptions(StartOptions{ModelID: modelID}); err != nil {
 		return err
 	}
 
 	m.mu.Lock()
+	spec := m.engines[engineID]
+	effectiveModelID := ""
+	if supportsModelOverride(spec) {
+		effectiveModelID = modelID
+	}
 	inst := m.instances[engineID]
 	ready := inst != nil && inst.process != nil && inst.state == StateReady &&
-		inst.modelID == modelID && inst.readyProof && !processChannelClosed(inst.processDone)
+		inst.modelID == effectiveModelID && inst.readyProof && !processChannelClosed(inst.processDone)
 	m.mu.Unlock()
 	if ready {
 		return nil
@@ -42,7 +50,7 @@ func (m *Manager) EnsureReady(ctx context.Context, providerID, modelID string) e
 	if m.isReadOnly() {
 		return ErrReadOnly
 	}
-	return m.Start(ctx, engineID, opts)
+	return m.Start(ctx, engineID, StartOptions{ModelID: effectiveModelID})
 }
 
 // LocalEngineColdStartBudget returns the bounded EnsureReady context budget for
@@ -54,10 +62,14 @@ func (m *Manager) LocalEngineColdStartBudget(providerID, modelID string) time.Du
 		return 0
 	}
 	m.mu.Lock()
+	spec := m.engines[engineID]
+	effectiveModelID := ""
+	if supportsModelOverride(spec) {
+		effectiveModelID = modelID
+	}
 	inst := m.instances[engineID]
 	ready := inst != nil && inst.process != nil && inst.state == StateReady &&
-		inst.modelID == modelID && inst.readyProof && !processChannelClosed(inst.processDone)
-	spec := m.engines[engineID]
+		inst.modelID == effectiveModelID && inst.readyProof && !processChannelClosed(inst.processDone)
 	m.mu.Unlock()
 	if ready {
 		return 0

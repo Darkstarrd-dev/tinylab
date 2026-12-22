@@ -266,6 +266,24 @@ func TestWindowsManagerExternalPortStaysAlive(t *testing.T) {
 	}
 }
 
+func TestWindowsSystemProbeUnusedPortIsNotOccupied(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	status, err := (&SystemProbe{}).Probe(context.Background(), "127.0.0.1", port)
+	if err != nil {
+		t.Fatalf("SystemProbe.Probe on unused port returned error: %v", err)
+	}
+	if status.Occupied {
+		t.Fatalf("SystemProbe.Probe on unused port reported Occupied=true: %+v", status)
+	}
+}
+
 func startHelperTree(t *testing.T, dir, stopFile string) Process {
 	t.Helper()
 	executable, err := os.Executable()

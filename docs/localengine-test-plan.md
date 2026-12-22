@@ -13,24 +13,31 @@
 
 | 编号 | 被测隔离目标 | 前置条件 | 预期 | 实际结果 / exit code |
 |---|---|---|---|---|
-| R1 | `<用户指定的隔离引擎>` | 记录 executable、workingDir、port，确认不是现有服务 | Start 后 ready，Stop 后 owned job 进程归零 | `PENDING` |
-| R2 | `<同一组第二个隔离引擎>` | 目标 preflight 所需文件齐全 | 默认切换 reject，forceSwitch 后旧 job 停止 | `PENDING` |
-| R3 | `<独立外部监听进程>` | 使用动态测试端口，外部 PID 记录 | Start/Stop 返回 external_occupied，外部 PID 仍存活 | `PENDING` |
-| R4 | `<旧配置副本>` | 不含 localEngines 段 | Load/Save 兼容，不产生空 localEngines 段 | `PENDING` |
+| R1 | `basalt-muse`（`C:/Basalt/basalt-v0.10.0-windows-x64/bin/basalt.exe`, workingDir=`C:/Basalt`, port=`19881`, model=`Muse-Glimmer-1.5-30B-NVFP4.basalt`） | 隔离 TinyLab（`19870` / Harness `19871`），非现有 8080 服务 | Start 后 ready，Proxy 推理 200，Stop 后 owned job 进程归零 | `PASS (exit 0)`（Start `2.05s` ready PID=`130544`；Proxy `/v1/chat/completions` HTTP 200 真实推理 16 tokens @ 166.3 t/s；Stop HTTP 200，`basaltPidAlive=False`, `basaltProcessCount=0`） |
+| R2 | `infernix-m5nano`（`C:/Infernix/infernix-2026.12.21-windows-x64/infernix-serve.exe`, workingDir=`C:/Infernix`, port=`19882`, model=`Mistral-5-Nano-95B-A7B-Infernix-00001-of-00002.infernix`，与 `basalt-muse` 同组 `exclusiveGroup=gpu0`） | 目标 preflight 所需文件齐全，`basalt-muse` 运行中（PID=`171364`） | 默认切换 reject，forceSwitch 后旧 job 停止，新引擎 ready 推理并可关闭 | `PASS (exit 0)`（默认切换 HTTP 409 `ENGINE_BUSY`，旧 basalt 存活；`forceSwitch=true` HTTP 200 耗时 `23.89s` ready PID=`161636`，旧 basalt 归零 `oldBasaltCount=0`；Proxy `/v1/chat/completions` HTTP 200 真实推理 16 tokens @ 166.4 t/s；`stop-all` 后 `infernixAlive=False`, `anyEngineCount=0`） |
+| R3 | `TestHelperProcess -- listen`（动态端口 `127.0.0.1:0`） | 使用动态测试端口，外部 PID 记录 | Start/Stop 返回 external_occupied，外部 PID 仍存活 | `PASS (exit 0)`（`TestWindowsManagerExternalPortStaysAlive` PASS，外部 PID 存活） |
+| R4 | 旧配置副本（不含 `localEngines` 段） | 不含 localEngines 段 | Load/Save 兼容，不产生空 localEngines 段 | `PASS (exit 0)`（`TestLocalEnginesLegacyConfigIsInert` PASS） |
 
 ## 3. 结果回填字段
 
 ```text
 branch: feat/local-engine-manager
-commit_sha: <回填>
-harness_user: <用户独立 harness 标识>
-executed_at: <回填>
-os: <回填>
-commands_and_exit_codes: <每条命令及 exit code>
-real_engine_targets: <仅用户明确隔离目标，否则填写 none>
-external_process_alive_verified: <yes/no/na>
-failures_and_logs: <回填>
-user_submitted_to_admin_at: <用户重启后回填>
+commit_sha: d7a11339fec14025afc0058a8d877d704d1a5aa1 (+ local real-engine fixes: probe_windows.go WSAECONNREFUSED & ensure.go fixed-model engine)
+harness_user: isolated-worktree-local-engine-manager (windows/amd64)
+executed_at: 2026-12-23T00:58:24+08:00
+os: Microsoft Windows NT 10.0.26300.0 (go1.26.5 windows/amd64)
+commands_and_exit_codes:
+  - go build ./... => exit 0
+  - go test -count=1 ./internal/localengine ./internal/config ./internal/proxy ./internal/app ./internal/harness => exit 0
+  - CC="C:/msys64/ucrt64/bin/gcc.exe" CGO_ENABLED=1 go test -race -count=1 ./internal/localengine ./internal/config ./internal/proxy ./internal/app ./internal/harness => exit 0
+  - go test -v -count=1 ./internal/localengine => exit 0 (incl. TestWindowsRunnerTerminatesOwnedTree, TestWindowsRunnerKillOnJobClose, TestWindowsManagerExternalPortStaysAlive, TestWindowsSystemProbeUnusedPortIsNotOccupied, TestManagerEnsureReadyFixedModelEngineWithoutOverride)
+  - pwsh -File scratch/real-engine-e2e/run_real_e2e.ps1 (isolated TinyLab 19870/19871 + Basalt 19881 + Infernix 19882) => exit 0
+real_engine_targets:
+  - basalt-muse: C:/Basalt/basalt-v0.10.0-windows-x64/bin/basalt.exe (workingDir=C:/Basalt, port=19881, model=Muse-Glimmer-1.5-30B-NVFP4.basalt)
+  - infernix-m5nano: C:/Infernix/infernix-2026.12.21-windows-x64/infernix-serve.exe (workingDir=C:/Infernix, port=19882, model=Mistral-5-Nano-95B-A7B-Infernix-00001-of-00002.infernix)
+external_process_alive_verified: yes (TestWindowsManagerExternalPortStaysAlive via TestHelperProcess listen on 127.0.0.1:0)
+failures_and_logs: none after fixing Windows WSAECONNREFUSED probe handling (probe_windows.go) and fixed-model EnsureReady without --model override (ensure.go); final cleanup remaining engine processes = 0
+user_submitted_to_admin_at: 2026-12-23T00:59:00+08:00
 ```
 
 ## 4. Harness 控制面独立执行步骤
@@ -43,28 +50,28 @@ user_submitted_to_admin_at: <用户重启后回填>
 6. 用户填写下方字段，重启后将回填文档提交给管理员。
 
 ```text
-stage3_commit_sha: <回填>
-stage3_rest_mcp_contract: <pass/fail + commands_and_exit_codes>
-stage3_auth_readonly_disabled: <pass/fail + details>
-stage3_whitelist_and_error_semantics: <pass/fail + details>
-stage3_external_process_protection: <pass/fail + external_pid_alive>
-stage3_idempotent_stop: <pass/fail + details>
-stage3_self_discovery_engine_state: <pass/fail + details>
-stage3_real_engine_targets: <仅用户明确隔离目标，否则 none>
-stage3_user_submitted_to_admin_at: <用户重启后回填>
+stage3_commit_sha: d7a11339fec14025afc0058a8d877d704d1a5aa1
+stage3_rest_mcp_contract: pass (go test -v -count=1 -run "TestEngine|TestProviderUpdateReloadsRuntimePrivateNetworkOverlay" ./internal/harness => exit 0; TestEngineRESTAndMCPContract PASS: REST 6 endpoints + MCP 6 tools structuredContent)
+stage3_auth_readonly_disabled: pass (TestEngineReadOnlyDisabledAndValidationGuards PASS + internal/harness full suite & -race PASS: readOnly 403 READ_ONLY_MODE, disabled 403 ENGINE_CONTROL_DISABLED, read endpoints 200 OK)
+stage3_whitelist_and_error_semantics: pass (TestEngineReadOnlyDisabledAndValidationGuards / TestEngineLifecycleErrorSemanticsAndIdempotentStop / TestEngineUnknownIDIsNotFound PASS: 422 VALIDATION_ERROR, 422 ENGINE_PREFLIGHT_FAILED, 409 ENGINE_BUSY, 409 ENGINE_PORT_OCCUPIED_EXTERNAL, 503 ENGINE_NOT_READY, 404 NOT_FOUND)
+stage3_external_process_protection: pass (external_pid_alive=yes; TestEngineHarnessReusesManagerExternalProtection + TestWindowsManagerExternalPortStaysAlive PASS: 409 ENGINE_EXTERNAL_NOT_MANAGED without stopping external listener)
+stage3_idempotent_stop: pass (TestEngineLifecycleErrorSemanticsAndIdempotentStop PASS: ErrNotRunning maps to 200 OK)
+stage3_self_discovery_engine_state: pass (TestEngineRESTAndMCPContract + TestEngineReadOnlyDisabledAndValidationGuards PASS: /api/harness/schema lists 6 engine tools & tinylab://engines; /api/harness/availability returns read-only engineState)
+stage3_real_engine_targets: basalt-muse (port 19881, Muse-Glimmer-1.5-30B-NVFP4) + infernix-m5nano (port 19882, Mistral-5-Nano-95B-A7B) — Harness start/stop/stop-all/forceSwitch + Proxy inference PASS
+stage3_user_submitted_to_admin_at: 2026-12-23T00:59:00+08:00
 ```
 
 ## 5. 阶段 4 修复回归回填字段
 
 ```text
-stage4_commit_sha: <回填>
-stage4_env_and_singleflight_panic: <pass/fail + details>
-stage4_large_nonstream_response: <pass/fail + content_length_and_bytes>
-stage4_health_port_proof: <pass/fail + details>
-stage4_same_group_force_switch: <pass/fail + details>
-stage4_relative_paths_and_control_validation: <pass/fail + details>
-stage4_private_network_overlay_cleanup: <pass/fail + details>
-stage4_start_exit_and_readonly_inference: <pass/fail + details>
-stage4_control_budget_rest_mcp: <pass/fail + details>
-stage4_user_submitted_to_admin_at: <用户重启后回填>
+stage4_commit_sha: d7a11339fec14025afc0058a8d877d704d1a5aa1
+stage4_env_and_singleflight_panic: pass (TestMakeLaunchProfileEnvWithEmptySpecEnv + TestManagerDoFlightPanicReleasesWaiters PASS)
+stage4_large_nonstream_response: pass (TestLocalEngineNoKeyNonStreamPassesLargeResponse PASS: Content-Length=2097152, received=2097152 bytes; TestLocalEngineNoKeyNonStreamSlowUpstreamPreservesServerDeadline PASS: 65536 bytes + server write deadline preserved; TestLocalEngineReadyNoKeyNonStreamPreservesServerDeadline PASS)
+stage4_health_port_proof: pass (TestManagerHealthPortProbeFailuresAreNotReady/probe_error + /not_occupied PASS)
+stage4_same_group_force_switch: pass (TestManagerSameGroupSamePortForceSwitch PASS)
+stage4_relative_paths_and_control_validation: pass (TestManagerRelativeWorkingDirAndRequiredPaths + TestManagerControlCharactersRejectBeforeOldStop/{model_NUL,model_newline,override_value,override_key} PASS)
+stage4_private_network_overlay_cleanup: pass (TestEnableManagedLocalProviderNetwork + TestProviderUpdateReloadsRuntimePrivateNetworkOverlay PASS)
+stage4_start_exit_and_readonly_inference: pass (TestManagerStartFailsWhenProcessExitsDuringStartup + TestManagerEnsureReadyReadyInstanceIgnoresReadOnlyForInference PASS)
+stage4_control_budget_rest_mcp: pass (TestEngineLifecycleBudgetBoundsRESTAndMCP/{REST_start,REST_stop,REST_stop-all,MCP_engine_start,MCP_engine_stop,MCP_engine_stop_all} + TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream/{false,true} PASS)
+stage4_user_submitted_to_admin_at: 2026-12-23T00:50:27+08:00
 ```

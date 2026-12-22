@@ -74,3 +74,30 @@ func TestManagerEnsureReadyReadyInstanceIgnoresReadOnlyForInference(t *testing.T
 		t.Fatal(err)
 	}
 }
+
+func TestManagerEnsureReadyFixedModelEngineWithoutOverride(t *testing.T) {
+	starter := &fakeStarter{}
+	manager := newTestManager(starter, &fakeProbe{})
+	spec := testSpec(t, "fixed-engine", 19128, "fixed-group")
+	spec.ProviderID = "local-fixed"
+	spec.AllowedOverrides = nil
+	if err := manager.Register(spec); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := manager.Start(ctx, "fixed-engine"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if budget := manager.LocalEngineColdStartBudget("local-fixed", "Muse-Glimmer-1.5"); budget != 0 {
+		t.Fatalf("ready fixed-model engine cold-start budget = %v, want 0", budget)
+	}
+	if err := manager.EnsureReady(ctx, "local-fixed", "Muse-Glimmer-1.5"); err != nil {
+		t.Fatalf("EnsureReady on fixed-model engine failed: %v", err)
+	}
+	if starter.callCount() != 1 {
+		t.Fatalf("fixed-model engine restarted unexpectedly: calls=%d", starter.callCount())
+	}
+	if err := manager.ShutdownAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+}

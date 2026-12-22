@@ -1,6 +1,6 @@
 # Local engine core manager — 阶段 1/2/3/4/5/6/7 架构基线
 
-> **最后核对（2026-12-23，阶段 7 真实原始 deadline 修复）：** 保留阶段 1–6 的配置、状态机、Windows Job Object 和 Harness 控制面；采用首选方案，非流式完全不修改 WriteDeadline，EnsureReady 仅用 context budget，失败直接写 503，流式保留明确清零豁免。删除合成 originalServerWriteDeadline 和 ServerManager 同步 machinery。仅 fake/httptest/TestHelperProcess 验证，不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
+> **最后核对（2026-12-23，实机 E2E 回归修复）：** 保留阶段 1–7 架构；实机 Basalt/Infernix 端到端验证补修两项：`probe_windows.go` 识别 Windows `WSAECONNREFUSED (10061)` 使空闲 loopback 端口探测不误报错误，`ensure.go` 对未配置 `--model`/`model` override 的固定模型引擎免除 `--model` override 要求，确保 Harness 启动或 Proxy 冷启动后可直接推理。
 
 ## 1. 边界与启动契約
 

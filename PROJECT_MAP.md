@@ -936,7 +936,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 |---|---|
 | `manager.go` / `types.go` / `log.go` | stopped/starting/ready/stopping/error/external_occupied 状态机、group 锁与单flight、所有权快照、环形日志 |
 | `ensure.go` / `ensure_test.go` | provider→engine 绑定快路径、`EnsureReady`、冷启动预算与 `ShutdownAll`；未绑定 provider zero-work 且只停止自身管理进程 |
-| `preflight.go` / `probe.go` | 目标路径/override preflight、仅回环 HTTP/TCP 健康探活及只读端口占用诊断 |
+| `preflight.go` / `probe.go` / `probe_windows.go` / `probe_other.go` | 目标路径/override preflight、仅回环 HTTP/TCP 健康探活及只读端口占用诊断（Windows 识别 `WSAECONNREFUSED`） |
 | `runner_windows.go` / `port_owner_windows.go` | CREATE_SUSPENDED 创建、独立 Job/KILL_ON_JOB_CLOSE、TerminateJobObject 等待、TCP owner PID 查询 |
 | `manager_test.go` / `ensure_test.go` / `runner_windows_test.go` | 纯内存状态机、panic/ready proof/路径/同组切换回归及仅 TestHelperProcess 的 Windows 进程树/外部端口集成测试 |
 
