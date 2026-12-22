@@ -1,3 +1,7 @@
+## 2026-12-23 — local engine 阶段 6：deadline 边界修复同步
+
+- 同步原始服务器 deadline 与冷启动临时 deadline 的分离、ServerManager WriteTimeout 同步及 fake ResponseWriter 回归测试。
+
 ## 2026-12-22 — local engine 阶段 5：复查修复同步
 
 - 同步非流式 deadline/copy 错误修复、provider_update reload 权限重算及新增测试文件。

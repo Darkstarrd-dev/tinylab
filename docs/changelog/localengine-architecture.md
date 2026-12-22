@@ -1,3 +1,7 @@
+## 2026-12-23 — local engine 阶段 6：deadline 边界修复
+
+- 非流式冷启动不再把原始服务器 WriteTimeout 永久清零；失败、已 ready 非流式和流式成功路径分别恢复原 deadline 或保留流式豁免。
+
 ## 2026-12-22 — local engine 阶段 5：复查修复
 
 - 补齐非流式冷启动 deadline 清理、透传 copy 错误记录和 provider_update reload 后的运行时私网权限重算。

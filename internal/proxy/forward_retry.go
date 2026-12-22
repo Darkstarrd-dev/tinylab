@@ -84,6 +84,10 @@ type attemptContext struct {
 	// pinnedKeyID 非空 = 进程内钉选模式（Harness 按 keyId 探活/测速）：
 	// 绕过轮转/冷却/排除，单次尝试不 failover，绝不写冷却/配额锁状态。
 	pinnedKeyID string
+	// localEngineColdStart is non-nil only when this request installed a
+	// temporary cold-start write deadline. It carries the original server
+	// deadline so non-streaming responses can restore that exact value.
+	localEngineColdStart *localEngineColdStartDeadline
 }
 
 // errPinnedKeyNotFound 是钉选 Key ID 在 Provider 配置中不存在时的终态错误。
@@ -177,8 +181,12 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 			ensureCtx, cancel = context.WithTimeout(r.Context(), budget)
 		}
 		defer cancel()
-		h.prepareLocalEngineColdStart(w, budget)
+		at.localEngineColdStart = h.prepareLocalEngineColdStart(w, budget)
 		if err := h.localEngineEnsurer.EnsureReady(ensureCtx, providerID, upstreamModel); err != nil {
+			// A cold-start deadline may already have expired. Restore the
+			// original server deadline before writing the 503 so the error
+			// response is not suppressed by the temporary deadline.
+			h.restoreLocalEngineColdStartWriteDeadline(w, at.localEngineColdStart)
 			if r.Context().Err() != nil {
 				return false, ""
 			}
@@ -189,8 +197,9 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		}
 		if budget > 0 && !isStream {
 			// Non-streaming responses are buffered before the client write. A
-			// slow upstream body must not inherit the cold-start write deadline.
-			h.clearLocalEngineColdStartWriteDeadline(w)
+			// slow upstream body must not inherit the cold-start write deadline,
+			// but the server's original WriteTimeout contract must remain intact.
+			h.restoreLocalEngineColdStartWriteDeadline(w, at.localEngineColdStart)
 		}
 	}
 
@@ -791,10 +800,15 @@ func (h *Handler) broadcastTokens(id string, input, output int, firstContentMs .
 func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *rotation.SelectedKey, at *attemptContext, resp *http.Response, netErr error, reqBody []byte, upstreamURL string, startTime time.Time) attemptResult {
 	latencyMs := time.Since(startTime).Milliseconds()
 	if at.state.localEngineNoKey {
-		// The cold-start budget has done its job once the upstream response
-		// exists; do not truncate either an established SSE stream or a
-		// non-streaming response body.
-		h.clearLocalEngineColdStartWriteDeadline(w)
+		if at.isStream {
+			// Established SSE responses retain the existing WriteTimeout
+			// exemption, including when no cold start was necessary.
+			h.clearLocalEngineColdStartWriteDeadline(w, at.localEngineColdStart)
+		} else {
+			// Non-streaming responses restore the original server deadline;
+			// an already-ready request has no temporary state and is untouched.
+			h.restoreLocalEngineColdStartWriteDeadline(w, at.localEngineColdStart)
+		}
 	}
 	// 身份头（X-TinyLab-Provider/Key/Request-Id/Trace-Id）：钉选探活同样
 	// 对外暴露关联头——Harness 客户端可从响应直接拿到 traceId，无需等

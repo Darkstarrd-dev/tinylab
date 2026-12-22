@@ -1,3 +1,8 @@
+## 2026-12-23 — local engine 阶段 6：deadline 边界修复
+
+- 区分原始服务器 WriteTimeout 与冷启动临时 deadline；EnsureReady 失败先恢复原绝对 deadline 再写 503，非流式成功恢复原 deadline，流式保留现有清零豁免。
+- Handler 在 ServerManager 创建/重启 HTTP server 时同步 WriteTimeout，并用 fake ResponseWriter 覆盖失败、已 ready 非流式和流式成功序列。
+
 ## 2026-12-22 — local engine 阶段 5：非流式 deadline 与 copy 错误复查
 
 - EnsureReady 成功后非流式临时写 deadline 立即清除；存在上游响应时两类本地透传也清除，io.Copy 错误记录为错误 usage/trace。

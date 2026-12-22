@@ -181,15 +181,30 @@ func TestLocalEngineEnsureReadyFailureIs503WithoutKeyCooldown(t *testing.T) {
 
 type deadlineRecordingWriter struct {
 	*httptest.ResponseRecorder
-	mu        sync.Mutex
-	deadlines []time.Time
+	mu          sync.Mutex
+	deadline    time.Time
+	deadlines   []time.Time
+	writeErrors int
 }
 
 func (w *deadlineRecordingWriter) SetWriteDeadline(deadline time.Time) error {
 	w.mu.Lock()
+	w.deadline = deadline
 	w.deadlines = append(w.deadlines, deadline)
 	w.mu.Unlock()
 	return nil
+}
+
+func (w *deadlineRecordingWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	deadline := w.deadline
+	if !deadline.IsZero() && time.Now().After(deadline) {
+		w.writeErrors++
+		w.mu.Unlock()
+		return 0, errors.New("write deadline exceeded")
+	}
+	w.mu.Unlock()
+	return w.ResponseRecorder.Write(p)
 }
 
 func TestLocalEngineColdStartSetsBoundedWriteDeadlineBeforeEnsureReady(t *testing.T) {
@@ -200,6 +215,7 @@ func TestLocalEngineColdStartSetsBoundedWriteDeadlineBeforeEnsureReady(t *testin
 	ensurer := &fakeLocalEngineEnsurer{managed: map[string]bool{"ordinary": true}, err: errors.New("stop"), budget: 50 * time.Millisecond}
 	h, _ := newLocalEngineTestHandler(cfg)
 	h.SetLocalEngineEnsurer(ensurer)
+	h.SetServerWriteTimeout(60)
 	w := &deadlineRecordingWriter{ResponseRecorder: httptest.NewRecorder()}
 	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"ordinary/m1","stream":true}`))
 	parsed := map[string]any{"model": "m1", "stream": true}
@@ -209,11 +225,14 @@ func TestLocalEngineColdStartSetsBoundedWriteDeadlineBeforeEnsureReady(t *testin
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.deadlines) < 2 || !w.deadlines[0].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
-		t.Fatalf("cold-start deadlines = %+v, want clear then finite", w.deadlines)
+	if len(w.deadlines) < 3 || !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
+		t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
 	}
-	if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > time.Second {
-		t.Fatalf("cold-start deadline is not bounded to the requested budget: %v", remaining)
+	if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > 60*time.Second {
+		t.Fatalf("restored server deadline = %v, want approximately 60s", remaining)
+	}
+	if w.writeErrors != 0 || !strings.Contains(w.Body.String(), "local engine not ready") {
+		t.Fatalf("503 write was blocked by cold-start deadline: writeErrors=%d body=%s", w.writeErrors, w.Body.String())
 	}
 }
 
@@ -270,6 +289,7 @@ func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *tes
 			}
 			h, _ := newLocalEngineTestHandler(cfg)
 			h.SetLocalEngineEnsurer(ensurer)
+			h.SetServerWriteTimeout(60)
 			body := []byte(`{"model":"m1"}`)
 			parsed := map[string]any{"model": "m1"}
 			if stream {
@@ -288,8 +308,14 @@ func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *tes
 			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			if len(w.deadlines) < 2 || !w.deadlines[0].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
-				t.Fatalf("cold-start deadlines = %+v", w.deadlines)
+			if len(w.deadlines) < 3 || !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
+				t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
+			}
+			if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > 60*time.Second {
+				t.Fatalf("restored server deadline = %v, want approximately 60s", remaining)
+			}
+			if w.writeErrors != 0 || !strings.Contains(w.Body.String(), "local engine not ready") {
+				t.Fatalf("503 write was blocked by cold-start deadline: writeErrors=%d body=%s", w.writeErrors, w.Body.String())
 			}
 		})
 	}

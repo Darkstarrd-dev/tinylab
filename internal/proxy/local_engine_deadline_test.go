@@ -21,9 +21,10 @@ import (
 // the actual ResponseController deadline contract without a real engine.
 type localEngineDeadlineWriter struct {
 	*httptest.ResponseRecorder
-	mu        sync.Mutex
-	deadline  time.Time
-	deadlines []time.Time
+	mu          sync.Mutex
+	deadline    time.Time
+	deadlines   []time.Time
+	writeErrors int
 }
 
 func (w *localEngineDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
@@ -37,10 +38,12 @@ func (w *localEngineDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
 func (w *localEngineDeadlineWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	deadline := w.deadline
-	w.mu.Unlock()
 	if !deadline.IsZero() && time.Now().After(deadline) {
+		w.writeErrors++
+		w.mu.Unlock()
 		return 0, errors.New("write deadline exceeded")
 	}
+	w.mu.Unlock()
 	return w.ResponseRecorder.Write(p)
 }
 
@@ -61,7 +64,7 @@ func localEngineNoKeyDeadlineConfig(upstreamURL string) *config.Config {
 	return cfg
 }
 
-func TestLocalEngineNoKeyNonStreamSlowUpstreamClearsDeadline(t *testing.T) {
+func TestLocalEngineNoKeyNonStreamSlowUpstreamRestoresOriginalDeadline(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), 64<<10)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(80 * time.Millisecond)
@@ -76,6 +79,7 @@ func TestLocalEngineNoKeyNonStreamSlowUpstreamClearsDeadline(t *testing.T) {
 		managed: map[string]bool{"local": true},
 		budget:  20 * time.Millisecond,
 	})
+	h.SetServerWriteTimeout(60)
 	body := []byte(`{"model":"local/m1"}`)
 	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
 	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
@@ -93,10 +97,76 @@ func TestLocalEngineNoKeyNonStreamSlowUpstreamClearsDeadline(t *testing.T) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if len(w.deadlines) < 3 {
-		t.Fatalf("cold-start deadlines = %+v, want clear/finite/clear", w.deadlines)
+		t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
 	}
-	if !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || !w.deadlines[len(w.deadlines)-1].IsZero() {
-		t.Fatalf("cold-start deadlines = %+v, want clear/finite/clear", w.deadlines)
+	if !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
+		t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
+	}
+	if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > 60*time.Second {
+		t.Fatalf("restored server deadline = %v, want approximately 60s", remaining)
+	}
+	if w.writeErrors != 0 {
+		t.Fatalf("non-streaming response writes hit a deadline: %d", w.writeErrors)
+	}
+}
+
+func TestLocalEngineReadyNoKeyNonStreamPreservesServerDeadline(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "7")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("payload"))
+	}))
+	defer upstream.Close()
+
+	h, _ := newLocalEngineTestHandler(localEngineNoKeyDeadlineConfig(upstream.URL))
+	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{managed: map[string]bool{"local": true}})
+	h.SetServerWriteTimeout(60)
+	original := time.Now().Add(time.Hour)
+	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadline: original}
+	body := []byte(`{"model":"local/m1"}`)
+	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+	ok, _ := h.forwardWithRetry(w, req, "local", "m1", "/v1/chat/completions", body, map[string]any{"model": "m1"}, false, 0, "", "Local", combo.EntryFormatOpenAI, "", "")
+	if !ok || w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), []byte("payload")) {
+		t.Fatalf("ready non-streaming response failed: ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.deadlines) != 0 {
+		t.Fatalf("already-ready non-streaming request changed deadlines: %+v", w.deadlines)
+	}
+	if !w.deadline.Equal(original) {
+		t.Fatalf("original server deadline = %v, want %v", w.deadline, original)
+	}
+}
+
+func TestLocalEngineNoKeyStreamSuccessKeepsWriteTimeoutExemption(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: ok\n\n"))
+	}))
+	defer upstream.Close()
+
+	h, _ := newLocalEngineTestHandler(localEngineNoKeyDeadlineConfig(upstream.URL))
+	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{
+		managed: map[string]bool{"local": true},
+		budget:  20 * time.Millisecond,
+	})
+	h.SetServerWriteTimeout(60)
+	body := []byte(`{"model":"local/m1","stream":true}`)
+	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	ok, _ := h.forwardWithRetry(w, req, "local", "m1", "/v1/chat/completions", body, map[string]any{"model": "m1", "stream": true}, true, 0, "", "Local", combo.EntryFormatOpenAI, "", "")
+	if !ok || w.Code != http.StatusOK {
+		t.Fatalf("streaming response failed: ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.deadlines) < 3 || !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || !w.deadlines[len(w.deadlines)-1].IsZero() {
+		t.Fatalf("streaming deadlines = %+v, want clear/finite/clear exemption", w.deadlines)
+	}
+	if w.writeErrors != 0 {
+		t.Fatalf("streaming response writes hit a deadline: %d", w.writeErrors)
 	}
 }
 

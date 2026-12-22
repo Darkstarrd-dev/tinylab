@@ -182,6 +182,7 @@ func (a *App) buildComponents() error {
 	}
 
 	a.proxyHandler = proxy.New(a.reg, a.selector, a.comboRes, a.usageBuf, a.quotaTracker, a.logger, cfg.Server.UpstreamTimeoutSec)
+	a.proxyHandler.SetServerWriteTimeout(cfg.Server.WriteTimeoutSec)
 	a.proxyHandler.SetPgUsage(a.pgUsageBuf)
 	if a.localEngineManager != nil {
 		a.proxyHandler.SetLocalEngineEnsurer(a.localEngineManager)
@@ -421,6 +422,9 @@ func (a *App) buildComponents() error {
 
 	// HTTP server (not started until Run).
 	a.sm = NewServerManager(a.apiRouter.Routes(a.proxyHandler), a.addr, a.logger, cfg.Server)
+	a.sm.setOnStart(func(cfg config.ServerConfig) {
+		a.proxyHandler.SetServerWriteTimeout(cfg.WriteTimeoutSec)
+	})
 	a.sm.SetConfigDir(a.configDir)
 
 	// Start Assistant Scheduler & Reactor (Execution Layer R1-R5)

@@ -1,6 +1,6 @@
-# Local engine core manager — 阶段 1/2/3/4/5 架构基线
+# Local engine core manager — 阶段 1/2/3/4/5/6 架构基线
 
-> **最后核对（2026-12-22，阶段 5 复查修复）：** 保留阶段 1–4 的配置、状态机、Windows Job Object 和 Harness 控制面；补齐非流式冷启动 deadline 清理、透传 copy 错误记录，以及 provider_update reload 后的运行时私网权限重算。仅 fake/httptest/TestHelperProcess 验证，不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
+> **最后核对（2026-12-23，阶段 6 deadline 边界修复）：** 保留阶段 1–5 的配置、状态机、Windows Job Object 和 Harness 控制面；冷启动临时 deadline 与原始服务器 WriteTimeout 分离，失败先恢复再写 503，非流式成功恢复原绝对 deadline，流式保留清零豁免。仅 fake/httptest/TestHelperProcess 验证，不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
 
 ## 1. 边界与启动契約
 
@@ -40,7 +40,7 @@
 - direct、Alias、QuickSlot 和 Combo 最终都经过 `forwardWithRetry`。绑定 provider 的请求先 `EnsureReady`，未绑定 provider 由 `IsLocalEngineProvider` 快路径跳过；失败返回 503，不进入 Key 选择或冷却写入。
 - 托管 provider 没有 active Key 时使用合成身份，不发送 Authorization/x-api-key/x-goog-api-key，也不写 Key 冷却/配额状态；真实 Key 即使 ID 与占位 ID 相同也保留认证。
 - 只有已绑定且 BaseURL 为 loopback 的 provider 才开启私网管理探测；该权限是进程内 overlay，不写入 `AllowPrivateNetwork`。Harness provider_update 保存并 reload 同一快照，BaseURL 变更后由 reload hook 重算并清除残留。
-- 冷启动的 EnsureReady 和 ResponseController 写 deadline 对流式、非流式都使用有限预算；成功 EnsureReady 后非流式立即清除临时 deadline，流式在上游响应后清除。本地无 Key 非流式响应完整拷贝，copy 错误记录为失败 usage/trace，仅捕获前段有界，不截断 body 或改变 Content-Length。
+- 冷启动的 EnsureReady 和 ResponseController 写 deadline 对流式、非流式都使用有限预算；临时 deadline 与原始服务器 WriteTimeout 分离。EnsureReady 失败先恢复原绝对 deadline 再写 503；非流式成功后恢复原 deadline，已 ready 且无临时 deadline 的请求不变，流式在上游响应后保留现有清零豁免。app 在 ServerManager 创建或重启 HTTP server 时同步 WriteTimeout。本地无 Key 非流式响应完整拷贝，copy 错误记录为失败 usage/trace，仅捕获前段有界，不截断 body 或改变 Content-Length。
 
 ## 6. 阶段 3 Harness 控制面契约
 
