@@ -68,10 +68,6 @@ type Handler struct {
 	// run concurrently with in-flight requests; the pre-built clients' Timeout
 	// fields are immutable after construction (see clientFor).
 	upstreamTimeoutSec atomic.Int64
-	// serverWriteTimeoutSec is the current http.Server WriteTimeout. It is
-	// captured before a local-engine cold start temporarily replaces the
-	// response deadline, then restored for non-streaming responses.
-	serverWriteTimeoutSec atomic.Int64
 	// maxPassThroughBody caps a non-streaming upstream response buffered for
 	// pass-through. Zero means the default (maxPassThroughBodyBytes); tests
 	// shrink it to verify the controlled over-budget error without a huge
@@ -130,7 +126,6 @@ func New(reg ModelResolver, selector KeyProvider, comboRes ComboResolver, usageB
 		traceWriter:     newBufferedTraceWriter(logger),
 	}
 	h.upstreamTimeoutSec.Store(int64(upstreamTimeoutSec))
-	h.serverWriteTimeoutSec.Store(int64(config.DefaultServerConfig().WriteTimeoutSec))
 	h.proxyURL.Store((*url.URL)(nil))
 	// F-03：代理主干用专属 Transport，不再共享/回退 http.DefaultTransport。
 	// directTransport.Proxy=nil —— UseProxy=false 的"直连"是真直连，不响应
@@ -305,16 +300,6 @@ func (h *Handler) SetUpstreamTimeout(sec int) {
 		sec = 300
 	}
 	h.upstreamTimeoutSec.Store(int64(sec))
-}
-
-// SetServerWriteTimeout keeps the proxy's cold-start deadline restoration in
-// sync with the http.Server WriteTimeout. Zero means no server write timeout.
-// ServerManager calls this whenever it creates or restarts the HTTP server.
-func (h *Handler) SetServerWriteTimeout(sec int) {
-	if sec < 0 {
-		sec = 0
-	}
-	h.serverWriteTimeoutSec.Store(int64(sec))
 }
 
 func (h *Handler) ChatCompletions(w http.ResponseWriter, r *http.Request) {

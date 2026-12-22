@@ -207,7 +207,7 @@ func (w *deadlineRecordingWriter) Write(p []byte) (int, error) {
 	return w.ResponseRecorder.Write(p)
 }
 
-func TestLocalEngineColdStartSetsBoundedWriteDeadlineBeforeEnsureReady(t *testing.T) {
+func TestLocalEngineColdStartFailureDoesNotOverrideWriteDeadline(t *testing.T) {
 	cfg := localEngineTestConfig("http://127.0.0.1:1")
 	cfg.Providers = cfg.Providers[1:]
 	cfg.Combos = nil
@@ -215,24 +215,24 @@ func TestLocalEngineColdStartSetsBoundedWriteDeadlineBeforeEnsureReady(t *testin
 	ensurer := &fakeLocalEngineEnsurer{managed: map[string]bool{"ordinary": true}, err: errors.New("stop"), budget: 50 * time.Millisecond}
 	h, _ := newLocalEngineTestHandler(cfg)
 	h.SetLocalEngineEnsurer(ensurer)
-	h.SetServerWriteTimeout(60)
-	w := &deadlineRecordingWriter{ResponseRecorder: httptest.NewRecorder()}
-	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"ordinary/m1","stream":true}`))
-	parsed := map[string]any{"model": "m1", "stream": true}
-	ok, _ := h.forwardWithRetry(w, req, "ordinary", "m1", "/v1/chat/completions", nil, parsed, true, 0, "", "Ordinary", combo.EntryFormatOpenAI, "", "")
+	original := time.Now().Add(time.Hour)
+	w := &deadlineRecordingWriter{ResponseRecorder: httptest.NewRecorder(), deadline: original}
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"ordinary/m1"}`))
+	parsed := map[string]any{"model": "m1"}
+	ok, _ := h.forwardWithRetry(w, req, "ordinary", "m1", "/v1/chat/completions", nil, parsed, false, 0, "", "Ordinary", combo.EntryFormatOpenAI, "", "")
 	if !ok || w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("forward result ok=%v status=%d", ok, w.Code)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.deadlines) < 3 || !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
-		t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
+	if len(w.deadlines) != 0 {
+		t.Fatalf("non-streaming EnsureReady failure changed write deadlines: %+v", w.deadlines)
 	}
-	if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > 60*time.Second {
-		t.Fatalf("restored server deadline = %v, want approximately 60s", remaining)
+	if !w.deadline.Equal(original) {
+		t.Fatalf("original server deadline = %v, want %v", w.deadline, original)
 	}
 	if w.writeErrors != 0 || !strings.Contains(w.Body.String(), "local engine not ready") {
-		t.Fatalf("503 write was blocked by cold-start deadline: writeErrors=%d body=%s", w.writeErrors, w.Body.String())
+		t.Fatalf("503 write failed: writeErrors=%d body=%s", w.writeErrors, w.Body.String())
 	}
 }
 
@@ -289,7 +289,6 @@ func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *tes
 			}
 			h, _ := newLocalEngineTestHandler(cfg)
 			h.SetLocalEngineEnsurer(ensurer)
-			h.SetServerWriteTimeout(60)
 			body := []byte(`{"model":"m1"}`)
 			parsed := map[string]any{"model": "m1"}
 			if stream {
@@ -297,7 +296,8 @@ func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *tes
 				parsed["stream"] = true
 			}
 			req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
-			w := &deadlineRecordingWriter{ResponseRecorder: httptest.NewRecorder()}
+			original := time.Now().Add(time.Hour)
+			w := &deadlineRecordingWriter{ResponseRecorder: httptest.NewRecorder(), deadline: original}
 			started := time.Now()
 			ok, _ := h.forwardWithRetry(w, req, "ordinary", "m1", "/v1/chat/completions", body, parsed, stream, 0, "", "Ordinary", combo.EntryFormatOpenAI, "", "")
 			if !ok || w.Code != http.StatusServiceUnavailable {
@@ -308,14 +308,14 @@ func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *tes
 			}
 			w.mu.Lock()
 			defer w.mu.Unlock()
-			if len(w.deadlines) < 3 || !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
-				t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
+			if len(w.deadlines) != 0 {
+				t.Fatalf("EnsureReady failure changed write deadlines (stream=%v): %+v", stream, w.deadlines)
 			}
-			if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > 60*time.Second {
-				t.Fatalf("restored server deadline = %v, want approximately 60s", remaining)
+			if !w.deadline.Equal(original) {
+				t.Fatalf("original server deadline = %v, want %v (stream=%v)", w.deadline, original, stream)
 			}
 			if w.writeErrors != 0 || !strings.Contains(w.Body.String(), "local engine not ready") {
-				t.Fatalf("503 write was blocked by cold-start deadline: writeErrors=%d body=%s", w.writeErrors, w.Body.String())
+				t.Fatalf("503 write failed: writeErrors=%d body=%s", w.writeErrors, w.Body.String())
 			}
 		})
 	}

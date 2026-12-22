@@ -64,7 +64,7 @@ func localEngineNoKeyDeadlineConfig(upstreamURL string) *config.Config {
 	return cfg
 }
 
-func TestLocalEngineNoKeyNonStreamSlowUpstreamRestoresOriginalDeadline(t *testing.T) {
+func TestLocalEngineNoKeyNonStreamSlowUpstreamPreservesServerDeadline(t *testing.T) {
 	payload := bytes.Repeat([]byte("x"), 64<<10)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(80 * time.Millisecond)
@@ -79,10 +79,10 @@ func TestLocalEngineNoKeyNonStreamSlowUpstreamRestoresOriginalDeadline(t *testin
 		managed: map[string]bool{"local": true},
 		budget:  20 * time.Millisecond,
 	})
-	h.SetServerWriteTimeout(60)
 	body := []byte(`{"model":"local/m1"}`)
 	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
-	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	original := time.Now().Add(time.Hour)
+	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadline: original}
 	ok, _ := h.forwardWithRetry(w, req, "local", "m1", "/v1/chat/completions", body, map[string]any{"model": "m1"}, false, 0, "", "Local", combo.EntryFormatOpenAI, "", "")
 	if !ok || w.Code != http.StatusOK {
 		t.Fatalf("forward result ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
@@ -96,14 +96,11 @@ func TestLocalEngineNoKeyNonStreamSlowUpstreamRestoresOriginalDeadline(t *testin
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.deadlines) < 3 {
-		t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
+	if len(w.deadlines) != 0 {
+		t.Fatalf("non-streaming success changed write deadlines: %+v", w.deadlines)
 	}
-	if !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
-		t.Fatalf("cold-start deadlines = %+v, want clear/finite/original", w.deadlines)
-	}
-	if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > 60*time.Second {
-		t.Fatalf("restored server deadline = %v, want approximately 60s", remaining)
+	if !w.deadline.Equal(original) {
+		t.Fatalf("original server deadline = %v, want %v", w.deadline, original)
 	}
 	if w.writeErrors != 0 {
 		t.Fatalf("non-streaming response writes hit a deadline: %d", w.writeErrors)
@@ -120,7 +117,6 @@ func TestLocalEngineReadyNoKeyNonStreamPreservesServerDeadline(t *testing.T) {
 
 	h, _ := newLocalEngineTestHandler(localEngineNoKeyDeadlineConfig(upstream.URL))
 	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{managed: map[string]bool{"local": true}})
-	h.SetServerWriteTimeout(60)
 	original := time.Now().Add(time.Hour)
 	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadline: original}
 	body := []byte(`{"model":"local/m1"}`)
@@ -152,18 +148,18 @@ func TestLocalEngineNoKeyStreamSuccessKeepsWriteTimeoutExemption(t *testing.T) {
 		managed: map[string]bool{"local": true},
 		budget:  20 * time.Millisecond,
 	})
-	h.SetServerWriteTimeout(60)
 	body := []byte(`{"model":"local/m1","stream":true}`)
 	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
-	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+	original := time.Now().Add(time.Hour)
+	w := &localEngineDeadlineWriter{ResponseRecorder: httptest.NewRecorder(), deadline: original}
 	ok, _ := h.forwardWithRetry(w, req, "local", "m1", "/v1/chat/completions", body, map[string]any{"model": "m1", "stream": true}, true, 0, "", "Local", combo.EntryFormatOpenAI, "", "")
 	if !ok || w.Code != http.StatusOK {
 		t.Fatalf("streaming response failed: ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.deadlines) < 3 || !w.deadlines[0].IsZero() || w.deadlines[1].IsZero() || !w.deadlines[len(w.deadlines)-1].IsZero() {
-		t.Fatalf("streaming deadlines = %+v, want clear/finite/clear exemption", w.deadlines)
+	if len(w.deadlines) != 1 || !w.deadlines[0].IsZero() || !w.deadline.IsZero() {
+		t.Fatalf("streaming deadlines = %+v, want exactly one clear exemption", w.deadlines)
 	}
 	if w.writeErrors != 0 {
 		t.Fatalf("streaming response writes hit a deadline: %d", w.writeErrors)

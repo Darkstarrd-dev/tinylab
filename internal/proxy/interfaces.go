@@ -36,8 +36,9 @@ type LocalEngineBinding interface {
 	IsLocalEngineProvider(providerID string) bool
 }
 
-// LocalEngineColdStartBudget optionally supplies a bounded streaming write
-// deadline extension. Zero disables the extension for an already-ready engine.
+// LocalEngineColdStartBudget optionally supplies a bounded EnsureReady context
+// budget for a start/switch. Zero means the engine is already ready. It does
+// not modify the HTTP response write deadline.
 type LocalEngineColdStartBudget interface {
 	LocalEngineColdStartBudget(providerID, modelID string) time.Duration
 }

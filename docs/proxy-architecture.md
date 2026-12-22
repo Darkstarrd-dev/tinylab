@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-12-23，local engine 阶段 6 deadline 边界修复）：** 可选 `LocalEngineEnsurer` 仍在 selectKey/重试前覆盖 direct/Alias/QuickSlot/Combo；冷启动临时 deadline 与原始服务器 WriteTimeout 分离，EnsureReady 失败先恢复原 deadline 再写 503，非流式成功恢复原绝对 deadline，流式保留现有清零豁免。copy错误记录与未绑定 fast path不变。过程叙述见 docs/changelog/proxy-architecture.md。
+> **最后核对（2026-12-23，local engine 阶段 7 真实原始 deadline 修复）：** 可选 `LocalEngineEnsurer` 仍在 selectKey/重试前覆盖 direct/Alias/QuickSlot/Combo；采用首选方案，非流式完全不修改 WriteDeadline，EnsureReady 仅用 context budget，失败直接写 503，成功保留 http.Server 原 deadline，流式明确清零豁免。删除合成 originalServerWriteDeadline 和 ServerManager 同步 machinery。copy错误记录与未绑定 fast path不变。过程叙述见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 
@@ -694,7 +694,7 @@ go build -o tinylab .
 | 修改日志/追踪可观测性与 Key 脱敏 | `internal/logredact/logredact.go`（`MaskString`/`MaskHeaderMap`/`MaskHTTPHeaders`/`MaskURL`，固定 `******`）+ `internal/proxy/{request_log.go,recorder.go,forward.go,forward_retry.go,stream.go}` + `internal/api/trace/register.go`（动态保留全部 Trace 字段）+ `internal/api/probe/register.go`；普通 Header/Cookie/URL 参数保持原样，只有凭证值替换；改动必须同步 Recent Requests、Log Reader、Probe 展示与测试 |
 | 修改管理探测出站策略（F-06） | `internal/outbound/outbound.go`（`Policy` 全家）+ `internal/api/apibase/deps.go::ManagementClient` + `internal/config/types.go::Provider.AllowPrivateNetwork` + `internal/api/providers/register.go`（`probeUpstream`/`fetchProviderModels`）+ `internal/api/probe/register.go` + `internal/api/combos/register.go` + `internal/api/image/register.go`（`ssrfPolicy`）+ `internal/imagebatch/remote_generator.go`；测试 `internal/outbound/outbound_test.go`、`internal/api/probe_proto_test.go` |
 | Provider Hard Limit（RPM/TPM 自动节流） | `internal/proxy/hardlimit.go`（`HardLimiter`）+ `internal/proxy/forward_retry.go`（发送前 `WaitAndReserve`）+ `internal/proxy/recorder.go`（`Reconcile` 对账）+ `internal/config/types.go`+`validate.go` + `internal/api/providers/register.go` + `internal/registry/providers.go` + `web/static/providers.js`+`i18n.js` + `internal/proxy/hardlimit_test.go` |
-| 本地引擎就绪与冷启动 | `interfaces.go` 的窄接口 + `handler.go::SetLocalEngineEnsurer/SetServerWriteTimeout` + `forward_retry.go`（EnsureReady 前置、失败先恢复原 deadline 再写 503、合成 Key、非流式完整透传、copy错误记录})+`local_engine.go`（binding/budget/原始与临时 deadline 状态恢复）+ `upstream.go`（占位认证省略）；测试 `local_engine_test.go` 与 `local_engine_deadline_test.go`（失败 503、已 ready 非流式原 deadline、慢上游、流式豁免和 Content-Length），不启动真实引擎 |
+| 本地引擎就绪与冷启动 | `interfaces.go` 的窄接口 + `handler.go::SetLocalEngineEnsurer` + `forward_retry.go`（EnsureReady 仅用 context budget、失败直接写 503、合成 Key、非流式完整透传、copy错误记录})+`local_engine.go`（binding/budget与流式清零豁免；非流式不调用 SetWriteDeadline）+ `upstream.go`（占位认证省略）；测试 `local_engine_test.go` 与 `local_engine_deadline_test.go`（失败/成功非流式无 deadline 覆盖、流式豁免、慢上游和 Content-Length），不启动真实引擎 |
 
 ### 17.1 追踪日志与读取 API 锚点
 

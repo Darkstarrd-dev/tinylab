@@ -1,3 +1,8 @@
+## 2026-12-23 — local engine 阶段 7：真实原始 deadline 修复
+
+- 放弃阶段 6 的合成 `originalServerWriteDeadline`；非流式完全不调用 `SetWriteDeadline`，EnsureReady 仅用 context budget，失败直接写 503，成功保留 http.Server 原 deadline。
+- 流式路径仍明确清除 WriteDeadline；删除 Handler/ServerManager 的 WriteTimeout 同步 machinery，并用精确 deadline 序列回归测试覆盖失败、成功和流式。
+
 ## 2026-12-23 — local engine 阶段 6：deadline 边界修复
 
 - 区分原始服务器 WriteTimeout 与冷启动临时 deadline；EnsureReady 失败先恢复原绝对 deadline 再写 503，非流式成功恢复原 deadline，流式保留现有清零豁免。

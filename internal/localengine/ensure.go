@@ -45,9 +45,9 @@ func (m *Manager) EnsureReady(ctx context.Context, providerID, modelID string) e
 	return m.Start(ctx, engineID, opts)
 }
 
-// LocalEngineColdStartBudget returns the bounded write-deadline budget for a
-// streaming request that needs a start/switch. Zero means the instance is
-// already ready for modelID and the normal response path needs no exemption.
+// LocalEngineColdStartBudget returns the bounded EnsureReady context budget for
+// a request that needs a start/switch. Zero means the instance is already ready
+// for modelID. It does not alter the HTTP response write deadline.
 func (m *Manager) LocalEngineColdStartBudget(providerID, modelID string) time.Duration {
 	engineID, ok := m.engineForProvider(providerID)
 	if !ok {

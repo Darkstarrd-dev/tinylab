@@ -1,3 +1,7 @@
+## 2026-12-23 — local engine 阶段 7：真实原始 deadline 修复
+
+- 非流式冷启动不再尝试恢复合成 deadline，而是完全保留 http.Server 原 WriteTimeout；EnsureReady 仅受 context budget 限制，流式保留明确清零豁免。
+
 ## 2026-12-23 — local engine 阶段 6：deadline 边界修复
 
 - 非流式冷启动不再把原始服务器 WriteTimeout 永久清零；失败、已 ready 非流式和流式成功路径分别恢复原 deadline 或保留流式豁免。

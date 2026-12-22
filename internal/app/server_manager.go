@@ -24,10 +24,6 @@ type ServerManager struct {
 	configDir string // directory for error logs and config files
 	logger    *console.Logger
 	serverCfg config.ServerConfig
-	// onStart is called whenever a new http.Server is created, including
-	// restarts. It is used to synchronize runtime handler settings; callbacks
-	// must not call back into ServerManager while m.mu is held.
-	onStart func(config.ServerConfig)
 }
 
 // NewServerManager creates a ServerManager that will serve handler on addr.
@@ -49,12 +45,6 @@ func (m *ServerManager) SetConfigDir(configDir string) {
 	m.configDir = configDir
 }
 
-func (m *ServerManager) setOnStart(fn func(config.ServerConfig)) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.onStart = fn
-}
-
 // startLocked creates and starts the http.Server. Caller must hold m.mu.
 func (m *ServerManager) startLocked() {
 	m.srv = &http.Server{
@@ -65,10 +55,6 @@ func (m *ServerManager) startLocked() {
 		IdleTimeout:    time.Duration(m.serverCfg.IdleTimeoutSec) * time.Second,
 		MaxHeaderBytes: 1 << 20, // 1 MB
 	}
-	if m.onStart != nil {
-		m.onStart(m.serverCfg)
-	}
-
 	// Use net.Listen to get a listener with port conflict resolution.
 	ln, err := net.Listen("tcp", m.addr)
 	if err != nil && isAddrInUse(err) {
