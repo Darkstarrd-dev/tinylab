@@ -35,6 +35,8 @@ type managedInstance struct {
 	startedAt   time.Time
 	updatedAt   time.Time
 	fingerprint string
+	processDone chan struct{}
+	readyProof  bool
 	logs        *BoundedLog
 }
 
@@ -169,6 +171,9 @@ func (m *Manager) Start(ctx context.Context, engineID string, options ...StartOp
 	if len(options) == 1 {
 		opts = options[0]
 	}
+	if err := validateStartOptions(opts); err != nil {
+		return err
+	}
 	if m.isReadOnly() {
 		return ErrReadOnly
 	}
@@ -181,6 +186,8 @@ func (m *Manager) Start(ctx context.Context, engineID string, options ...StartOp
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrEngineNotFound, engineID)
 		}
+		ctx, cancel := context.WithTimeout(ctx, engineOperationBudget(spec))
+		defer cancel()
 		group := exclusiveGroup(spec)
 		release, err := m.acquireGroup(ctx, group)
 		if err != nil {
@@ -206,6 +213,8 @@ func (m *Manager) Stop(ctx context.Context, engineID string, _ ...bool) error {
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrEngineNotFound, engineID)
 		}
+		ctx, cancel := context.WithTimeout(ctx, engineOperationBudget(spec))
+		defer cancel()
 		release, err := m.acquireGroup(ctx, exclusiveGroup(spec))
 		if err != nil {
 			return err
@@ -238,6 +247,7 @@ func (m *Manager) startInGroup(ctx context.Context, engineID string, spec config
 	currentActive := current.process != nil
 	currentState := current.state
 	currentFingerprint := current.fingerprint
+	currentReadyProof := current.readyProof && !processChannelClosed(current.processDone)
 	m.mu.Unlock()
 
 	if currentActive && !opts.ForceSwitch && currentState != StateError {
@@ -245,21 +255,12 @@ func (m *Manager) startInGroup(ctx context.Context, engineID string, spec config
 			return fmt.Errorf("%w: %s", ErrExternalOccupied, engineID)
 		}
 		if currentFingerprint == fingerprint {
-			return nil
+			if currentState == StateReady && currentReadyProof {
+				return nil
+			}
+			return fmt.Errorf("%w: engine %s is not ready", ErrHealthTimeout, engineID)
 		}
 		return fmt.Errorf("%w: engine %s in group %s", ErrSwitchRejected, engineID, exclusiveGroup(spec))
-	}
-
-	status, err := m.portProbe.Probe(ctx, launch.Engine.Host, launch.Engine.Port)
-	if err != nil {
-		m.noteStartFailure(engineID, err)
-		return err
-	}
-	if status.Occupied {
-		if err := m.checkPortOwner(status, current); err != nil {
-			m.markExternal(engineID, err)
-			return err
-		}
 	}
 
 	conflicts := m.groupConflicts(exclusiveGroup(spec), engineID)
@@ -279,6 +280,22 @@ func (m *Manager) startInGroup(ctx context.Context, engineID string, spec config
 	if currentActive && (opts.ForceSwitch || currentState == StateError || currentFingerprint != fingerprint) {
 		toStop = append(toStop, current)
 	}
+
+	status, err := m.portProbe.Probe(ctx, launch.Engine.Host, launch.Engine.Port)
+	if err != nil {
+		m.noteStartFailure(engineID, err)
+		return err
+	}
+	if status.Occupied {
+		// A managed instance that is about to be stopped is not an external
+		// occupant. This lets forceSwitch reach the stop step for same-group,
+		// same-port engines while still rejecting every other owner.
+		if err := m.checkStartPortOwner(status, current, toStop); err != nil {
+			m.markExternal(engineID, err)
+			return err
+		}
+	}
+
 	for _, inst := range toStop {
 		if m.isReadOnly() {
 			return ErrReadOnly
@@ -312,6 +329,7 @@ func (m *Manager) startInGroup(ctx context.Context, engineID string, spec config
 	inst.modelID = launch.ModelID
 	inst.lastErr = nil
 	inst.fingerprint = fingerprint
+	inst.readyProof = false
 	inst.updatedAt = time.Now()
 	inst.logs.Append(LogEntry{Level: "info", Message: "starting"})
 	m.mu.Unlock()
@@ -332,23 +350,28 @@ func (m *Manager) startInGroup(ctx context.Context, engineID string, spec config
 	inst.process = process
 	inst.pid = process.PID()
 	inst.state = StateStarting
+	inst.processDone = make(chan struct{})
+	inst.readyProof = false
 	inst.startedAt = time.Now()
 	inst.updatedAt = inst.startedAt
 	inst.logs.Append(LogEntry{Level: "info", Message: fmt.Sprintf("process started pid=%d", inst.pid)})
+	processDone := inst.processDone
 	m.mu.Unlock()
 	go m.watchProcess(inst, process)
 
 	healthCtx, cancel := context.WithTimeout(ctx, time.Duration(launch.Engine.StartTimeoutSec)*time.Second)
 	defer cancel()
-	if err := m.waitHealthy(healthCtx, inst, process, launch.Engine); err != nil {
+	if err := m.waitHealthy(healthCtx, inst, process, launch.Engine, processDone); err != nil {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = process.Stop(cleanupCtx)
 		_ = process.Close()
 		cleanupCancel()
 		m.mu.Lock()
 		if inst.process == process {
+			closeProcessDoneLocked(inst)
 			inst.process = nil
 			inst.pid = 0
+			inst.readyProof = false
 			inst.state = StateError
 			inst.lastErr = err
 			inst.updatedAt = time.Now()
@@ -358,34 +381,60 @@ func (m *Manager) startInGroup(ctx context.Context, engineID string, spec config
 	}
 
 	m.mu.Lock()
-	if inst.process == process {
+	validReady := inst.process == process && inst.state == StateStarting &&
+		inst.processDone != nil && !processChannelClosed(inst.processDone)
+	if validReady {
 		inst.state = StateReady
+		inst.readyProof = true
 		inst.lastErr = nil
 		inst.updatedAt = time.Now()
 		inst.logs.Append(LogEntry{Level: "info", Message: "ready"})
 	}
 	m.mu.Unlock()
+	if !validReady {
+		err := fmt.Errorf("%w: process exited during startup", ErrHealthTimeout)
+		m.noteStartFailure(engineID, err)
+		return err
+	}
 	return nil
 }
 
-func (m *Manager) waitHealthy(ctx context.Context, inst *managedInstance, process Process, spec config.EngineSpec) error {
+func (m *Manager) waitHealthy(ctx context.Context, inst *managedInstance, process Process, spec config.EngineSpec, processDone <-chan struct{}) error {
 	interval := time.Duration(spec.HealthCheck.IntervalMs) * time.Millisecond
 	if interval <= 0 {
 		interval = 200 * time.Millisecond
 	}
 	var lastErr error
 	for {
+		if processChannelClosed(processDone) {
+			return fmt.Errorf("%w: process exited during startup", ErrHealthTimeout)
+		}
 		err := m.health.Check(ctx, spec.Host, spec.Port, spec.HealthCheck)
 		if err == nil {
 			status, probeErr := m.portProbe.Probe(ctx, spec.Host, spec.Port)
-			if probeErr == nil && status.Occupied && !processOwnsPID(process, status.PID) {
+			if probeErr != nil {
+				return fmt.Errorf("%w: port probe after health check: %v", ErrHealthTimeout, probeErr)
+			}
+			if !status.Occupied {
+				return fmt.Errorf("%w: health succeeded but port is not occupied", ErrHealthTimeout)
+			}
+			if !processOwnsPID(process, status.PID) {
 				return externalOccupiedErrorFromStatus(status)
+			}
+			m.mu.Lock()
+			current := inst.process == process && inst.state == StateStarting
+			m.mu.Unlock()
+			if !current || processChannelClosed(processDone) {
+				return fmt.Errorf("%w: process exited during startup", ErrHealthTimeout)
 			}
 			return nil
 		}
 		lastErr = err
 		timer := time.NewTimer(interval)
 		select {
+		case <-processDone:
+			timer.Stop()
+			return fmt.Errorf("%w: process exited during startup", ErrHealthTimeout)
 		case <-ctx.Done():
 			timer.Stop()
 			if lastErr != nil {
@@ -401,20 +450,26 @@ func (m *Manager) watchProcess(inst *managedInstance, process Process) {
 	err := process.Wait(context.Background())
 	closeProcess := false
 	m.mu.Lock()
-	if m.instances[inst.id] == inst && inst.process == process && (inst.state == StateStarting || inst.state == StateReady) {
-		inst.process = nil
-		inst.pid = 0
-		inst.updatedAt = time.Now()
-		if err != nil {
-			inst.state = StateError
-			inst.lastErr = err
-			inst.logs.Append(LogEntry{Level: "error", Message: err.Error()})
-		} else {
-			inst.state = StateStopped
-			inst.lastErr = nil
-			inst.logs.Append(LogEntry{Level: "info", Message: "process exited"})
+	if m.instances[inst.id] == inst && inst.process == process {
+		if inst.state == StateStarting || inst.state == StateReady {
+			closeProcessDoneLocked(inst)
+			inst.process = nil
+			inst.pid = 0
+			inst.readyProof = false
+			inst.updatedAt = time.Now()
+			if err != nil {
+				inst.state = StateError
+				inst.lastErr = err
+				inst.logs.Append(LogEntry{Level: "error", Message: err.Error()})
+			} else {
+				inst.state = StateStopped
+				inst.lastErr = nil
+				inst.logs.Append(LogEntry{Level: "info", Message: "process exited"})
+			}
+			closeProcess = true
+		} else if inst.state == StateStopping {
+			closeProcessDoneLocked(inst)
 		}
-		closeProcess = true
 	}
 	m.mu.Unlock()
 	if closeProcess {
@@ -438,7 +493,9 @@ func (m *Manager) stopManaged(ctx context.Context, inst *managedInstance) error 
 			return err
 		}
 		m.mu.Lock()
+		closeProcessDoneLocked(inst)
 		inst.state = StateStopped
+		inst.readyProof = false
 		inst.lastErr = nil
 		inst.updatedAt = time.Now()
 		m.mu.Unlock()
@@ -447,10 +504,19 @@ func (m *Manager) stopManaged(ctx context.Context, inst *managedInstance) error 
 	m.mu.Unlock()
 
 	status, probeErr := m.portProbe.Probe(ctx, inst.spec.Host, inst.spec.Port)
-	if probeErr == nil && status.Occupied && !processOwnsPID(process, status.PID) {
+	if probeErr != nil {
+		m.noteStartFailure(inst.id, probeErr)
+		return probeErr
+	}
+	if status.Occupied && !processOwnsPID(process, status.PID) {
 		err := m.checkPortOwner(status, inst)
-		m.markExternal(inst.id, err)
-		return err
+		if !errors.Is(err, ErrPortOccupied) {
+			// An external listener is a hard stop barrier. A different managed
+			// owner is safe to stop our own job: forceSwitch may be stopping
+			// both ends of a same-port exclusive group.
+			m.markExternal(inst.id, err)
+			return err
+		}
 	}
 	if m.isReadOnly() {
 		return ErrReadOnly
@@ -470,6 +536,7 @@ func (m *Manager) stopManaged(ctx context.Context, inst *managedInstance) error 
 	if err := process.Stop(ctx); err != nil {
 		m.mu.Lock()
 		inst.state = StateError
+		inst.readyProof = false
 		inst.lastErr = err
 		inst.updatedAt = time.Now()
 		inst.logs.Append(LogEntry{Level: "error", Message: err.Error()})
@@ -479,8 +546,10 @@ func (m *Manager) stopManaged(ctx context.Context, inst *managedInstance) error 
 
 	m.mu.Lock()
 	if inst.process == process {
+		closeProcessDoneLocked(inst)
 		inst.process = nil
 		inst.pid = 0
+		inst.readyProof = false
 		inst.state = StateStopped
 		inst.lastErr = nil
 		inst.updatedAt = time.Now()
@@ -508,6 +577,46 @@ func (m *Manager) checkPortOwner(status PortStatus, current *managedInstance) er
 		}
 	}
 	return externalOccupiedErrorFromStatus(status)
+}
+
+// checkStartPortOwner accepts owners that are explicitly in toStop. All
+// other managed owners and every unknown/external PID remain hard barriers.
+func (m *Manager) checkStartPortOwner(status PortStatus, current *managedInstance, toStop []*managedInstance) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if current != nil && current.process != nil && processOwnsPID(current.process, status.PID) {
+		return nil
+	}
+	for _, inst := range toStop {
+		if inst != nil && inst.process != nil && processOwnsPID(inst.process, status.PID) {
+			return nil
+		}
+	}
+	for id, inst := range m.instances {
+		if inst.process != nil && processOwnsPID(inst.process, status.PID) {
+			return fmt.Errorf("%w: managed engine %s pid=%d", ErrPortOccupied, id, status.PID)
+		}
+	}
+	return externalOccupiedErrorFromStatus(status)
+}
+
+func closeProcessDoneLocked(inst *managedInstance) {
+	if inst.processDone != nil {
+		close(inst.processDone)
+		inst.processDone = nil
+	}
+}
+
+func processChannelClosed(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *Manager) groupConflicts(group, except string) []*managedInstance {
@@ -567,7 +676,7 @@ func (m *Manager) markExternal(id string, err error) {
 	inst.logs.Append(LogEntry{Level: "error", Message: err.Error()})
 }
 
-func (m *Manager) doFlight(ctx context.Context, key string, fn func() error) error {
+func (m *Manager) doFlight(ctx context.Context, key string, fn func() error) (err error) {
 	m.mu.Lock()
 	if call, ok := m.flights[key]; ok {
 		m.mu.Unlock()
@@ -582,13 +691,20 @@ func (m *Manager) doFlight(ctx context.Context, key string, fn func() error) err
 	m.flights[key] = call
 	m.mu.Unlock()
 
-	err := fn()
-
-	m.mu.Lock()
-	call.err = err
-	delete(m.flights, key)
-	close(call.done)
-	m.mu.Unlock()
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			// A lifecycle flight must never leave its singleflight entry stuck.
+			// Convert an unexpected implementation panic into an error for both
+			// the leader and any followers waiting on call.done.
+			err = fmt.Errorf("local engine flight panic: %v", recovered)
+		}
+		m.mu.Lock()
+		call.err = err
+		delete(m.flights, key)
+		close(call.done)
+		m.mu.Unlock()
+	}()
+	err = fn()
 	return err
 }
 

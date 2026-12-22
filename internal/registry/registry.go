@@ -12,10 +12,11 @@ import (
 
 // Registry provides thread-safe access to providers, keys, combos, and runtime key states.
 type Registry struct {
-	cfgMu   sync.RWMutex
-	config  *config.Config
-	stateMu sync.RWMutex
-	states  map[string]*keystate.KeyRuntimeState
+	cfgMu      sync.RWMutex
+	config     *config.Config
+	reloadHook func(*config.Config)
+	stateMu    sync.RWMutex
+	states     map[string]*keystate.KeyRuntimeState
 	// probeRecords holds the latest lightweight probe detail per (provider, model).
 	// Key format is "providerID::modelID". Guarded by stateMu.
 	probeRecords map[string]*state.ProbeRecord
@@ -81,10 +82,21 @@ func (r *Registry) Config() config.Config {
 // round trip cannot fail for config values; the fallback (shallow copy) is
 // unreachable in practice and kept only to avoid a panic.
 func cloneConfig(cfg config.Config) config.Config {
+	runtimePrivate := make(map[string]bool)
+	for _, provider := range cfg.Providers {
+		if provider.PrivateNetworkAllowed() && !provider.AllowPrivateNetwork {
+			runtimePrivate[provider.ID] = true
+		}
+	}
 	data, err := json.Marshal(&cfg)
 	if err == nil {
 		var out config.Config
 		if err := json.Unmarshal(data, &out); err == nil {
+			for i := range out.Providers {
+				if runtimePrivate[out.Providers[i].ID] {
+					out.Providers[i].SetRuntimeAllowPrivateNetwork(true)
+				}
+			}
 			return out
 		}
 	}
@@ -95,8 +107,20 @@ func cloneConfig(cfg config.Config) config.Config {
 func (r *Registry) Reload(cfg *config.Config) {
 	r.cfgMu.Lock()
 	defer r.cfgMu.Unlock()
+	if r.reloadHook != nil {
+		r.reloadHook(cfg)
+	}
 	r.config = cfg
 	r.reloadStatesLocked()
+}
+
+// SetReloadHook installs a composition-root overlay applied to every freshly
+// loaded config before it becomes visible through the registry. The hook must
+// only mutate the supplied config and must not call back into the Registry.
+func (r *Registry) SetReloadHook(hook func(*config.Config)) {
+	r.cfgMu.Lock()
+	r.reloadHook = hook
+	r.cfgMu.Unlock()
 }
 
 // RotationSettings returns a value copy of the current global rotation

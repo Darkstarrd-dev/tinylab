@@ -168,7 +168,7 @@ func (d *Deps) ManagementClient(p config.Provider) *http.Client {
 	if p.UseProxy {
 		return d.ProxyHandler.ManagementClient(p)
 	}
-	return outbound.Policy{AllowPrivate: p.AllowPrivateNetwork, Timeout: 15 * time.Second}.Client()
+	return outbound.Policy{AllowPrivate: p.PrivateNetworkAllowed(), Timeout: 15 * time.Second}.Client()
 }
 
 // CheckPortAvailable tests whether a TCP port can be bound on 127.0.0.1.

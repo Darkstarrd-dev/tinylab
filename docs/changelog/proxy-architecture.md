@@ -1,3 +1,8 @@
+## 2026-12-22 — local engine 阶段 4：非流式透传与统一预算
+
+- 修复本地无 Key 非流式响应的 1 MiB 截断及 Content-Length 不一致问题；只有 usage/trace 捕获前段有界，完整 body 原样写回。
+- EnsureReady 与 ResponseController 写 deadline 的冷启动预算统一覆盖流式和非流式，不改变未绑定 provider 的 fast path。
+
 ## 2026-12-22 — local engine 阶段 2：前置就绪、无 Key 占位与冷启动 deadline
 
 - `forwardWithRetry` 在 selectKey/重试前调用可选 `LocalEngineEnsurer`；direct/Alias/QuickSlot/Combo 共收敛于此，未绑定 provider 由 binding 接口 fast path 跳过。

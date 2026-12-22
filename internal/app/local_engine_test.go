@@ -4,6 +4,8 @@ package app
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/tinylab/tinylab/internal/config"
@@ -49,10 +51,22 @@ func TestEnableManagedLocalProviderNetwork(t *testing.T) {
 		},
 	}
 	enableManagedLocalProviderNetwork(cfg)
-	if !cfg.Providers[0].AllowPrivateNetwork {
+	if !cfg.Providers[0].PrivateNetworkAllowed() || cfg.Providers[0].AllowPrivateNetwork {
 		t.Fatal("bound loopback provider was not allowed private network access")
 	}
-	if cfg.Providers[1].AllowPrivateNetwork || cfg.Providers[2].AllowPrivateNetwork {
+	if cfg.Providers[1].PrivateNetworkAllowed() || cfg.Providers[2].PrivateNetworkAllowed() {
 		t.Fatal("unbound or non-loopback provider policy was changed")
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"allowPrivateNetwork":true`) {
+		t.Fatal("runtime private-network overlay leaked into persisted provider config")
+	}
+	cfg.LocalEngines.Enabled = false
+	enableManagedLocalProviderNetwork(cfg)
+	if cfg.Providers[0].PrivateNetworkAllowed() {
+		t.Fatal("private-network permission remained after local engines were disabled")
 	}
 }

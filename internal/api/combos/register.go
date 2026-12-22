@@ -463,7 +463,7 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 		res.Error = "blocked url: " + err.Error()
 		return res
 	} else if !input.provider.UseProxy {
-		if err := (outbound.Policy{AllowPrivate: input.provider.AllowPrivateNetwork}).CheckHost(ctx, u.Hostname()); err != nil {
+		if err := (outbound.Policy{AllowPrivate: input.provider.PrivateNetworkAllowed()}).CheckHost(ctx, u.Hostname()); err != nil {
 			res.Error = "blocked url: " + err.Error()
 			return res
 		}

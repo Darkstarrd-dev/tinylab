@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-22，local engine Harness 控制面阶段 3）：** 新增 6 个 engine 工具与 REST/MCP 端点，经窄接口 `LocalEngineView` 复用 Manager 的 preflight、互斥组、单flight、Job Object 和外部进程保护；`availability_overview` 增加只读 `engineState`，工具总数 33→39、资源总数 8→9、错误码 14→22。仅 fake/httptest/TestHelperProcess 验证，不触碰 infernix、basalt 或 8080。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-22，local engine 阶段 4 审查修复）：** 保留 6 个 engine 工具与只读 `engineState`；REST/MCP 启停复用 Manager，MCP 请求 context 通过 `CallToolContext` 传播，Start/Stop/StopAll 统一受控制预算约束。仅 fake/httptest/TestHelperProcess 验证，不触碰 infernix、basalt 或 8080。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -89,6 +89,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 ## 9. MCP Streamable HTTP（`mcp_handler.go`）
 
 - `POST /mcp`：JSON-RPC 2.0 单条/批处理；通知返回 202；方法：`initialize`（协议版本 2025-03-26 + `Mcp-Session-Id` 下发——按**解析后的 method** 判定签发，参数含 "initialize" 字符串不误签）、`notifications/initialized`、`ping`、`tools/list`、`tools/call`（业务错误 → `result.isError`+`structuredContent`）、`resources/list`、`resources/read`（`tinylab://availability|freehub|providers|models|combos|quickslots|engines|traces/recent|traces/{id}`）。协议错误：未知方法 `-32601`（**通知不响应**）、非法 JSON `-32700`、参数错误 `-32602`、`jsonrpc` 字段缺失/非 "2.0" 与空批处理 `-32600`（严格校验）、`resources/read` 目标不存在/读取失败 `-32002`（JSON-RPC error，非 result）。
+- `tools/call` 经 `CallToolContext(r.Context(), ...)` 传播取消/截止时间；engine Start/Stop/StopAll 在共享方法内再施加 Manager 或 fake view 提供的有限控制预算，不绕过该边界。
 - `GET /mcp`：Accept 协商——未含 `text/event-stream` → 直接 200 JSON 能力元信息（mcpEndpoint/schemaUrl/protocolVersion + 调用提示，不挂起）；明确含 → SSE 流，立即写 `: tinylab-mcp-ready` 注释帧并 Flush（首字节零等待），随后每 20s 心跳注释直至 context 取消。
 - `DELETE /mcp`：会话关闭（幂等，恒 200）。
 - 鉴权与 REST 同一中间件；body 1 MiB。
@@ -98,7 +99,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 | 变更 | 同步点 |
 |---|---|
 | 新增工具/端点 | `service.go`（操作实现）+ `types.go`（`ToolMeta`/路由表）+ `http_handler.go`/`mcp_handler.go`（挂载）+ 本文 §5 表 + PROJECT_MAP §13s |
-| 新增本地引擎控制面 | `engines.go`（LocalEngineView/REST/MCP Shared methods）+ `service.go`（Deps/CallTool/availability engineState）+ `types.go`（6 工具/资源/错误码）+ app `localEngineView` 装配 + `engines_test.go` |
+| 新增本地引擎控制面 | `engines.go`（LocalEngineView/REST/MCP Shared methods/控制预算）+ `service.go`（Deps/CallTool/CallToolContext/availability engineState）+ `mcp_handler.go`（请求 context 传播）+ `types.go`（6 工具/资源/错误码）+ app `localEngineView` 装配 + `engines_test.go` |
 | 新增/修改 FreeHub claim/快照 | `freehub_credit.go`（3 工具 + FreeHubView 本地类型）+ `service.go`（接口扩展 + CallTool）+ `types.go`（工具表）+ `http_handler.go`（挂载）+ app 桥接 `harness_freehub.go` + jethub 数据面 `claim_snapshot.go`/`claim_dispatch.go`（**21 家分发表——新增渠道 claim 路由必须同步**）+ 本文 §5/§6 + jethub-architecture §2.2 |
 | 错误码增减 | `types.go` 错误码表 + schema 自发现输出 + 本文 §5 |
 | 能力标签/profile 增减 | `types.go` 词表 + `model_modality_test.go` + 本文 §4 |

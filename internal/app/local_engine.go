@@ -21,7 +21,15 @@ type localEngineManager interface {
 // bound to a local engine into private-network management probes. Other
 // providers and non-loopback BaseURLs retain their existing policy.
 func enableManagedLocalProviderNetwork(cfg *config.Config) {
-	if cfg == nil || !cfg.LocalEngines.Enabled {
+	if cfg == nil {
+		return
+	}
+	// Clear the overlay first so disabling/unbinding local engines cannot
+	// leave a process-local private-network permission behind.
+	for i := range cfg.Providers {
+		cfg.Providers[i].SetRuntimeAllowPrivateNetwork(false)
+	}
+	if !cfg.LocalEngines.Enabled {
 		return
 	}
 	for i := range cfg.Providers {
@@ -32,7 +40,7 @@ func enableManagedLocalProviderNetwork(cfg *config.Config) {
 		}
 		for _, spec := range cfg.LocalEngines.Engines {
 			if spec.ProviderID == provider.ID {
-				provider.AllowPrivateNetwork = true
+				provider.SetRuntimeAllowPrivateNetwork(true)
 				break
 			}
 		}

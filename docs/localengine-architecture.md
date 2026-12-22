@@ -1,13 +1,13 @@
-# Local engine core manager — 阶段 1/2/3 架构基线
+# Local engine core manager — 阶段 1/2/3/4 架构基线
 
-> **最后核对（2026-12-22，阶段 3）：** 阶段 1/2 的配置、状态机、Windows Job Object 和 Proxy/App 集成保留；Harness 通过窄接口 `LocalEngineView` 暴露 6 个 REST/MCP engine 工具，启停仍全部复用 Manager。仅 fake/httptest/TestHelperProcess 验证，不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
+> **最后核对（2026-12-22，阶段 4 审查修复）：** 保留阶段 1–3 的配置、状态机、Windows Job Object 和 Harness 控制面；补齐 ready proof、preflight/env/panic、健康端口所有权、同组 forceSwitch、相对路径和有界生命周期上下文。仅 fake/httptest/TestHelperProcess 验证，不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
 
 ## 1. 边界与启动契約
 
 - 引擎由 `executable`、`workingDir`、结构化 `args`/`env` 启动，不经过 `cmd.exe` 或 PowerShell。
 - `Config.LocalEngines` 是可选配置；旧 `config.yaml` 不含该段时保持零值，且空段不落盘。 canonical YAML 使用 `localEngines.engines.<id>`；解码器也接受直接 ID map 和带 `id` 的 sequence。
 - `EngineSpec` 包含 `executable/workingDir/providerId/exclusiveGroup/host/port/env/healthCheck/allowedOverrides/profiles/requiredPaths/startTimeoutSec/args`；`ProfileSpec` 包含 `name/args/env`。配置解码严格拒绝未知字段，port 必须显式配置，绝不默认到真实引擎端口。
-- `Preflight` 在任何旧实例停止前检查可执行文件、工作目录、`requiredPaths` 和 `allowedOverrides`。相对路径基于 `workingDir` 解析。
+- `Preflight` 在任何旧实例停止前检查可执行文件、工作目录、`requiredPaths` 和 `allowedOverrides`。相对 `workingDir` 先相对 TinyLab cwd 转为绝对路径，再将相对 `executable`/`requiredPaths` 基于该绝对 workingDir 解析，避免 `bin` 重复拼成 `cwd/bin/bin`。`modelId`、profile 和 override 的 key/value 在停旧前拒绝控制字符。
 
 ## 2. 状态与并发
 
@@ -15,7 +15,7 @@
 
 - 每个 `exclusiveGroup` 有 channel semaphore；空 group 使用 `DefaultExclusiveGroup`，实现单卡默认互斥。
 - 相同 Start 请求使用单flight；不同请求同 group 串行。默认冲突返回 `ErrSwitchRejected`（`wait_then_reject`），`StartOptions.ForceSwitch` 才允许停止旧实例。
-- `SetReadOnly`/`WithReadOnly` 提供 harness 后续接线点；readOnly 时 Start/Stop 直接返回 `ErrReadOnly`，不触碰进程或端口。
+- `SetReadOnly`/`WithReadOnly` 只限制启停等控制面；readOnly 时 Start/Stop 直接返回 `ErrReadOnly`，但已经 ready 且具有有效进程/健康证明的引擎仍可供 `EnsureReady` 推理。Start/EnsureReady 的 ready 返回还要求进程未退出；singleflight panic 会清理 flight 并释放等待者。
 - 每个实例有固定容量的 `BoundedLog`， manager 也有全局环形日志。
 
 ## 3. 进程所有权与外部占用
@@ -26,6 +26,7 @@
 - CreateProcess 分配 Job 失败时的异常回滚只针对本次 `CreateProcess` 刚创建且尚未 `ResumeThread` 的挂起进程，正常生命周期停止不使用 `TerminateProcess` 或 `taskkill`。该回滚路径确实调用 `TerminateProcess`；不会按 PID、端口、进程名或模型名 terminate 任何已有进程。
 - HTTP/TCP probe 只接受 loopback address（`localhost` 也固定为 `127.0.0.1`），HTTP 不跟随重定向、不使用代理。端口占用和 `GetExtendedTcpTable` PID 查询只用于 diagnostics；外部占用返回 `ErrExternalOccupied`，绝不终止外部进程。
 - 启动目标前先 preflight，再检查端口和 group；停止旧实例后重新检查端口，避免外部监听在切换窗口出现。
+- 健康成功后必须再次取得端口状态：probe 错误、未占用或 PID 不属于本 Job 都返回非 ready 错误，不把 nil 当作就绪证明。同 exclusiveGroup、同端口的其他 managed 实例属于 forceSwitch 的停止集合，不会被误判为外部占用；外部 PID 仍是硬 barriers。
 
 ## 4. 测试边界
 
@@ -38,13 +39,14 @@
 - `internal/app` 仅在 `localEngines.enabled=true` 时创建管理器，注入 `proxy.LocalEngineEnsurer`，并把 `harness.readOnly` 同步给管理器；`App.Shutdown` 在 `forceExitIfNeeded` 之前调用 `ShutdownAll`。
 - direct、Alias、QuickSlot 和 Combo 最终都经过 `forwardWithRetry`。绑定 provider 的请求先 `EnsureReady`，未绑定 provider 由 `IsLocalEngineProvider` 快路径跳过；失败返回 503，不进入 Key 选择或冷却写入。
 - 托管 provider 没有 active Key 时使用合成身份，不发送 Authorization/x-api-key/x-goog-api-key，也不写 Key 冷却/配额状态；真实 Key 即使 ID 与占位 ID 相同也保留认证。
-- 只有已绑定且 BaseURL 为 loopback 的 provider 才开启私网管理探测；非 loopback 和未绑定 providerPolicy 不变。
-- 流式冷启动先用 `ResponseController` 清除既有写 deadline，再設置有限预算；已建立上游响应后清除，普通请求和已 ready 模型不增加开销。
+- 只有已绑定且 BaseURL 为 loopback 的 provider 才开启私网管理探测；该权限是进程内 overlay，不写入 `AllowPrivateNetwork`，禁用或解绑后清除，普通请求和已 ready 模型不增加开销。
+- 冷启动的 EnsureReady 和 ResponseController 写 deadline 对流式、非流式都使用有限预算；已建立流式上游响应后清除 deadline。本地无 Key 非流式响应完整拷贝，仅 usage/trace 捕获前段有界，不截断 body 或改变 Content-Length。
 
 ## 6. 阶段 3 Harness 控制面契约
 
 - `internal/harness.LocalEngineView` 由 `*localengine.Manager` 直接实现；app 仅在 Manager 存在且实现该接口时注入，未启用 `localEngines.enabled` 时保持 nil。
 - REST 与 MCP 共用 `EngineList/EngineStatus/EngineStart/EngineStop/EngineStopAll/EngineLogs`，并挂载 `tinylab://engines` 只读资源；`availability_overview.engineState` 是同一只读快照。
+- MCP 请求 context 经 `CallToolContext` 传入共享方法；Start/Stop/StopAll 及 Manager 内部操作都受同一控制预算约束，MCP 的 Background 只是兼容入口的父 context。
 - `engine_start` 白名单为 `engineId/profile/modelId/forceSwitch/overrides`，严格拒绝未知 JSON 字段；`overrides` 的 allowedOverrides 校验和目标 preflight 由 Manager 执行，Harness 不绕过。
 - `harness.readOnly` 返回 `403 READ_ONLY_MODE`；控制未启用返回 `403 ENGINE_CONTROL_DISABLED`。列表/状态/日志不触发启停守卫。
 - 错误语义：`ENGINE_BUSY`、`ENGINE_EXTERNAL_NOT_MANAGED`、`ENGINE_PORT_OCCUPIED_EXTERNAL`、`ENGINE_START_FAILED`、`ENGINE_STOP_FAILED`、`ENGINE_NOT_READY`、`ENGINE_PREFLIGHT_FAILED`。Stop 的 `ErrNotRunning` 是幂等成功；外部占用绝不转换为进程终止。

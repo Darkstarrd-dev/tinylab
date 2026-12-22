@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/tinylab/tinylab/internal/config"
 )
@@ -48,6 +49,9 @@ func Preflight(spec config.EngineSpec, overrideSets ...map[string]string) error 
 }
 
 func makeLaunch(engineID string, spec config.EngineSpec, opts StartOptions) (LaunchSpec, error) {
+	if err := validateStartOptions(opts); err != nil {
+		return LaunchSpec{}, err
+	}
 	if err := config.ValidateEngineSpec(&spec); err != nil {
 		return LaunchSpec{}, fmt.Errorf("%w: %v", ErrPreflight, err)
 	}
@@ -101,7 +105,10 @@ func makeLaunch(engineID string, spec config.EngineSpec, opts StartOptions) (Lau
 	if err := Preflight(spec, overrides); err != nil {
 		return LaunchSpec{}, err
 	}
-	env := cloneStringMap(spec.Env)
+	env := make(map[string]string, len(spec.Env)+len(profile.Env))
+	for key, value := range spec.Env {
+		env[key] = value
+	}
 	for key, value := range profile.Env {
 		env[key] = value
 	}
@@ -118,10 +125,19 @@ func makeLaunch(engineID string, spec config.EngineSpec, opts StartOptions) (Lau
 
 func normalizeEnginePaths(spec *config.EngineSpec) {
 	spec.RequiredPaths = append([]string(nil), spec.RequiredPaths...)
-	spec.Executable = resolveEnginePath(*spec, spec.Executable)
+	// A relative workingDir is relative to the TinyLab process cwd. Resolve
+	// it first so executable and requiredPaths are not joined to the same
+	// relative path twice (for example bin -> cwd/bin/bin).
 	if spec.WorkingDir != "" {
-		spec.WorkingDir = resolveEnginePath(*spec, spec.WorkingDir)
+		if filepath.IsAbs(spec.WorkingDir) {
+			spec.WorkingDir = filepath.Clean(spec.WorkingDir)
+		} else if absolute, err := filepath.Abs(spec.WorkingDir); err == nil {
+			spec.WorkingDir = absolute
+		} else {
+			spec.WorkingDir = filepath.Clean(spec.WorkingDir)
+		}
 	}
+	spec.Executable = resolveEnginePath(*spec, spec.Executable)
 	for i, path := range spec.RequiredPaths {
 		spec.RequiredPaths[i] = resolveEnginePath(*spec, path)
 	}
@@ -142,6 +158,11 @@ func resolveEnginePath(spec config.EngineSpec, path string) string {
 		}
 		return filepath.Clean(path)
 	}
+	if !filepath.IsAbs(base) {
+		if absolute, err := filepath.Abs(base); err == nil {
+			base = absolute
+		}
+	}
 	absolute, err := filepath.Abs(filepath.Join(base, path))
 	if err == nil {
 		return absolute
@@ -150,10 +171,44 @@ func resolveEnginePath(spec config.EngineSpec, path string) string {
 }
 
 func validateOverrideKeys(allowed []string, overrides map[string]string) error {
-	for key := range overrides {
+	for key, value := range overrides {
+		if err := validateControlString("override key", key); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidOverride, err)
+		}
+		if err := validateControlString("override value", value); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidOverride, err)
+		}
 		if !overrideAllowed(allowed, key) {
 			return fmt.Errorf("%w: %s", ErrInvalidOverride, key)
 		}
+	}
+	return nil
+}
+
+// validateStartOptions rejects control characters before any old instance can
+// be stopped. In particular, modelId and override values never reach
+// CreateProcess or a shell as hidden argument terminators.
+func validateStartOptions(opts StartOptions) error {
+	if err := validateControlString("profile", opts.Profile); err != nil {
+		return fmt.Errorf("%w: %v", ErrPreflight, err)
+	}
+	if err := validateControlString("modelId", opts.ModelID); err != nil {
+		return fmt.Errorf("%w: %v", ErrPreflight, err)
+	}
+	for key, value := range opts.Overrides {
+		if err := validateControlString("override key", key); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidOverride, err)
+		}
+		if err := validateControlString("override value", value); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidOverride, err)
+		}
+	}
+	return nil
+}
+
+func validateControlString(field, value string) error {
+	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%s contains a control character", field)
 	}
 	return nil
 }

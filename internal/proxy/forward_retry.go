@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -166,8 +167,18 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 	// retry can touch key health state.
 	state.localEngineManaged = h.localEngineManaged(providerID)
 	if state.localEngineManaged && at.pinnedKeyID == "" {
-		h.prepareLocalEngineColdStart(w, providerID, upstreamModel, isStream)
-		if err := h.localEngineEnsurer.EnsureReady(r.Context(), providerID, upstreamModel); err != nil {
+		budget := h.localEngineColdStartBudget(providerID, upstreamModel)
+		ensureCtx := r.Context()
+		cancel := context.CancelFunc(func() {})
+		if budget > 0 {
+			// Bound the readiness operation for both streaming and non-streaming
+			// callers. The original request context remains untouched so a budget
+			// expiry is reported as 503 rather than mistaken for client cancellation.
+			ensureCtx, cancel = context.WithTimeout(r.Context(), budget)
+		}
+		defer cancel()
+		h.prepareLocalEngineColdStart(w, budget)
+		if err := h.localEngineEnsurer.EnsureReady(ensureCtx, providerID, upstreamModel); err != nil {
 			if r.Context().Err() != nil {
 				return false, ""
 			}
@@ -769,8 +780,7 @@ func (h *Handler) broadcastTokens(id string, input, output int, firstContentMs .
 // 冷却/配额锁/排除状态（不污染生产冷却态），把上游响应（或网络错误）
 // 原样交给调用方（Harness 探活/测速据此判定健康度），并记录 usage/trace。
 //
-//   - 非流式：读取响应体（封顶 1 MiB），记录 usage 后把上游状态行/头/体
-//     原样透传给调用方。
+//   - 非流式：完整透传上游状态行/头/体，仅保留有界前段用于 usage/trace。
 //   - 流式：逐字节透传（SSE 实时性不变），仅捕获前 maxCapturedBodyBytes
 //     字节进 trace 记录。
 func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *rotation.SelectedKey, at *attemptContext, resp *http.Response, netErr error, reqBody []byte, upstreamURL string, startTime time.Time) attemptResult {
@@ -828,17 +838,18 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		return attemptResult{next: outcomeStop, written: true}
 	}
 
-	// 非流式：读取响应体（封顶 1 MiB）→ 记录 → 原样透传。
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// 非流式：完整拷贝响应体，同时用有界 writer 捕获 trace/usage 前段。
+	// 不能用 LimitReader：上游 Content-Length 必须与实际写出字节一致。
 	status := "success"
 	errMsg := ""
+	cw := &cappedWriter{max: maxCapturedBodyBytes}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(io.MultiWriter(w, cw), resp.Body)
 	if resp.StatusCode >= 400 {
 		status = "error"
-		errMsg = clipStr(string(body), 500)
+		errMsg = clipStr(string(cw.buf), 500)
 	}
-	h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, reqBody, body, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, "pinned probe", "")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = w.Write(body)
+	h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, reqBody, cw.buf, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, "pinned probe", "")
 	return attemptResult{next: outcomeStop, written: true}
 }
 

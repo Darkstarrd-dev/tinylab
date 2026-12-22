@@ -169,6 +169,7 @@ func (a *App) buildComponents() error {
 	a.quotaTracker = usage.NewQuotaTracker()
 
 	a.reg = registry.New(cfg)
+	a.reg.SetReloadHook(enableManagedLocalProviderNetwork)
 	a.selector = rotation.New(a.reg, &cfg.Rotation)
 	a.comboRes = combo.New(a.reg)
 	a.comboRes.SetLogger(a.logger)

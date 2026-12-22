@@ -386,7 +386,7 @@ func (h *Handler) testProviderKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	valid, _, errMsg := h.probeUpstream(r.Context(), provider.BaseURL, key.Key, "", provider.UseProxy, customheaders.Config{Enabled: provider.UseCustomHeaders, Headers: provider.CustomHeaders}, provider.AllowPrivateNetwork)
+	valid, _, errMsg := h.probeUpstream(r.Context(), provider.BaseURL, key.Key, "", provider.UseProxy, customheaders.Config{Enabled: provider.UseCustomHeaders, Headers: provider.CustomHeaders}, provider.PrivateNetworkAllowed())
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"valid": valid,
@@ -417,7 +417,7 @@ func (h *Handler) fetchProviderModels(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "blocked baseUrl: "+err.Error())
 		return
 	} else if !provider.UseProxy {
-		if err := (outbound.Policy{AllowPrivate: provider.AllowPrivateNetwork}).CheckHost(r.Context(), u.Hostname()); err != nil {
+		if err := (outbound.Policy{AllowPrivate: provider.PrivateNetworkAllowed()}).CheckHost(r.Context(), u.Hostname()); err != nil {
 			apibase.WriteAPIError(w, http.StatusForbidden, "blocked baseUrl: "+err.Error())
 			return
 		}

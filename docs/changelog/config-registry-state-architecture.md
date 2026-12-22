@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 4：运行时私网权限不持久化
+
+- managed loopback provider 的私网管理探测权限改为进程内 overlay；不修改持久化 `Provider.AllowPrivateNetwork`，registry reload hook 在启用/解绑后重新计算并清除残留。
+
 ## 2026-12-22 — local engine 阶段 2 配置开关
 
 - `LocalEnginesConfig` 增加 `enabled`（omitempty），canonical YAML 支持 `enabled + engines`，同时保留直接 ID map/sequence 兼容解码；旧配置和空段行为不变。

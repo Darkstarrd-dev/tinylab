@@ -16,6 +16,7 @@
 package harness
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -126,7 +127,7 @@ func (s *Service) handleMCP(w http.ResponseWriter, r *http.Request) {
 					Error: &mcpError{Code: jsonrpcInvalidRequest, Message: "jsonrpc must be \"2.0\""}})
 				continue
 			}
-			if resp := s.dispatchMCP(&reqs[i]); resp != nil {
+			if resp := s.dispatchMCP(r.Context(), &reqs[i]); resp != nil {
 				responses = append(responses, *resp)
 			}
 		}
@@ -155,7 +156,7 @@ func (s *Service) handleMCP(w http.ResponseWriter, r *http.Request) {
 	if req.Method == "initialize" {
 		w.Header().Set("Mcp-Session-Id", newMcpSessionID())
 	}
-	resp := s.dispatchMCP(&req)
+	resp := s.dispatchMCP(r.Context(), &req)
 	if resp == nil {
 		// 通知：202 Accepted。
 		w.WriteHeader(http.StatusAccepted)
@@ -166,7 +167,7 @@ func (s *Service) handleMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 // dispatchMCP 分发单条请求；通知返回 nil（无响应）。
-func (s *Service) dispatchMCP(req *mcpRequest) *mcpResponse {
+func (s *Service) dispatchMCP(ctx context.Context, req *mcpRequest) *mcpResponse {
 	switch req.Method {
 	case "initialize":
 		return s.mcpInitialize(req)
@@ -177,7 +178,7 @@ func (s *Service) dispatchMCP(req *mcpRequest) *mcpResponse {
 	case "tools/list":
 		return s.mcpToolsList(req)
 	case "tools/call":
-		return s.mcpToolsCall(req)
+		return s.mcpToolsCall(ctx, req)
 	case "resources/list":
 		return s.mcpResourcesList(req)
 	case "resources/read":
@@ -228,7 +229,7 @@ func (s *Service) mcpToolsList(req *mcpRequest) *mcpResponse {
 
 // mcpToolsCall 执行工具：业务错误 → result.isError（MCP 规范），
 // 协议层错误（未知工具按规范也走 isError）→ result。
-func (s *Service) mcpToolsCall(req *mcpRequest) *mcpResponse {
+func (s *Service) mcpToolsCall(ctx context.Context, req *mcpRequest) *mcpResponse {
 	var params struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
@@ -246,7 +247,7 @@ func (s *Service) mcpToolsCall(req *mcpRequest) *mcpResponse {
 	if params.Arguments == nil {
 		params.Arguments = map[string]any{}
 	}
-	data, apiErr := s.CallTool(params.Name, params.Arguments)
+	data, apiErr := s.CallToolContext(ctx, params.Name, params.Arguments)
 	if apiErr != nil {
 		// 业务错误：isError=true + structuredContent 承载统一错误信封。
 		raw, _ := json.Marshal(apiErr)

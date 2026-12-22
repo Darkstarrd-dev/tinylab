@@ -151,6 +151,30 @@ func (f *fakeHarnessEngineView) stopCount() int {
 	return len(f.stopIDs)
 }
 
+type blockingHarnessEngineView struct {
+	*fakeHarnessEngineView
+	timeout time.Duration
+}
+
+func (b *blockingHarnessEngineView) LocalEngineControlTimeout(string) time.Duration {
+	return b.timeout
+}
+
+func (b *blockingHarnessEngineView) Start(ctx context.Context, _ string, _ ...localengine.StartOptions) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (b *blockingHarnessEngineView) Stop(ctx context.Context, _ string, _ ...bool) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (b *blockingHarnessEngineView) ShutdownAll(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 func callEngineMCP(t *testing.T, env *testEnv, name string, arguments map[string]any) map[string]any {
 	t.Helper()
 	w, out := doHarnessRequest(t, env, http.MethodPost, "/mcp", map[string]any{
@@ -484,5 +508,47 @@ func TestEngineUnknownIDIsNotFound(t *testing.T) {
 	w, body := doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/missing/status", nil, "")
 	if w.Code != http.StatusNotFound || errorCode(t, body) != ErrCodeNotFound {
 		t.Fatalf("unknown status = %d %v", w.Code, body)
+	}
+}
+
+func TestEngineLifecycleBudgetBoundsRESTAndMCP(t *testing.T) {
+	view := &blockingHarnessEngineView{fakeHarnessEngineView: newFakeHarnessEngineView(), timeout: 25 * time.Millisecond}
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+
+	restCalls := []struct {
+		name string
+		path string
+	}{
+		{name: "start", path: "/api/harness/engines/alpha/start"},
+		{name: "stop", path: "/api/harness/engines/alpha/stop"},
+		{name: "stop-all", path: "/api/harness/engines/stop-all"},
+	}
+	for _, tt := range restCalls {
+		t.Run("REST "+tt.name, func(t *testing.T) {
+			started := time.Now()
+			w, _ := doHarnessRequest(t, env, http.MethodPost, tt.path, nil, "")
+			if w.Code < 400 {
+				t.Fatalf("blocking lifecycle returned status %d", w.Code)
+			}
+			if elapsed := time.Since(started); elapsed > time.Second {
+				t.Fatalf("REST lifecycle ignored control budget: %v", elapsed)
+			}
+		})
+	}
+	for _, name := range []string{"engine_start", "engine_stop", "engine_stop_all"} {
+		t.Run("MCP "+name, func(t *testing.T) {
+			args := map[string]any{}
+			if name != "engine_stop_all" {
+				args["engineId"] = "alpha"
+			}
+			started := time.Now()
+			result := callEngineMCP(t, env, name, args)
+			if isError, _ := result["isError"].(bool); !isError {
+				t.Fatalf("blocking MCP lifecycle succeeded: %v", result)
+			}
+			if elapsed := time.Since(started); elapsed > time.Second {
+				t.Fatalf("MCP lifecycle ignored control budget: %v", elapsed)
+			}
+		})
 	}
 }

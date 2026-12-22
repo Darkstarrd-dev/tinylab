@@ -26,18 +26,23 @@ func (m *Manager) EnsureReady(ctx context.Context, providerID, modelID string) e
 	if !ok {
 		return nil
 	}
-	if m.isReadOnly() {
-		return ErrReadOnly
+	opts := StartOptions{ModelID: modelID}
+	if err := validateStartOptions(opts); err != nil {
+		return err
 	}
 
 	m.mu.Lock()
 	inst := m.instances[engineID]
-	ready := inst != nil && inst.process != nil && inst.state == StateReady && inst.modelID == modelID
+	ready := inst != nil && inst.process != nil && inst.state == StateReady &&
+		inst.modelID == modelID && inst.readyProof && !processChannelClosed(inst.processDone)
 	m.mu.Unlock()
 	if ready {
 		return nil
 	}
-	return m.Start(ctx, engineID, StartOptions{ModelID: modelID})
+	if m.isReadOnly() {
+		return ErrReadOnly
+	}
+	return m.Start(ctx, engineID, opts)
 }
 
 // LocalEngineColdStartBudget returns the bounded write-deadline budget for a
@@ -50,12 +55,41 @@ func (m *Manager) LocalEngineColdStartBudget(providerID, modelID string) time.Du
 	}
 	m.mu.Lock()
 	inst := m.instances[engineID]
-	ready := inst != nil && inst.process != nil && inst.state == StateReady && inst.modelID == modelID
+	ready := inst != nil && inst.process != nil && inst.state == StateReady &&
+		inst.modelID == modelID && inst.readyProof && !processChannelClosed(inst.processDone)
 	spec := m.engines[engineID]
 	m.mu.Unlock()
 	if ready {
 		return 0
 	}
+	return engineOperationBudget(spec)
+}
+
+// LocalEngineControlTimeout returns the common lifecycle budget used by
+// Harness start/stop operations. An empty engineID returns the largest budget
+// across all engines, which bounds stop-all without an unbounded context.
+func (m *Manager) LocalEngineControlTimeout(engineID string) time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if engineID != "" {
+		if spec, ok := m.engines[engineID]; ok {
+			return engineOperationBudget(spec)
+		}
+		return 0
+	}
+	var budget time.Duration
+	for _, spec := range m.engines {
+		if candidate := engineOperationBudget(spec); candidate > budget {
+			budget = candidate
+		}
+	}
+	if budget == 0 {
+		budget = engineOperationBudget(config.EngineSpec{})
+	}
+	return budget
+}
+
+func engineOperationBudget(spec config.EngineSpec) time.Duration {
 	startTimeout := spec.StartTimeoutSec
 	if startTimeout <= 0 {
 		startTimeout = config.DefaultLocalEngineStartTimeoutSec
@@ -76,6 +110,8 @@ func (m *Manager) ShutdownAll(ctx context.Context) error {
 	if m.isReadOnly() {
 		return ErrReadOnly
 	}
+	ctx, cancel := context.WithTimeout(ctx, m.LocalEngineControlTimeout(""))
+	defer cancel()
 	m.mu.Lock()
 	ids := make([]string, 0, len(m.instances))
 	for id := range m.instances {

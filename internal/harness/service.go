@@ -3757,6 +3757,12 @@ func (s *Service) TraceGet(id, format string) (*TraceGetResult, *APIError) {
 // CallTool 按工具名分发到对应实现（MCP tools/call 入口）。REST 端点
 // 直接调用各 Go 方法（获得更精确的 HTTP 语义）。
 func (s *Service) CallTool(name string, arguments map[string]any) (any, *APIError) {
+	return s.CallToolContext(context.Background(), name, arguments)
+}
+
+// CallToolContext is CallTool with request cancellation propagated to
+// lifecycle tools. The engine methods apply their own bounded control budget.
+func (s *Service) CallToolContext(ctx context.Context, name string, arguments map[string]any) (any, *APIError) {
 	// 参数经 JSON round-trip 转为目标类型（宽松、健壮）。
 	rebind := func(target any) *APIError {
 		raw, err := json.Marshal(arguments)
@@ -4006,18 +4012,18 @@ func (s *Service) CallTool(name string, arguments map[string]any) (any, *APIErro
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineStart(context.Background(), req)
+		return s.EngineStart(ctx, req)
 	case "engine_stop":
 		var req EngineStopRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineStop(context.Background(), req.EngineID)
+		return s.EngineStop(ctx, req.EngineID)
 	case "engine_stop_all":
 		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineStopAll(context.Background())
+		return s.EngineStopAll(ctx)
 	case "engine_logs":
 		var req EngineLogsRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {

@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 4：MCP 控制预算
+
+- MCP `tools/call` 通过 `CallToolContext` 传播请求 context；engine Start/Stop/StopAll 在共享实现中统一施加有限控制预算。
+
 ## 2026-12-22 — local engine Harness 控制面（阶段 3）
 
 - 新增 6 个 engine 工具及 REST/MCP 端点，经窄接口 `LocalEngineView` 复用 `localengine.Manager`；工具总数 33→39、资源总数 8→9、错误码 14→22。

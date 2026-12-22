@@ -13,12 +13,13 @@ import (
 )
 
 type fakeProcess struct {
-	mu      sync.Mutex
-	pid     uint32
-	stopped bool
-	closed  bool
-	waitCh  chan struct{}
-	stopErr error
+	mu       sync.Mutex
+	pid      uint32
+	stopped  bool
+	closed   bool
+	waitCh   chan struct{}
+	stopErr  error
+	exitOnce sync.Once
 }
 
 func newFakeProcess(pid uint32) *fakeProcess {
@@ -29,16 +30,25 @@ func (p *fakeProcess) PID() uint32 { return p.pid }
 
 func (p *fakeProcess) Stop(context.Context) error {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.stopped {
+		p.mu.Unlock()
 		return p.stopErr
 	}
 	if p.stopErr != nil {
+		p.mu.Unlock()
 		return p.stopErr
 	}
 	p.stopped = true
-	close(p.waitCh)
+	p.mu.Unlock()
+	p.exitOnce.Do(func() { close(p.waitCh) })
 	return nil
+}
+
+func (p *fakeProcess) exit() {
+	p.mu.Lock()
+	p.stopped = true
+	p.mu.Unlock()
+	p.exitOnce.Do(func() { close(p.waitCh) })
 }
 
 func (p *fakeProcess) Wait(ctx context.Context) error {
@@ -107,12 +117,41 @@ type fakeProbe struct {
 	mu     sync.Mutex
 	status PortStatus
 	err    error
+	fn     func(string, int) (PortStatus, error)
 }
 
-func (p *fakeProbe) Probe(context.Context, string, int) (PortStatus, error) {
+func (p *fakeProbe) Probe(_ context.Context, host string, port int) (PortStatus, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.status, p.err
+	fn := p.fn
+	status, err := p.status, p.err
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(host, port)
+	}
+	return status, err
+}
+
+func activeProcessStatus(starter *fakeStarter, _ string, port int) (PortStatus, error) {
+	starter.mu.Lock()
+	defer starter.mu.Unlock()
+	for i, process := range starter.processes {
+		if i >= len(starter.calls) || starter.calls[i].Engine.Port != port {
+			continue
+		}
+		if !process.isStopped() {
+			return PortStatus{Occupied: true, PID: process.PID()}, nil
+		}
+	}
+	return PortStatus{}, nil
+}
+
+func ownedProcessStatus(starter *fakeStarter, _ string, port int) (PortStatus, error) {
+	starter.mu.Lock()
+	defer starter.mu.Unlock()
+	if len(starter.processes) > 0 && len(starter.calls) > 0 && starter.calls[0].Engine.Port == port {
+		return PortStatus{Occupied: true, PID: starter.processes[0].PID()}, nil
+	}
+	return PortStatus{}, nil
 }
 
 func (p *fakeProbe) set(status PortStatus) {
@@ -143,6 +182,9 @@ func testSpec(t *testing.T, id string, port int, group string) config.EngineSpec
 }
 
 func newTestManager(starter *fakeStarter, probe *fakeProbe, options ...Option) *Manager {
+	if probe.fn == nil && probe.err == nil && probe.status == (PortStatus{}) {
+		probe.fn = func(host string, port int) (PortStatus, error) { return activeProcessStatus(starter, host, port) }
+	}
 	options = append([]Option{
 		WithStarter(starter),
 		WithPortProbe(probe),
@@ -325,5 +367,229 @@ func TestBoundedLogAndStructuredOverrides(t *testing.T) {
 	}
 	if _, err := applyOverrides(nil, nil, map[string]string{"--model": "new"}); !errors.Is(err, ErrInvalidOverride) {
 		t.Fatalf("disallowed override error = %v", err)
+	}
+}
+
+func TestMakeLaunchProfileEnvWithEmptySpecEnv(t *testing.T) {
+	spec := testSpec(t, "env", 19121, "env")
+	spec.Env = nil
+	profile := spec.Profiles["default"]
+	profile.Env = map[string]string{"PROFILE_ONLY": "yes"}
+	spec.Profiles["default"] = profile
+	launch, err := makeLaunch("env", spec, StartOptions{})
+	if err != nil {
+		t.Fatalf("makeLaunch with profile-only env: %v", err)
+	}
+	if launch.Env["PROFILE_ONLY"] != "yes" {
+		t.Fatalf("profile env was lost: %+v", launch.Env)
+	}
+}
+
+func TestManagerDoFlightPanicReleasesWaiters(t *testing.T) {
+	manager := NewManager()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	leader := make(chan error, 1)
+	go func() {
+		leader <- manager.doFlight(context.Background(), "panic", func() error {
+			close(entered)
+			<-release
+			panic("boom")
+		})
+	}()
+	<-entered
+	follower := make(chan error, 1)
+	go func() {
+		follower <- manager.doFlight(context.Background(), "panic", func() error { return nil })
+	}()
+	// Let the follower join the existing flight before releasing the leader.
+	time.Sleep(30 * time.Millisecond)
+	close(release)
+	for name, result := range map[string]<-chan error{"leader": leader, "follower": follower} {
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatalf("%s received nil after panic", name)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s remained stuck after panic", name)
+		}
+	}
+	manager.mu.Lock()
+	_, exists := manager.flights["panic"]
+	manager.mu.Unlock()
+	if exists {
+		t.Fatal("panic left a singleflight entry behind")
+	}
+	if err := manager.doFlight(context.Background(), "panic", func() error { return nil }); err != nil {
+		t.Fatalf("subsequent flight was not released: %v", err)
+	}
+}
+
+func TestManagerRelativeWorkingDirAndRequiredPaths(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake.exe"), []byte("fake"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "model"), []byte("model"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeWorkingDir, err := filepath.Rel(cwd, bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := config.EngineSpec{
+		ID: "relative", Executable: "fake.exe", WorkingDir: relativeWorkingDir,
+		Host: "127.0.0.1", Port: 19122, StartTimeoutSec: 1,
+		HealthCheck:   config.HealthCheckSpec{Type: "tcp", IntervalMs: 1},
+		RequiredPaths: []string{"model"}, Profiles: config.ProfileMap{"default": {}},
+	}
+	launch, err := makeLaunch("relative", spec, StartOptions{})
+	if err != nil {
+		t.Fatalf("relative makeLaunch: %v", err)
+	}
+	if launch.Engine.WorkingDir != bin || launch.Engine.Executable != filepath.Join(bin, "fake.exe") {
+		t.Fatalf("relative paths were duplicated: workingDir=%q executable=%q", launch.Engine.WorkingDir, launch.Engine.Executable)
+	}
+	if len(launch.Engine.RequiredPaths) != 1 || launch.Engine.RequiredPaths[0] != filepath.Join(bin, "model") {
+		t.Fatalf("requiredPaths = %+v", launch.Engine.RequiredPaths)
+	}
+	if err := Preflight(spec); err != nil {
+		t.Fatalf("relative Preflight: %v", err)
+	}
+}
+
+func TestManagerControlCharactersRejectBeforeOldStop(t *testing.T) {
+	tests := []struct {
+		name string
+		opts StartOptions
+	}{
+		{name: "model NUL", opts: StartOptions{ModelID: "bad\x00model"}},
+		{name: "model newline", opts: StartOptions{ModelID: "bad\nmodel"}},
+		{name: "override value", opts: StartOptions{Overrides: map[string]string{"--model": "bad\x00value"}}},
+		{name: "override key", opts: StartOptions{Overrides: map[string]string{"--model\n": "value"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			starter := &fakeStarter{}
+			manager := newTestManager(starter, &fakeProbe{})
+			spec := testSpec(t, "control", 19123, "control")
+			if err := manager.Register(spec); err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.Start(context.Background(), "control"); err != nil {
+				t.Fatal(err)
+			}
+			tt.opts.ForceSwitch = true
+			if err := manager.Start(context.Background(), "control", tt.opts); err == nil {
+				t.Fatal("invalid control-character input was accepted")
+			}
+			if starter.process(0).isStopped() {
+				t.Fatal("old instance was stopped before input validation")
+			}
+		})
+	}
+}
+
+func TestManagerSameGroupSamePortForceSwitch(t *testing.T) {
+	starter := &fakeStarter{}
+	probe := &fakeProbe{fn: func(host string, port int) (PortStatus, error) {
+		return activeProcessStatus(starter, host, port)
+	}}
+	manager := newTestManager(starter, probe)
+	first := testSpec(t, "first", 19124, "shared")
+	second := testSpec(t, "second", 19124, "shared")
+	if err := manager.Register(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Register(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(context.Background(), "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(context.Background(), "second", StartOptions{ForceSwitch: true}); err != nil {
+		t.Fatalf("same-group forceSwitch was blocked by managed port owner: %v", err)
+	}
+	if !starter.process(0).isStopped() || starter.process(1).isStopped() {
+		t.Fatalf("forceSwitch process states = (%v, %v)", starter.process(0).isStopped(), starter.process(1).isStopped())
+	}
+	if state, _ := manager.Get("second"); state.State != StateReady {
+		t.Fatalf("second state = %s", state.State)
+	}
+}
+
+func TestManagerHealthPortProbeFailuresAreNotReady(t *testing.T) {
+	tests := []struct {
+		name  string
+		probe func(*fakeStarter) func(string, int) (PortStatus, error)
+	}{
+		{name: "probe error", probe: func(starter *fakeStarter) func(string, int) (PortStatus, error) {
+			return func(string, int) (PortStatus, error) {
+				if starter.callCount() == 0 {
+					return PortStatus{}, nil
+				}
+				return PortStatus{}, errors.New("port probe failed")
+			}
+		}},
+		{name: "not occupied", probe: func(*fakeStarter) func(string, int) (PortStatus, error) {
+			return func(string, int) (PortStatus, error) { return PortStatus{}, nil }
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			starter := &fakeStarter{}
+			probe := &fakeProbe{fn: tt.probe(starter)}
+			manager := newTestManager(starter, probe)
+			if err := manager.Register(testSpec(t, "health", 19125, "health")); err != nil {
+				t.Fatal(err)
+			}
+			if err := manager.Start(context.Background(), "health"); err == nil {
+				t.Fatal("Start returned nil without port ownership proof")
+			}
+			if state, _ := manager.Get("health"); state.State == StateReady {
+				t.Fatalf("state = %s after failed port proof", state.State)
+			}
+		})
+	}
+}
+
+func TestManagerStartFailsWhenProcessExitsDuringStartup(t *testing.T) {
+	starter := &fakeStarter{}
+	probe := &fakeProbe{fn: func(host string, port int) (PortStatus, error) {
+		return ownedProcessStatus(starter, host, port)
+	}}
+	var manager *Manager
+	health := HealthCheckerFunc(func(context.Context, string, int, config.HealthCheckSpec) error {
+		starter.process(0).exit()
+		deadline := time.Now().Add(time.Second)
+		for {
+			state, _ := manager.Get("exit")
+			if state.PID == 0 {
+				return nil
+			}
+			if time.Now().After(deadline) {
+				return errors.New("watchProcess did not clear exited process")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+	manager = newTestManager(starter, probe, WithHealthChecker(health))
+	if err := manager.Register(testSpec(t, "exit", 19126, "exit")); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Start(context.Background(), "exit"); err == nil {
+		t.Fatal("Start returned nil after the process exited during startup")
+	}
+	if state, _ := manager.Get("exit"); state.State == StateReady {
+		t.Fatalf("state = %s after startup process exit", state.State)
 	}
 }

@@ -1,10 +1,12 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,17 +21,22 @@ import (
 )
 
 type fakeLocalEngineEnsurer struct {
-	mu      sync.Mutex
-	managed map[string]bool
-	err     error
-	budget  time.Duration
-	calls   []string
+	mu       sync.Mutex
+	managed  map[string]bool
+	err      error
+	budget   time.Duration
+	calls    []string
+	ensureFn func(context.Context, string, string) error
 }
 
-func (f *fakeLocalEngineEnsurer) EnsureReady(_ context.Context, providerID, modelID string) error {
+func (f *fakeLocalEngineEnsurer) EnsureReady(ctx context.Context, providerID, modelID string) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, providerID+"/"+modelID)
+	ensureFn := f.ensureFn
 	f.mu.Unlock()
+	if ensureFn != nil {
+		return ensureFn(ctx, providerID, modelID)
+	}
 	return f.err
 }
 
@@ -207,5 +214,83 @@ func TestLocalEngineColdStartSetsBoundedWriteDeadlineBeforeEnsureReady(t *testin
 	}
 	if remaining := time.Until(w.deadlines[len(w.deadlines)-1]); remaining <= 0 || remaining > time.Second {
 		t.Fatalf("cold-start deadline is not bounded to the requested budget: %v", remaining)
+	}
+}
+
+func TestLocalEngineNoKeyNonStreamPassesLargeResponse(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 2<<20)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		w.WriteHeader(http.StatusOK)
+		for offset := 0; offset < len(payload); offset += 32 * 1024 {
+			end := offset + 32*1024
+			if end > len(payload) {
+				end = len(payload)
+			}
+			_, _ = w.Write(payload[offset:end])
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := localEngineTestConfig(upstream.URL)
+	cfg.Providers = cfg.Providers[:1]
+	cfg.Providers[0].Keys = []config.Key{{ID: "disabled", Key: "sk-disabled", IsActive: false}}
+	cfg.Combos = nil
+	cfg.QuickSlots = nil
+	h, _ := newLocalEngineTestHandler(cfg)
+	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{managed: map[string]bool{"local": true}})
+	body := []byte(`{"model":"local/m1"}`)
+	req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+	w := httptest.NewRecorder()
+	ok, _ := h.forwardWithRetry(w, req, "local", "m1", "/v1/chat/completions", body, map[string]any{"model": "m1"}, false, 0, "", "Local", combo.EntryFormatOpenAI, "", "")
+	if !ok || w.Code != http.StatusOK {
+		t.Fatalf("forward result ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
+	}
+	if !bytes.Equal(w.Body.Bytes(), payload) {
+		t.Fatalf("non-streaming body was truncated: got=%d want=%d", w.Body.Len(), len(payload))
+	}
+	if got := w.Header().Get("Content-Length"); got != strconv.Itoa(len(payload)) {
+		t.Fatalf("Content-Length = %q, want %d", got, len(payload))
+	}
+}
+
+func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
+			cfg := localEngineTestConfig("http://127.0.0.1:1")
+			cfg.Providers = cfg.Providers[1:]
+			cfg.Combos = nil
+			cfg.QuickSlots = nil
+			ensurer := &fakeLocalEngineEnsurer{
+				managed: map[string]bool{"ordinary": true}, budget: 30 * time.Millisecond,
+				ensureFn: func(ctx context.Context, _, _ string) error {
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			}
+			h, _ := newLocalEngineTestHandler(cfg)
+			h.SetLocalEngineEnsurer(ensurer)
+			body := []byte(`{"model":"m1"}`)
+			parsed := map[string]any{"model": "m1"}
+			if stream {
+				body = []byte(`{"model":"m1","stream":true}`)
+				parsed["stream"] = true
+			}
+			req := httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+			w := &deadlineRecordingWriter{ResponseRecorder: httptest.NewRecorder()}
+			started := time.Now()
+			ok, _ := h.forwardWithRetry(w, req, "ordinary", "m1", "/v1/chat/completions", body, parsed, stream, 0, "", "Ordinary", combo.EntryFormatOpenAI, "", "")
+			if !ok || w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("forward result ok=%v status=%d body=%s", ok, w.Code, w.Body.String())
+			}
+			if elapsed := time.Since(started); elapsed > time.Second {
+				t.Fatalf("EnsureReady ignored cold-start budget: %v", elapsed)
+			}
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			if len(w.deadlines) < 2 || !w.deadlines[0].IsZero() || w.deadlines[len(w.deadlines)-1].IsZero() {
+				t.Fatalf("cold-start deadlines = %+v", w.deadlines)
+			}
+		})
 	}
 }

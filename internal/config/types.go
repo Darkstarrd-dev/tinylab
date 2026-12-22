@@ -191,6 +191,23 @@ type Provider struct {
 	// management probes and model fetches reject private targets via the
 	// outbound SSRF policy.
 	AllowPrivateNetwork bool `yaml:"allowPrivateNetwork,omitempty" json:"allowPrivateNetwork,omitempty"`
+	// runtimeAllowPrivateNetwork is an app-only overlay for a managed local
+	// engine. It is deliberately unexported so YAML/JSON persistence cannot
+	// accidentally turn a runtime loopback permission into a saved capability.
+	runtimeAllowPrivateNetwork bool
+}
+
+// PrivateNetworkAllowed reports the effective management-probe policy. The
+// persistent explicit opt-in and the non-persisted local-engine overlay are
+// ORed; callers must not persist the overlay as AllowPrivateNetwork.
+func (p Provider) PrivateNetworkAllowed() bool {
+	return p.AllowPrivateNetwork || p.runtimeAllowPrivateNetwork
+}
+
+// SetRuntimeAllowPrivateNetwork sets only the process-local overlay. It does
+// not alter the user-configured AllowPrivateNetwork field.
+func (p *Provider) SetRuntimeAllowPrivateNetwork(allowed bool) {
+	p.runtimeAllowPrivateNetwork = allowed
 }
 
 // IsNIM reports whether this provider should use the NIM-specific key rotation

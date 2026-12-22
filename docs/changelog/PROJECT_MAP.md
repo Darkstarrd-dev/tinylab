@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 4：独立审查修复
+
+- 同步 `internal/localengine`、`internal/proxy`、`internal/app`、`internal/config`、`internal/registry` 和 `internal/harness` 的审查修复，以及对应 fake/httptest/TestHelperProcess 回归测试和独立 harness 文档边界。
+
 ## 2026-12-22 — local engine 阶段 3：Harness 控制面与最终验证
 
 - `internal/harness` 新增 `engines.go`/`engines_test.go`，通过 `LocalEngineView` 接入 Manager，暴露 6 个 engine REST/MCP 工具、`tinylab://engines` 和只读 `availability.engineState`；工具 33→39、资源 8→9、错误码 14→22。

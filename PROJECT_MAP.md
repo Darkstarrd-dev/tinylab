@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-22，local engine 阶段 3）：** Harness Through `LocalEngineView` 暴露 6 个 engine REST/MCP 工具、`tinylab://engines` 和只读 `availability.engineState`；启停复用 Manager 的 preflight/互斥组/Job Object/外部进程保护，readOnly 或控制关闭时启停 403。工具 33→39、资源 8→9、错误码 14→22；仅 fake/httptest/TestHelperProcess 验证，不触碰 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-22，local engine 阶段 4 审查修复）：** 保留阶段 1–3 的 6 个 engine REST/MCP 工具和只读 `availability.engineState`；补齐 preflight/env/panic、健康所有权证明、同组 forceSwitch、相对路径、非流式完整透传、运行时私网权限清理及 REST/MCP 有界生命周期上下文。仅 fake/httptest/TestHelperProcess 验证，不触碰 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
@@ -928,9 +928,9 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 ---
 
 
-## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1/2/3）
+## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1/2/3/4）
 
-架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。阶段 1 提供内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；阶段 2 由 app 按 `enabled` 装配，proxy 通过窄接口调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`；阶段 3 由 Harness 通过 `LocalEngineView` 复用同一 Manager 控制面。不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
+架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。阶段 1 提供内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；阶段 2 由 app 按 `enabled` 装配，proxy 通过窄接口调用 `EnsureReady`，app 关闭时调用 `ShutdownAll`；阶段 3 由 Harness 通过 `LocalEngineView` 复用同一 Manager 控制面；阶段 4 修复 ready proof、preflight 路径/输入、单flight panic 清理和生命周期预算。不实现 Idle Auto-Unload、Web UI 或真实 infernix/basalt 启动。
 
 | 文件 | 职责 |
 |---|---|
@@ -938,7 +938,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | `ensure.go` / `ensure_test.go` | provider→engine 绑定快路径、`EnsureReady`、冷启动预算与 `ShutdownAll`；未绑定 provider zero-work 且只停止自身管理进程 |
 | `preflight.go` / `probe.go` | 目标路径/override preflight、仅回环 HTTP/TCP 健康探活及只读端口占用诊断 |
 | `runner_windows.go` / `port_owner_windows.go` | CREATE_SUSPENDED 创建、独立 Job/KILL_ON_JOB_CLOSE、TerminateJobObject 等待、TCP owner PID 查询 |
-| `manager_test.go` / `runner_windows_test.go` | 纯内存并发测试及仅 TestHelperProcess 的 Windows 进程树/外部端口集成测试 |
+| `manager_test.go` / `ensure_test.go` / `runner_windows_test.go` | 纯内存状态机、panic/ready proof/路径/同组切换回归及仅 TestHelperProcess 的 Windows 进程树/外部端口集成测试 |
 
 ---
 
@@ -1016,7 +1016,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | `docs/manuel/` | **当前/权威** | Docs 网页截图素材库：四级 `00_common/01_monitor/02_settings/03_playground/04_utility/05_gallery/06_demo`，`138 场景 × zh/en = 276 PNG + 276 WEBP(70) + 276 MD`，`PNG 2880×1800` + `WEBP 70` 平均 `902KB→81KB`（11:1），`generate.md` 方法沉淀（清单推导/拍摄/SEED/文档/转码/验收/变更清单），`README.md` 命名/视口/双语/验收（含 webp），`00_index.md` 138 清单（F1→F6），`scripts/capture.mjs`（`--base/--out/--live`，`headless:shell` 每场景 `navigateTo`/`pgSetMode`）+ `convert-webp.mjs`（`ffmpeg -quality 70` 优先，回退 `sharp`）+ `SEED.md`；来源 `index.html:66-92/app-router:9-26/app-demo:6-10/shortcuts:23-73` |
 | `docs/build-variants.md` | **当前/权威** | 构建变体矩阵（default/tray/webview/debug × playground/strip，13 产物，图标/体积） |
 | `docs/localengine-architecture.md` | **当前/阶段 1/2/3** | 本地引擎配置、状态机、所有权、Windows Job Object、Proxy/App 与 Harness 控制面安全边界 |
-| `docs/localengine-test-plan.md` | **用户独立 harness** | 假引擎已执行记录及后续手动实机矩阵/结果回填字段；不假设自动执行或回填 |
+| `docs/localengine-test-plan.md` | **用户独立 harness** | 仅用户独立执行步骤、实机矩阵与结果回填字段；不保留已执行结果，不假设自动执行或回填 |
 | `docs/jethub-architecture.md` | **与源码同步** | Free Hub（jethub）架构基线：落地形态与模块边界（`internal/jethub` + `internal/api/jethub` + `web/static/jethub.js`）、存储层、registry 桥接机制（前缀 + `APIType=jethub` + 账号→Keys 复用 rotation）、代理三个可选增强接口（`RequestAugmenter`/`RequestCustomizer`/`ResponseInterceptor` + `internal/upstreamerr` 类型化重试信号）、Qoder WASM 桥（31 导入/双返回布局/三大实测坑）、19 provider 端点-协议族-签名头族-积分矩阵、备份双向兼容格式、错误语义表（排队/计费/认证/重复）。含变更维护清单 |
 | `docs/jethub-upstream-sync.md` | **当前/常驻（周期性）** | Free Hub 上游同步计划（dsh-codearts-auth → TinyLab）：判定原则（搬/不搬 + 三条硬判据）、每轮 SOP（拉取/分诊/待办/实施/收口，命令级）、同步纪律（ref 允许 fetch/checkout、pin 语义、凭据形状→备份兼容、新增 provider 落地清单）、不搬清单、待办与实施记录（逐轮实施清单见轮次日志；R3-3 Gemini Code Assist provider（第 14 家，**R5 已整体移除**）；R3-4 zcode 双通道经用户决定不搬；**R4-0 账号卡片信息全量对齐（P0–P2，用户报障驱动）+ R4-1 删除 zcode「读本机客户端凭据」路径（BREAKING，用户决定）+ R4-2 3012 是 405 / 日期块非判据的订正**；**R7 MiniMax 国际版 + ModelScope + AutoClaw**；**R10 Codely 新 provider + ZCode 405/18 头/营销投放 + codearts 窗口 + cline 预算 + ModelScope 快照**）、轮次日志。当前 pin `9ffd65e`（R10 分诊与实施完成；master 87 + 分支 66 commits） |
 | `docs/archive/jethub-migration-plan.md` | **已完成/归档** | Jet Hub 插件移植实施计划——P1–P6 全部落地（提交链见其 §11 执行日志；实发推理 e2e 为唯一显式保留开放项，随时可补）。架构基线与变更维护入口见 [`docs/jethub-architecture.md`](jethub-architecture.md)（§13n/§13n.1/§18.2 为源码锚点正文） |
@@ -1195,6 +1195,7 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | 新增本地引擎核心管理器阶段 1 | localengine-architecture、config-registry-state | `internal/config/local_engines.go`、`internal/config/types.go`、`internal/localengine/`（manager/preflight/probe/Windows runner 及测试） |
 | 新增本地引擎 Proxy/App 集成阶段 2 | localengine-architecture、proxy-architecture、config-registry-state | `internal/app/app.go`、`internal/app/harness_server.go`、`internal/app/local_engine.go`、`internal/localengine/ensure.go`、`internal/proxy/{interfaces,handler,forward_retry,retry,upstream,local_engine}.go` 及 fake/httptest 测试 |
 | 新增本地引擎 Harness 控制面阶段 3 | harness-architecture、localengine-architecture | `internal/harness/{engines.go,engines_test.go,types.go,service.go,http_handler.go,mcp_handler.go}`、`internal/app/app.go` 及 fake/httptest/TestHelperProcess 测试 |
+| 本地引擎阶段 4 独立审查修复 | localengine-architecture、proxy-architecture、config-registry-state、harness-architecture | `internal/localengine/`、`internal/proxy/{forward_retry,local_engine}.go`、`internal/app/local_engine.go`、`internal/config/types.go`、`internal/registry/registry.go`、`internal/harness/{engines,service,mcp_handler}.go` 及对应 fake/httptest 回归测试 |
 
 ## 同步约束（重申）
 

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/localengine"
@@ -29,6 +30,25 @@ type LocalEngineView interface {
 	Start(context.Context, string, ...localengine.StartOptions) error
 	Stop(context.Context, string, ...bool) error
 	ShutdownAll(context.Context) error
+}
+
+const defaultEngineControlTimeout = 2 * time.Minute
+
+// localEngineControlTimeout is an optional manager capability. Fake views can
+// provide a short budget in blocking tests; the production Manager supplies
+// the same start/health budget used by proxy cold starts.
+type localEngineControlTimeout interface {
+	LocalEngineControlTimeout(engineID string) time.Duration
+}
+
+func (s *Service) engineControlContext(ctx context.Context, engineID string) (context.Context, context.CancelFunc) {
+	budget := defaultEngineControlTimeout
+	if view, ok := s.deps.LocalEngine.(localEngineControlTimeout); ok {
+		if configured := view.LocalEngineControlTimeout(engineID); configured > 0 {
+			budget = configured
+		}
+	}
+	return context.WithTimeout(ctx, budget)
 }
 
 // EngineListResponse 是 engine_list 的响应。Enabled/ControlEnabled 在 Manager
@@ -146,6 +166,8 @@ func (s *Service) EngineStart(ctx context.Context, req EngineStartRequest) (loca
 	if apiErr := s.checkEngineWrite(); apiErr != nil {
 		return localengine.Instance{}, apiErr
 	}
+	ctx, cancel := s.engineControlContext(ctx, req.EngineID)
+	defer cancel()
 	overrides := make(map[string]string, len(req.Overrides))
 	for key, value := range req.Overrides {
 		overrides[key] = value
@@ -172,6 +194,8 @@ func (s *Service) EngineStop(ctx context.Context, engineID string) (localengine.
 	if apiErr := s.checkEngineWrite(); apiErr != nil {
 		return localengine.Instance{}, apiErr
 	}
+	ctx, cancel := s.engineControlContext(ctx, engineID)
+	defer cancel()
 	err := s.deps.LocalEngine.Stop(ctx, engineID)
 	if err != nil && !errors.Is(err, localengine.ErrNotRunning) {
 		return localengine.Instance{}, engineLifecycleError(err, "stop", engineID)
@@ -188,6 +212,8 @@ func (s *Service) EngineStopAll(ctx context.Context) (*EngineListResponse, *APIE
 	if apiErr := s.checkEngineWrite(); apiErr != nil {
 		return nil, apiErr
 	}
+	ctx, cancel := s.engineControlContext(ctx, "")
+	defer cancel()
 	if err := s.deps.LocalEngine.ShutdownAll(ctx); err != nil && !errors.Is(err, localengine.ErrNotRunning) {
 		return nil, engineLifecycleError(err, "stop-all", "")
 	}

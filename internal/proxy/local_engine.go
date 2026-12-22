@@ -26,17 +26,20 @@ func (h *Handler) localEngineManaged(providerID string) bool {
 	return true
 }
 
-// prepareLocalEngineColdStart relaxes only a streaming response that actually
-// needs a start/switch. The deadline is bounded, not left open-ended; the
-// normal stream path clears it again after upstream headers arrive.
-func (h *Handler) prepareLocalEngineColdStart(w http.ResponseWriter, providerID, modelID string, isStream bool) {
-	if !isStream {
-		return
-	}
+// localEngineColdStartBudget returns zero for an already-ready engine and a
+// finite budget only when this request actually needs a start/switch.
+func (h *Handler) localEngineColdStartBudget(providerID, modelID string) time.Duration {
 	budget := defaultLocalEngineColdStartWriteBudget
 	if cold, ok := h.localEngineEnsurer.(LocalEngineColdStartBudget); ok {
 		budget = cold.LocalEngineColdStartBudget(providerID, modelID)
 	}
+	return budget
+}
+
+// prepareLocalEngineColdStart relaxes a response that actually needs a
+// start/switch. The deadline is bounded, not left open-ended; streaming clears
+// it again after upstream headers arrive.
+func (h *Handler) prepareLocalEngineColdStart(w http.ResponseWriter, budget time.Duration) {
 	if budget <= 0 {
 		return
 	}

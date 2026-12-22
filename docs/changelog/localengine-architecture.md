@@ -1,3 +1,8 @@
+## 2026-12-22 — local engine 阶段 4：独立审查修复
+
+- 修复 profile env nil map、singleflight panic 清理、启动进程退出后的 ready 误判、健康后 port probe/所有权检查、同 exclusiveGroup 同端口 forceSwitch、相对 workingDir/requiredPaths 解析和 override/modelId 控制字符校验。
+- readOnly 不再阻止已 ready 推理；MCP/REST/STOP 生命周期统一传播 context 与有限预算。测试文档仅保留用户独立 harness 步骤和回填字段。
+
 ## 2026-12-22 — local engine 阶段 3：Harness 控制面
 
 - 新增 `internal/harness/engines.go` 的窄接口 `LocalEngineView` 和 6 个共享 Service 方法，REST 与 MCP 共用同一实现；app 在 Manager 实现该接口时注入，未启用控制时保持 nil。
