@@ -57,6 +57,11 @@ func TestEnableManagedLocalProviderNetwork(t *testing.T) {
 	if cfg.Providers[1].PrivateNetworkAllowed() || cfg.Providers[2].PrivateNetworkAllowed() {
 		t.Fatal("unbound or non-loopback provider policy was changed")
 	}
+	cfg.Providers[0].BaseURL = "http://192.168.1.20:19112"
+	enableManagedLocalProviderNetwork(cfg)
+	if cfg.Providers[0].PrivateNetworkAllowed() {
+		t.Fatal("BaseURL change to non-loopback retained private-network permission")
+	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

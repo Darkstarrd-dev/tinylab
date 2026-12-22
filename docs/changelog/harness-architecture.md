@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 5：provider_update reload
+
+- provider_update 保存并 reload 同一配置快照，触发 app reload hook；新增 BaseURL 与运行时私网权限重算回归测试。
+
 ## 2026-12-22 — local engine 阶段 4：MCP 控制预算
 
 - MCP `tools/call` 通过 `CallToolContext` 传播请求 context；engine Start/Stop/StopAll 在共享实现中统一施加有限控制预算。

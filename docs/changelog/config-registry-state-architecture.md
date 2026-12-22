@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 5：provider_update reload 权限重算
+
+- Harness provider_update 改用 saveConfigAndReload，BaseURL 变更后 reload hook 重算 runtimeAllowPrivateNetwork 并清除非 loopback 残留。
+
 ## 2026-12-22 — local engine 阶段 4：运行时私网权限不持久化
 
 - managed loopback provider 的私网管理探测权限改为进程内 overlay；不修改持久化 `Provider.AllowPrivateNetwork`，registry reload hook 在启用/解绑后重新计算并清除残留。

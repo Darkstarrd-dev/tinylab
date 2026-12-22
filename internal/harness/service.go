@@ -260,12 +260,27 @@ func (s *Service) checkFreeHubReady(p config.Provider) *APIError {
 }
 
 func (s *Service) saveConfig() *APIError {
+	return s.saveConfigWithReload(false)
+}
+
+// saveConfigAndReload persists a config snapshot and reloads that same
+// snapshot into the Registry. Provider updates use this path because runtime
+// overlays (notably the managed-local private-network policy) depend on the
+// updated BaseURL and must be recomputed before the next management probe.
+func (s *Service) saveConfigAndReload() *APIError {
+	return s.saveConfigWithReload(true)
+}
+
+func (s *Service) saveConfigWithReload(reload bool) *APIError {
 	if s.deps.SaveConfig == nil {
 		return NewAPIError(ErrCodeInternal, "config persistence is not wired")
 	}
 	cfg := s.deps.Reg.Config()
 	if err := s.deps.SaveConfig(&cfg); err != nil {
 		return NewAPIError(ErrCodeInternal, "failed to save config: "+err.Error())
+	}
+	if reload {
+		s.deps.Reg.Reload(&cfg)
 	}
 	return nil
 }
@@ -847,7 +862,7 @@ func (s *Service) ProviderUpdate(id string, patch ProviderPatch) (*ProviderDTO, 
 	if !s.deps.Reg.UpdateProvider(id, merged) {
 		return nil, NewAPIError(ErrCodeInternal, "update provider failed")
 	}
-	if err := s.saveConfig(); err != nil {
+	if err := s.saveConfigAndReload(); err != nil {
 		return nil, err
 	}
 	s.logf("provider updated: %s", id)

@@ -1,4 +1,4 @@
-> **最后核对（2026-12-22，local engine 阶段 4 审查修复）：** `Config.LocalEngines` 保持旧配置零损坏；managed loopback provider 的私网权限改为进程内 `runtimeAllowPrivateNetwork` overlay，不修改持久化 `AllowPrivateNetwork`，registry reload hook 在启用/解绑时重新计算并清除残留。过程叙述见 docs/changelog/config-registry-state-architecture.md。
+> **最后核对（2026-12-22，local engine 阶段 5 复查修复）：** `Config.LocalEngines` 保持旧配置零损坏；managed loopback provider 的私网权限仍是进程内 `runtimeAllowPrivateNetwork` overlay，不修改持久化 `AllowPrivateNetwork`。Harness `provider_update` 现在保存并 reload 同一配置快照，BaseURL 变更后 reload hook 重算权限并清除非 loopback 残留。过程叙述见 docs/changelog/config-registry-state-architecture.md。
 >
 > **最后核对（2026-09-07，删除后 QuickSlot/Playground 残留修复）：** `registry/combos.go::DeleteCombo` 成功路径补 `sweepStaleQuickSlotModelsLocked()`——删 combo 按名清 quickslot 引用（combo 名是 quickslot 存活判定口径之一），与 `DeleteProvider`/`DeleteModel` 的 `sweepStaleRefsLocked()` 对齐；`sweep_test.go` 新增 `TestDeleteComboSweepsQuickSlots`（删 c1 后 q1 无 `C1` 残留且 `SelectedIndex` 合法）。前端三处删模型路径（`providers-models.js::deleteModelDetail`/`batchKeepSelected`/`batchRemoveSelected`）与 `providers.js::deleteProviderFromList` 成功后无条件调 `renderHeaderQuickSlots()`——此前独立 Providers 页无 `#combo-list` 不触发 `renderEndpoint`，header 按钮残留已删模型名。
 >
@@ -71,7 +71,7 @@ AGENTS.md 不精确之处（以本文源码锚点为准）：
 
 `localEngines`（含 `enabled`）只属于 config 包的定义层；`internal/localengine` 的进程/状态所有权不持久化到 `state.yaml`，也不改变 registry/state 的既有边界。
 
- managed local engine 的 loopback 管理探测权限属于运行时 overlay：`Provider.runtimeAllowPrivateNetwork` 未导出，YAML/JSON 不序列化；`PrivateNetworkAllowed` 才是有效策略入口。`Registry.SetReloadHook` 在 reload 时由 app 重新计算 overlay，`Registry.Config` 的深拷贝会保留该进程内状态但不会把它写成持久化能力。
+ managed local engine 的 loopback 管理探测权限属于运行时 overlay：`Provider.runtimeAllowPrivateNetwork` 未导出，YAML/JSON 不序列化；`PrivateNetworkAllowed` 才是有效策略入口。`Registry.SetReloadHook` 在 reload 时由 app 重新计算 overlay，`Registry.Config` 的深拷贝会保留该进程内状态但不会把它写成持久化能力。Harness `provider_update` 使用 `saveConfigAndReload`，确保 BaseURL 从 loopback 改为非 loopback 私网地址后，reload hook 清除旧权限；改回 loopback 时重新授权。
 
 ### 3.2 所有权图
 

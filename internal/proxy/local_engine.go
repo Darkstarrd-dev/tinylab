@@ -37,8 +37,8 @@ func (h *Handler) localEngineColdStartBudget(providerID, modelID string) time.Du
 }
 
 // prepareLocalEngineColdStart relaxes a response that actually needs a
-// start/switch. The deadline is bounded, not left open-ended; streaming clears
-// it again after upstream headers arrive.
+// start/switch. The deadline is bounded, not left open-ended; non-streaming
+// clears it after EnsureReady, while streaming clears it after upstream headers.
 func (h *Handler) prepareLocalEngineColdStart(w http.ResponseWriter, budget time.Duration) {
 	if budget <= 0 {
 		return
@@ -48,6 +48,15 @@ func (h *Handler) prepareLocalEngineColdStart(w http.ResponseWriter, budget time
 	// cold-start budget, then install the finite budget.
 	_ = rc.SetWriteDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Now().Add(budget))
+}
+
+// clearLocalEngineColdStartWriteDeadline removes only the temporary deadline
+// installed for a cold start. It is called after readiness succeeds (or once
+// an upstream response exists), never for an ordinary unbound request.
+func (h *Handler) clearLocalEngineColdStartWriteDeadline(w http.ResponseWriter) {
+	if rc := http.NewResponseController(w); rc != nil {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 }
 
 func localEnginePlaceholder(provider config.Provider) *rotation.SelectedKey {

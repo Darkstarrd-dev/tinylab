@@ -187,6 +187,11 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 			writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
 			return true, reqID
 		}
+		if budget > 0 && !isStream {
+			// Non-streaming responses are buffered before the client write. A
+			// slow upstream body must not inherit the cold-start write deadline.
+			h.clearLocalEngineColdStartWriteDeadline(w)
+		}
 	}
 
 	// Inject stream_options.include_usage so upstreams that support it report
@@ -785,12 +790,11 @@ func (h *Handler) broadcastTokens(id string, input, output int, firstContentMs .
 //     字节进 trace 记录。
 func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *rotation.SelectedKey, at *attemptContext, resp *http.Response, netErr error, reqBody []byte, upstreamURL string, startTime time.Time) attemptResult {
 	latencyMs := time.Since(startTime).Milliseconds()
-	if at.state.localEngineNoKey && at.isStream {
+	if at.state.localEngineNoKey {
 		// The cold-start budget has done its job once the upstream response
-		// exists; do not truncate the established local SSE stream.
-		if rc := http.NewResponseController(w); rc != nil {
-			_ = rc.SetWriteDeadline(time.Time{})
-		}
+		// exists; do not truncate either an established SSE stream or a
+		// non-streaming response body.
+		h.clearLocalEngineColdStartWriteDeadline(w)
 	}
 	// 身份头（X-TinyLab-Provider/Key/Request-Id/Trace-Id）：钉选探活同样
 	// 对外暴露关联头——Harness 客户端可从响应直接拿到 traceId，无需等
@@ -827,10 +831,14 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		w.WriteHeader(resp.StatusCode)
 		cw := &cappedWriter{max: maxCapturedBodyBytes}
 		mw := io.MultiWriter(cw, flushWriter{w: w})
-		_, _ = io.Copy(mw, resp.Body)
+		_, copyErr := io.Copy(mw, resp.Body)
 		status := "success"
 		errMsg := ""
-		if resp.StatusCode >= 400 {
+		if copyErr != nil {
+			status = "error"
+			errMsg = copyErr.Error()
+			h.logger.Error("local engine stream response copy failed: %v", copyErr)
+		} else if resp.StatusCode >= 400 {
 			status = "error"
 			errMsg = clipStr(string(cw.buf), 500)
 		}
@@ -844,8 +852,12 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 	errMsg := ""
 	cw := &cappedWriter{max: maxCapturedBodyBytes}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(io.MultiWriter(w, cw), resp.Body)
-	if resp.StatusCode >= 400 {
+	_, copyErr := io.Copy(io.MultiWriter(w, cw), resp.Body)
+	if copyErr != nil {
+		status = "error"
+		errMsg = copyErr.Error()
+		h.logger.Error("local engine non-stream response copy failed: %v", copyErr)
+	} else if resp.StatusCode >= 400 {
 		status = "error"
 		errMsg = clipStr(string(cw.buf), 500)
 	}

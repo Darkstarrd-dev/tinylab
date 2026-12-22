@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 5：非流式 deadline 与 copy 错误复查
+
+- EnsureReady 成功后非流式临时写 deadline 立即清除；存在上游响应时两类本地透传也清除，io.Copy 错误记录为错误 usage/trace。
+
 ## 2026-12-22 — local engine 阶段 4：非流式透传与统一预算
 
 - 修复本地无 Key 非流式响应的 1 MiB 截断及 Content-Length 不一致问题；只有 usage/trace 捕获前段有界，完整 body 原样写回。

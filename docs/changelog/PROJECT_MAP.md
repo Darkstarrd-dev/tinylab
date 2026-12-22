@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 5：复查修复同步
+
+- 同步非流式 deadline/copy 错误修复、provider_update reload 权限重算及新增测试文件。
+
 ## 2026-12-22 — local engine 阶段 4：独立审查修复
 
 - 同步 `internal/localengine`、`internal/proxy`、`internal/app`、`internal/config`、`internal/registry` 和 `internal/harness` 的审查修复，以及对应 fake/httptest/TestHelperProcess 回归测试和独立 harness 文档边界。

@@ -1,3 +1,7 @@
+## 2026-12-22 — local engine 阶段 5：复查修复
+
+- 补齐非流式冷启动 deadline 清理、透传 copy 错误记录和 provider_update reload 后的运行时私网权限重算。
+
 ## 2026-12-22 — local engine 阶段 4：独立审查修复
 
 - 修复 profile env nil map、singleflight panic 清理、启动进程退出后的 ready 误判、健康后 port probe/所有权检查、同 exclusiveGroup 同端口 forceSwitch、相对 workingDir/requiredPaths 解析和 override/modelId 控制字符校验。
