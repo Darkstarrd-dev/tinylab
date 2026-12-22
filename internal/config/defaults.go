@@ -98,6 +98,7 @@ func FinalizeGalleryExcludeConfig(g *GalleryExcludeConfig) {
 // model quota types. raw is the original YAML bytes (used to detect whether
 // enablePlayground was explicitly set in the file).
 func finalizeConfig(cfg *Config, raw []byte) *Config {
+	FinalizeLocalEngines(&cfg.LocalEngines)
 	if cfg.Port == 0 {
 		cfg.Port = 20128
 	}

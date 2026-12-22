@@ -1,4 +1,4 @@
-> **最后核对（2026-12-20，feat/freehub-adjust 阶段 A —— WebHub 移除）：** `persistence.go::IsBridgedAPIType` 仅剩 `jethub`（桥接 Provider 不落盘 config.yaml 的行为不变，jethub case 保留）；`paths.go::ResolveWebHubDir` 已删除。`{configDir}/webhub/` 磁盘数据保留、可手动清理。上一轮（Harness 配置扩展 + 桥接 Provider 落盘剥离 + token 静态加密）过程叙述见 docs/changelog/config-registry-state-architecture.md。
+> **最后核对（2026-12-22，local engine 阶段 1）：** `Config.LocalEngines` 及 `local_engines.go` 为可选严格校验配置，旧配置零损坏；运行时所有权仅属 `internal/localengine`，不写 state.yaml。过程叙述见 docs/changelog/config-registry-state-architecture.md。
 >
 > **最后核对（2026-09-07，删除后 QuickSlot/Playground 残留修复）：** `registry/combos.go::DeleteCombo` 成功路径补 `sweepStaleQuickSlotModelsLocked()`——删 combo 按名清 quickslot 引用（combo 名是 quickslot 存活判定口径之一），与 `DeleteProvider`/`DeleteModel` 的 `sweepStaleRefsLocked()` 对齐；`sweep_test.go` 新增 `TestDeleteComboSweepsQuickSlots`（删 c1 后 q1 无 `C1` 残留且 `SelectedIndex` 合法）。前端三处删模型路径（`providers-models.js::deleteModelDetail`/`batchKeepSelected`/`batchRemoveSelected`）与 `providers.js::deleteProviderFromList` 成功后无条件调 `renderHeaderQuickSlots()`——此前独立 Providers 页无 `#combo-list` 不触发 `renderEndpoint`，header 按钮残留已删模型名。
 >
@@ -68,6 +68,8 @@ AGENTS.md 不精确之处（以本文源码锚点为准）：
 | `state.yaml` 持久化与去抖编排 | `state` 包（`Manager`） | `manager.go` | 磁盘文件 |
 
 **关键约束：** rotation 经 `KeyStateProvider` 接口（`GetKeyState`，由 `*registry.Registry` 结构性满足）取得 `*keystate.KeyRuntimeState` 后只**可变**、不拥有（rotation-architecture.md §3.3）；combo 经由各自的 resolver 持有 `comboState`，只在状态变更后触发持久化回调。config 全包无自有并发锁（见第 19 节），调用方负责串行化配置读写。
+
+`localEngines` 只属于 config 包的定义层；`internal/localengine` 的进程/状态所有权不持久化到 `state.yaml`，也不改变 registry/state 的既有边界。
 
 ### 3.2 所有权图
 

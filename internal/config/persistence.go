@@ -200,6 +200,9 @@ func decodeConfig(data []byte, cfg *Config) (migrated bool, err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if derr := dec.Decode(cfg); derr == nil {
+		if err := ValidateLocalEngines(&cfg.LocalEngines); err != nil {
+			return false, err
+		}
 		return false, nil
 	} else {
 		// Strict failed. Parse into a generic map (lenient) so we can
@@ -227,6 +230,9 @@ func decodeConfig(data []byte, cfg *Config) (migrated bool, err error) {
 			// Still failing after stripping — a non-deprecated unknown field
 			// remains; surface that error.
 			return false, serr
+		}
+		if err := ValidateLocalEngines(&cfg.LocalEngines); err != nil {
+			return false, err
 		}
 		return true, nil
 	}
@@ -339,6 +345,9 @@ func stripPath(root map[string]any, path []string) bool {
 // If both rename and direct write fail, Save returns an error and the pending
 // changes live only in .tmp until Load applies them.
 func Save(path string, cfg *Config) error {
+	if err := ValidateLocalEngines(&cfg.LocalEngines); err != nil {
+		return fmt.Errorf("invalid localEngines config: %w", err)
+	}
 	marshalCfg := cfg
 	if cfg.Security.PasswordEnabled && cfg.Security.EncryptionKey != "" {
 		var err error

@@ -1,3 +1,8 @@
+## 2026-12-22 — local engine 阶段 1 配置层
+
+- `Config.LocalEngines`/`local_engines.go` 增加可选 EngineSpec/ProfileSpec 模型、严格 unknown-field 和 loopback/port/override 校验，以及旧配置零值兼容与空段 omitempty 测试。
+- `persistence.go` 的严格解码和 Save 增加 localEngines 校验；`defaults.go` 只填 host/timeout/health 零值，不选择真实引擎或端口。运行时状态不写 state.yaml。
+
 ## 2026-12-20 — feat/freehub-adjust 阶段 A：WebHub 移除（本文档同轮）
 
 - IsBridgedAPIType 仅剩 jethub（桥接 Provider 不落盘行为不变）；ResolveWebHubDir 删除；{configDir}/webhub/ 磁盘数据保留可手动清理。 详见 docs/changelog/PROJECT_MAP.md 同轮条目。

@@ -532,6 +532,7 @@ type Config struct {
 	AnySearch          AnySearchConfig      `yaml:"anySearch,omitempty" json:"anySearch,omitempty"`
 	Trace              TraceConfig          `yaml:"trace" json:"trace"`
 	Harness            HarnessConfig        `yaml:"harness,omitempty" json:"harness,omitempty"`
+	LocalEngines       LocalEnginesConfig   `yaml:"localEngines,omitempty" json:"localEngines,omitempty"`
 	ImageSaveDir       string               `yaml:"imageSaveDir,omitempty" json:"imageSaveDir,omitempty"`
 	DocDir             string               `yaml:"docDir,omitempty" json:"docDir,omitempty"`
 	GamesDir           string               `yaml:"gamesDir,omitempty" json:"gamesDir,omitempty"`

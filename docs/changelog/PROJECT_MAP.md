@@ -1,3 +1,9 @@
+## 2026-12-22 — local engine 阶段 1
+
+- 新增 `internal/config/local_engines.go`、`Config.LocalEngines` 及严格兼容测试；新增 `internal/localengine` 内存状态机、所有权、singleflight/group、环形日志、loopback probe 和 Windows Job Object runner。
+- Windows runner 使用 CreateProcess 挂起创建、独立 Job、KILL_ON_JOB_CLOSE 和 TerminateJobObject；测试仅使用 TestHelperProcess 和动态 loopback 端口，未触碰现有 infernix/basalt/8080。
+- 同步 `PROJECT_MAP.md` §3/§13t/§19/§24、`docs/localengine-architecture.md`、`docs/localengine-test-plan.md` 和 config 架构文档。实机流程仅供用户独立 harness 手动回填。
+
 ## 2026-12-21 — Text Review Step2 去重区改造（五按钮行 + 块级选择 + 首现/后现对比 + 不透明表头）
 
 - `web/static/utility/editor/editor_textreview_step2.js`：Dedup Scan 按钮从去重区单独一行移入顶部 `tr-s2-controls2` 按钮行 AI Split 右侧（五按钮单行：Edit Patterns/Auto Detect/Re-split/AI Split/Dedup Scan；无报告时 `#tr-s2-dedup` 为空不占高度，报告区 rescan 按钮移除）；报告块新增 REMOVE 勾选列（`trS2DedupSel`，默认全勾选，取消勾选行 `.tr-row-dim` 压暗）；点击报告行 `trS2ShowDedupBlock(idx)` 在右侧面板上下分两块对比该块首现（保留）/后现（待删）（`#tr-s2-dedup-cmp`，未勾选块后现半区标题标注「将保留」），与章节表高亮互斥，`trS2CloseDedupCmp` 负责还原（章节行点击/重扫/应用/丢弃时调用）；`trStep2DedupApply` 把未勾选块作为 `discardBlocks` 传入 `applyDedup`。

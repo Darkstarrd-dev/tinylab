@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-21，Text Review Step2 去重区改造）：** Dedup Scan 入口移入顶部按钮行（Edit Patterns/Auto Detect/Re-split/AI Split/Dedup Scan 五按钮单行，不再单独占行）；报告块级勾选选择——未勾选块经 `editor_textreview_dedup.js::applyDedup` 新 `discardBlocks` 选项保留（首轮按块精确身份、不动点复扫轮按后现副本归一化内容签名过滤，用户保留块不被误删；广告行清除不受影响）；点击报告行右侧面板上下分块对比该块首现（保留）/后现（待删）（`trS2ShowDedupBlock`）；`.tr-preview-table th` sticky 背景 `var(--glass-bg)`→`var(--bg)` 修复滚动内容透过表头（style-textreview.css + playground.css 双文件同步）；i18n +5 键（en/zh）；契约 21→23。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-22，local engine 阶段 1）：** 新增可选 `Config.LocalEngines`及 `internal/localengine` 内存状态/所有权/Windows Job runner；仅假引擎及 TestHelperProcess 验证，不接入 app/harness/proxy，不触碰现有 infernix、basalt 或 8080。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
@@ -103,6 +103,15 @@
 | `config.go` | 包文档 + 职责拆分说明 |
 | `config_test.go` / `crypto_test.go` / `text_review_test.go` / `gallery_exclude_test.go` | 测试（`text_review_test.go` 覆盖 TextReview 默认 split-pattern 注入与配置持久化往返；`gallery_exclude_test.go` 覆盖旧版无 `galleryExclude` 配置加载、显式 `false` 保留、非法值归一化及 Save/Load 往返） |
 | `harness_persistence_test.go` | 测试（2026-12-20 新增）：harness.token 静态加密落盘/回读、Save 跳过桥接 Provider、harness 限额默认与夹紧 |
+
+---
+
+### 3.1 Local engines 配置（阶段 1）
+
+| 文件 | 职责 |
+|---|---|
+| `local_engines.go` / `Config.LocalEngines` | 可选 `localEngines` schema：`EngineSpec`/`ProfileSpec`、严格未知字段及 loopback/port/override 校验、zero-value defaults；旧配置零损坏，空段 `omitempty` 不落盘 |
+| `local_engines_test.go` | 旧配置兼容、canonical/sequence/direct-map 解码、严格校验及 Save/Load 往返 |
 
 ---
 
@@ -916,6 +925,19 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 ---
 
 
+## 13t. `internal/localengine/` — 本地引擎核心管理器（阶段 1）
+
+架构基线见 [`docs/localengine-architecture.md`](docs/localengine-architecture.md)。仅内存状态机、exclusiveGroup/singleflight、managedInstances 所有权、有界日志、loopback probe/port diagnostics 和 Windows Job Object runner；不改 app/harness/proxy 装配，不实现 Idle Auto-Unload、Web UI 或真实引擎启动。
+
+| 文件 | 职责 |
+|---|---|
+| `manager.go` / `types.go` / `log.go` | stopped/starting/ready/stopping/error/external_occupied 状态机、group 锁与单flight、所有权快照、环形日志 |
+| `preflight.go` / `probe.go` | 目标路径/override preflight、仅回环 HTTP/TCP 健康探活及只读端口占用诊断 |
+| `runner_windows.go` / `port_owner_windows.go` | CREATE_SUSPENDED 创建、独立 Job/KILL_ON_JOB_CLOSE、TerminateJobObject 等待、TCP owner PID 查询 |
+| `manager_test.go` / `runner_windows_test.go` | 纯内存并发测试及仅 TestHelperProcess 的 Windows 进程树/外部端口集成测试 |
+
+---
+
 ## 18. `web/` — 内嵌前端
 
 ### 18.1 Embed 门控
@@ -989,6 +1011,8 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | `docs/config-registry-state-architecture.md` | **当前/权威** | Config/Registry/State 基础设施架构基线（三层归属边界、原子持久化、AES-GCM 加密、双锁模型、reload merge、回调去抖、源码锚点） |
 | `docs/manuel/` | **当前/权威** | Docs 网页截图素材库：四级 `00_common/01_monitor/02_settings/03_playground/04_utility/05_gallery/06_demo`，`138 场景 × zh/en = 276 PNG + 276 WEBP(70) + 276 MD`，`PNG 2880×1800` + `WEBP 70` 平均 `902KB→81KB`（11:1），`generate.md` 方法沉淀（清单推导/拍摄/SEED/文档/转码/验收/变更清单），`README.md` 命名/视口/双语/验收（含 webp），`00_index.md` 138 清单（F1→F6），`scripts/capture.mjs`（`--base/--out/--live`，`headless:shell` 每场景 `navigateTo`/`pgSetMode`）+ `convert-webp.mjs`（`ffmpeg -quality 70` 优先，回退 `sharp`）+ `SEED.md`；来源 `index.html:66-92/app-router:9-26/app-demo:6-10/shortcuts:23-73` |
 | `docs/build-variants.md` | **当前/权威** | 构建变体矩阵（default/tray/webview/debug × playground/strip，13 产物，图标/体积） |
+| `docs/localengine-architecture.md` | **当前/阶段 1** | 本地引擎配置、状态机、所有权、Windows Job Object 与安全边界 |
+| `docs/localengine-test-plan.md` | **用户独立 harness** | 假引擎已执行记录及后续手动实机矩阵/结果回填字段；不假设自动执行或回填 |
 | `docs/jethub-architecture.md` | **与源码同步** | Free Hub（jethub）架构基线：落地形态与模块边界（`internal/jethub` + `internal/api/jethub` + `web/static/jethub.js`）、存储层、registry 桥接机制（前缀 + `APIType=jethub` + 账号→Keys 复用 rotation）、代理三个可选增强接口（`RequestAugmenter`/`RequestCustomizer`/`ResponseInterceptor` + `internal/upstreamerr` 类型化重试信号）、Qoder WASM 桥（31 导入/双返回布局/三大实测坑）、19 provider 端点-协议族-签名头族-积分矩阵、备份双向兼容格式、错误语义表（排队/计费/认证/重复）。含变更维护清单 |
 | `docs/jethub-upstream-sync.md` | **当前/常驻（周期性）** | Free Hub 上游同步计划（dsh-codearts-auth → TinyLab）：判定原则（搬/不搬 + 三条硬判据）、每轮 SOP（拉取/分诊/待办/实施/收口，命令级）、同步纪律（ref 允许 fetch/checkout、pin 语义、凭据形状→备份兼容、新增 provider 落地清单）、不搬清单、待办与实施记录（逐轮实施清单见轮次日志；R3-3 Gemini Code Assist provider（第 14 家，**R5 已整体移除**）；R3-4 zcode 双通道经用户决定不搬；**R4-0 账号卡片信息全量对齐（P0–P2，用户报障驱动）+ R4-1 删除 zcode「读本机客户端凭据」路径（BREAKING，用户决定）+ R4-2 3012 是 405 / 日期块非判据的订正**；**R7 MiniMax 国际版 + ModelScope + AutoClaw**；**R10 Codely 新 provider + ZCode 405/18 头/营销投放 + codearts 窗口 + cline 预算 + ModelScope 快照**）、轮次日志。当前 pin `9ffd65e`（R10 分诊与实施完成；master 87 + 分支 66 commits） |
 | `docs/archive/jethub-migration-plan.md` | **已完成/归档** | Jet Hub 插件移植实施计划——P1–P6 全部落地（提交链见其 §11 执行日志；实发推理 e2e 为唯一显式保留开放项，随时可补）。架构基线与变更维护入口见 [`docs/jethub-architecture.md`](jethub-architecture.md)（§13n/§13n.1/§18.2 为源码锚点正文） |
@@ -1163,6 +1187,8 @@ Settings → Shortcut Settings → **Systray** 分区（`systray.open-browser` /
 | 修改 Gallery 批量转码 (Batch Convert) 移除 Compress 与增加 Fit to 限制长边 | playground、docs/playground-architecture.md §16 | `web/playground/static-pg/gallery/gallery-edit-batch.js`（`openTreeBatchConvert` 移除 Compress 开关，第一行左侧增设 Format 标签，Scale 右侧增加 Fit to 开关与自定义 `.number-stepper` 步进输入框 `_treeBatchFitStepperHtml`，开启时 Scale 禁用半透明置灰，关闭时 Stepper 禁用半透明置灰；`_bindTreeBatchDialog` 开启 Fit to 时透传 `params.fitTo`，默认原地处理 `overwrite:true`）+ `web/static/i18n.js`（G1 后含原 pg-i18n 键）（`geFitTo`/`geFitToTip`）+ `internal/mediaedit/types.go`+`args.go`+`args_test.go`（`ImageTranscodeParams.FitTo`，优先生成保持比例限制长边 ffmpeg 表达式 `scale='if(gte(iw,ih),target,-2)':'if(gte(iw,ih),-2,target)'` 并规整偶数尺寸，忽略 `ScalePercent`） |
 | 新增/修改 Gallery Hash 排除（excludehash.txt / P / Alt+P / Ctrl+Alt+P） | playground、config-registry-state | `internal/config/`（`types.go::GalleryExcludeConfig`、`defaults.go::FinalizeGalleryExcludeConfig` 与字节探测向后兼容、`gallery_exclude_test.go`）+ `internal/api/settings/register.go`（GET `galleryExclude` + presence-aware `galleryExcludePatch`、`register_test.go::TestGalleryExcludeSettingsGetAndPartialPatch`）+ `internal/gallery/`（`exclude_store.go::ExcludeStore` 原子写 `{configDir}/excludehash.txt` + `Size→CRC32→SHA-256`、`zip.go::MatchZipEntries`、`exclude_store_test.go`）+ `internal/api/gallery/`（`register.go`、`exclude_handlers.go` 4 路由 `/exclude-hashes{,/add,/remove,/check}`、`exclude_handlers_test.go`）+ `internal/feature/feature.go`+`feature_test.go`（注册 `gallery/gallery-exclude.js`）+ `web/playground/static-pg/gallery/{gallery-state,gallery-exclude,gallery-layout,gallery-io,gallery-tree,gallery-fullscreen,gallery-edit-batch,gallery}.js` + `web/static/{shortcuts,i18n,style-gallery,index.html}` + `web/gallery-exclude.test.js` |
 ---
+
+| 新增本地引擎核心管理器阶段 1 | localengine-architecture、config-registry-state | `internal/config/local_engines.go`、`internal/config/types.go`、`internal/localengine/`（manager/preflight/probe/Windows runner 及测试） |
 
 ## 同步约束（重申）
 
