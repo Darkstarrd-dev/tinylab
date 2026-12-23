@@ -62,6 +62,7 @@ func (s *Service) mount(r chi.Router) {
 			r.Get("/engines/guide", s.handleEngineGuide)
 			r.Get("/engines/config", s.handleEngineConfig)
 			r.Put("/engines/{id}", s.handleEngineUpsert)
+			r.Put("/engines/{id}/enabled", s.handleEngineSetEnabled)
 			r.Delete("/engines/{id}", s.handleEngineDelete)
 			r.Get("/engines/{id}/status", s.handleEngineStatus)
 			r.Post("/engines/{id}/start", s.handleEngineStart)

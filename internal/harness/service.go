@@ -4046,6 +4046,15 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, apiErr
 		}
 		return s.EngineUpsert(spec.ID, spec)
+	case "engine_set_enabled":
+		var req EngineSetEnabledRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		if req.Enabled == nil {
+			return nil, NewAPIError(ErrCodeValidation, "enabled is required")
+		}
+		return s.EngineSetEnabled(req.EngineID, *req.Enabled)
 	case "engine_delete":
 		var req EngineStopRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {

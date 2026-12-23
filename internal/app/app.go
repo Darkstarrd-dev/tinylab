@@ -170,6 +170,7 @@ func (a *App) buildComponents() error {
 	a.pgUsageBuf = usage.New(50)
 	a.quotaTracker = usage.NewQuotaTracker()
 
+	enableManagedLocalProviderNetwork(cfg)
 	a.reg = registry.New(cfg)
 	a.reg.SetReloadHook(enableManagedLocalProviderNetwork)
 	a.selector = rotation.New(a.reg, &cfg.Rotation)

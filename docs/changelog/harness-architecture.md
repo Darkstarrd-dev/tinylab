@@ -1,3 +1,8 @@
+## 2026-12-23 — Local Engine 统一 `localengine/<id>`、单引擎开关与命名规范
+
+- 新增 `engine_set_enabled` 工具与 `PUT /api/harness/engines/{id}/enabled`（工具总数 43→44）及 `ENGINE_DISABLED`（403）错误码，支持开关单个已注册本地引擎并立即同步网关模型列表。
+- 更新 `engine_guide`/`engine_upsert`/`engine_list` 说明：明确统一调用方式 `localengine/<engineId>`（支持按需自启）与引擎命名规范 `enginename-modelname-ctx`（如 `llama-qwen35-256`）。
+
 ## 2026-12-23 — Local Engine 配置 CRUD（热更新）与 Web UI 独立弹窗
 
 - 新增 `engine_config`（`GET /api/harness/engines/config`）、`engine_upsert`（`PUT /api/harness/engines/{id}`）、`engine_delete`（`DELETE /api/harness/engines/{id}`），工具总数 40→43；通过 `LocalEnginesApplyFn` 和 `Service.SetLocalEngine` 支持运行期热开启/关闭与引擎配置热重载。

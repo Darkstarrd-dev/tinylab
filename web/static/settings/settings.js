@@ -265,6 +265,9 @@ async function toggleLocalEngine(enabled) {
       window.__settings.localEngines = Object.assign({}, window.__settings.localEngines, { enabled: enabled });
     }
     toast(enabled ? t('localEngineOn') : t('localEngineOff'), 'success');
+    if (typeof pgLoadModels === 'function') {
+      try { pgLoadModels(); } catch (_) {}
+    }
   } catch (e) {
     toast(t('failed', [e.message]), 'error');
     var toggle = document.getElementById('local-engine-toggle');

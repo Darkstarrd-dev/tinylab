@@ -107,3 +107,38 @@ func TestEnableManagedLocalProviderNetwork(t *testing.T) {
 		t.Fatal("private-network permission remained after local engines were disabled")
 	}
 }
+
+func TestSyncLocalEngineProviderEnabledAndDisabled(t *testing.T) {
+	off := false
+	cfg := &config.Config{
+		LocalEngines: config.LocalEnginesConfig{
+			Enabled: true,
+			Engines: config.EngineMap{
+				"llama-qwen35-256": {ID: "llama-qwen35-256", Executable: "fake", Port: 19201},
+				"strata-qwen4-384": {ID: "strata-qwen4-384", Enabled: &off, Executable: "fake", Port: 19202},
+			},
+		},
+	}
+	enableManagedLocalProviderNetwork(cfg)
+	var found *config.Provider
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == config.LocalEngineProviderID {
+			found = &cfg.Providers[i]
+		}
+	}
+	if found == nil || !found.IsActive || found.Prefix != config.LocalEngineProviderID {
+		t.Fatalf("expected active unified localengine provider, got %+v", found)
+	}
+	if len(found.Models) != 1 || found.Models[0].ID != "llama-qwen35-256" {
+		t.Fatalf("expected only enabled engine model, got %+v", found.Models)
+	}
+
+	// Disabling global localEngines removes the unified provider
+	cfg.LocalEngines.Enabled = false
+	enableManagedLocalProviderNetwork(cfg)
+	for _, p := range cfg.Providers {
+		if p.ID == config.LocalEngineProviderID {
+			t.Fatalf("localengine provider must be removed when localEngines.enabled=false")
+		}
+	}
+}

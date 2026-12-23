@@ -3,6 +3,8 @@ package proxy
 import (
 	"encoding/json"
 	"net/http"
+
+	"github.com/tinylab/tinylab/internal/config"
 )
 
 func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +45,9 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 
 	for _, p := range providers {
 		if !p.IsActive {
+			continue
+		}
+		if p.IsLocalEngine() && p.ID != config.LocalEngineProviderID {
 			continue
 		}
 		if len(p.Models) > 0 {

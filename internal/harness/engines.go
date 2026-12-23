@@ -81,8 +81,11 @@ type EngineGuideModel struct {
 // EngineGuideEntry 是面向 AI 智能体的单个本地引擎实时使用卡片。
 type EngineGuideEntry struct {
 	EngineID         string             `json:"engineId"`
+	Enabled          bool               `json:"enabled"`
+	CallName         string             `json:"callName"`
 	State            string             `json:"state"`
 	Endpoint         string             `json:"endpoint,omitempty"`
+	UpstreamModel    string             `json:"upstreamModel,omitempty"`
 	ExclusiveGroup   string             `json:"exclusiveGroup,omitempty"`
 	ProviderID       string             `json:"providerId,omitempty"`
 	ProviderPrefix   string             `json:"providerPrefix,omitempty"`
@@ -143,6 +146,12 @@ type EngineLogsRequest struct {
 	EngineID string `json:"engineId,omitempty"`
 }
 
+// EngineSetEnabledRequest 是 engine_set_enabled 的白名单参数。
+type EngineSetEnabledRequest struct {
+	EngineID string `json:"engineId,omitempty"`
+	Enabled  *bool  `json:"enabled"`
+}
+
 // EngineConfigResponse 是 GET /api/harness/engines/config 的响应，
 // 返回完整的配置参数（供无文档 AI 或 Web UI 编辑回显）。
 type EngineConfigResponse struct {
@@ -181,7 +190,7 @@ func (s *Service) EngineList() *EngineListResponse {
 	case out.ReadOnly:
 		out.UsageHint = "Harness is read-only: start/stop is blocked, but ready engines can still serve inference. Call engine_guide for bound provider prefixes and call examples."
 	default:
-		out.UsageHint = "Start an engine with engine_start (or trigger cold-start via its bound provider), then invoke '<providerPrefix>/<modelIdOrAlias>'. Call engine_guide for per-engine profiles, allowedOverrides, and examples."
+		out.UsageHint = "Invoke any enabled local engine via 'localengine/<engineId>' (auto-starts if stopped), or start explicitly via engine_start. Name engines as '<enginename>-<modelname>-<ctx>' (e.g. 'llama-qwen35-256'). Call engine_guide for profiles, allowedOverrides, and examples."
 	}
 	return out
 }
@@ -199,11 +208,6 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 		cfg = s.deps.Reg.Config()
 	}
 	enabled := controlEnabled || cfg.LocalEngines.Enabled
-
-	providersByID := make(map[string]config.Provider, len(cfg.Providers))
-	for _, p := range cfg.Providers {
-		providersByID[p.ID] = p
-	}
 
 	var snapshot map[string]localengine.Instance
 	if view != nil {
@@ -235,15 +239,25 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 	}
 	sort.Strings(ids)
 
-	boundProviders := make(map[string]bool)
 	entries := make([]EngineGuideEntry, 0, len(ids))
 	for _, id := range ids {
 		spec, hasSpec := cfg.LocalEngines.Engines[id]
 		inst, hasInst := snapshot[id]
 
+		isEnabled := true
+		if hasSpec {
+			isEnabled = spec.IsEnabled()
+		}
+		callName := config.LocalEngineProviderID + "/" + id
+
 		entry := EngineGuideEntry{
-			EngineID: id,
-			State:    string(localengine.StateStopped),
+			EngineID:       id,
+			Enabled:        isEnabled,
+			CallName:       callName,
+			State:          string(localengine.StateStopped),
+			ProviderID:     config.LocalEngineProviderID,
+			ProviderPrefix: config.LocalEngineProviderID,
+			ProviderActive: enabled && isEnabled,
 		}
 		if hasInst {
 			if inst.State != "" {
@@ -252,9 +266,7 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 			entry.Endpoint = inst.Endpoint
 		}
 		if hasSpec {
-			if entry.ProviderID == "" {
-				entry.ProviderID = spec.ProviderID
-			}
+			entry.UpstreamModel = spec.UpstreamModel
 			if entry.ExclusiveGroup == "" {
 				entry.ExclusiveGroup = spec.ExclusiveGroup
 			}
@@ -285,74 +297,30 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 			exampleStart["profile"] = entry.Profiles[0]
 		}
 		entry.ExampleStart = exampleStart
-
-		if entry.ProviderID != "" {
-			boundProviders[entry.ProviderID] = true
-			if prov, ok := providersByID[entry.ProviderID]; ok {
-				prefix := prov.Prefix
-				if prefix == "" {
-					prefix = prov.ID
-				}
-				entry.ProviderPrefix = prefix
-				entry.ProviderActive = prov.IsActive
-				for _, m := range prov.Models {
-					display := m.Alias
-					if display == "" {
-						display = m.ID
-					}
-					entry.KnownModels = append(entry.KnownModels, EngineGuideModel{
-						ID:       m.ID,
-						Alias:    m.Alias,
-						CallName: prefix + "/" + display,
-					})
-				}
-				sampleModel := "<model-id>"
-				if len(entry.KnownModels) > 0 {
-					sampleModel = entry.KnownModels[0].CallName
-				} else {
-					sampleModel = prefix + "/<model-id>"
-				}
-				entry.ExampleInvoke = map[string]any{
-					"endpoint": "/v1/chat/completions",
-					"method":   "POST",
-					"body": map[string]any{
-						"model":    sampleModel,
-						"messages": []map[string]any{{"role": "user", "content": "Hello"}},
-					},
-				}
-			} else {
-				entry.Note = "Engine references providerId " + entry.ProviderID + ", which is not present in providers config."
-			}
-		} else {
-			entry.Note = "Not bound to a provider yet. Bind a local-engine provider via POST /api/providers/{id}/local-engine/bind and restart TinyLab to enable proxy routing."
+		entry.KnownModels = []EngineGuideModel{{
+			ID:       id,
+			CallName: callName,
+		}}
+		entry.ExampleInvoke = map[string]any{
+			"endpoint": "/v1/chat/completions",
+			"method":   "POST",
+			"body": map[string]any{
+				"model":    callName,
+				"messages": []map[string]any{{"role": "user", "content": "Hello"}},
+			},
+		}
+		if !isEnabled {
+			entry.Note = "This engine is currently disabled (enabled=false). Enable it via PUT /api/harness/engines/" + id + "/enabled (or tool engine_set_enabled) before invoking " + callName + "."
 		}
 
 		entries = append(entries, entry)
 	}
 
-	var unbound []UnboundLocalProviderHint
-	if engineID == "" {
-		for _, p := range cfg.Providers {
-			if p.IsLocalEngine() && !boundProviders[p.ID] {
-				prefix := p.Prefix
-				if prefix == "" {
-					prefix = p.ID
-				}
-				unbound = append(unbound, UnboundLocalProviderHint{
-					ProviderID:   p.ID,
-					Prefix:       prefix,
-					BindEndpoint: "/api/providers/" + p.ID + "/local-engine/bind",
-					Note:         "Bind this provider to an engineId and restart TinyLab so the running manager observes the binding.",
-				})
-			}
-		}
-	}
-
-	summary := "Local engines run on loopback and can be started explicitly via Harness or cold-started on demand through a bound local-engine provider without an API key."
+	summary := "All local engines are exposed under the unified gateway provider 'localengine' as 'localengine/<engineId>' (auto-starts on demand if stopped, no API key required). Name new engines using '<enginename>-<modelname>-<ctx>' (e.g. 'llama-qwen35-256')."
 	if !controlEnabled {
-		summary = "Local engine control is currently disabled (localEngines.enabled=false). Enable it in config.yaml and restart TinyLab to manage engines."
+		summary = "Local engine control is currently disabled (localEngines.enabled=false). Enable it in Settings (Local Engine toggle) or config.yaml to manage and invoke local engines."
 	} else if readOnly {
-		summary = "Local engine control is active in read-only mode: status/logs/guide are available and already-ready engines can serve inference, while start/stop is blocked."
+		summary = "Local engine control is active in read-only mode: status/logs/guide are available and already-ready engines can serve inference via 'localengine/<engineId>', while start/stop is blocked."
 	}
 
 	return &EngineGuideResponse{
@@ -363,7 +331,8 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 		Endpoints: map[string]string{
 			"guide":                 "GET /api/harness/engines/guide (optional ?engineId=<id>; MCP tool: engine_guide; resource: tinylab://engines/guide)",
 			"config":                "GET /api/harness/engines/config (MCP tool: engine_config)",
-			"upsert":                "PUT /api/harness/engines/{id} (MCP tool: engine_upsert; hot-reloads manager)",
+			"upsert":                "PUT /api/harness/engines/{id} (MCP tool: engine_upsert; hot-reloads manager & gateway model list)",
+			"setEnabled":            "PUT /api/harness/engines/{id}/enabled (MCP tool: engine_set_enabled; body: {\"enabled\": true|false})",
 			"delete":                "DELETE /api/harness/engines/{id} (MCP tool: engine_delete; requires stopped engine)",
 			"list":                  "GET /api/harness/engines (MCP tool: engine_list; resource: tinylab://engines)",
 			"status":                "GET /api/harness/engines/{id}/status (MCP tool: engine_status)",
@@ -375,20 +344,20 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 			"openaiChatCompletions": "POST /v1/chat/completions",
 		},
 		Workflow: []string{
-			"1. Inspect configured engines, bound provider prefixes, profiles, and allowedOverrides via engine_guide or engine_list.",
-			"2. Start an engine explicitly with engine_start (pass forceSwitch=true when switching within the same exclusiveGroup), or skip manual start if the engine is bound to a provider and supports cold-start.",
-			"3. Call inference via model_invoke or POST /v1/chat/completions using model '<providerPrefix>/<modelIdOrAlias>' (no API key required for managed local engines).",
-			"4. Successful managed calls automatically persist discovered upstream model IDs on the local-engine provider. Inspect engine_logs on startup failures and call engine_stop / engine_stop_all when finished.",
+			"1. Inspect configured engines, enabled status, profiles, and allowedOverrides via engine_guide or engine_list.",
+			"2. When registering a new engine via engine_upsert, name its ID using '<enginename>-<modelname>-<ctx>' (e.g. 'llama-qwen35-256', 'strata-qwen4-384'). It immediately appears in /api/models and /v1/models as 'localengine/<id>'.",
+			"3. Call inference directly via model_invoke or POST /v1/chat/completions using model 'localengine/<engineId>' (no API key required; if the engine is stopped, TinyLab auto-starts it on demand). Or call engine_start explicitly (with forceSwitch=true when switching within the same exclusiveGroup).",
+			"4. Toggle per-engine availability via engine_set_enabled (PUT /api/harness/engines/{id}/enabled); disabled engines are hidden from model lists and rejected by the gateway. Inspect engine_logs on startup failures and call engine_stop / engine_stop_all when finished.",
 		},
 		Rules: []string{
-			"Managed local engines do not require API keys on their bound provider.",
+			"Naming convention: name local engine IDs as '<enginename>-<modelname>-<ctx>' (for example: 'llama-qwen35-256', 'strata-qwen4-384') so engine, model, and context length are immediately distinguishable.",
+			"Unified provider prefix: all enabled local engines are invoked as 'localengine/<engineId>' (no per-engine provider binding or API key required); each engine routes to its own configured host:port.",
+			"Disabled engines (enabled=false) cannot be accessed through the gateway or started until re-enabled via engine_set_enabled.",
 			"Engines sharing an exclusiveGroup are mutually exclusive; switching requires forceSwitch=true, otherwise ENGINE_BUSY is returned.",
 			"Only keys listed in allowedOverrides may be passed in engine_start.overrides; unknown JSON fields are rejected.",
 			"TinyLab never terminates external unmanaged processes occupying a port (ENGINE_PORT_OCCUPIED_EXTERNAL / ENGINE_EXTERNAL_NOT_MANAGED).",
-			"Binding a local-engine provider via POST /api/providers/{id}/local-engine/bind only updates config.yaml; restart TinyLab for the running manager to observe new bindings.",
 		},
-		Engines:               entries,
-		UnboundLocalProviders: unbound,
+		Engines: entries,
 	}, nil
 }
 
@@ -437,13 +406,14 @@ func (s *Service) EngineUpsert(engineID string, spec config.EngineSpec) (config.
 	if cfg.LocalEngines.Engines == nil {
 		cfg.LocalEngines.Engines = make(config.EngineMap)
 	}
-	if spec.ProviderID != "" {
-		for otherID, other := range cfg.LocalEngines.Engines {
-			if otherID != engineID && other.ProviderID == spec.ProviderID {
-				return config.EngineSpec{}, NewAPIError(ErrCodeConflict, "provider "+spec.ProviderID+" is already bound to local engine "+otherID)
-			}
+	// Preserve existing enabled state when updating without specifying enabled.
+	if spec.Enabled == nil {
+		if prev, exists := cfg.LocalEngines.Engines[engineID]; exists && prev.Enabled != nil {
+			v := *prev.Enabled
+			spec.Enabled = &v
 		}
 	}
+	spec.ProviderID = ""
 	cfg.LocalEngines.Engines[engineID] = spec
 	if s.deps.SaveConfig != nil {
 		if err := s.deps.SaveConfig(&cfg); err != nil {
@@ -455,6 +425,44 @@ func (s *Service) EngineUpsert(engineID string, spec config.EngineSpec) (config.
 		s.deps.LocalEnginesApplyFn(cfg.LocalEngines)
 	}
 	return spec, nil
+}
+
+// EngineSetEnabled 切换单个已注册本地引擎的启用开关，持久化到 config.yaml 并
+// 热更新 Registry（立即反映到 /api/models 和 /v1/models）与 Manager。
+func (s *Service) EngineSetEnabled(engineID string, enabled bool) (map[string]any, *APIError) {
+	if apiErr := s.checkWrite(); apiErr != nil {
+		return nil, apiErr
+	}
+	engineID = strings.TrimSpace(engineID)
+	if engineID == "" {
+		return nil, NewAPIError(ErrCodeValidation, "engineId is required")
+	}
+	if s.deps.Reg == nil {
+		return nil, NewAPIError(ErrCodeInternal, "registry unavailable")
+	}
+	cfg := s.deps.Reg.Config()
+	spec, ok := cfg.LocalEngines.Engines[engineID]
+	if !ok {
+		return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
+	}
+	v := enabled
+	spec.Enabled = &v
+	cfg.LocalEngines.Engines[engineID] = spec
+	if s.deps.SaveConfig != nil {
+		if err := s.deps.SaveConfig(&cfg); err != nil {
+			return nil, NewAPIError(ErrCodeInternal, "failed to save config: "+err.Error())
+		}
+	}
+	s.deps.Reg.Reload(&cfg)
+	if s.deps.LocalEnginesApplyFn != nil {
+		s.deps.LocalEnginesApplyFn(cfg.LocalEngines)
+	}
+	return map[string]any{
+		"ok":       true,
+		"engineId": engineID,
+		"enabled":  enabled,
+		"callName": config.LocalEngineProviderID + "/" + engineID,
+	}, nil
 }
 
 // EngineDelete 删除已停止的本地引擎配置，持久化并热更新 Manager。
@@ -633,6 +641,9 @@ func engineLifecycleError(err error, operation, engineID string) *APIError {
 	case errors.Is(err, localengine.ErrEngineNotFound):
 		code = ErrCodeNotFound
 		hint = "Call engine_list or engine_guide to list valid configured engine IDs."
+	case errors.Is(err, localengine.ErrEngineDisabled):
+		code = ErrCodeEngineDisabled
+		hint = "This local engine is disabled. Enable it via engine_set_enabled (PUT /api/harness/engines/" + engineID + "/enabled) first."
 	case errors.Is(err, localengine.ErrPreflight), errors.Is(err, localengine.ErrInvalidOverride):
 		code = ErrCodeEnginePreflightFailed
 		hint = "Check executable, workingDir, requiredPaths, and allowedOverrides via engine_guide (GET /api/harness/engines/guide)."
@@ -744,6 +755,29 @@ func (s *Service) handleEngineUpsert(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleEngineDelete(w http.ResponseWriter, r *http.Request) {
 	data, apiErr := s.EngineDelete(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleEngineSetEnabled(w http.ResponseWriter, r *http.Request) {
+	var req EngineSetEnabledRequest
+	if apiErr := decodeEngineJSON(w, r, &req, false); apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	if req.Enabled == nil {
+		writeErr(w, NewAPIError(ErrCodeValidation, "enabled is required"))
+		return
+	}
+	id, apiErr := enginePathID(r, req.EngineID)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	data, apiErr := s.EngineSetEnabled(id, *req.Enabled)
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return

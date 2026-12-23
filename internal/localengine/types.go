@@ -33,6 +33,7 @@ const (
 var (
 	ErrReadOnly            = errors.New("local engine manager is read-only")
 	ErrEngineNotFound      = errors.New("local engine is not registered")
+	ErrEngineDisabled      = errors.New("local engine is disabled")
 	ErrNotRunning          = errors.New("local engine is not running")
 	ErrExternalOccupied    = errors.New("local engine port is occupied by an external process")
 	ErrPortOccupied        = errors.New("local engine port is occupied by another managed engine")

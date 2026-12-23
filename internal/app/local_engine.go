@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/tinylab/tinylab/internal/config"
@@ -65,13 +66,68 @@ func (a *App) applyLocalEnginesConfig(lc config.LocalEnginesConfig) {
 	}
 }
 
-// enableManagedLocalProviderNetwork opts only loopback providers explicitly
-// bound to a local engine into private-network management probes. Other
-// providers and non-loopback BaseURLs retain their existing policy.
+// syncLocalEngineProvider maintains the single unified "localengine" synthetic
+// provider in cfg.Providers based on cfg.LocalEngines.Enabled and each engine's
+// enabled flag. All enabled engines appear as models under "localengine/<id>".
+func syncLocalEngineProvider(cfg *config.Config) {
+	if cfg == nil {
+		return
+	}
+	var models []config.ModelDef
+	if cfg.LocalEngines.Enabled {
+		ids := make([]string, 0, len(cfg.LocalEngines.Engines))
+		for id, spec := range cfg.LocalEngines.Engines {
+			if id != "" && spec.IsEnabled() {
+				ids = append(ids, id)
+			}
+		}
+		sort.Strings(ids)
+		models = make([]config.ModelDef, 0, len(ids))
+		for _, id := range ids {
+			models = append(models, config.ModelDef{ID: id})
+		}
+	}
+
+	idx := -1
+	for i := range cfg.Providers {
+		if cfg.Providers[i].ID == config.LocalEngineProviderID {
+			idx = i
+			break
+		}
+	}
+
+	if len(models) == 0 {
+		if idx >= 0 {
+			cfg.Providers = append(cfg.Providers[:idx], cfg.Providers[idx+1:]...)
+		}
+		return
+	}
+
+	prov := config.Provider{
+		ID:       config.LocalEngineProviderID,
+		Name:     "Local Engine",
+		Prefix:   config.LocalEngineProviderID,
+		APIType:  config.APITypeLocalEngine,
+		IsActive: true,
+		Models:   models,
+	}
+	prov.SetRuntimeAllowPrivateNetwork(true)
+	if idx >= 0 {
+		cfg.Providers[idx] = prov
+	} else {
+		cfg.Providers = append(cfg.Providers, prov)
+	}
+}
+
+// enableManagedLocalProviderNetwork syncs the unified localengine provider and
+// opts loopback providers explicitly bound to a local engine into
+// private-network management probes. Other providers and non-loopback BaseURLs
+// retain their existing policy.
 func enableManagedLocalProviderNetwork(cfg *config.Config) {
 	if cfg == nil {
 		return
 	}
+	syncLocalEngineProvider(cfg)
 	// Clear the overlay first so disabling/unbinding local engines cannot
 	// leave a process-local private-network permission behind.
 	for i := range cfg.Providers {
@@ -82,6 +138,10 @@ func enableManagedLocalProviderNetwork(cfg *config.Config) {
 	}
 	for i := range cfg.Providers {
 		provider := &cfg.Providers[i]
+		if provider.ID == config.LocalEngineProviderID {
+			provider.SetRuntimeAllowPrivateNetwork(true)
+			continue
+		}
 		u, err := url.Parse(provider.BaseURL)
 		if err != nil || !isLoopbackHostname(u.Hostname()) {
 			continue
@@ -96,10 +156,10 @@ func enableManagedLocalProviderNetwork(cfg *config.Config) {
 }
 
 // recordLocalEngineModel persists a model discovered through a successful
-// managed local-engine call. The proxy supplies the resolved upstream model ID;
-// aliases and manually-created records retain their existing API behavior.
+// managed local-engine call. The unified "localengine" provider derives its
+// model list strictly from localEngines.engines, so it is skipped here.
 func (a *App) recordLocalEngineModel(providerID, modelID string) {
-	if modelID == "" {
+	if modelID == "" || providerID == config.LocalEngineProviderID {
 		return
 	}
 	a.localEngineModelSaveMu.Lock()

@@ -117,10 +117,23 @@ assert(!cardsHtml.includes('prov1'));
   await sandbox.refreshLocalEngineModal();
   const bodyHtml = element('le-modal-body').innerHTML;
   assert(bodyHtml.includes('strata-qwen4'));
+  assert(bodyHtml.includes('localengine/strata-qwen4'));
+  assert(!bodyHtml.includes('provider: <span class="code">prov1'));
+  assert(bodyHtml.includes('local-engine-item-toggle'));
   assert(bodyHtml.includes('127.0.0.1:8080'));
   assert(bodyHtml.includes('embed-server'));
   assert(bodyHtml.includes('127.0.0.1:8081'));
   assert.strictEqual(element('local-engine-toggle').checked, true);
+
+  // 2b. Per-engine toggle calls PUT /api/local-engines/{id}/enabled
+  await sandbox.toggleLocalEngineItem('strata-qwen4', false, {});
+  const toggleCall = calls.find(c => c.method === 'PUT' && c.url === '/api/local-engines/strata-qwen4/enabled');
+  assert(toggleCall, 'expected PUT /api/local-engines/strata-qwen4/enabled');
+  assert.deepStrictEqual(JSON.parse(toggleCall.body), { enabled: false });
+
+  // 2c. Call view prefills unified localengine/<id>
+  sandbox.openLocalEngineCallView('strata-qwen4');
+  assert(element('le-modal-body').innerHTML.includes('localengine/strata-qwen4'));
 
   // 3. Edit form populates all API fields and saves via PUT /api/local-engines/{id}
   sandbox.openLocalEngineForm('strata-qwen4');
@@ -136,7 +149,7 @@ assert(!cardsHtml.includes('prov1'));
   element('le-port').value = '8080';
   element('le-group').value = 'gpu-3080ti';
   element('le-timeout').value = '180';
-  element('le-provider-id').value = 'prov1';
+  element('le-upstream-model').value = 'qwen4-35b-a3b';
   element('le-args').value = 'server.py\n--port\n8080';
   element('le-env').value = 'CUDA_VISIBLE_DEVICES=1\nFOO=bar';
   element('le-req-paths').value = 'C:\\Strata\\strata.json';
@@ -153,6 +166,7 @@ assert(!cardsHtml.includes('prov1'));
   assert(putCall, 'expected PUT /api/local-engines/strata-qwen4');
   const savedSpec = JSON.parse(putCall.body);
   assert.strictEqual(savedSpec.port, 8080);
+  assert.strictEqual(savedSpec.upstreamModel, 'qwen4-35b-a3b');
   assert.deepStrictEqual(savedSpec.args, ['server.py', '--port', '8080']);
   assert.deepStrictEqual(savedSpec.env, { CUDA_VISIBLE_DEVICES: '1', FOO: 'bar' });
   assert.deepStrictEqual(savedSpec.allowedOverrides, ['--model', '--ctx-size']);

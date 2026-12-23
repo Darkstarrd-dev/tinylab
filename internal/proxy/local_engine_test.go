@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -385,5 +386,90 @@ func TestLocalEngineModelRecorderSkipsOrdinaryProvider(t *testing.T) {
 	}
 	if len(records) != 0 {
 		t.Fatalf("ordinary provider was recorded: %v", records)
+	}
+}
+
+type multiPortLocalEngineEnsurer struct {
+	fakeLocalEngineEnsurer
+	targets map[string]struct {
+		baseURL       string
+		upstreamModel string
+	}
+}
+
+func (m *multiPortLocalEngineEnsurer) ResolveLocalEngineTarget(providerID, modelID string) (string, string, bool) {
+	if providerID != config.LocalEngineProviderID {
+		return "", "", false
+	}
+	t, ok := m.targets[modelID]
+	return t.baseURL, t.upstreamModel, ok
+}
+
+func TestUnifiedLocalEngineMultiPortRoutingAndUpstreamModel(t *testing.T) {
+	var hitA, hitB string
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		hitA, _ = payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"a","choices":[]}`))
+	}))
+	defer srvA.Close()
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		hitB, _ = payload["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"b","choices":[]}`))
+	}))
+	defer srvB.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.Provider{
+		{
+			ID:       config.LocalEngineProviderID,
+			Name:     "Local Engine",
+			Prefix:   config.LocalEngineProviderID,
+			APIType:  config.APITypeLocalEngine,
+			IsActive: true,
+			Models:   []config.ModelDef{{ID: "llama-qwen35-256"}, {ID: "strata-qwen4-384"}},
+		},
+	}
+	h, _ := newLocalEngineTestHandler(cfg)
+	ensurer := &multiPortLocalEngineEnsurer{
+		fakeLocalEngineEnsurer: fakeLocalEngineEnsurer{
+			managed: map[string]bool{config.LocalEngineProviderID: true},
+		},
+		targets: map[string]struct {
+			baseURL       string
+			upstreamModel string
+		}{
+			"llama-qwen35-256": {baseURL: srvA.URL, upstreamModel: "qwen3.5-35b"},
+			"strata-qwen4-384": {baseURL: srvB.URL, upstreamModel: "strata-qwen4-384"},
+		},
+	}
+	h.SetLocalEngineEnsurer(ensurer)
+
+	reqA := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"localengine/llama-qwen35-256"}`))
+	wA := httptest.NewRecorder()
+	h.ChatCompletions(wA, reqA)
+	if wA.Code != http.StatusOK {
+		t.Fatalf("engine A status = %d; body = %s", wA.Code, wA.Body.String())
+	}
+	if hitA != "qwen3.5-35b" {
+		t.Fatalf("engine A upstream model = %q, want qwen3.5-35b", hitA)
+	}
+
+	reqB := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"localengine/strata-qwen4-384"}`))
+	wB := httptest.NewRecorder()
+	h.ChatCompletions(wB, reqB)
+	if wB.Code != http.StatusOK {
+		t.Fatalf("engine B status = %d; body = %s", wB.Code, wB.Body.String())
+	}
+	if hitB != "strata-qwen4-384" {
+		t.Fatalf("engine B upstream model = %q, want strata-qwen4-384", hitB)
+	}
+	if len(ensurer.calls) != 2 {
+		t.Fatalf("EnsureReady calls = %d, want 2", len(ensurer.calls))
 	}
 }

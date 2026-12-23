@@ -9,7 +9,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const DefaultLocalEngineStartTimeoutSec = 60
+const (
+	DefaultLocalEngineStartTimeoutSec = 60
+	// LocalEngineProviderID is the unified synthetic provider ID & prefix for
+	// all registered local engines (invoked as "localengine/<engineId>").
+	LocalEngineProviderID = "localengine"
+)
 
 // LocalEnginesConfig is the optional local-engine section of config.yaml.
 // Engines is keyed by engine ID. The YAML decoder also accepts a sequence of
@@ -30,9 +35,11 @@ type ProfileMap map[string]ProfileSpec
 // and ProfileSpec.Args are slices, never a cmd/powershell command string.
 type EngineSpec struct {
 	ID               string            `yaml:"id,omitempty" json:"id,omitempty"`
+	Enabled          *bool             `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	Executable       string            `yaml:"executable,omitempty" json:"executable,omitempty"`
 	WorkingDir       string            `yaml:"workingDir,omitempty" json:"workingDir,omitempty"`
 	ProviderID       string            `yaml:"providerId,omitempty" json:"providerId,omitempty"`
+	UpstreamModel    string            `yaml:"upstreamModel,omitempty" json:"upstreamModel,omitempty"`
 	ExclusiveGroup   string            `yaml:"exclusiveGroup,omitempty" json:"exclusiveGroup,omitempty"`
 	Host             string            `yaml:"host,omitempty" json:"host,omitempty"`
 	Port             int               `yaml:"port,omitempty" json:"port,omitempty"`
@@ -43,6 +50,12 @@ type EngineSpec struct {
 	RequiredPaths    []string          `yaml:"requiredPaths,omitempty" json:"requiredPaths,omitempty"`
 	StartTimeoutSec  int               `yaml:"startTimeoutSec,omitempty" json:"startTimeoutSec,omitempty"`
 	Args             []string          `yaml:"args,omitempty" json:"args,omitempty"`
+}
+
+// IsEnabled reports whether this engine is enabled for gateway access and
+// startup. Omitted (nil) defaults to true for backward compatibility.
+func (e EngineSpec) IsEnabled() bool {
+	return e.Enabled == nil || *e.Enabled
 }
 
 // ProfileSpec contains launch arguments and environment additions for a named
@@ -216,10 +229,11 @@ func (m *ProfileMap) UnmarshalYAML(node *yaml.Node) error {
 // through one of the collection unmarshallers above.
 func (e *EngineSpec) UnmarshalYAML(node *yaml.Node) error {
 	if err := checkYAMLFields(node, map[string]bool{
-		"id": true, "executable": true, "workingDir": true, "providerId": true,
-		"exclusiveGroup": true, "host": true, "port": true, "env": true,
-		"healthCheck": true, "allowedOverrides": true, "profiles": true,
-		"requiredPaths": true, "startTimeoutSec": true, "args": true,
+		"id": true, "enabled": true, "executable": true, "workingDir": true,
+		"providerId": true, "upstreamModel": true, "exclusiveGroup": true,
+		"host": true, "port": true, "env": true, "healthCheck": true,
+		"allowedOverrides": true, "profiles": true, "requiredPaths": true,
+		"startTimeoutSec": true, "args": true,
 	}); err != nil {
 		return err
 	}

@@ -1,3 +1,9 @@
+## 2026-12-23 — 统一 `localengine` 网关闭环、单引擎开关与即时模型刷新
+
+- 取消每个本地引擎绑定独立 `prov1`/`prov2` Provider 的设计，统一通过虚拟 Provider `localengine` 暴露为 `localengine/<engineId>`；`syncLocalEngineProvider` 在启动与每次 `Registry.Reload` 时自动同步，`/api/models` 与 `/v1/models` 过滤历史非 `localengine` 的 local-engine 占位 Provider。
+- `localengine.Manager` 实现 `proxy.LocalEngineTargetResolver`，网关收到 `localengine/<engineId>` 请求时自动启动对应引擎并按该引擎配置的 `host:port`（及可选 `upstreamModel`）转发。
+- `EngineSpec` 新增 `enabled`（默认 true）与 `upstreamModel` 字段；新增 Web UI 单引擎 Toggle 开关与 `PUT /api/local-engines/{id}/enabled`，关闭后从模型列表隐藏并拒绝访问/启动；Playground `pgOpenModelPicker` 每次打开实时拉取 `/api/models`。
+
 ## 2026-12-23 — Settings 独立 Local Engine 开关与管理弹窗 + 热更新
 
 - Settings 左侧边栏 `QuickSlot Only` 下方新增 `Local Engine`（文字点击打开独立管理弹窗，Toggle 开关热控 `localEngines.enabled`）；移除 Providers 卡片与 Add Provider 弹窗中的 LocalEngine 耦合。

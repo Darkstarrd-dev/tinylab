@@ -745,19 +745,17 @@ var pgModelPickerCallback = null;
 function pgOpenModelPicker(currentValue, onSelect, opts) {
   pgModelPickerCallback = onSelect;
   if (!window.pgState) window.pgState = {};
-  if (!pgState.models || pgState.models.length === 0) {
-    fetch('/api/models')
-      .then(function(r) { return r.json(); })
-      .then(function(data) {
-        pgState.models = (data && Array.isArray(data.models)) ? data.models : [];
-        pgOpenModelPicker(currentValue, onSelect, opts);
-      })
-      .catch(function() {
-        pgRenderModelPickerModal(currentValue, onSelect, opts, []);
-      });
-    return;
-  }
-  pgRenderModelPickerModal(currentValue, onSelect, opts, pgState.models || []);
+  fetch('/api/models')
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (data && Array.isArray(data.models)) {
+        pgState.models = data.models;
+      }
+      pgRenderModelPickerModal(currentValue, onSelect, opts, pgState.models || []);
+    })
+    .catch(function() {
+      pgRenderModelPickerModal(currentValue, onSelect, opts, pgState.models || []);
+    });
 }
 
 function pgRenderModelPickerModal(currentValue, onSelect, opts, allModels) {

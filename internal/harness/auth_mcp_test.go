@@ -245,12 +245,12 @@ func TestMCPProtocol(t *testing.T) {
 		t.Fatalf("ping result missing: %v", out)
 	}
 
-	// tools/list：43 个工具（原 33 + local engine 10）。
+	// tools/list：44 个工具（原 33 + local engine 11）。
 	_, out = rpc(`{"jsonrpc":"2.0","id":3,"method":"tools/list"}`)
 	resMap, _ := out["result"].(map[string]any)
 	tools, _ := resMap["tools"].([]any)
-	if len(tools) != 43 {
-		t.Fatalf("tools/list = %d tools, want 43", len(tools))
+	if len(tools) != 44 {
+		t.Fatalf("tools/list = %d tools, want 44", len(tools))
 	}
 	firstTool, _ := tools[0].(map[string]any)
 	if firstTool["name"] != "availability_overview" || firstTool["inputSchema"] == nil {

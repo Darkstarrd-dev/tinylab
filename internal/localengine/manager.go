@@ -224,6 +224,9 @@ func (m *Manager) Start(ctx context.Context, engineID string, options ...StartOp
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrEngineNotFound, engineID)
 		}
+		if !spec.IsEnabled() {
+			return fmt.Errorf("%w: %s", ErrEngineDisabled, engineID)
+		}
 		ctx, cancel := context.WithTimeout(ctx, engineOperationBudget(spec))
 		defer cancel()
 		group := exclusiveGroup(spec)
@@ -250,6 +253,9 @@ func (m *Manager) Stop(ctx context.Context, engineID string, _ ...bool) error {
 		spec, ok := m.engine(engineID)
 		if !ok {
 			return fmt.Errorf("%w: %s", ErrEngineNotFound, engineID)
+		}
+		if !spec.IsEnabled() {
+			return fmt.Errorf("%w: %s", ErrEngineDisabled, engineID)
 		}
 		ctx, cancel := context.WithTimeout(ctx, engineOperationBudget(spec))
 		defer cancel()
@@ -876,6 +882,10 @@ func launchFingerprint(launch LaunchSpec) string {
 
 func cloneEngineSpec(spec config.EngineSpec) config.EngineSpec {
 	clone := spec
+	if spec.Enabled != nil {
+		v := *spec.Enabled
+		clone.Enabled = &v
+	}
 	clone.Args = append([]string(nil), spec.Args...)
 	clone.RequiredPaths = append([]string(nil), spec.RequiredPaths...)
 	clone.AllowedOverrides = append([]string(nil), spec.AllowedOverrides...)

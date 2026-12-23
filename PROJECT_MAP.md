@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-23，Local Engine 独立管理弹窗与热更新）：** Settings 左侧边栏新增 `Local Engine` Toggle 开关与独立管理弹窗，移除 Providers 卡片耦合；新增 `internal/api/localengines/register.go`（`/api/local-engines*`）、`localengine.Manager.ReloadEngines`、Harness `engine_config`/`engine_upsert`/`engine_delete`（工具 40→43），支持全字段配置与启停热生效。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-23，统一 `localengine` 网关路由、单引擎开关与即时模型列表刷新）：** 所有 Local Engine 统一归口至虚拟 Provider `localengine`（`localengine/<id>` 按引擎端口动态路由+按需自启），新增 `EngineSpec.Enabled`/`UpstreamModel`、`proxy.LocalEngineTargetResolver`、Harness `engine_set_enabled`（`PUT /api/harness/engines/{id}/enabled`，工具 43→44）与命名规范（`enginename-modelname-ctx`），`pgOpenModelPicker` 实时拉取 `/api/models` 确保人工与 Agent 变更即时可见。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录

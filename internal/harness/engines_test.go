@@ -608,17 +608,27 @@ func TestEngineGuide_REST_MCP_AndResource(t *testing.T) {
 		t.Fatalf("guide engines = %d, want 1", len(engines))
 	}
 	first, _ := engines[0].(map[string]any)
-	if first["engineId"] != "alpha" || first["providerPrefix"] != "prov-local-1" {
+	if first["engineId"] != "alpha" || first["providerPrefix"] != "localengine" || first["callName"] != "localengine/alpha" {
 		t.Fatalf("unexpected guide engine entry: %v", first)
+	}
+	if enabledVal, _ := first["enabled"].(bool); !enabledVal {
+		t.Fatalf("expected enabled=true, got %v", first)
 	}
 	exampleInvoke, _ := first["exampleInvoke"].(map[string]any)
 	invokeBody, _ := exampleInvoke["body"].(map[string]any)
-	if invokeBody["model"] != "prov-local-1/q7" {
-		t.Fatalf("exampleInvoke model = %v, want prov-local-1/q7", invokeBody["model"])
+	if invokeBody["model"] != "localengine/alpha" {
+		t.Fatalf("exampleInvoke model = %v, want localengine/alpha", invokeBody["model"])
 	}
-	unbound, _ := data["unboundLocalProviders"].([]any)
-	if len(unbound) != 1 {
-		t.Fatalf("unboundLocalProviders = %v, want 1", unbound)
+	rules, _ := data["rules"].([]any)
+	hasNamingRule := false
+	for _, r := range rules {
+		if s, ok := r.(string); ok && strings.Contains(s, "<enginename>-<modelname>-<ctx>") {
+			hasNamingRule = true
+			break
+		}
+	}
+	if !hasNamingRule {
+		t.Fatalf("expected enginename-modelname-ctx naming convention in guide rules: %v", rules)
 	}
 
 	// 2. REST GET /api/harness/engines/guide?engineId=alpha and unknown 404
@@ -749,5 +759,42 @@ func TestEngineConfigUpsertDelete_HotReload(t *testing.T) {
 	}
 	if _, exists := applied[1].Engines["strata-qwen4"]; exists {
 		t.Fatalf("deleted engine still present in applied config")
+	}
+}
+
+func TestEngineSetEnabled_RESTAndMCP(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+	env.Svc.deps.LocalEnginesApplyFn = func(lc config.LocalEnginesConfig) {}
+
+	w, body := doHarnessRequest(t, env, http.MethodPut, "/api/harness/engines/llama-qwen35-256", map[string]any{
+		"executable": "C:\\llama\\llama-server.exe",
+		"port":       18082,
+	}, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("upsert status = %d; body = %v", w.Code, body)
+	}
+
+	w, body = doHarnessRequest(t, env, http.MethodPut, "/api/harness/engines/llama-qwen35-256/enabled", map[string]any{
+		"enabled": false,
+	}, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("disable status = %d; body = %v", w.Code, body)
+	}
+	cfg := env.Reg.Config()
+	if cfg.LocalEngines.Engines["llama-qwen35-256"].IsEnabled() {
+		t.Fatalf("expected engine disabled after PUT /enabled=false")
+	}
+
+	mcpRes := callEngineMCP(t, env, "engine_set_enabled", map[string]any{
+		"engineId": "llama-qwen35-256",
+		"enabled":  true,
+	})
+	if isErr, _ := mcpRes["isError"].(bool); isErr {
+		t.Fatalf("MCP engine_set_enabled returned error: %v", mcpRes)
+	}
+	cfg = env.Reg.Config()
+	if !cfg.LocalEngines.Engines["llama-qwen35-256"].IsEnabled() {
+		t.Fatalf("expected engine enabled after MCP engine_set_enabled=true")
 	}
 }

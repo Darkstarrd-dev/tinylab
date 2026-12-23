@@ -1,6 +1,6 @@
 # Local engine core manager — 阶段 1/2/3/4/5/6/7 架构基线
 
-> **最后核对（2026-12-23，独立 Local Engine 设置入口与热更新管理弹窗）：** Settings 左侧边栏 QuickSlot Only 下方新增 Local Engine 入口（文字点击打开独立管理弹窗，右侧 Toggle 控制 `localEngines.enabled` 并热生效）；从 Providers 列表与新增弹窗中移除 LocalEngine 卡片耦合；弹窗与 `/api/local-engines*`、Harness `/api/harness/engines*` 完全对齐，支持多端口引擎全字段配置 CRUD、启停、日志、API 调用与热重载。过程叙述见 docs/changelog/localengine-architecture.md。
+> **最后核对（2026-12-23，统一 `localengine` 网关闭环、单引擎开关与即时模型刷新）：** 所有 Local Engine 统一通过虚拟 Provider `localengine` 暴露为 `localengine/<engineId>`（不再需要 `prov1`/`prov2` 绑定）；`proxy.LocalEngineTargetResolver` 按引擎配置动态解析各自回环端口与可选 `upstreamModel`，未启动时 `EnsureReady` 自动拉起；每个引擎支持独立 `enabled` 开关（关闭后隐藏且拒绝访问，Web UI + Harness `engine_set_enabled` 同步）；Playground `Select Model` 每次打开实时拉取 `/api/models`。过程叙述见 docs/changelog/localengine-architecture.md。
 
 ## 1. 边界与启动契約
 

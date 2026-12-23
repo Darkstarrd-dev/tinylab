@@ -43,6 +43,13 @@ type LocalEngineColdStartBudget interface {
 	LocalEngineColdStartBudget(providerID, modelID string) time.Duration
 }
 
+// LocalEngineTargetResolver optionally resolves the per-engine loopback
+// BaseURL and upstream model name for a managed local-engine request
+// (e.g. unified "localengine/<engineId>" routing to per-engine ports).
+type LocalEngineTargetResolver interface {
+	ResolveLocalEngineTarget(providerID, modelID string) (baseURL, upstreamModel string, ok bool)
+}
+
 // KeySelector is the key-picking + failure-feedback capability.
 type KeySelector interface {
 	SelectKey(providerID, model string, excluded []string) (*rotation.SelectedKey, error)

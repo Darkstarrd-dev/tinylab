@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
+	"github.com/tinylab/tinylab/internal/config"
 )
 
 // Handler wires up the /api/models endpoint.
@@ -48,6 +49,9 @@ func (h *Handler) listModels(w http.ResponseWriter, r *http.Request) {
 	var models []modelInfo
 	for _, p := range providers {
 		if !p.IsActive {
+			continue
+		}
+		if p.IsLocalEngine() && p.ID != config.LocalEngineProviderID {
 			continue
 		}
 		if len(p.Models) > 0 {

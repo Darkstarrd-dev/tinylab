@@ -84,6 +84,9 @@ type attemptContext struct {
 	// pinnedKeyID 非空 = 进程内钉选模式（Harness 按 keyId 探活/测速）：
 	// 绕过轮转/冷却/排除，单次尝试不 failover，绝不写冷却/配额锁状态。
 	pinnedKeyID string
+	// localEngineBaseURL carries the per-engine loopback BaseURL resolved by
+	// LocalEngineTargetResolver for unified "localengine/<engineId>" routing.
+	localEngineBaseURL string
 }
 
 // errPinnedKeyNotFound 是钉选 Key ID 在 Provider 配置中不存在时的终态错误。
@@ -190,6 +193,16 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 				writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
 				return true, reqID
 			}
+			if resolver, ok := ensurer.(LocalEngineTargetResolver); ok {
+				if baseURL, resolvedModel, ok := resolver.ResolveLocalEngineTarget(providerID, upstreamModel); ok {
+					if baseURL != "" {
+						at.localEngineBaseURL = baseURL
+					}
+					if resolvedModel != "" {
+						at.upstreamModel = resolvedModel
+					}
+				}
+			}
 		}
 	}
 
@@ -282,7 +295,11 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 			// A local engine is not an account pool. Use one synthetic identity
 			// for observability and finalize without key cooldown/failover.
 			at.state.localEngineNoKey = true
-			return localEnginePlaceholder(*provider), attemptResult{next: outcomeRetry}
+			p := *provider
+			if at.localEngineBaseURL != "" {
+				p.BaseURL = at.localEngineBaseURL
+			}
+			return localEnginePlaceholder(p), attemptResult{next: outcomeRetry}
 		}
 	}
 	sel, err := at.h.keySel.SelectKey(at.providerID, at.upstreamModel, at.state.excludeKeyIDs)

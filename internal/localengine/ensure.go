@@ -10,9 +10,13 @@ import (
 	"github.com/tinylab/tinylab/internal/config"
 )
 
-// IsLocalEngineProvider reports whether providerID has an engine binding.
+// IsLocalEngineProvider reports whether providerID is the unified localengine
+// provider or has a legacy per-provider engine binding.
 // It is a read-only lookup and does not probe a port or start a process.
 func (m *Manager) IsLocalEngineProvider(providerID string) bool {
+	if providerID == config.LocalEngineProviderID {
+		return true
+	}
 	_, ok := m.engineForProvider(providerID)
 	return ok
 }
@@ -21,23 +25,70 @@ func supportsModelOverride(spec config.EngineSpec) bool {
 	return overrideAllowed(spec.AllowedOverrides, "--model") || overrideAllowed(spec.AllowedOverrides, "model")
 }
 
-// EnsureReady starts or switches the engine bound to providerID when needed.
-// An unbound provider is a no-op, which lets the proxy avoid all local-engine
-// work for ordinary providers. Model changes retain Start's wait_then_reject
-// default; callers that explicitly need a forced switch must use Start directly.
+// resolveEngine maps a (providerID, modelID) request to its registered engine.
+// For the unified "localengine" provider, modelID is the engine ID directly.
+// Legacy per-provider bindings (spec.ProviderID == providerID) remain supported.
+func (m *Manager) resolveEngine(providerID, modelID string) (engineID string, unified bool, ok bool) {
+	if providerID == config.LocalEngineProviderID {
+		m.mu.Lock()
+		_, exists := m.engines[modelID]
+		m.mu.Unlock()
+		return modelID, true, exists
+	}
+	id, found := m.engineForProvider(providerID)
+	return id, false, found
+}
+
+// ResolveLocalEngineTarget returns the loopback BaseURL and optional upstream
+// model name for a managed local-engine request. This lets the unified
+// "localengine" provider route each model to its own configured host:port.
+func (m *Manager) ResolveLocalEngineTarget(providerID, modelID string) (baseURL, upstreamModel string, ok bool) {
+	engineID, unified, found := m.resolveEngine(providerID, modelID)
+	if !found {
+		return "", "", false
+	}
+	spec, exists := m.engine(engineID)
+	if !exists || !spec.IsEnabled() {
+		return "", "", false
+	}
+	baseURL = "http://" + endpointFor(spec)
+	if spec.UpstreamModel != "" {
+		upstreamModel = spec.UpstreamModel
+	} else if !unified {
+		upstreamModel = modelID
+	} else {
+		upstreamModel = modelID
+	}
+	return baseURL, upstreamModel, true
+}
+
+// EnsureReady starts or switches the engine for (providerID, modelID) when
+// needed. An unbound provider is a no-op, which lets the proxy avoid all
+// local-engine work for ordinary providers. Model changes retain Start's
+// wait_then_reject default; callers that explicitly need a forced switch must
+// use Start directly.
 func (m *Manager) EnsureReady(ctx context.Context, providerID, modelID string) error {
-	engineID, ok := m.engineForProvider(providerID)
+	engineID, unified, ok := m.resolveEngine(providerID, modelID)
 	if !ok {
+		if unified {
+			return fmt.Errorf("%w: %s", ErrEngineNotFound, modelID)
+		}
 		return nil
 	}
-	if err := validateStartOptions(StartOptions{ModelID: modelID}); err != nil {
-		return err
+	if !unified {
+		if err := validateStartOptions(StartOptions{ModelID: modelID}); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
 	spec := m.engines[engineID]
+	if !spec.IsEnabled() {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %s", ErrEngineDisabled, engineID)
+	}
 	effectiveModelID := ""
-	if supportsModelOverride(spec) {
+	if !unified && supportsModelOverride(spec) {
 		effectiveModelID = modelID
 	}
 	inst := m.instances[engineID]
@@ -57,14 +108,18 @@ func (m *Manager) EnsureReady(ctx context.Context, providerID, modelID string) e
 // a request that needs a start/switch. Zero means the instance is already ready
 // for modelID. It does not alter the HTTP response write deadline.
 func (m *Manager) LocalEngineColdStartBudget(providerID, modelID string) time.Duration {
-	engineID, ok := m.engineForProvider(providerID)
+	engineID, unified, ok := m.resolveEngine(providerID, modelID)
 	if !ok {
 		return 0
 	}
 	m.mu.Lock()
 	spec := m.engines[engineID]
+	if !spec.IsEnabled() {
+		m.mu.Unlock()
+		return 0
+	}
 	effectiveModelID := ""
-	if supportsModelOverride(spec) {
+	if !unified && supportsModelOverride(spec) {
 		effectiveModelID = modelID
 	}
 	inst := m.instances[engineID]

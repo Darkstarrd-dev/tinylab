@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/tinylab/tinylab/internal/config"
 )
 
 func TestManagerEnsureReadyBindingAndShutdownAll(t *testing.T) {
@@ -99,5 +101,53 @@ func TestManagerEnsureReadyFixedModelEngineWithoutOverride(t *testing.T) {
 	}
 	if err := manager.ShutdownAll(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManagerUnifiedLocalEngineAutoStartTargetAndDisabled(t *testing.T) {
+	starter := &fakeStarter{}
+	manager := newTestManager(starter, &fakeProbe{})
+
+	specA := testSpec(t, "llama-qwen35-256", 19131, "gpu-a")
+	specA.UpstreamModel = "qwen3.5-35b"
+	specB := testSpec(t, "strata-qwen4-384", 19132, "gpu-b")
+	disabled := false
+	specB.Enabled = &disabled
+
+	if err := manager.Register(specA); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Register(specB); err != nil {
+		t.Fatal(err)
+	}
+
+	if !manager.IsLocalEngineProvider(config.LocalEngineProviderID) {
+		t.Fatal("unified localengine provider must be managed")
+	}
+
+	baseURL, upstreamModel, ok := manager.ResolveLocalEngineTarget(config.LocalEngineProviderID, "llama-qwen35-256")
+	if !ok || baseURL != "http://127.0.0.1:19131" || upstreamModel != "qwen3.5-35b" {
+		t.Fatalf("ResolveLocalEngineTarget(A) = (%q, %q, %v)", baseURL, upstreamModel, ok)
+	}
+
+	ctx := context.Background()
+	if err := manager.EnsureReady(ctx, config.LocalEngineProviderID, "strata-qwen4-384"); !errors.Is(err, ErrEngineDisabled) {
+		t.Fatalf("EnsureReady(disabled) = %v, want ErrEngineDisabled", err)
+	}
+	if err := manager.Start(ctx, "strata-qwen4-384"); !errors.Is(err, ErrEngineDisabled) {
+		t.Fatalf("Start(disabled) = %v, want ErrEngineDisabled", err)
+	}
+	if _, _, ok := manager.ResolveLocalEngineTarget(config.LocalEngineProviderID, "strata-qwen4-384"); ok {
+		t.Fatal("disabled engine must not resolve target")
+	}
+
+	if err := manager.EnsureReady(ctx, config.LocalEngineProviderID, "llama-qwen35-256"); err != nil {
+		t.Fatalf("EnsureReady(A): %v", err)
+	}
+	if starter.callCount() != 1 {
+		t.Fatalf("starter calls = %d, want 1", starter.callCount())
+	}
+	if err := manager.ShutdownAll(ctx); err != nil {
+		t.Fatalf("ShutdownAll: %v", err)
 	}
 }

@@ -31,6 +31,7 @@ func NewHandler(d *apibase.Deps, svc *harness.Service) *Handler {
 func (h *Handler) Register(r chi.Router) {
 	r.Get("/local-engines", h.list)
 	r.Put("/local-engines/{id}", h.upsert)
+	r.Put("/local-engines/{id}/enabled", h.setEnabled)
 	r.Delete("/local-engines/{id}", h.delete)
 	r.Post("/local-engines/{id}/start", h.start)
 	r.Post("/local-engines/{id}/stop", h.stop)
@@ -134,6 +135,30 @@ func (h *Handler) upsert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	apibase.WriteJSON(w, http.StatusOK, map[string]any{"ok": true, "engine": saved})
+}
+
+func (h *Handler) setEnabled(w http.ResponseWriter, r *http.Request) {
+	if h.svc == nil {
+		apibase.WriteAPIError(w, http.StatusServiceUnavailable, "local engine service unavailable")
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if req.Enabled == nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "enabled is required")
+		return
+	}
+	res, apiErr := h.svc.EngineSetEnabled(chi.URLParam(r, "id"), *req.Enabled)
+	if apiErr != nil {
+		writeHarnessErr(w, apiErr)
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, res)
 }
 
 func (h *Handler) delete(w http.ResponseWriter, r *http.Request) {

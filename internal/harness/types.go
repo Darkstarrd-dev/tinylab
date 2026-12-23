@@ -41,6 +41,7 @@ const (
 	ErrCodeUpstreamTimeout            = "UPSTREAM_TIMEOUT"              // 504 上游超时
 	ErrCodeInternal                   = "INTERNAL_ERROR"                // 500
 	ErrCodeEngineControlDisabled      = "ENGINE_CONTROL_DISABLED"       // 403 本地引擎控制未启用
+	ErrCodeEngineDisabled             = "ENGINE_DISABLED"               // 403 单个本地引擎已禁用
 	ErrCodeEngineBusy                 = "ENGINE_BUSY"                   // 409 互斥组或模型切换忙
 	ErrCodeEngineExternalNotManaged   = "ENGINE_EXTERNAL_NOT_MANAGED"   // 409 停止目标不是本管理器拥有的进程
 	ErrCodeEnginePortOccupiedExternal = "ENGINE_PORT_OCCUPIED_EXTERNAL" // 409 外部进程占用目标端口
@@ -67,6 +68,7 @@ var ErrCodeStatus = map[string]int{
 	ErrCodeUpstreamTimeout:            504,
 	ErrCodeInternal:                   500,
 	ErrCodeEngineControlDisabled:      403,
+	ErrCodeEngineDisabled:             403,
 	ErrCodeEngineBusy:                 409,
 	ErrCodeEngineExternalNotManaged:   409,
 	ErrCodeEnginePortOccupiedExternal: 409,
@@ -762,24 +764,25 @@ var HarnessTools = []ToolMeta{
 	},
 	{
 		Name:        "engine_guide",
-		Description: "本地引擎使用指南（面向无文档 AI 智能体）：返回工作流、规则约束、每个引擎的实时状态、绑定 Provider 前缀、可用 profile/allowedOverrides 与启动/调用示例。",
+		Description: "本地引擎使用指南（面向无文档 AI 智能体）：返回统一网关调用格式 localengine/<engineId>、模型命名规范（enginename-modelname-ctx，如 llama-qwen35-256）、启停开关、工作流、规则约束、每个引擎的实时状态与启动/调用示例。",
 		InputSchema: obj(map[string]any{"engineId": str("可选本地引擎 ID；省略返回全部已配置引擎的使用指南")}),
 		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines/guide"},
 	},
 	{
 		Name:        "engine_config",
-		Description: "读取完整本地引擎配置（enabled、所有 EngineSpec 的 executable/workingDir/args/env/port/healthCheck/profiles/allowedOverrides）。",
+		Description: "读取完整本地引擎配置（enabled、所有 EngineSpec 的 enabled/executable/workingDir/args/env/port/upstreamModel/healthCheck/profiles/allowedOverrides）。",
 		InputSchema: obj(map[string]any{}),
 		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines/config"},
 	},
 	{
 		Name:        "engine_upsert",
-		Description: "新增或更新一个本地引擎配置（EngineSpec），写入 config.yaml 并热重载 Manager，无需重启 TinyLab。",
+		Description: "新增或更新一个本地引擎配置（EngineSpec），写入 config.yaml 并热重载 Manager 与网关 localengine/* 模型列表，无需重启 TinyLab。引擎 ID 请遵循命名规范 enginename-modelname-ctx（如 llama-qwen35-256、strata-qwen4-384），调用方式统一为 localengine/<id>。",
 		InputSchema: obj(map[string]any{
-			"id":               str("本地引擎 ID（必填）"),
+			"id":               str("本地引擎 ID（必填，命名规范：enginename-modelname-ctx，例如 llama-qwen35-256）"),
+			"enabled":          boolean("是否启用该引擎（默认 true；关闭后不可通过网关 localengine/<id> 访问）"),
 			"executable":       str("可执行文件路径（必填）"),
 			"workingDir":       str("工作目录"),
-			"providerId":       str("可选绑定的 Provider ID"),
+			"upstreamModel":    str("可选：转发给本地推理服务时的上游 model 字段（留空则直接传引擎 ID）"),
 			"exclusiveGroup":   str("互斥组名（同组引擎互斥）"),
 			"host":             str("监听回环地址（默认 127.0.0.1）"),
 			"port":             integer("监听端口（必填，1-65535）"),
@@ -792,6 +795,15 @@ var HarnessTools = []ToolMeta{
 			"profiles":         map[string]any{"type": "object", "description": "命名启动档案（name -> {args, env}）"},
 		}, "id", "executable", "port"),
 		REST: ToolREST{Method: "PUT", Path: "/api/harness/engines/{id}"},
+	},
+	{
+		Name:        "engine_set_enabled",
+		Description: "开启或关闭单个已注册本地引擎的可用开关，立即更新网关 localengine/* 模型列表与访问权限（关闭后不可访问）。",
+		InputSchema: obj(map[string]any{
+			"engineId": str("本地引擎 ID"),
+			"enabled":  boolean("true 启用，false 禁用"),
+		}, "engineId", "enabled"),
+		REST: ToolREST{Method: "PUT", Path: "/api/harness/engines/{id}/enabled"},
 	},
 	{
 		Name:        "engine_delete",

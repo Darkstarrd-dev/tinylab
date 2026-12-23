@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-23，Local Engine 独立管理弹窗与配置热更新）：** 新增 `engine_config` / `engine_upsert` / `engine_delete` 工具与 REST 端点（`GET /api/harness/engines/config`、`PUT/DELETE /api/harness/engines/{id}`，工具总数 40→43）；`Service.SetLocalEngine` 与 `LocalEnginesApplyFn` 支持 `localEngines.enabled` 开关与引擎配置热生效，无需重启 TinyLab。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-23，Local Engine 统一 `localengine/<id>`、单引擎开关与命名规范）：** 新增 `engine_set_enabled` 工具与 `PUT /api/harness/engines/{id}/enabled`（工具总数 43→44）及 `ErrCodeEngineDisabled`（403）；更新 `engine_guide` 与 `engine_upsert` 文档，明确统一调用格式 `localengine/<engineId>`（按需自动启动）与命名规范 `enginename-modelname-ctx`（如 `llama-qwen35-256`）。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 

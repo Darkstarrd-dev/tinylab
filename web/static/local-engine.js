@@ -109,21 +109,25 @@ function renderLocalEngineListView() {
       var inst = item.instance || {};
       var id = item.id || spec.id || inst.engineId || '';
       var eid = escapeForJsString(id);
+      var isEnabled = spec.enabled !== false;
+      var callName = 'localengine/' + id;
       var state = inst.state || 'stopped';
       var endpoint = inst.endpoint || ((spec.host || '127.0.0.1') + ':' + (spec.port || ''));
       var stateCls = state === 'ready' ? 'badge-active' : (state === 'error' || state === 'external_occupied' ? 'badge-invalid' : '');
-      return '<div class="card local-engine-instance" style="margin-bottom:10px;padding:12px">' +
+      return '<div class="card local-engine-instance" style="margin-bottom:10px;padding:12px;' + (isEnabled ? '' : 'opacity:0.65;') + '">' +
         '<div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap">' +
+          '<label class="toggle-switch" data-tooltip="' + escapeHtml(t('localEngineToggleItemDesc')) + '"><input type="checkbox" class="local-engine-item-toggle"' + (isEnabled ? ' checked' : '') + ' onchange="toggleLocalEngineItem(\'' + eid + '\', this.checked, this)"><span class="toggle-slider"></span></label>' +
           '<strong>' + escapeHtml(id) + '</strong>' +
           '<span class="badge ' + stateCls + '">' + escapeHtml(state) + '</span>' +
-          (endpoint ? '<span class="code">' + escapeHtml(endpoint) + '</span>' : '') +
+          '<span class="code">' + escapeHtml(callName) + '</span>' +
+          (endpoint ? '<span class="muted code">' + escapeHtml(endpoint) + '</span>' : '') +
           (spec.exclusiveGroup ? '<span class="badge">' + escapeHtml(spec.exclusiveGroup) + '</span>' : '') +
-          (spec.providerId ? '<span class="muted">provider: <span class="code">' + escapeHtml(spec.providerId) + '</span></span>' : '') +
+          (!isEnabled ? '<span class="badge badge-inactive">' + t('localEngineDisabledBadge') + '</span>' : '') +
           '<span style="flex:1"></span>' +
-          '<button type="button" class="btn btn-sm btn-primary" ' + (st.controlEnabled ? '' : 'disabled') + ' onclick="openLocalEngineStartView(\'' + eid + '\')">' + t('start') + '</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" ' + (st.controlEnabled && isEnabled ? '' : 'disabled') + ' onclick="openLocalEngineStartView(\'' + eid + '\')">' + t('start') + '</button>' +
           '<button type="button" class="btn btn-sm" ' + (st.controlEnabled ? '' : 'disabled') + ' onclick="withLoading(this, () => stopLocalEngine(\'' + eid + '\'))">' + t('stop') + '</button>' +
           '<button type="button" class="btn btn-sm" onclick="showLocalEngineLogs(\'' + eid + '\')">' + t('logs') + '</button>' +
-          '<button type="button" class="btn btn-sm" onclick="openLocalEngineCallView(\'' + eid + '\')">' + t('call') + '</button>' +
+          '<button type="button" class="btn btn-sm" ' + (isEnabled ? '' : 'disabled') + ' onclick="openLocalEngineCallView(\'' + eid + '\')">' + t('call') + '</button>' +
           '<button type="button" class="btn btn-sm" onclick="openLocalEngineForm(\'' + eid + '\')">' + t('edit') + '</button>' +
           '<button type="button" class="btn btn-sm btn-danger" onclick="withLoading(this, () => deleteLocalEngine(\'' + eid + '\'))">' + t('delete') + '</button>' +
         '</div>' +
@@ -133,6 +137,27 @@ function renderLocalEngineListView() {
     }).join('');
   }
   body.innerHTML = html;
+}
+
+function refreshGlobalModelSelectors() {
+  if (typeof pgLoadModels === 'function') {
+    try { pgLoadModels(); } catch (e) {}
+  }
+}
+
+async function toggleLocalEngineItem(engineId, enabled, checkboxEl) {
+  try {
+    await localEngineApiFetch('/' + encodeURIComponent(engineId) + '/enabled', {
+      method: 'PUT',
+      body: { enabled: !!enabled }
+    });
+    toast(enabled ? t('localEngineItemEnabled', [engineId]) : t('localEngineItemDisabled', [engineId]), 'success');
+    refreshGlobalModelSelectors();
+    await refreshLocalEngineModal();
+  } catch (e) {
+    if (checkboxEl) checkboxEl.checked = !enabled;
+    toast(e.message || String(e), 'error');
+  }
 }
 
 function findLocalEngineItem(engineId) {
@@ -181,7 +206,7 @@ function openLocalEngineForm(engineId) {
   var profilesText = spec.profiles && Object.keys(spec.profiles).length ? JSON.stringify(spec.profiles, null, 2) : '';
   body.innerHTML = '\
     <div class="form-row-grid mb-12">\
-      <div class="form-group" style="margin-bottom:0"><label for="le-id">Engine ID *</label><input id="le-id" class="input" value="' + escapeHtml(spec.id || engineId || '') + '" ' + (isEdit ? 'readonly' : '') + ' placeholder="strata-qwen4"></div>\
+      <div class="form-group" style="margin-bottom:0"><label for="le-id">Engine ID *</label><input id="le-id" class="input" value="' + escapeHtml(spec.id || engineId || '') + '" ' + (isEdit ? 'readonly' : '') + ' placeholder="llama-qwen35-256"><div class="form-hint">' + t('localEngineIdNamingHint') + '</div></div>\
       <div class="form-group" style="margin-bottom:0"><label for="le-group">' + t('localEngineExclusiveGroup') + '</label><input id="le-group" class="input" value="' + escapeHtml(spec.exclusiveGroup || '') + '" placeholder="gpu0"></div>\
     </div>\
     <div class="form-row-grid mb-12">\
@@ -190,7 +215,7 @@ function openLocalEngineForm(engineId) {
     </div>\
     <div class="form-row-grid mb-12">\
       <div class="form-group" style="margin-bottom:0"><label for="le-timeout">' + t('localEngineStartTimeout') + '</label><input id="le-timeout" type="number" min="0" class="input" value="' + escapeHtml(spec.startTimeoutSec || '') + '" placeholder="120"></div>\
-      <div class="form-group" style="margin-bottom:0"><label for="le-provider-id">' + t('localEngineProviderId') + '</label><input id="le-provider-id" class="input" value="' + escapeHtml(spec.providerId || '') + '" placeholder="prov1"></div>\
+      <div class="form-group" style="margin-bottom:0"><label for="le-upstream-model">' + t('localEngineUpstreamModel') + '</label><input id="le-upstream-model" class="input" value="' + escapeHtml(spec.upstreamModel || '') + '" placeholder="qwen4-35b-a3b"></div>\
     </div>\
     <div class="form-group"><label for="le-exe">' + t('localEngineExecutable') + ' *</label><input id="le-exe" class="input" value="' + escapeHtml(spec.executable || '') + '" placeholder="C:\\Strata\\.venv\\Scripts\\python.exe"></div>\
     <div class="form-group"><label for="le-workdir">' + t('localEngineWorkingDir') + '</label><input id="le-workdir" class="input" value="' + escapeHtml(spec.workingDir || '') + '" placeholder="C:\\Strata"></div>\
@@ -237,11 +262,13 @@ async function saveLocalEngineForm() {
       }
     }
 
+    var existing = findLocalEngineItem(id);
     var spec = {
       id: id,
+      enabled: existing && existing.spec && existing.spec.enabled === false ? false : true,
       executable: exe,
       workingDir: document.getElementById('le-workdir').value.trim(),
-      providerId: document.getElementById('le-provider-id').value.trim(),
+      upstreamModel: document.getElementById('le-upstream-model').value.trim(),
       exclusiveGroup: document.getElementById('le-group').value.trim(),
       host: document.getElementById('le-host').value.trim() || '127.0.0.1',
       port: port,
@@ -262,6 +289,7 @@ async function saveLocalEngineForm() {
 
     await localEngineApiFetch('/' + encodeURIComponent(id), { method: 'PUT', body: spec });
     toast(t('localEngineSaved'), 'success');
+    refreshGlobalModelSelectors();
     await refreshLocalEngineModal();
   } catch (e) {
     toast(e.message || String(e), 'error');
@@ -273,6 +301,7 @@ async function deleteLocalEngine(engineId) {
     if (typeof confirm === 'function' && !confirm(t('localEngineDeleteConfirm', [engineId]))) return;
     await localEngineApiFetch('/' + encodeURIComponent(engineId), { method: 'DELETE' });
     toast(t('localEngineDeleted'), 'success');
+    refreshGlobalModelSelectors();
     await refreshLocalEngineModal();
   } catch (e) {
     toast(e.message || String(e), 'error');
@@ -371,16 +400,13 @@ async function showLocalEngineLogs(engineId) {
 }
 
 function openLocalEngineCallView(engineId) {
-  var item = findLocalEngineItem(engineId);
-  var spec = (item && item.spec) || {};
-  var prefix = spec.providerId || engineId;
   var titleEl = document.getElementById('le-modal-title');
   if (titleEl) titleEl.textContent = t('callLocalEngineApi') + ' - ' + engineId;
   var bodyEl = document.getElementById('le-modal-body');
   if (!bodyEl) return;
 
   var sampleBody = {
-    model: prefix + '/default',
+    model: 'localengine/' + engineId,
     messages: [{ role: 'user', content: 'Hello' }]
   };
   bodyEl.innerHTML = '\
