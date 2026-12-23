@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -550,5 +551,146 @@ func TestEngineLifecycleBudgetBoundsRESTAndMCP(t *testing.T) {
 				t.Fatalf("MCP lifecycle ignored control budget: %v", elapsed)
 			}
 		})
+	}
+}
+
+func TestEngineGuide_REST_MCP_AndResource(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+
+	cfg := env.Reg.Config()
+	cfg.LocalEngines.Enabled = true
+	cfg.LocalEngines.Engines = config.EngineMap{
+		"alpha": {
+			ID:               "alpha",
+			Executable:       "fake-alpha",
+			ProviderID:       "prov-local-1",
+			ExclusiveGroup:   "gpu0",
+			Host:             "127.0.0.1",
+			Port:             18081,
+			AllowedOverrides: []string{"--ctx-size", "--model"},
+			Profiles: config.ProfileMap{
+				"fast": {Name: "fast", Args: []string{"--fast"}},
+			},
+		},
+	}
+	cfg.Providers = append(cfg.Providers,
+		config.Provider{
+			ID:       "prov-local-1",
+			Name:     "LocalEngine",
+			Prefix:   "prov-local-1",
+			APIType:  config.APITypeLocalEngine,
+			BaseURL:  "http://127.0.0.1:18081",
+			IsActive: true,
+			Models:   []config.ModelDef{{ID: "qwen-7b", Alias: "q7"}},
+		},
+		config.Provider{
+			ID:       "prov-unbound",
+			Name:     "LocalEngine",
+			Prefix:   "prov-unbound",
+			APIType:  config.APITypeLocalEngine,
+			IsActive: true,
+		},
+	)
+	env.Reg.Reload(&cfg)
+
+	// 1. REST GET /api/harness/engines/guide (all engines)
+	w, body := doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/guide", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("guide status = %d; body = %v", w.Code, body)
+	}
+	data, _ := body["data"].(map[string]any)
+	if ok, _ := data["controlEnabled"].(bool); !ok {
+		t.Fatalf("expected controlEnabled=true, got %v", data)
+	}
+	engines, _ := data["engines"].([]any)
+	if len(engines) != 1 {
+		t.Fatalf("guide engines = %d, want 1", len(engines))
+	}
+	first, _ := engines[0].(map[string]any)
+	if first["engineId"] != "alpha" || first["providerPrefix"] != "prov-local-1" {
+		t.Fatalf("unexpected guide engine entry: %v", first)
+	}
+	exampleInvoke, _ := first["exampleInvoke"].(map[string]any)
+	invokeBody, _ := exampleInvoke["body"].(map[string]any)
+	if invokeBody["model"] != "prov-local-1/q7" {
+		t.Fatalf("exampleInvoke model = %v, want prov-local-1/q7", invokeBody["model"])
+	}
+	unbound, _ := data["unboundLocalProviders"].([]any)
+	if len(unbound) != 1 {
+		t.Fatalf("unboundLocalProviders = %v, want 1", unbound)
+	}
+
+	// 2. REST GET /api/harness/engines/guide?engineId=alpha and unknown 404
+	w, _ = doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/guide?engineId=alpha", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("guide filtered status = %d", w.Code)
+	}
+	w, body = doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/guide?engineId=missing", nil, "")
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("missing engine guide status = %d, want 404", w.Code)
+	}
+	errObj, _ := body["error"].(map[string]any)
+	errDetails, _ := errObj["details"].(map[string]any)
+	if hint, _ := errDetails["hint"].(string); hint == "" {
+		t.Fatalf("expected hint in 404 details, got %v", errDetails)
+	}
+
+	// 3. MCP tool engine_guide + MCP resource tinylab://engines/guide
+	mcpRes := callEngineMCP(t, env, "engine_guide", map[string]any{"engineId": "alpha"})
+	if isErr, _ := mcpRes["isError"].(bool); isErr {
+		t.Fatalf("MCP engine_guide returned error: %v", mcpRes)
+	}
+	w, resOut := doHarnessRequest(t, env, http.MethodPost, "/mcp", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      77,
+		"method":  "resources/read",
+		"params":  map[string]any{"uri": "tinylab://engines/guide"},
+	}, "")
+	if w.Code != http.StatusOK || resOut["error"] != nil {
+		t.Fatalf("resources/read tinylab://engines/guide failed: status=%d body=%v", w.Code, resOut)
+	}
+
+	// 4. EngineList includes guideEndpoint + usageHint; discovery endpoints advertise guide
+	listResp := env.Svc.EngineList()
+	if listResp.GuideEndpoint != "/api/harness/engines/guide" || listResp.UsageHint == "" {
+		t.Fatalf("EngineList missing guide metadata: %+v", listResp)
+	}
+	_, aiDoc := doHarnessRequest(t, env, http.MethodGet, "/.well-known/ai.json", nil, "")
+	aiData, _ := aiDoc["data"].(map[string]any)
+	if aiData["enginesGuideEndpoint"] != "/api/harness/engines/guide" {
+		t.Fatalf("ai.json missing enginesGuideEndpoint: %v", aiData)
+	}
+}
+
+func TestEngineLifecycleError_IncludesAIHint(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	view.startErr = localengine.ErrSwitchRejected
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+
+	w, body := doHarnessRequest(t, env, http.MethodPost, "/api/harness/engines/alpha/start", map[string]any{}, "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", w.Code)
+	}
+	errObj, _ := body["error"].(map[string]any)
+	details, _ := errObj["details"].(map[string]any)
+	hint, _ := details["hint"].(string)
+	if !strings.Contains(hint, "forceSwitch=true") {
+		t.Fatalf("ENGINE_BUSY hint = %q, want forceSwitch=true guidance", hint)
+	}
+	if details["guideEndpoint"] != "/api/harness/engines/guide" {
+		t.Fatalf("guideEndpoint = %v", details["guideEndpoint"])
+	}
+
+	// Disabled manager also returns actionable hint
+	disabledEnv := newTestEnv(t, testEnvOpts{FakeProxy: true})
+	w, body = doHarnessRequest(t, disabledEnv, http.MethodPost, "/api/harness/engines/alpha/start", map[string]any{}, "")
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("disabled start status = %d, want 403", w.Code)
+	}
+	errObj, _ = body["error"].(map[string]any)
+	details, _ = errObj["details"].(map[string]any)
+	if hint, _ := details["hint"].(string); !strings.Contains(hint, "localEngines.enabled") {
+		t.Fatalf("disabled hint = %q", hint)
 	}
 }

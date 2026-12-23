@@ -319,6 +319,8 @@ func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
 		data, apiErr = s.QuickSlotList()
 	case path == "engines":
 		data = s.EngineList()
+	case path == "engines/guide":
+		data, apiErr = s.EngineGuide("")
 	case path == "traces/recent":
 		data, apiErr = s.TraceList(TraceListFilter{Limit: 50})
 	case strings.HasPrefix(path, "traces/"):

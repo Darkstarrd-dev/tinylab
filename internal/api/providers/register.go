@@ -235,6 +235,7 @@ func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
 			h.d.Reg.UpdateProvider(p.ID, p)
 			cfg = h.d.Reg.Config()
 			spec = cfg.LocalEngines.Engines[req.EngineID]
+			spec.ProviderID = p.ID
 		}
 		cfg.LocalEngines.Engines[req.EngineID] = spec
 	}

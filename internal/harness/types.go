@@ -761,6 +761,12 @@ var HarnessTools = []ToolMeta{
 		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots/reorder"},
 	},
 	{
+		Name:        "engine_guide",
+		Description: "本地引擎使用指南（面向无文档 AI 智能体）：返回工作流、规则约束、每个引擎的实时状态、绑定 Provider 前缀、可用 profile/allowedOverrides 与启动/调用示例。",
+		InputSchema: obj(map[string]any{"engineId": str("可选本地引擎 ID；省略返回全部已配置引擎的使用指南")}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines/guide"},
+	},
+	{
 		Name:        "engine_list",
 		Description: "本地引擎只读列表：启用/控制状态、readOnly 与每个引擎的生命周期快照。",
 		InputSchema: obj(map[string]any{}),
@@ -813,6 +819,7 @@ var MCPResources = []ResourceMeta{
 	{URI: "tinylab://combos", Name: "combos", Description: "Combo 列表（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://quickslots", Name: "quickslots", Description: "QuickSlot 列表（JSON，按 order 升序）", MimeType: "application/json"},
 	{URI: "tinylab://engines", Name: "engines", Description: "本地引擎只读状态列表（JSON）", MimeType: "application/json"},
+	{URI: "tinylab://engines/guide", Name: "engines-guide", Description: "本地引擎自包含使用指南与实时调用示例（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://traces/recent", Name: "traces-recent", Description: "最近 Trace 列表（JSON）", MimeType: "application/json"},
 	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON）", MimeType: "application/json"},
 }

@@ -25,7 +25,7 @@ async function renderProviderDetail(c, id) {
       <div class="provider-detail-header">\
         <div style="display:flex;align-items:baseline;gap:10px;min-width:0;flex:1;flex-wrap:wrap">\
           <h2>' + escapeHtml(local ? 'LocalEngine' : p.name) + '</h2>\
-          <p class="muted" id="detail-info-summary" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (local ? 'Local Engine' : t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + baseUrlAttr + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + baseUrlEsc + '</span></p>\
+          <p class="muted" id="detail-info-summary" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (local ? 'Local Engine | ' : t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + baseUrlAttr + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + baseUrlEsc + '</span></p>\
           <div class="flex" style="gap:8px;flex-shrink:0;align-items:center;white-space:nowrap">\
             <button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="backToProviderList()">' + t('back') + '</button>\
             <button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="showEditProvider(\'' + escapeForJsString(p.id) + '\')">' + t('edit') + '</button>\
@@ -91,6 +91,10 @@ async function reloadProviderDetail(providerId) {
   if (p) {
     if (isLocalEngineProvider(p)) p.keys = []; else await loadDetailKeys(p);
     providerDetailCache = p;
+    var summary = document.getElementById('detail-info-summary');
+    if (summary) {
+      summary.innerHTML = (isLocalEngineProvider(p) ? 'Local Engine | ' : t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + escapeHtml(p.baseUrl) + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + escapeHtml(p.baseUrl) + '</span>';
+    }
     if (isLocalEngineProvider(p)) renderLocalEnginePanel(p); else renderDetailKeys(p);
     renderDetailModels(p);
   }
@@ -360,7 +364,7 @@ async function saveEditProvider(id) {
     // Update and show summary in header
     var summary = document.getElementById('detail-info-summary');
     if (summary) {
-      summary.innerHTML = (isLocalEngineProvider(np) ? 'Local Engine' : t('prefix') + ' <span class="code">' + escapeHtml(np.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + escapeHtml(np.baseUrl) + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + escapeHtml(np.baseUrl) + '</span>';
+      summary.innerHTML = (isLocalEngineProvider(np) ? 'Local Engine | ' : t('prefix') + ' <span class="code">' + escapeHtml(np.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + escapeHtml(np.baseUrl) + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + escapeHtml(np.baseUrl) + '</span>';
       summary.style.display = '';
     }
     // Clear detail-info (rotation is now part of edit form)

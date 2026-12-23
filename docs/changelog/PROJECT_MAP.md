@@ -1,3 +1,8 @@
+## 2026-12-23 — Local Engine UI 修复与 Harness AI 使用指南
+
+- 修复 `createProvider` 带 `engineId` 绑定丢失、前端启停/调用未捕获异常、alias 重复建模型与详情摘要未刷新/缺分隔符。
+- Harness 新增 `GET /api/harness/engines/guide` / `engine_guide` / `tinylab://engines/guide`（工具 39→40、资源 9→10）与错误 `details.hint`。
+
 ## 2026-12-23 — Local Engine Provider UI 与模型发现
 
 - 新增 Local Engine Provider 创建/绑定、固定名称置顶排序、成功 API 调用模型持久化及 Provider Detail Harness/API 调用 UI；未修改 engine 生命周期或 deadline 语义。

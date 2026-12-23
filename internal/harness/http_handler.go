@@ -59,6 +59,7 @@ func (s *Service) mount(r chi.Router) {
 			r.Get("/schema", s.handleSchema)
 			r.Get("/availability", s.handleAvailability)
 			r.Get("/engines", s.handleEngineList)
+			r.Get("/engines/guide", s.handleEngineGuide)
 			r.Get("/engines/{id}/status", s.handleEngineStatus)
 			r.Post("/engines/{id}/start", s.handleEngineStart)
 			r.Post("/engines/{id}/stop", s.handleEngineStop)
@@ -678,8 +679,9 @@ func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
 		"mcpTransport":    "streamable-http",
 		"mcpMethods":      "POST /mcp（JSON-RPC 2.0：initialize、ping、tools/list、tools/call、resources/list、resources/read；GET /mcp 为 SSE 通道，DELETE /mcp 关闭会话）",
 		"protocolVersion": "2025-03-26",
-		"schemaEndpoint":  "/api/harness/schema",
-		"rootEndpoint":    "/api/harness",
+		"schemaEndpoint":       "/api/harness/schema",
+		"rootEndpoint":         "/api/harness",
+		"enginesGuideEndpoint": "/api/harness/engines/guide",
 		"authRequired":    authRequired,
 		"auth": map[string]any{
 			"type": "bearer",
@@ -708,6 +710,7 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"wellKnown":    "GET /.well-known/ai.json",
 			"availability": "GET /api/harness/availability",
 			"engines":      "GET /api/harness/engines；POST /api/harness/engines/{id}/start|stop、POST /api/harness/engines/stop-all",
+			"enginesGuide": "GET /api/harness/engines/guide（本地引擎自包含使用指南、绑定前缀、profile/overrides 与调用示例）",
 			"combos":       "GET /api/harness/combos",
 			"quickslots":   "GET /api/harness/quickslots",
 			"invoke":       "POST /api/harness/invoke",

@@ -14,10 +14,12 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/localengine"
 )
 
@@ -58,6 +60,61 @@ type EngineListResponse struct {
 	ControlEnabled bool                   `json:"controlEnabled"`
 	ReadOnly       bool                   `json:"readOnly"`
 	Engines        []localengine.Instance `json:"engines"`
+	GuideEndpoint  string                 `json:"guideEndpoint,omitempty"`
+	UsageHint      string                 `json:"usageHint,omitempty"`
+}
+
+const engineGuideEndpointPath = "/api/harness/engines/guide"
+
+// EngineGuideRequest 是 engine_guide 的白名单参数。
+type EngineGuideRequest struct {
+	EngineID string `json:"engineId,omitempty"`
+}
+
+// EngineGuideModel 描述已绑定 local-engine Provider 下可供调用的模型条目。
+type EngineGuideModel struct {
+	ID       string `json:"id"`
+	Alias    string `json:"alias,omitempty"`
+	CallName string `json:"callName"`
+}
+
+// EngineGuideEntry 是面向 AI 智能体的单个本地引擎实时使用卡片。
+type EngineGuideEntry struct {
+	EngineID         string             `json:"engineId"`
+	State            string             `json:"state"`
+	Endpoint         string             `json:"endpoint,omitempty"`
+	ExclusiveGroup   string             `json:"exclusiveGroup,omitempty"`
+	ProviderID       string             `json:"providerId,omitempty"`
+	ProviderPrefix   string             `json:"providerPrefix,omitempty"`
+	ProviderActive   bool               `json:"providerActive,omitempty"`
+	Profiles         []string           `json:"profiles,omitempty"`
+	AllowedOverrides []string           `json:"allowedOverrides,omitempty"`
+	KnownModels      []EngineGuideModel `json:"knownModels,omitempty"`
+	ExampleStart     map[string]any     `json:"exampleStart,omitempty"`
+	ExampleInvoke    map[string]any     `json:"exampleInvoke,omitempty"`
+	Note             string             `json:"note,omitempty"`
+}
+
+// UnboundLocalProviderHint 描述尚未绑定到具体引擎的 local-engine Provider。
+type UnboundLocalProviderHint struct {
+	ProviderID   string `json:"providerId"`
+	Prefix       string `json:"prefix"`
+	BindEndpoint string `json:"bindEndpoint"`
+	Note         string `json:"note"`
+}
+
+// EngineGuideResponse 是 GET /api/harness/engines/guide 与 engine_guide 的响应，
+// 为无文档 AI 智能体提供自包含的本地引擎使用方式、实时配置与示例。
+type EngineGuideResponse struct {
+	Enabled               bool                       `json:"enabled"`
+	ControlEnabled        bool                       `json:"controlEnabled"`
+	ReadOnly              bool                       `json:"readOnly"`
+	Summary               string                     `json:"summary"`
+	Endpoints             map[string]string          `json:"endpoints"`
+	Workflow              []string                   `json:"workflow"`
+	Rules                 []string                   `json:"rules"`
+	Engines               []EngineGuideEntry         `json:"engines"`
+	UnboundLocalProviders []UnboundLocalProviderHint `json:"unboundLocalProviders,omitempty"`
 }
 
 // EngineLogsResponse 是 engine_logs 的响应，日志始终是 Manager 返回的副本。
@@ -89,11 +146,13 @@ type EngineLogsRequest struct {
 // EngineList 实现 engine_list，返回按 ID 排序的只读快照。
 func (s *Service) EngineList() *EngineListResponse {
 	out := &EngineListResponse{
-		ReadOnly: s.Runtime().ReadOnly,
-		Engines:  make([]localengine.Instance, 0),
+		ReadOnly:      s.Runtime().ReadOnly,
+		Engines:       make([]localengine.Instance, 0),
+		GuideEndpoint: engineGuideEndpointPath,
 	}
 	view := s.deps.LocalEngine
 	if view == nil {
+		out.UsageHint = "Local engine control is disabled. Call GET /api/harness/engines/guide (or tool engine_guide) for setup and usage instructions."
 		return out
 	}
 	out.Enabled = true
@@ -107,7 +166,217 @@ func (s *Service) EngineList() *EngineListResponse {
 	for _, id := range ids {
 		out.Engines = append(out.Engines, snapshot[id])
 	}
+	switch {
+	case len(out.Engines) == 0:
+		out.UsageHint = "No local engines are configured. Call GET /api/harness/engines/guide (or tool engine_guide) for configuration and usage details."
+	case out.ReadOnly:
+		out.UsageHint = "Harness is read-only: start/stop is blocked, but ready engines can still serve inference. Call engine_guide for bound provider prefixes and call examples."
+	default:
+		out.UsageHint = "Start an engine with engine_start (or trigger cold-start via its bound provider), then invoke '<providerPrefix>/<modelIdOrAlias>'. Call engine_guide for per-engine profiles, allowedOverrides, and examples."
+	}
 	return out
+}
+
+// EngineGuide 实现 engine_guide，向无文档的 AI 智能体返回自包含的本地引擎使用指南、
+// 实时配置绑定、允许的 profile/overrides 以及可直接复用的调用示例。
+func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError) {
+	engineID = strings.TrimSpace(engineID)
+	readOnly := s.Runtime().ReadOnly
+	controlEnabled := s.deps.LocalEngine != nil
+
+	var cfg config.Config
+	if s.deps.Reg != nil {
+		cfg = s.deps.Reg.Config()
+	}
+	enabled := controlEnabled || cfg.LocalEngines.Enabled
+
+	providersByID := make(map[string]config.Provider, len(cfg.Providers))
+	for _, p := range cfg.Providers {
+		providersByID[p.ID] = p
+	}
+
+	var snapshot map[string]localengine.Instance
+	if s.deps.LocalEngine != nil {
+		snapshot = s.deps.LocalEngine.Snapshot()
+	}
+
+	// 合并配置与运行时快照中的 engine ID，确保无 Manager 或仅 fake view 时都能给出准确引导。
+	idSet := make(map[string]struct{})
+	for id := range cfg.LocalEngines.Engines {
+		idSet[id] = struct{}{}
+	}
+	for id := range snapshot {
+		idSet[id] = struct{}{}
+	}
+	if engineID != "" {
+		if _, ok := idSet[engineID]; !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found").WithDetails(map[string]any{
+				"engineId":      engineID,
+				"guideEndpoint": engineGuideEndpointPath,
+				"hint":          "Call GET /api/harness/engines/guide without engineId (or engine_list) to see all configured engine IDs.",
+			})
+		}
+		idSet = map[string]struct{}{engineID: {}}
+	}
+
+	ids := make([]string, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	boundProviders := make(map[string]bool)
+	entries := make([]EngineGuideEntry, 0, len(ids))
+	for _, id := range ids {
+		spec, hasSpec := cfg.LocalEngines.Engines[id]
+		inst, hasInst := snapshot[id]
+
+		entry := EngineGuideEntry{
+			EngineID: id,
+			State:    string(localengine.StateStopped),
+		}
+		if hasInst {
+			if inst.State != "" {
+				entry.State = string(inst.State)
+			}
+			entry.Endpoint = inst.Endpoint
+		}
+		if hasSpec {
+			if entry.ProviderID == "" {
+				entry.ProviderID = spec.ProviderID
+			}
+			if entry.ExclusiveGroup == "" {
+				entry.ExclusiveGroup = spec.ExclusiveGroup
+			}
+			if entry.Endpoint == "" && spec.Port > 0 {
+				host := spec.Host
+				if host == "" {
+					host = "127.0.0.1"
+				}
+				entry.Endpoint = host + ":" + strconv.Itoa(spec.Port)
+			}
+			if len(spec.Profiles) > 0 {
+				profiles := make([]string, 0, len(spec.Profiles))
+				for name := range spec.Profiles {
+					profiles = append(profiles, name)
+				}
+				sort.Strings(profiles)
+				entry.Profiles = profiles
+			}
+			if len(spec.AllowedOverrides) > 0 {
+				allowed := append([]string(nil), spec.AllowedOverrides...)
+				sort.Strings(allowed)
+				entry.AllowedOverrides = allowed
+			}
+		}
+
+		exampleStart := map[string]any{"engineId": id}
+		if len(entry.Profiles) > 0 {
+			exampleStart["profile"] = entry.Profiles[0]
+		}
+		entry.ExampleStart = exampleStart
+
+		if entry.ProviderID != "" {
+			boundProviders[entry.ProviderID] = true
+			if prov, ok := providersByID[entry.ProviderID]; ok {
+				prefix := prov.Prefix
+				if prefix == "" {
+					prefix = prov.ID
+				}
+				entry.ProviderPrefix = prefix
+				entry.ProviderActive = prov.IsActive
+				for _, m := range prov.Models {
+					display := m.Alias
+					if display == "" {
+						display = m.ID
+					}
+					entry.KnownModels = append(entry.KnownModels, EngineGuideModel{
+						ID:       m.ID,
+						Alias:    m.Alias,
+						CallName: prefix + "/" + display,
+					})
+				}
+				sampleModel := "<model-id>"
+				if len(entry.KnownModels) > 0 {
+					sampleModel = entry.KnownModels[0].CallName
+				} else {
+					sampleModel = prefix + "/<model-id>"
+				}
+				entry.ExampleInvoke = map[string]any{
+					"endpoint": "/v1/chat/completions",
+					"method":   "POST",
+					"body": map[string]any{
+						"model":    sampleModel,
+						"messages": []map[string]any{{"role": "user", "content": "Hello"}},
+					},
+				}
+			} else {
+				entry.Note = "Engine references providerId " + entry.ProviderID + ", which is not present in providers config."
+			}
+		} else {
+			entry.Note = "Not bound to a provider yet. Bind a local-engine provider via POST /api/providers/{id}/local-engine/bind and restart TinyLab to enable proxy routing."
+		}
+
+		entries = append(entries, entry)
+	}
+
+	var unbound []UnboundLocalProviderHint
+	if engineID == "" {
+		for _, p := range cfg.Providers {
+			if p.IsLocalEngine() && !boundProviders[p.ID] {
+				prefix := p.Prefix
+				if prefix == "" {
+					prefix = p.ID
+				}
+				unbound = append(unbound, UnboundLocalProviderHint{
+					ProviderID:   p.ID,
+					Prefix:       prefix,
+					BindEndpoint: "/api/providers/" + p.ID + "/local-engine/bind",
+					Note:         "Bind this provider to an engineId and restart TinyLab so the running manager observes the binding.",
+				})
+			}
+		}
+	}
+
+	summary := "Local engines run on loopback and can be started explicitly via Harness or cold-started on demand through a bound local-engine provider without an API key."
+	if !controlEnabled {
+		summary = "Local engine control is currently disabled (localEngines.enabled=false). Enable it in config.yaml and restart TinyLab to manage engines."
+	} else if readOnly {
+		summary = "Local engine control is active in read-only mode: status/logs/guide are available and already-ready engines can serve inference, while start/stop is blocked."
+	}
+
+	return &EngineGuideResponse{
+		Enabled:        enabled,
+		ControlEnabled: controlEnabled,
+		ReadOnly:       readOnly,
+		Summary:        summary,
+		Endpoints: map[string]string{
+			"guide":                 "GET /api/harness/engines/guide (optional ?engineId=<id>; MCP tool: engine_guide; resource: tinylab://engines/guide)",
+			"list":                  "GET /api/harness/engines (MCP tool: engine_list; resource: tinylab://engines)",
+			"status":                "GET /api/harness/engines/{id}/status (MCP tool: engine_status)",
+			"start":                 "POST /api/harness/engines/{id}/start (MCP tool: engine_start)",
+			"stop":                  "POST /api/harness/engines/{id}/stop (MCP tool: engine_stop)",
+			"stopAll":               "POST /api/harness/engines/stop-all (MCP tool: engine_stop_all)",
+			"logs":                  "GET /api/harness/engines/{id}/logs (MCP tool: engine_logs)",
+			"invoke":                "POST /api/harness/invoke (MCP tool: model_invoke)",
+			"openaiChatCompletions": "POST /v1/chat/completions",
+		},
+		Workflow: []string{
+			"1. Inspect configured engines, bound provider prefixes, profiles, and allowedOverrides via engine_guide or engine_list.",
+			"2. Start an engine explicitly with engine_start (pass forceSwitch=true when switching within the same exclusiveGroup), or skip manual start if the engine is bound to a provider and supports cold-start.",
+			"3. Call inference via model_invoke or POST /v1/chat/completions using model '<providerPrefix>/<modelIdOrAlias>' (no API key required for managed local engines).",
+			"4. Successful managed calls automatically persist discovered upstream model IDs on the local-engine provider. Inspect engine_logs on startup failures and call engine_stop / engine_stop_all when finished.",
+		},
+		Rules: []string{
+			"Managed local engines do not require API keys on their bound provider.",
+			"Engines sharing an exclusiveGroup are mutually exclusive; switching requires forceSwitch=true, otherwise ENGINE_BUSY is returned.",
+			"Only keys listed in allowedOverrides may be passed in engine_start.overrides; unknown JSON fields are rejected.",
+			"TinyLab never terminates external unmanaged processes occupying a port (ENGINE_PORT_OCCUPIED_EXTERNAL / ENGINE_EXTERNAL_NOT_MANAGED).",
+			"Binding a local-engine provider via POST /api/providers/{id}/local-engine/bind only updates config.yaml; restart TinyLab for the running manager to observe new bindings.",
+		},
+		Engines:               entries,
+		UnboundLocalProviders: unbound,
+	}, nil
 }
 
 // EngineStatus 实现 engine_status，只读查询单个引擎。
@@ -149,10 +418,16 @@ func (s *Service) EngineLogs(engineID string) (*EngineLogsResponse, *APIError) {
 // checkEngineWrite 是启停共同的守卫：readOnly 优先，未启用控制次之。
 func (s *Service) checkEngineWrite() *APIError {
 	if apiErr := s.checkWrite(); apiErr != nil {
-		return apiErr
+		return apiErr.WithDetails(map[string]any{
+			"guideEndpoint": engineGuideEndpointPath,
+			"hint":          "Harness is in readOnly mode. Already-ready engines can still serve inference, but start/stop is blocked.",
+		})
 	}
 	if s.deps.LocalEngine == nil {
-		return NewAPIError(ErrCodeEngineControlDisabled, "local engine control is disabled; start/stop is rejected")
+		return NewAPIError(ErrCodeEngineControlDisabled, "local engine control is disabled; start/stop is rejected").WithDetails(map[string]any{
+			"guideEndpoint": engineGuideEndpointPath,
+			"hint":          "Enable localEngines.enabled in config.yaml and restart TinyLab to allow engine start/stop.",
+		})
 	}
 	return nil
 }
@@ -220,33 +495,45 @@ func (s *Service) EngineStopAll(ctx context.Context) (*EngineListResponse, *APIE
 	return s.EngineList(), nil
 }
 
-// engineLifecycleError 把 Manager 的稳定错误映射到 Harness 统一错误语义。
+// engineLifecycleError 把 Manager 的稳定错误映射到 Harness 统一错误语义，
+// 并附带面向 AI 智能体的可执行恢复建议（details.hint + details.guideEndpoint）。
 func engineLifecycleError(err error, operation, engineID string) *APIError {
 	code := ErrCodeEngineStartFailed
+	hint := "Inspect recent process output via engine_logs and verify configuration via engine_guide."
 	if operation == "stop" || operation == "stop-all" {
 		code = ErrCodeEngineStopFailed
+		hint = "Check current engine state via engine_list or engine_logs."
 	}
 	switch {
 	case errors.Is(err, localengine.ErrReadOnly):
 		code = ErrCodeReadOnlyMode
+		hint = "Harness is in readOnly mode. Already-ready engines can still serve inference, but start/stop is blocked."
 	case errors.Is(err, localengine.ErrEngineNotFound):
 		code = ErrCodeNotFound
+		hint = "Call engine_list or engine_guide to list valid configured engine IDs."
 	case errors.Is(err, localengine.ErrPreflight), errors.Is(err, localengine.ErrInvalidOverride):
 		code = ErrCodeEnginePreflightFailed
+		hint = "Check executable, workingDir, requiredPaths, and allowedOverrides via engine_guide (GET /api/harness/engines/guide)."
 	case errors.Is(err, localengine.ErrExternalOccupied):
 		if operation == "stop" || operation == "stop-all" {
 			code = ErrCodeEngineExternalNotManaged
+			hint = "Target process is not owned by TinyLab Manager and will never be terminated automatically."
 		} else {
 			code = ErrCodeEnginePortOccupiedExternal
+			hint = "Target port is occupied by an unmanaged external process. Stop that process manually or configure a different port."
 		}
 	case errors.Is(err, localengine.ErrPortOccupied), errors.Is(err, localengine.ErrSwitchRejected):
 		code = ErrCodeEngineBusy
+		hint = "Another managed engine in the same exclusiveGroup is running or switching. Retry engine_start with forceSwitch=true to switch, or wait and retry."
 	case errors.Is(err, localengine.ErrHealthTimeout):
 		code = ErrCodeEngineNotReady
+		hint = "Engine process started but health check timed out. Inspect startup output via engine_logs."
 	}
 	return NewAPIError(code, err.Error()).WithDetails(map[string]any{
-		"engineId":  engineID,
-		"operation": operation,
+		"engineId":      engineID,
+		"operation":     operation,
+		"hint":          hint,
+		"guideEndpoint": engineGuideEndpointPath,
 	})
 }
 
@@ -299,6 +586,15 @@ func enginePathID(r *http.Request, bodyID string) (string, *APIError) {
 
 func (s *Service) handleEngineList(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, s.EngineList())
+}
+
+func (s *Service) handleEngineGuide(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.EngineGuide(r.URL.Query().Get("engineId"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
 }
 
 func (s *Service) handleEngineStatus(w http.ResponseWriter, r *http.Request) {

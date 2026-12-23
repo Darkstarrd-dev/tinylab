@@ -4011,6 +4011,12 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, err
 		}
 		return s.QuickSlotReorder(req.IDs)
+	case "engine_guide":
+		var req EngineGuideRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineGuide(req.EngineID)
 	case "engine_list":
 		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
 			return nil, apiErr

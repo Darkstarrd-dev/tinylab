@@ -1,3 +1,8 @@
+## 2026-12-23 — Local Engine 使用指南端点与 AI 反馈增强
+
+- 新增 `engine_guide` 工具、`GET /api/harness/engines/guide`（支持 `?engineId=`）与只读资源 `tinylab://engines/guide`（工具总数 39→40，资源总数 9→10），为无文档 AI 智能体提供工作流、规则约束、实时引擎绑定/profile/allowedOverrides 与启动/调用示例。
+- `GET /.well-known/ai.json` 与 `GET /api/harness` 暴露 `enginesGuide` 入口；`EngineListResponse` 补充 `guideEndpoint`/`usageHint`；引擎守卫与生命周期错误在 `details.hint`/`details.guideEndpoint` 中提供可执行恢复建议。
+
 ## 2026-12-22 — local engine 阶段 5：provider_update reload
 
 - provider_update 保存并 reload 同一配置快照，触发 app reload hook；新增 BaseURL 与运行时私网权限重算回归测试。

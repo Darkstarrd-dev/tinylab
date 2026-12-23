@@ -116,5 +116,42 @@ assert(dialogHtml.includes('local-id/short'));
   assert.strictEqual(orderToasts[0].message, 'target index 1 is before the local engine providers');
   assert.strictEqual(orderDetailOpened, false);
   assert.strictEqual(element('provider-order-input').value, 2);
+
+  // callLocalEngineApi: invalid JSON reports error toast without throwing
+  let callToasts = [];
+  sandbox.toast = (message, type) => { callToasts.push({ message, type }); };
+  element('local-engine-call-endpoint').value = '/v1/chat/completions';
+  element('local-engine-call-method').value = 'POST';
+  element('local-engine-call-body').value = '{broken json';
+  await sandbox.callLocalEngineApi(local.id, 'real-model');
+  assert.strictEqual(callToasts.length, 1);
+  assert.strictEqual(callToasts[0].type, 'error');
+
+  // callLocalEngineApi: calling an existing aliased model does NOT duplicate alias as model ID
+  let postedModels = [];
+  sandbox.providerDetailCache = local;
+  sandbox.fetch = async () => ({ ok: true, status: 200, statusText: 'OK', text: async () => '{"ok":true}' });
+  sandbox.apiPost = async (url, body) => { postedModels.push({ url, body }); return {}; };
+  sandbox.apiGet = async () => ({ providers: [Object.assign({}, local, { baseUrl: 'http://127.0.0.1:19091' })] });
+  sandbox.renderDetailModels = () => {};
+  element('local-engine-call-body').value = JSON.stringify({ model: 'local-id/short', messages: [] });
+  await sandbox.callLocalEngineApi(local.id, 'real-model');
+  assert.strictEqual(postedModels.length, 0);
+  assert(element('detail-info-summary').innerHTML.includes('Local Engine | '));
+  assert(element('detail-info-summary').innerHTML.includes('http://127.0.0.1:19091'));
+
+  // start/stop/stopAll errors toast instead of rejecting unhandled
+  let lifecycleErrors = [];
+  sandbox.toast = (message, type) => { if (type === 'error') lifecycleErrors.push(message); };
+  sandbox.fetch = async () => ({ ok: false, status: 409, statusText: 'Conflict', text: async () => '{"ok":false,"error":{"code":"ENGINE_BUSY","message":"busy"}}' });
+  element('local-engine-start-profile').value = '';
+  element('local-engine-start-model').value = '';
+  element('local-engine-start-overrides').value = '';
+  element('local-engine-start-force').checked = false;
+  await sandbox.startLocalEngine('engine-1');
+  await sandbox.stopLocalEngine('engine-1');
+  await sandbox.stopAllLocalEngines();
+  assert.strictEqual(lifecycleErrors.length, 3);
+
   console.log('local-engine frontend checks passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });

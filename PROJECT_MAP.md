@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-23，Local Engine Provider UI 与模型发现）：** 新增 `local-engine` Provider 创建/绑定、固定名称置顶排序、成功 API 调用自动持久化模型记录；Provider Detail 复用 Harness engine 控制面并暴露可编辑 API 调用参数。引擎启动/停止语义与 deadline 行为不变，过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-23，Local Engine UI 修复与 Harness AI 使用指南）：** 修复 `local-engine` Provider 创建绑定丢失、前端操作错误提示与 alias 去重、详情页摘要刷新/分隔符；Harness 新增 `GET /api/harness/engines/guide`（`engine_guide` / `tinylab://engines/guide`，工具数 39→40）及生命周期错误 AI 恢复提示。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录

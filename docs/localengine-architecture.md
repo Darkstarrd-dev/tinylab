@@ -1,6 +1,6 @@
 # Local engine core manager — 阶段 1/2/3/4/5/6/7 架构基线
 
-> **最后核对（2026-12-23，Provider UI 与模型发现）：** 保留阶段 1–7 的进程所有权、Harness 控制面与 deadline 边界；新增 Local Engine Provider 创建/绑定、固定名称置顶 UI、成功调用模型发现及可编辑 API 参数面板，不改变引擎生命周期语义。
+> **最后核对（2026-12-23，Local Engine UI 修复 + Harness AI 使用指南）：** 修复 `POST /api/providers` 带 `engineId` 创建丢失绑定、前端启停/调用错误静默吞没、alias 调用重复建模型及详情页头部摘要未刷新/缺分隔符；Harness 新增 `GET /api/harness/engines/guide` / `engine_guide` / `tinylab://engines/guide` 及生命周期错误 `details.hint`。引擎启动/停止语义与 deadline 行为不变。过程叙述见 docs/changelog/localengine-architecture.md。
 
 ## 1. 边界与启动契約
 
@@ -45,7 +45,7 @@
 ## 6. 阶段 3 Harness 控制面契约
 
 - `internal/harness.LocalEngineView` 由 `*localengine.Manager` 直接实现；app 仅在 Manager 存在且实现该接口时注入，未启用 `localEngines.enabled` 时保持 nil。
-- REST 与 MCP 共用 `EngineList/EngineStatus/EngineStart/EngineStop/EngineStopAll/EngineLogs`，并挂载 `tinylab://engines` 只读资源；`availability_overview.engineState` 是同一只读快照。
+- REST 与 MCP 共用 `EngineGuide/EngineList/EngineStatus/EngineStart/EngineStop/EngineStopAll/EngineLogs`，并挂载 `tinylab://engines` 与 `tinylab://engines/guide` 只读资源；`availability_overview.engineState` 是同一只读快照；生命周期错误在 `details.hint`/`details.guideEndpoint` 中附带 AI 恢复指引。
 - MCP 请求 context 经 `CallToolContext` 传入共享方法；Start/Stop/StopAll 及 Manager 内部操作都受同一控制预算约束，MCP 的 Background 只是兼容入口的父 context。
 - `engine_start` 白名单为 `engineId/profile/modelId/forceSwitch/overrides`，严格拒绝未知 JSON 字段；`overrides` 的 allowedOverrides 校验和目标 preflight 由 Manager 执行，Harness 不绕过。
 - `harness.readOnly` 返回 `403 READ_ONLY_MODE`；控制未启用返回 `403 ENGINE_CONTROL_DISABLED`。列表/状态/日志不触发启停守卫。

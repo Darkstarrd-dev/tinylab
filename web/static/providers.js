@@ -156,7 +156,7 @@ function showAddProvider() {
     <div id="p-check-result" class="mt-12"></div>\
     <div class="modal-footer">\
       <button type="button" class="btn" onclick="closeModalOverlay()">' + t('cancel') + '</button>\
-      <button type="button" class="btn" onclick="withLoading(this, () => checkProvider())">' + t('check') + '</button>\
+      <button type="button" id="p-check-btn" class="btn" onclick="withLoading(this, () => checkProvider())">' + t('check') + '</button>\
       <button type="button" class="btn btn-primary" onclick="withLoading(this, () => addProvider())">' + t('create') + '</button>\
     </div>\
   </div>';
@@ -165,7 +165,7 @@ function showAddProvider() {
 
 function toggleLocalEngineCreateFields() {
   var local = document.getElementById('p-local-engine').checked;
-  ['p-name', 'p-prefix', 'p-url', 'p-apikey', 'p-modelid', 'p-useproxy', 'p-allownet'].forEach(function(id) {
+  ['p-name', 'p-prefix', 'p-url', 'p-apikey', 'p-modelid', 'p-useproxy', 'p-allownet', 'p-check-btn'].forEach(function(id) {
     var el = document.getElementById(id);
     if (el) el.disabled = local;
   });

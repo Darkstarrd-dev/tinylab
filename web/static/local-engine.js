@@ -103,36 +103,48 @@ function startLocalEngineDialog(engineId) {
 }
 
 async function startLocalEngine(engineId) {
-  var overrides = {};
-  var overrideText = document.getElementById('local-engine-start-overrides').value.trim();
-  if (overrideText) {
-    overrides = JSON.parse(overrideText);
-    if (!overrides || Array.isArray(overrides) || typeof overrides !== 'object') throw new Error(t('overridesJsonObject'));
-  }
-  await localEngineHarnessFetch('/engines/' + encodeURIComponent(engineId) + '/start', {
-    method: 'POST',
-    body: {
-      profile: document.getElementById('local-engine-start-profile').value.trim(),
-      modelId: document.getElementById('local-engine-start-model').value.trim(),
-      forceSwitch: document.getElementById('local-engine-start-force').checked,
-      overrides: overrides
+  try {
+    var overrides = {};
+    var overrideText = document.getElementById('local-engine-start-overrides').value.trim();
+    if (overrideText) {
+      overrides = JSON.parse(overrideText);
+      if (!overrides || Array.isArray(overrides) || typeof overrides !== 'object') throw new Error(t('overridesJsonObject'));
     }
-  });
-  closeModalOverlay();
-  toast(t('localEngineStarted'), 'success');
-  refreshLocalEngines();
+    await localEngineHarnessFetch('/engines/' + encodeURIComponent(engineId) + '/start', {
+      method: 'POST',
+      body: {
+        profile: document.getElementById('local-engine-start-profile').value.trim(),
+        modelId: document.getElementById('local-engine-start-model').value.trim(),
+        forceSwitch: document.getElementById('local-engine-start-force').checked,
+        overrides: overrides
+      }
+    });
+    closeModalOverlay();
+    toast(t('localEngineStarted'), 'success');
+    refreshLocalEngines();
+  } catch (e) {
+    toast(e.message || String(e), 'error');
+  }
 }
 
 async function stopLocalEngine(engineId) {
-  await localEngineHarnessFetch('/engines/' + encodeURIComponent(engineId) + '/stop', { method: 'POST', body: {} });
-  toast(t('localEngineStopped'), 'success');
-  refreshLocalEngines();
+  try {
+    await localEngineHarnessFetch('/engines/' + encodeURIComponent(engineId) + '/stop', { method: 'POST', body: {} });
+    toast(t('localEngineStopped'), 'success');
+    refreshLocalEngines();
+  } catch (e) {
+    toast(e.message || String(e), 'error');
+  }
 }
 
 async function stopAllLocalEngines() {
-  await localEngineHarnessFetch('/engines/stop-all', { method: 'POST', body: {} });
-  toast(t('localEngineStopped'), 'success');
-  refreshLocalEngines();
+  try {
+    await localEngineHarnessFetch('/engines/stop-all', { method: 'POST', body: {} });
+    toast(t('localEngineStopped'), 'success');
+    refreshLocalEngines();
+  } catch (e) {
+    toast(e.message || String(e), 'error');
+  }
 }
 
 async function showLocalEngineLogs(engineId) {
@@ -187,30 +199,37 @@ function localEngineCallDialog(providerId, modelId, alias) {
 }
 
 async function callLocalEngineApi(providerId, modelId) {
-  var endpoint = document.getElementById('local-engine-call-endpoint').value.trim();
-  var method = document.getElementById('local-engine-call-method').value.trim().toUpperCase() || 'POST';
-  var bodyText = document.getElementById('local-engine-call-body').value;
-  var payload = JSON.parse(bodyText);
-  if (!endpoint) throw new Error(t('apiEndpointRequired'));
-  var url = endpoint.charAt(0) === '/' ? endpoint : '/' + endpoint;
-  if (url.indexOf('/v1/') !== 0 && url.indexOf('/api/') !== 0) url = '/api' + url;
-  var init = { method: method, headers: { 'Content-Type': 'application/json' } };
-  if (method !== 'GET' && method !== 'HEAD') init.body = bodyText;
-  var response = await fetch(url, init);
-  var text = await response.text();
-  if (!response.ok) throw new Error(text || ('HTTP ' + response.status));
+  try {
+    var endpoint = document.getElementById('local-engine-call-endpoint').value.trim();
+    var method = document.getElementById('local-engine-call-method').value.trim().toUpperCase() || 'POST';
+    var bodyText = document.getElementById('local-engine-call-body').value;
+    var payload = JSON.parse(bodyText);
+    if (!endpoint) throw new Error(t('apiEndpointRequired'));
+    var url = endpoint.charAt(0) === '/' ? endpoint : '/' + endpoint;
+    if (url.indexOf('/v1/') !== 0 && url.indexOf('/api/') !== 0) url = '/api' + url;
+    var init = { method: method, headers: { 'Content-Type': 'application/json' } };
+    if (method !== 'GET' && method !== 'HEAD') init.body = bodyText;
+    var response = await fetch(url, init);
+    var text = await response.text();
+    if (!response.ok) throw new Error(text || ('HTTP ' + response.status));
 
-  var p = providerDetailCache || (providersCache || []).find(function(item) { return item.id === providerId; });
-  var calledModel = payload && payload.model ? String(payload.model) : modelId;
-  if (p && calledModel && calledModel.indexOf(localEnginePrefix(p) + '/') === 0) {
-    calledModel = calledModel.slice(localEnginePrefix(p).length + 1);
+    var p = providerDetailCache || (providersCache || []).find(function(item) { return item.id === providerId; });
+    var calledModel = payload && payload.model ? String(payload.model) : modelId;
+    if (p && calledModel && calledModel.indexOf(localEnginePrefix(p) + '/') === 0) {
+      calledModel = calledModel.slice(localEnginePrefix(p).length + 1);
+    }
+    var alreadyKnown = p && (p.models || []).some(function(m) {
+      return m && (m.id === calledModel || (m.alias && m.alias === calledModel));
+    });
+    if (calledModel && !alreadyKnown) {
+      try { await apiPost('/providers/' + encodeURIComponent(providerId) + '/models', { model: calledModel }); } catch (e) { /* The proxy may already have recorded it. */ }
+    }
+    closeModalOverlay();
+    toast(t('localEngineCallSucceeded'), 'success');
+    await reloadProviderDetail(providerId);
+  } catch (e) {
+    toast(e.message || String(e), 'error');
   }
-  if (calledModel) {
-    try { await apiPost('/providers/' + encodeURIComponent(providerId) + '/models', { model: calledModel }); } catch (e) { /* The proxy may already have recorded it. */ }
-  }
-  closeModalOverlay();
-  toast(t('localEngineCallSucceeded'), 'success');
-  await reloadProviderDetail(providerId);
 }
 
 function renderLocalEngineModels(p) {

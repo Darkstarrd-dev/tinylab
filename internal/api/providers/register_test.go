@@ -150,3 +150,36 @@ func TestBindLocalEngineProvider(t *testing.T) {
 		t.Fatalf("derived base URL = %q", p.BaseURL)
 	}
 }
+
+func TestCreateLocalEngineProviderWithEngineIDPersistsBinding(t *testing.T) {
+	r, reg := newTestProvidersHandler(t, config.Provider{})
+	cfg := reg.Config()
+	cfg.LocalEngines.Enabled = true
+	cfg.LocalEngines.Engines = config.EngineMap{
+		"engine-1": {ID: "engine-1", Executable: "fake", Host: "127.0.0.1", Port: 19092},
+	}
+	reg.Reload(&cfg)
+
+	req := httptest.NewRequest(http.MethodPost, "/providers", bytes.NewBufferString(`{"apiType":"local-engine","engineId":"engine-1"}`))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want %d; body = %s", rr.Code, http.StatusCreated, rr.Body.String())
+	}
+	var dto ProviderDTO
+	if err := json.NewDecoder(rr.Body).Decode(&dto); err != nil {
+		t.Fatal(err)
+	}
+	if dto.LocalEngineID != "engine-1" {
+		t.Fatalf("dto.LocalEngineID = %q, want engine-1", dto.LocalEngineID)
+	}
+	cfg = reg.Config()
+	spec := cfg.LocalEngines.Engines["engine-1"]
+	if spec.ProviderID != dto.ID {
+		t.Fatalf("persisted engine binding = %q, want %q", spec.ProviderID, dto.ID)
+	}
+	p, ok := reg.GetProvider(dto.ID)
+	if !ok || p.BaseURL != "http://127.0.0.1:19092" {
+		t.Fatalf("derived base URL = %q, ok=%v", p.BaseURL, ok)
+	}
+}
