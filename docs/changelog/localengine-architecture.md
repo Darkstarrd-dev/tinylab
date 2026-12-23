@@ -1,3 +1,7 @@
+## 2026-12-23 — Local Engine Provider UI 与模型发现
+
+- Provider Detail 复用 Harness engine 控制面，增加绑定、可编辑 API 调用和模型记录；proxy 2xx 回调由 app 持久化，不改变 Manager 启动/停止语义。
+
 ## 2026-12-23 — local engine 阶段 7：真实原始 deadline 修复
 
 - 非流式冷启动不再尝试恢复合成 deadline，而是完全保留 http.Server 原 WriteTimeout；EnsureReady 仅受 context budget 限制，流式保留明确清零豁免。

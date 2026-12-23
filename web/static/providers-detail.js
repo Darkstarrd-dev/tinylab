@@ -12,10 +12,11 @@ async function renderProviderDetail(c, id) {
   }
   // The provider list no longer embeds keys (secret-minimized DTO): fetch the
   // masked key list separately for the detail view.
-  await loadDetailKeys(p);
+  const local = isLocalEngineProvider(p);
+  if (local) p.keys = []; else await loadDetailKeys(p);
   providerDetailCache = p;
   var totalProviders = allProviders.length;
-  var currentOrder = allProviders.findIndex(function(x) { return x.id === id; }) + 1;
+  var currentOrder = orderedProviders(allProviders).findIndex(function(x) { return x.id === id; }) + 1;
   var orderTitle = (t('providerOrderTooltip') || 'Display order (1-{0})').replace('{0}', totalProviders);
   var baseUrlEsc = escapeHtml(p.baseUrl);
   var baseUrlAttr = escapeHtml(p.baseUrl);
@@ -23,14 +24,14 @@ async function renderProviderDetail(c, id) {
     <div class="provider-detail">\
       <div class="provider-detail-header">\
         <div style="display:flex;align-items:baseline;gap:10px;min-width:0;flex:1;flex-wrap:wrap">\
-          <h2>' + escapeHtml(p.name) + '</h2>\
-          <p class="muted" id="detail-info-summary" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ' + t('baseUrl') + ' <span class="code copyable" data-copy="' + baseUrlAttr + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + baseUrlEsc + '</span></p>\
+          <h2>' + escapeHtml(local ? 'LocalEngine' : p.name) + '</h2>\
+          <p class="muted" id="detail-info-summary" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (local ? 'Local Engine' : t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + baseUrlAttr + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + baseUrlEsc + '</span></p>\
           <div class="flex" style="gap:8px;flex-shrink:0;align-items:center;white-space:nowrap">\
             <button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="backToProviderList()">' + t('back') + '</button>\
             <button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="showEditProvider(\'' + escapeForJsString(p.id) + '\')">' + t('edit') + '</button>\
             <button type="button" class="btn btn-sm ' + (p.isActive ? '' : 'btn-primary') + '" style="white-space:nowrap;flex-shrink:0" onclick="toggleProvider(\'' + escapeForJsString(p.id) + '\',' + (!p.isActive) + ')">' + (p.isActive ? t('disable') : t('enable')) + '</button>\
             <button type="button" class="btn btn-sm btn-danger" style="white-space:nowrap;flex-shrink:0" onclick="deleteProvider(\'' + escapeForJsString(p.id) + '\')">' + t('delete') + '</button>\
-            ' + renderStepperHtml('provider-order-input', currentOrder, 1, totalProviders, 1, 'max-width:110px;display:inline-flex;', 'changeProviderOrder(\'' + escapeForJsString(p.id) + '\', ' + currentOrder + ', ' + totalProviders + ', this.value)') + '\
+            ' + (local ? '' : renderStepperHtml('provider-order-input', currentOrder, 1, totalProviders, 1, 'max-width:110px;display:inline-flex;', 'changeProviderOrder(\'' + escapeForJsString(p.id) + '\', ' + currentOrder + ', ' + totalProviders + ', this.value)')) + '\
           </div>\
         </div>\
       </div>\
@@ -41,7 +42,7 @@ async function renderProviderDetail(c, id) {
         <div id="detail-models"></div>\
       </div>\
     </div>';
-  renderDetailKeys(p);
+  if (local) renderLocalEnginePanel(p); else renderDetailKeys(p);
   renderDetailModels(p);
 }
 
@@ -60,6 +61,8 @@ async function loadDetailKeys(p) {
 }
 
 async function changeProviderOrder(id, oldOrder, totalCount, valStr) {
+  var current = providerDetailCache;
+  if (current && isLocalEngineProvider(current)) return;
   var inputEl = document.getElementById('provider-order-input');
   var newOrder = parseInt(valStr, 10);
   if (isNaN(newOrder) || newOrder < 1 || newOrder > totalCount) {
@@ -70,6 +73,7 @@ async function changeProviderOrder(id, oldOrder, totalCount, valStr) {
   if (newOrder === oldOrder) return;
   try {
     var res = await apiPut('/providers/' + encodeURIComponent(id) + '/reorder', { index: newOrder });
+    if (res.error) throw new Error(res.error);
     providersCache = res.providers || [];
     toast(t('providerOrderUpdated'), 'success');
     openProviderDetail(id);
@@ -85,9 +89,9 @@ async function reloadProviderDetail(providerId) {
   const data = await apiGet('/providers');
   const p = (data.providers || []).find(function(x) { return x.id === providerId; });
   if (p) {
-    await loadDetailKeys(p);
+    if (isLocalEngineProvider(p)) p.keys = []; else await loadDetailKeys(p);
     providerDetailCache = p;
-    renderDetailKeys(p);
+    if (isLocalEngineProvider(p)) renderLocalEnginePanel(p); else renderDetailKeys(p);
     renderDetailModels(p);
   }
   return p;
@@ -149,6 +153,8 @@ async function deleteProvider(id) {
 function showEditProvider(id) {
   var p = providerDetailCache;
   if (!p) return;
+  var local = isLocalEngineProvider(p);
+  var readOnly = local ? 'readonly' : '';
   var strategy = p.rotationStrategy || '';
   var sticky = p.stickyLimit || 0;
   var hl = p.hardLimit || {};
@@ -167,8 +173,8 @@ function showEditProvider(id) {
     <div class="card provider-edit-card mb-20">\
       <div class="card-title mb-16">' + t('editProvider') + '</div>\
       <div class="form-row-grid mb-16">\
-        <div class="form-group" style="margin-bottom:0"><label for="ep-prefix">' + t('prefixLabel') + '</label><input id="ep-prefix" class="input" value="' + escapeHtml(p.prefix) + '"></div>\
-        <div class="form-group" style="margin-bottom:0"><label for="ep-name">' + t('name') + '</label><input id="ep-name" class="input" value="' + escapeHtml(p.name) + '"></div>\
+        <div class="form-group" style="margin-bottom:0"><label for="ep-prefix">' + t('prefixLabel') + '</label><input id="ep-prefix" class="input" value="' + escapeHtml(p.prefix) + '" ' + readOnly + '></div>\
+        <div class="form-group" style="margin-bottom:0"><label for="ep-name">' + t('name') + '</label><input id="ep-name" class="input" value="' + escapeHtml(p.name) + '" ' + readOnly + '></div>\
       </div>\
       <div class="form-group mb-16"><label for="ep-url">' + t('baseUrlLabel') + ' <span class="form-hint" style="display:inline;margin-left:8px">' + t('baseUrlHint') + '</span></label><input id="ep-url" class="input" placeholder="https://api.deepseek.com  或  https://host/v1beta/openai" value="' + escapeHtml(p.baseUrl) + '"></div>\
       <div class="form-group form-group-inline mb-16">\
@@ -300,8 +306,13 @@ function setStepperDisabled(containerId, disabled) {
 async function saveEditProvider(id) {
   var p = providerDetailCache;
   if (!p) return;
+  var local = isLocalEngineProvider(p);
   p.name = document.getElementById('ep-name').value.trim();
   p.prefix = document.getElementById('ep-prefix').value.trim();
+  if (local) {
+    p.name = 'LocalEngine';
+    p.prefix = p.prefix || p.id;
+  }
   p.baseUrl = document.getElementById('ep-url').value.trim();
   p.useProxy = document.getElementById('ep-useproxy').checked;
   p.allowPrivateNetwork = document.getElementById('ep-allownet').checked;
@@ -332,7 +343,7 @@ async function saveEditProvider(id) {
   } else {
     p.cooldownOverrideSec = null;
   }
-  if (!p.name || !p.prefix || !p.baseUrl) {
+  if (!local && (!p.name || !p.prefix || !p.baseUrl)) {
     toast(t('requiredFields'), 'error');
     return;
   }
@@ -349,7 +360,7 @@ async function saveEditProvider(id) {
     // Update and show summary in header
     var summary = document.getElementById('detail-info-summary');
     if (summary) {
-      summary.innerHTML = t('prefix') + ' <span class="code">' + escapeHtml(np.prefix) + '</span> | ' + t('baseUrl') + ' <span class="code copyable" data-copy="' + escapeHtml(np.baseUrl) + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + escapeHtml(np.baseUrl) + '</span>';
+      summary.innerHTML = (isLocalEngineProvider(np) ? 'Local Engine' : t('prefix') + ' <span class="code">' + escapeHtml(np.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + escapeHtml(np.baseUrl) + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + escapeHtml(np.baseUrl) + '</span>';
       summary.style.display = '';
     }
     // Clear detail-info (rotation is now part of edit form)

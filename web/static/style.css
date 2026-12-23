@@ -2037,6 +2037,11 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   --glass-blur-overlay:4px;
 }
 
+.local-engine-provider-card{border-color:var(--accent-glow)}
+.local-engine-badge{font-size:var(--font-badge);white-space:nowrap}
+.local-engine-instance .code{overflow-wrap:anywhere}
+.local-engine-model-row .model-id{overflow-wrap:anywhere}
+
 [data-theme-style="soft"]{
   --radius-xs:6px;
   --radius-sm:10px;

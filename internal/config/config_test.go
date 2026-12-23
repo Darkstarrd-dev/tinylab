@@ -515,6 +515,16 @@ func TestValidate_ProviderModelProtocols_LegalValues(t *testing.T) {
 	}
 }
 
+func TestValidate_LocalEngineProviderAllowsEmptyBaseURL(t *testing.T) {
+	cfg := &Config{Providers: []Provider{{
+		ID: "local", Name: "LocalEngine", Prefix: "local", APIType: APITypeLocalEngine,
+	}}}
+	out := captureStderr(t, func() { validateProviders(cfg) })
+	if strings.Contains(out, "unknown apiType") || strings.Contains(out, "invalid baseUrl") {
+		t.Fatalf("local engine provider should not warn for its empty BaseURL: %q", out)
+	}
+}
+
 func TestLoad_ModelDefProtocolsRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")

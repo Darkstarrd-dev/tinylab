@@ -99,3 +99,30 @@ func TestUpsertProviderKeepsSurvivingKeyState(t *testing.T) {
 		t.Fatal("surviving key runtime state (cooldown/lock) must be preserved")
 	}
 }
+
+func TestLocalEngineProviderOrderingIsPinned(t *testing.T) {
+	r := New(&config.Config{Providers: []config.Provider{
+		{ID: "ordinary-a", Name: "A", APIType: "openai-compatible"},
+		{ID: "local", Name: "LocalEngine", APIType: config.APITypeLocalEngine},
+		{ID: "ordinary-b", Name: "B", APIType: "openai-compatible"},
+	}})
+	if err := r.ReorderProvider("local", 1); err == nil {
+		t.Fatal("local engine provider must not be reorderable")
+	}
+	if err := r.ReorderProvider("ordinary-b", 1); err == nil {
+		t.Fatal("ordinary provider must not be moved before pinned local engines")
+	}
+	if err := r.ReorderProvider("ordinary-b", 2); err != nil {
+		t.Fatalf("reorder ordinary provider: %v", err)
+	}
+	providers := r.ListProviders()
+	want := []string{"local", "ordinary-b", "ordinary-a"}
+	if len(providers) != len(want) {
+		t.Fatalf("provider count = %d, want %d", len(providers), len(want))
+	}
+	for i := range want {
+		if providers[i].ID != want[i] {
+			t.Fatalf("provider order = %+v, want %v", providers, want)
+		}
+	}
+}

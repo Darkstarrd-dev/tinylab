@@ -1,6 +1,6 @@
 # Local engine core manager — 阶段 1/2/3/4/5/6/7 架构基线
 
-> **最后核对（2026-12-23，实机 E2E 回归修复）：** 保留阶段 1–7 架构；实机 Basalt/Infernix 端到端验证补修两项：`probe_windows.go` 识别 Windows `WSAECONNREFUSED (10061)` 使空闲 loopback 端口探测不误报错误，`ensure.go` 对未配置 `--model`/`model` override 的固定模型引擎免除 `--model` override 要求，确保 Harness 启动或 Proxy 冷启动后可直接推理。
+> **最后核对（2026-12-23，Provider UI 与模型发现）：** 保留阶段 1–7 的进程所有权、Harness 控制面与 deadline 边界；新增 Local Engine Provider 创建/绑定、固定名称置顶 UI、成功调用模型发现及可编辑 API 参数面板，不改变引擎生命周期语义。
 
 ## 1. 边界与启动契約
 
@@ -50,3 +50,9 @@
 - `engine_start` 白名单为 `engineId/profile/modelId/forceSwitch/overrides`，严格拒绝未知 JSON 字段；`overrides` 的 allowedOverrides 校验和目标 preflight 由 Manager 执行，Harness 不绕过。
 - `harness.readOnly` 返回 `403 READ_ONLY_MODE`；控制未启用返回 `403 ENGINE_CONTROL_DISABLED`。列表/状态/日志不触发启停守卫。
 - 错误语义：`ENGINE_BUSY`、`ENGINE_EXTERNAL_NOT_MANAGED`、`ENGINE_PORT_OCCUPIED_EXTERNAL`、`ENGINE_START_FAILED`、`ENGINE_STOP_FAILED`、`ENGINE_NOT_READY`、`ENGINE_PREFLIGHT_FAILED`。Stop 的 `ErrNotRunning` 是幂等成功；外部占用绝不转换为进程终止。
+
+## 7. Provider UI 与模型发现
+
+- `apiType=local-engine` 的 Provider 可在不填写普通 Provider 字段时创建，名称固定为 `LocalEngine`；`POST /providers/{id}/local-engine/bind` 只保存 `EngineSpec.ProviderID` 绑定，不启动或停止进程，运行中 Manager 需要重启 TinyLab 才能观察新绑定。
+- Provider Detail 复用 `/api/harness/engines*` 完成列表、启动、停止、停止全部和日志；启动参数与 API 调用的 endpoint/method/JSON body 均可在 UI 中编辑。
+- 管理的 Local Engine 上游返回 2xx 时，proxy 回调 app 持久化已解析的上游 model ID；Alias 沿用现有模型 API，手动添加的模型也可直接调用。普通 Provider 与失败响应不进入此记录路径。

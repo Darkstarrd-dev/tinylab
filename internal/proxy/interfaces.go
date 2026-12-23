@@ -102,6 +102,20 @@ type ProviderResolver interface {
 	ListProviders() []config.Provider
 }
 
+// LocalEngineModelRecorder persists a model discovered by a successful local
+// engine API call. The app owns persistence; the proxy only reports the event.
+type LocalEngineModelRecorder interface {
+	RecordLocalEngineModel(providerID, modelID string)
+}
+
+// LocalEngineModelRecorderFunc adapts a function to LocalEngineModelRecorder.
+type LocalEngineModelRecorderFunc func(providerID, modelID string)
+
+// RecordLocalEngineModel calls f(providerID, modelID).
+func (f LocalEngineModelRecorderFunc) RecordLocalEngineModel(providerID, modelID string) {
+	f(providerID, modelID)
+}
+
 // KeyStateAccessor reads per-key runtime state.
 type KeyStateAccessor interface {
 	GetKeyState(providerID, keyID string) *keystate.KeyRuntimeState

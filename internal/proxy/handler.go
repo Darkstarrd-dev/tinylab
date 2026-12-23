@@ -80,6 +80,9 @@ type Handler struct {
 	// localEngineEnsurer is injected by the app composition root. It is nil
 	// for ordinary TinyLab deployments and adds no request-path work.
 	localEngineEnsurer LocalEngineEnsurer
+	// localEngineModelRecorder is injected at composition time and records
+	// models discovered by successful managed local-engine calls.
+	localEngineModelRecorder LocalEngineModelRecorder
 	// traceSink 是可选的内存 Trace 消费面（harness.TraceCache 实现
 	// proxy.TraceSink）。recordUsage / recordNoKeyFailure 在净化完成后
 	// 回调它；atomic 因为 app 组装期注册与请求路径并发读取。

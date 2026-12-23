@@ -1,3 +1,7 @@
+## 2026-12-23 — Local Engine 模型发现回调
+
+- 仅 managed Local Engine 的 2xx 上游响应触发 recorder，记录解析后的 model ID；失败响应和普通 Provider 保持不变。
+
 ## 2026-12-23 — local engine 阶段 7：真实原始 deadline 修复
 
 - 放弃阶段 6 的合成 `originalServerWriteDeadline`；非流式完全不调用 `SetWriteDeadline`，EnsureReady 仅用 context budget，失败直接写 503，成功保留 http.Server 原 deadline。

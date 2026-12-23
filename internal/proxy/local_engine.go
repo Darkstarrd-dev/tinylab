@@ -26,6 +26,13 @@ func (h *Handler) localEngineManaged(providerID string) bool {
 	return true
 }
 
+// SetLocalEngineModelRecorder installs the optional persistence callback used
+// after successful managed local-engine calls. It is normally called during
+// app composition, before the HTTP server starts serving requests.
+func (h *Handler) SetLocalEngineModelRecorder(recorder LocalEngineModelRecorder) {
+	h.localEngineModelRecorder = recorder
+}
+
 // localEngineColdStartBudget returns zero for an already-ready engine and a
 // finite EnsureReady context budget only when this request needs a start/switch.
 func (h *Handler) localEngineColdStartBudget(providerID, modelID string) time.Duration {

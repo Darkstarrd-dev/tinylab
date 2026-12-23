@@ -122,6 +122,8 @@ func (m *ModelDef) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+const APITypeLocalEngine = "local-engine"
+
 // Provider represents one upstream OpenAI-compatible endpoint.
 type Provider struct {
 	ID               string     `yaml:"id" json:"id"`
@@ -196,6 +198,9 @@ type Provider struct {
 	// accidentally turn a runtime loopback permission into a saved capability.
 	runtimeAllowPrivateNetwork bool
 }
+
+// IsLocalEngine reports whether this provider is backed by the local engine manager.
+func (p Provider) IsLocalEngine() bool { return p.APIType == APITypeLocalEngine }
 
 // PrivateNetworkAllowed reports the effective management-probe policy. The
 // persistent explicit opt-in and the non-persisted local-engine overlay are

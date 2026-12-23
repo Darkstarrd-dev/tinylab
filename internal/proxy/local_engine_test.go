@@ -320,3 +320,70 @@ func TestLocalEngineColdStartBudgetBoundsEnsureReadyForStreamAndNonStream(t *tes
 		})
 	}
 }
+
+func TestLocalEngineModelRecorderOnlyOnSuccessfulManagedCalls(t *testing.T) {
+	status := http.StatusOK
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[]}`))
+	}))
+	defer upstream.Close()
+
+	cfg := localEngineTestConfig(upstream.URL)
+	cfg.Providers = cfg.Providers[:1]
+	cfg.Providers[0].APIType = config.APITypeLocalEngine
+	cfg.Providers[0].Name = "LocalEngine"
+	cfg.Combos = nil
+	cfg.QuickSlots = nil
+	h, _ := newLocalEngineTestHandler(cfg)
+	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{managed: map[string]bool{"local": true}})
+	var records []string
+	h.SetLocalEngineModelRecorder(LocalEngineModelRecorderFunc(func(providerID, modelID string) {
+		records = append(records, providerID+"/"+modelID)
+	}))
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"local/discovered"}`))
+	w := httptest.NewRecorder()
+	h.ChatCompletions(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("success status = %d; body = %s", w.Code, w.Body.String())
+	}
+	if len(records) != 1 || records[0] != "local/discovered" {
+		t.Fatalf("records after success = %v", records)
+	}
+
+	status = http.StatusInternalServerError
+	req = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"local/failed"}`))
+	w = httptest.NewRecorder()
+	h.ChatCompletions(w, req)
+	if len(records) != 1 {
+		t.Fatalf("failed call created a record: %v", records)
+	}
+}
+
+func TestLocalEngineModelRecorderSkipsOrdinaryProvider(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[]}`))
+	}))
+	defer upstream.Close()
+	cfg := localEngineTestConfig(upstream.URL)
+	cfg.Combos = nil
+	cfg.QuickSlots = nil
+	h, _ := newLocalEngineTestHandler(cfg)
+	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{managed: map[string]bool{"local": true}})
+	var records []string
+	h.SetLocalEngineModelRecorder(LocalEngineModelRecorderFunc(func(providerID, modelID string) {
+		records = append(records, providerID+"/"+modelID)
+	}))
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"ordinary/m1"}`))
+	w := httptest.NewRecorder()
+	h.ChatCompletions(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("ordinary status = %d; body = %s", w.Code, w.Body.String())
+	}
+	if len(records) != 0 {
+		t.Fatalf("ordinary provider was recorded: %v", records)
+	}
+}

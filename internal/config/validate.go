@@ -82,7 +82,7 @@ func validateModelDef(p *Provider, m *ModelDef) {
 // validateProviders logs warnings for best-effort validation of provider config.
 func validateProviders(cfg *Config) {
 	prefixes := make(map[string]bool)
-	validAPITypes := map[string]bool{"openai": true, "anthropic": true, "nim": true, "": true}
+	validAPITypes := map[string]bool{"openai": true, "anthropic": true, "nim": true, APITypeLocalEngine: true, "": true}
 	for i := range cfg.Providers {
 		p := &cfg.Providers[i]
 		if p.ID == "" {
@@ -98,7 +98,7 @@ func validateProviders(cfg *Config) {
 		} else {
 			prefixes[p.Prefix] = true
 		}
-		if p.BaseURL == "" || (!strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://")) {
+		if !p.IsLocalEngine() && (p.BaseURL == "" || (!strings.HasPrefix(p.BaseURL, "http://") && !strings.HasPrefix(p.BaseURL, "https://"))) {
 			fmt.Fprintf(os.Stderr, "[config] warning: provider %q has invalid baseUrl %q\n", p.ID, p.BaseURL)
 		}
 		if !validAPITypes[p.APIType] {

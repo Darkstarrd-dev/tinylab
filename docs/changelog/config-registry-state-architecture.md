@@ -1,3 +1,7 @@
+## 2026-12-23 — Local Engine Provider 类型、排序与绑定
+
+- 新增 `APITypeLocalEngine`/`IsLocalEngine`，Provider API 支持空字段创建、engine 绑定和删除解绑；ReorderProvider 按展示索引固定 Local Engine 在前。
+
 ## 2026-12-22 — local engine 阶段 5：provider_update reload 权限重算
 
 - Harness provider_update 改用 saveConfigAndReload，BaseURL 变更后 reload hook 重算 runtimeAllowPrivateNetwork 并清除非 loopback 残留。

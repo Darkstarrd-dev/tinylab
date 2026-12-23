@@ -201,25 +201,51 @@ func (r *Registry) ReorderProvider(id string, targetIndex int) error {
 		return fmt.Errorf("target index %d out of range [1, %d]", targetIndex, n)
 	}
 
-	oldIdx := -1
-	for i, p := range providers {
+	var target *config.Provider
+	var locals, ordinary []config.Provider
+	for _, p := range providers {
+		if p.IsLocalEngine() {
+			locals = append(locals, p)
+			continue
+		}
+		ordinary = append(ordinary, p)
 		if p.ID == id {
+			target = &ordinary[len(ordinary)-1]
+		}
+	}
+	if target == nil {
+		for _, p := range locals {
+			if p.ID == id {
+				return fmt.Errorf("local engine provider %s cannot be reordered", id)
+			}
+		}
+		return fmt.Errorf("provider %s not found", id)
+	}
+
+	// The UI always displays local engine providers first. Reorder indices are
+	// display indices, so skip the pinned prefix when inserting an ordinary card.
+	newIdx := targetIndex - 1 - len(locals)
+	if newIdx < 0 || newIdx > len(ordinary) {
+		return fmt.Errorf("target index %d is before the local engine providers", targetIndex)
+	}
+	oldIdx := -1
+	for i := range ordinary {
+		if ordinary[i].ID == id {
 			oldIdx = i
 			break
 		}
 	}
-	if oldIdx == -1 {
-		return fmt.Errorf("provider %s not found", id)
-	}
-
-	newIdx := targetIndex - 1
 	if oldIdx == newIdx {
 		return nil
 	}
 
-	targetProv := providers[oldIdx]
-	providers = append(providers[:oldIdx], providers[oldIdx+1:]...)
-	providers = append(providers[:newIdx], append([]config.Provider{targetProv}, providers[newIdx:]...)...)
+	targetProv := ordinary[oldIdx]
+	ordinary = append(ordinary[:oldIdx], ordinary[oldIdx+1:]...)
+	if newIdx > len(ordinary) {
+		newIdx = len(ordinary)
+	}
+	ordinary = append(ordinary[:newIdx], append([]config.Provider{targetProv}, ordinary[newIdx:]...)...)
+	providers = append(append([]config.Provider{}, locals...), ordinary...)
 
 	r.config.Providers = providers
 	return nil

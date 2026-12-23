@@ -4,8 +4,10 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -60,11 +62,16 @@ type ProviderDTO struct {
 	AllowPrivateNetwork      bool                      `json:"allowPrivateNetwork,omitempty"`
 	UseCustomHeaders         bool                      `json:"useCustomHeaders,omitempty"`
 	CustomHeaders            map[string]string         `json:"customHeaders,omitempty"`
+	LocalEngineID            string                    `json:"localEngineId,omitempty"`
 }
 
 // toProviderDTO converts a config.Provider to its public DTO, dropping all
 // key material.
-func toProviderDTO(p config.Provider) ProviderDTO {
+func toProviderDTO(p config.Provider, localEngineID ...string) ProviderDTO {
+	id := ""
+	if len(localEngineID) > 0 {
+		id = localEngineID[0]
+	}
 	return ProviderDTO{
 		ID:                       p.ID,
 		Name:                     p.Name,
@@ -92,7 +99,47 @@ func toProviderDTO(p config.Provider) ProviderDTO {
 		AllowPrivateNetwork:      p.AllowPrivateNetwork,
 		UseCustomHeaders:         p.UseCustomHeaders,
 		CustomHeaders:            p.CustomHeaders,
+		LocalEngineID:            id,
 	}
+}
+
+func (h *Handler) localEngineIDForProvider(providerID string) string {
+	cfg := h.d.Reg.Config()
+	ids := make([]string, 0)
+	for id, spec := range cfg.LocalEngines.Engines {
+		if spec.ProviderID == providerID {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+func localEngineBaseURL(spec config.EngineSpec) string {
+	host := spec.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return fmt.Sprintf("http://%s:%d", host, spec.Port)
+}
+
+func validateLocalEngineBinding(cfg *config.Config, providerID, engineID string) (config.EngineSpec, error) {
+	spec, ok := cfg.LocalEngines.Engines[engineID]
+	if !ok {
+		return config.EngineSpec{}, fmt.Errorf("local engine %q not found", engineID)
+	}
+	if spec.ProviderID != "" && spec.ProviderID != providerID {
+		return config.EngineSpec{}, fmt.Errorf("local engine %q is already bound to provider %s", engineID, spec.ProviderID)
+	}
+	for id, other := range cfg.LocalEngines.Engines {
+		if id != engineID && other.ProviderID == providerID {
+			return config.EngineSpec{}, fmt.Errorf("provider %s is already bound to local engine %q", providerID, id)
+		}
+	}
+	return spec, nil
 }
 
 // Register registers the provider routes on the given router.
@@ -103,6 +150,7 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/providers/validate", h.validateProvider)
 	r.Put("/providers/{id}", h.updateProvider)
 	r.Put("/providers/{id}/reorder", h.reorderProvider)
+	r.Post("/providers/{id}/local-engine/bind", h.bindLocalEngineProvider)
 	r.Delete("/providers/{id}", h.deleteProvider)
 
 	// Provider testing
@@ -130,18 +178,22 @@ func (h *Handler) listProviders(w http.ResponseWriter, r *http.Request) {
 	providers := h.d.Reg.ListProviders()
 	dtos := make([]ProviderDTO, 0, len(providers))
 	for _, p := range providers {
-		dtos = append(dtos, toProviderDTO(p))
+		dtos = append(dtos, toProviderDTO(p, h.localEngineIDForProvider(p.ID)))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"providers": dtos})
 }
 
 func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
-	var p config.Provider
-	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+	var req struct {
+		config.Provider
+		EngineID string `json:"engineId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	p := req.Provider
 	if p.ID == "" {
 		p.ID = apibase.GenerateID("prov")
 	}
@@ -151,19 +203,48 @@ func (h *Handler) createProvider(w http.ResponseWriter, r *http.Request) {
 	if p.APIType == "" {
 		p.APIType = "openai-compatible"
 	}
+	if p.IsLocalEngine() {
+		p.Name = "LocalEngine"
+		p.Prefix = p.ID
+	} else if req.EngineID != "" {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "engineId requires apiType local-engine")
+		return
+	}
 	p.IsActive = true
 	if p.Name == "" {
 		p.Name = "Provider-" + strconv.Itoa(len(h.d.Reg.ListProviders())+1)
 	}
-	h.d.Reg.AddProvider(p)
 	cfg := h.d.Reg.Config()
+	if req.EngineID != "" {
+		if _, err := validateLocalEngineBinding(&cfg, p.ID, req.EngineID); err != nil {
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	h.d.Reg.AddProvider(p)
+	cfg = h.d.Reg.Config()
+	if req.EngineID != "" {
+		spec, err := validateLocalEngineBinding(&cfg, p.ID, req.EngineID)
+		if err != nil {
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		spec.ProviderID = p.ID
+		if p.BaseURL == "" {
+			p.BaseURL = localEngineBaseURL(spec)
+			h.d.Reg.UpdateProvider(p.ID, p)
+			cfg = h.d.Reg.Config()
+			spec = cfg.LocalEngines.Engines[req.EngineID]
+		}
+		cfg.LocalEngines.Engines[req.EngineID] = spec
+	}
 	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
-	json.NewEncoder(w).Encode(toProviderDTO(p))
+	json.NewEncoder(w).Encode(toProviderDTO(p, req.EngineID))
 }
 
 func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
@@ -175,8 +256,25 @@ func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
 	}
 
 	oldName := ""
+	var old config.Provider
 	if p, ok := h.d.Reg.GetProvider(id); ok {
+		old = *p
 		oldName = p.Name
+	}
+	if old.IsLocalEngine() {
+		if updates.APIType != "" && updates.APIType != config.APITypeLocalEngine {
+			apibase.WriteAPIError(w, http.StatusBadRequest, "local engine provider cannot change API type")
+			return
+		}
+		updates.APIType = config.APITypeLocalEngine
+		updates.Name = "LocalEngine"
+		updates.Prefix = old.Prefix
+		if updates.Prefix == "" {
+			updates.Prefix = old.ID
+		}
+	} else if updates.APIType == config.APITypeLocalEngine {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "create a local engine provider instead of converting a provider")
+		return
 	}
 
 	if h.d.Reg.UpdateProvider(id, updates) {
@@ -193,7 +291,7 @@ func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
 
 		p, _ := h.d.Reg.GetProvider(id)
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(toProviderDTO(*p))
+		json.NewEncoder(w).Encode(toProviderDTO(*p, h.localEngineIDForProvider(id)))
 	} else {
 		apibase.WriteAPIError(w, http.StatusNotFound, "provider not found")
 	}
@@ -201,8 +299,21 @@ func (h *Handler) updateProvider(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	p, ok := h.d.Reg.GetProvider(id)
+	if !ok {
+		apibase.WriteAPIError(w, http.StatusNotFound, "provider not found")
+		return
+	}
 	if h.d.Reg.DeleteProvider(id) {
 		cfg := h.d.Reg.Config()
+		if p.IsLocalEngine() {
+			for engineID, spec := range cfg.LocalEngines.Engines {
+				if spec.ProviderID == id {
+					spec.ProviderID = ""
+					cfg.LocalEngines.Engines[engineID] = spec
+				}
+			}
+		}
 		if err := h.d.SaveConfigAndReload(&cfg); err != nil {
 			apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
 			return
@@ -212,6 +323,55 @@ func (h *Handler) deleteProvider(w http.ResponseWriter, r *http.Request) {
 	} else {
 		apibase.WriteAPIError(w, http.StatusNotFound, "provider not found")
 	}
+}
+
+// bindLocalEngineProvider binds an existing local-engine provider to an engine
+// specification without starting or stopping the engine. A restart is required
+// for the running manager to observe the new binding.
+func (h *Handler) bindLocalEngineProvider(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	var req struct {
+		EngineID string `json:"engineId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.EngineID == "" {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON or missing engineId")
+		return
+	}
+	p, ok := h.d.Reg.GetProvider(id)
+	if !ok {
+		apibase.WriteAPIError(w, http.StatusNotFound, "provider not found")
+		return
+	}
+	if !p.IsLocalEngine() {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "provider is not a local engine provider")
+		return
+	}
+	cfg := h.d.Reg.Config()
+	spec, err := validateLocalEngineBinding(&cfg, id, req.EngineID)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusConflict, err.Error())
+		return
+	}
+	spec.ProviderID = id
+	if p.BaseURL == "" {
+		p.BaseURL = localEngineBaseURL(spec)
+		h.d.Reg.UpdateProvider(id, *p)
+		cfg = h.d.Reg.Config()
+		spec = cfg.LocalEngines.Engines[req.EngineID]
+		spec.ProviderID = id
+	}
+	cfg.LocalEngines.Engines[req.EngineID] = spec
+	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"ok":              true,
+		"localEngineId":   req.EngineID,
+		"restartRequired": true,
+		"provider":        toProviderDTO(*p, req.EngineID),
+	})
 }
 
 type reorderRequest struct {

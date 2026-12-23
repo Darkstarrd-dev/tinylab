@@ -54,21 +54,22 @@ type App struct {
 	configDir  string
 	addr       string
 
-	logger             *console.Logger
-	usageBuf           *usage.RingBuffer
-	pgUsageBuf         *usage.RingBuffer // Playground 来源请求专用 ring
-	quotaTracker       *usage.QuotaTracker
-	reg                *registry.Registry
-	selector           *rotation.Selector
-	comboRes           *combo.Resolver
-	proxyHandler       *proxy.Handler
-	localEngineManager localEngineManager
-	downloadMgr        *download.Manager
-	apiRouter          *api.Router
-	archiveRunner      *archivetool.Runner
-	stateManager       *state.Manager
-	statePath          string
-	sm                 *ServerManager
+	logger                 *console.Logger
+	usageBuf               *usage.RingBuffer
+	pgUsageBuf             *usage.RingBuffer // Playground 来源请求专用 ring
+	quotaTracker           *usage.QuotaTracker
+	reg                    *registry.Registry
+	selector               *rotation.Selector
+	comboRes               *combo.Resolver
+	proxyHandler           *proxy.Handler
+	localEngineManager     localEngineManager
+	localEngineModelSaveMu sync.Mutex
+	downloadMgr            *download.Manager
+	apiRouter              *api.Router
+	archiveRunner          *archivetool.Runner
+	stateManager           *state.Manager
+	statePath              string
+	sm                     *ServerManager
 	// Free Hub (jethub) components; nil when the storage dir cannot be created.
 	jethubManager *jethub.Manager
 	jethubBridge  *jethub.Bridge
@@ -186,6 +187,7 @@ func (a *App) buildComponents() error {
 	if a.localEngineManager != nil {
 		a.proxyHandler.SetLocalEngineEnsurer(a.localEngineManager)
 	}
+	a.proxyHandler.SetLocalEngineModelRecorder(proxy.LocalEngineModelRecorderFunc(a.recordLocalEngineModel))
 	if err := a.proxyHandler.SetProxy(cfg.Proxy.Enabled, cfg.Proxy.Host, cfg.Proxy.Port); err != nil {
 		a.logger.Warn("invalid upstream proxy config: %v", err)
 	}

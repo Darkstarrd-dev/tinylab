@@ -506,6 +506,9 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		}); ok {
 			mf.ForgetModelGoneByProviderID(at.providerID, at.upstreamModel)
 		}
+		if at.state.localEngineManaged && at.h.localEngineModelRecorder != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			at.h.localEngineModelRecorder.RecordLocalEngineModel(at.providerID, at.upstreamModel)
+		}
 	}
 	// ⛓ 钉选模式终态接管：单次尝试、不进入重试/冷却/配额锁状态机，
 	// 上游响应（或网络错误）原样交给调用方并记录 usage/trace。

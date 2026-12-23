@@ -47,6 +47,37 @@ func enableManagedLocalProviderNetwork(cfg *config.Config) {
 	}
 }
 
+// recordLocalEngineModel persists a model discovered through a successful
+// managed local-engine call. The proxy supplies the resolved upstream model ID;
+// aliases and manually-created records retain their existing API behavior.
+func (a *App) recordLocalEngineModel(providerID, modelID string) {
+	if modelID == "" {
+		return
+	}
+	a.localEngineModelSaveMu.Lock()
+	defer a.localEngineModelSaveMu.Unlock()
+
+	p, ok := a.reg.GetProvider(providerID)
+	if !ok || !p.IsLocalEngine() {
+		return
+	}
+	for _, model := range p.Models {
+		if model.ID == modelID {
+			return
+		}
+	}
+	if !a.reg.AddModel(providerID, config.ModelDef{ID: modelID}) {
+		a.logger.Warn("failed to add discovered local engine model %s/%s", providerID, modelID)
+		return
+	}
+	cfg := a.reg.Config()
+	if err := config.Save(a.configPath, &cfg); err != nil {
+		a.logger.Warn("failed to save discovered local engine model %s/%s: %v", providerID, modelID, err)
+		return
+	}
+	a.reg.Reload(&cfg)
+}
+
 func isLoopbackHostname(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true

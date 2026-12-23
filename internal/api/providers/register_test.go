@@ -93,3 +93,60 @@ func TestUpdateModelImgProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateLocalEngineProviderWithoutFields(t *testing.T) {
+	r, reg := newTestProvidersHandler(t, config.Provider{})
+	req := httptest.NewRequest(http.MethodPost, "/providers", bytes.NewBufferString(`{"apiType":"local-engine"}`))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d; body = %s", rr.Code, http.StatusCreated, rr.Body.String())
+	}
+	var dto ProviderDTO
+	if err := json.NewDecoder(rr.Body).Decode(&dto); err != nil {
+		t.Fatal(err)
+	}
+	if dto.Name != "LocalEngine" || dto.APIType != config.APITypeLocalEngine || dto.Prefix == "" {
+		t.Fatalf("unexpected local provider DTO: %+v", dto)
+	}
+	p, ok := reg.GetProvider(dto.ID)
+	if !ok || !p.IsLocalEngine() || p.Name != "LocalEngine" {
+		t.Fatalf("local provider was not persisted: %+v", p)
+	}
+}
+
+func TestBindLocalEngineProvider(t *testing.T) {
+	r, reg := newTestProvidersHandler(t, config.Provider{})
+	createReq := httptest.NewRequest(http.MethodPost, "/providers", bytes.NewBufferString(`{"apiType":"local-engine"}`))
+	createRR := httptest.NewRecorder()
+	r.ServeHTTP(createRR, createReq)
+	if createRR.Code != http.StatusCreated {
+		t.Fatalf("create status = %d; body = %s", createRR.Code, createRR.Body.String())
+	}
+	var dto ProviderDTO
+	if err := json.NewDecoder(createRR.Body).Decode(&dto); err != nil {
+		t.Fatal(err)
+	}
+	cfg := reg.Config()
+	cfg.LocalEngines.Enabled = true
+	cfg.LocalEngines.Engines = config.EngineMap{
+		"engine-1": {ID: "engine-1", Executable: "fake", Host: "127.0.0.1", Port: 19091},
+	}
+	reg.Reload(&cfg)
+
+	req := httptest.NewRequest(http.MethodPost, "/providers/"+dto.ID+"/local-engine/bind", bytes.NewBufferString(`{"engineId":"engine-1"}`))
+	rr := httptest.NewRecorder()
+	r.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("bind status = %d, want %d; body = %s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	cfg = reg.Config()
+	spec := cfg.LocalEngines.Engines["engine-1"]
+	if spec.ProviderID != dto.ID {
+		t.Fatalf("engine binding = %q, want %q", spec.ProviderID, dto.ID)
+	}
+	p, _ := reg.GetProvider(dto.ID)
+	if p.BaseURL != "http://127.0.0.1:19091" {
+		t.Fatalf("derived base URL = %q", p.BaseURL)
+	}
+}

@@ -5,11 +5,14 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/console"
+	"github.com/tinylab/tinylab/internal/registry"
 )
 
 type fakeAppLocalEngineManager struct {
@@ -32,6 +35,35 @@ func TestShutdown_CallsLocalEngineShutdown(t *testing.T) {
 	}
 	if manager.shutdownCalls != 1 {
 		t.Fatalf("ShutdownAll calls = %d, want 1", manager.shutdownCalls)
+	}
+}
+
+func TestRecordLocalEngineModelPersistsDiscoveredModel(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.Provider{
+		{ID: "local", Name: "LocalEngine", Prefix: "local", APIType: config.APITypeLocalEngine, IsActive: true},
+		{ID: "ordinary", Name: "Ordinary", Prefix: "ordinary", APIType: "openai", IsActive: true},
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	a := &App{reg: registry.New(cfg), configPath: path, logger: console.New(100)}
+
+	a.recordLocalEngineModel("local", "real-model")
+	a.recordLocalEngineModel("ordinary", "ignored-model")
+
+	local, ok := a.reg.GetProvider("local")
+	if !ok || len(local.Models) != 1 || local.Models[0].ID != "real-model" {
+		t.Fatalf("discovered model was not added: %+v", local)
+	}
+	ordinary, _ := a.reg.GetProvider("ordinary")
+	if len(ordinary.Models) != 0 {
+		t.Fatalf("ordinary provider was changed: %+v", ordinary.Models)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "real-model") || strings.Contains(string(data), "ignored-model") {
+		t.Fatalf("persisted config does not match discovered models:\n%s", data)
 	}
 }
 

@@ -1,3 +1,7 @@
+## 2026-12-23 — Local Engine Provider UI 与模型发现
+
+- 新增 Local Engine Provider 创建/绑定、固定名称置顶排序、成功 API 调用模型持久化及 Provider Detail Harness/API 调用 UI；未修改 engine 生命周期或 deadline 语义。
+
 ## 2026-12-23 — local engine 阶段 7：真实原始 deadline 修复同步
 
 - 同步删除合成 originalServerWriteDeadline 和 ServerManager WriteTimeout 同步；非流式保留原 deadline，流式明确豁免，并更新精确 deadline 回归测试。
