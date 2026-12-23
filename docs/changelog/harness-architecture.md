@@ -1,3 +1,8 @@
+## 2026-12-23 — Local Engine 配置 CRUD（热更新）与 Web UI 独立弹窗
+
+- 新增 `engine_config`（`GET /api/harness/engines/config`）、`engine_upsert`（`PUT /api/harness/engines/{id}`）、`engine_delete`（`DELETE /api/harness/engines/{id}`），工具总数 40→43；通过 `LocalEnginesApplyFn` 和 `Service.SetLocalEngine` 支持运行期热开启/关闭与引擎配置热重载。
+- 新增 `internal/api/localengines` Web UI 薄壳路由（`/api/local-engines*`），与 Harness 共用同一套校验与生命周期实现。
+
 ## 2026-12-23 — Local Engine 使用指南端点与 AI 反馈增强
 
 - 新增 `engine_guide` 工具、`GET /api/harness/engines/guide`（支持 `?engineId=`）与只读资源 `tinylab://engines/guide`（工具总数 39→40，资源总数 9→10），为无文档 AI 智能体提供工作流、规则约束、实时引擎绑定/profile/allowedOverrides 与启动/调用示例。

@@ -79,6 +79,7 @@ type Handler struct {
 	augmenter RequestAugmenter
 	// localEngineEnsurer is injected by the app composition root. It is nil
 	// for ordinary TinyLab deployments and adds no request-path work.
+	localEngineMu      sync.RWMutex
 	localEngineEnsurer LocalEngineEnsurer
 	// localEngineModelRecorder is injected at composition time and records
 	// models discovered by successful managed local-engine calls.
@@ -486,9 +487,18 @@ func (h *Handler) SetRequestAugmenter(a RequestAugmenter) {
 	h.augmenter = a
 }
 
-// SetLocalEngineEnsurer injects the optional local-engine readiness hook.
+// SetLocalEngineEnsurer injects or updates the optional local-engine readiness hook.
 func (h *Handler) SetLocalEngineEnsurer(e LocalEngineEnsurer) {
+	h.localEngineMu.Lock()
 	h.localEngineEnsurer = e
+	h.localEngineMu.Unlock()
+}
+
+func (h *Handler) getLocalEngineEnsurer() LocalEngineEnsurer {
+	h.localEngineMu.RLock()
+	e := h.localEngineEnsurer
+	h.localEngineMu.RUnlock()
+	return e
 }
 
 // SweepStaleEntries removes orphan in-flight processing entries older than maxAge,

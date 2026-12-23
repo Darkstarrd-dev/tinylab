@@ -96,6 +96,9 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 			"maxConcurrency":   cfg.Harness.MaxConcurrency,
 			"streamTimeoutSec": cfg.Harness.StreamTimeoutSec,
 		},
+		"localEngines": map[string]any{
+			"enabled": cfg.LocalEngines.Enabled,
+		},
 	})
 }
 
@@ -145,6 +148,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		Assistant      *assistantPatch      `json:"assistant"`
 		GalleryExclude *galleryExcludePatch `json:"galleryExclude"`
 		Harness        *harnessPatch        `json:"harness"`
+		LocalEngines   *struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"localEngines"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
@@ -468,6 +474,12 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	localEnginesChanged := false
+	if updates.LocalEngines != nil && updates.LocalEngines.Enabled != nil {
+		cfg.LocalEngines.Enabled = *updates.LocalEngines.Enabled
+		localEnginesChanged = true
+	}
+
 	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
 		return
@@ -477,6 +489,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	// 限流热生效；port 变更由 applyHarnessConfig 起停次级服务）。
 	if harnessChanged && h.d.HarnessFn != nil {
 		h.d.HarnessFn(cfg.Harness)
+	}
+	if localEnginesChanged && h.d.LocalEnginesFn != nil {
+		h.d.LocalEnginesFn(cfg.LocalEngines)
 	}
 	// If password protection was just enabled or a new password was set,
 	// issue a session token (with its bound CSRF token) to the current client

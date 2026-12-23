@@ -70,6 +70,10 @@ type Deps struct {
 	// hot-apply; port changes start/stop the secondary server). Nil when the
 	// harness is not wired (tests); the settings handler checks before calling.
 	HarnessFn func(config.HarnessConfig)
+	// LocalEnginesFn is invoked after localEngines settings or engine specs
+	// change so the running app can hot-apply localEngines.enabled and reload
+	// configured engine specs without restarting TinyLab.
+	LocalEnginesFn func(config.LocalEnginesConfig)
 }
 
 // ArchiveRunner is the runtime surface the /api/archive handlers consume. It

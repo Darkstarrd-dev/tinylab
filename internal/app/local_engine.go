@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/harness"
+	"github.com/tinylab/tinylab/internal/localengine"
 )
 
 // localEngineManager is the app-owned lifecycle surface. The concrete
@@ -15,6 +17,52 @@ type localEngineManager interface {
 	EnsureReady(context.Context, string, string) error
 	ShutdownAll(context.Context) error
 	SetReadOnly(bool)
+}
+
+type localEngineReloader interface {
+	ReloadEngines(map[string]config.EngineSpec)
+}
+
+// applyLocalEnginesConfig hot-applies localEngines.enabled and engine specs
+// into the running Manager, proxy handler, and Harness service without
+// requiring a TinyLab restart.
+func (a *App) applyLocalEnginesConfig(lc config.LocalEnginesConfig) {
+	a.localEngineMu.Lock()
+	defer a.localEngineMu.Unlock()
+
+	if !lc.Enabled {
+		if a.proxyHandler != nil {
+			a.proxyHandler.SetLocalEngineEnsurer(nil)
+		}
+		if a.harnessService != nil {
+			a.harnessService.SetLocalEngine(nil)
+		}
+		return
+	}
+
+	readOnly := false
+	if a.reg != nil {
+		readOnly = a.reg.Config().Harness.ReadOnly
+	}
+	if a.localEngineManager == nil {
+		a.localEngineManager = localengine.NewManager(
+			localengine.WithEngines(lc.Engines),
+			localengine.WithReadOnly(readOnly),
+		)
+	} else {
+		if reloader, ok := a.localEngineManager.(localEngineReloader); ok {
+			reloader.ReloadEngines(lc.Engines)
+		}
+		a.localEngineManager.SetReadOnly(readOnly)
+	}
+
+	if a.proxyHandler != nil {
+		a.proxyHandler.SetLocalEngineEnsurer(a.localEngineManager)
+	}
+	if a.harnessService != nil {
+		view, _ := a.localEngineManager.(harness.LocalEngineView)
+		a.harnessService.SetLocalEngine(view)
+	}
 }
 
 // enableManagedLocalProviderNetwork opts only loopback providers explicitly

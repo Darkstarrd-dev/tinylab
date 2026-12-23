@@ -149,6 +149,44 @@ func (m *Manager) Register(spec config.EngineSpec) error {
 	return nil
 }
 
+// ReloadEngines updates the configured engine definitions in place without
+// terminating running processes. Newly added engines become immediately
+// visible; removed stopped engines are pruned while active ones keep process
+// ownership until stopped.
+func (m *Manager) ReloadEngines(engines map[string]config.EngineSpec) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	seen := make(map[string]bool, len(engines))
+	for id, spec := range engines {
+		if id == "" {
+			continue
+		}
+		seen[id] = true
+		spec.ID = id
+		cloned := cloneEngineSpec(spec)
+		m.engines[id] = cloned
+		if inst := m.instances[id]; inst != nil {
+			inst.spec = cloned
+			if inst.process == nil {
+				inst.endpoint = endpointFor(cloned)
+				inst.updatedAt = time.Now()
+			}
+		} else {
+			m.instances[id] = newManagedInstance(id, cloned, m.logCapacity)
+		}
+	}
+	for id, inst := range m.instances {
+		if seen[id] {
+			continue
+		}
+		delete(m.engines, id)
+		if inst == nil || inst.process == nil {
+			delete(m.instances, id)
+		}
+	}
+}
+
 func (m *Manager) SetReadOnly(readOnly bool) {
 	m.mu.Lock()
 	m.readOnly = readOnly

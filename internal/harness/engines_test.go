@@ -694,3 +694,60 @@ func TestEngineLifecycleError_IncludesAIHint(t *testing.T) {
 		t.Fatalf("disabled hint = %q", hint)
 	}
 }
+
+func TestEngineConfigUpsertDelete_HotReload(t *testing.T) {
+	view := newFakeHarnessEngineView()
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true, LocalEngine: view})
+
+	var applied []config.LocalEnginesConfig
+	env.Svc.deps.LocalEnginesApplyFn = func(lc config.LocalEnginesConfig) {
+		applied = append(applied, lc)
+	}
+
+	// Upsert via REST PUT /api/harness/engines/strata-qwen4
+	w, body := doHarnessRequest(t, env, http.MethodPut, "/api/harness/engines/strata-qwen4", map[string]any{
+		"executable":     "python.exe",
+		"workingDir":     "C:\\Strata",
+		"host":           "127.0.0.1",
+		"port":           8080,
+		"exclusiveGroup": "gpu0",
+		"args":           []string{"server.py", "--port", "8080"},
+	}, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("upsert status = %d; body = %v", w.Code, body)
+	}
+	if len(applied) != 1 || applied[0].Engines["strata-qwen4"].Port != 8080 {
+		t.Fatalf("LocalEnginesApplyFn not called on upsert: %+v", applied)
+	}
+
+	// Read back via GET /api/harness/engines/config
+	w, body = doHarnessRequest(t, env, http.MethodGet, "/api/harness/engines/config", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("config status = %d; body = %v", w.Code, body)
+	}
+	data, _ := body["data"].(map[string]any)
+	enginesMap, _ := data["engines"].(map[string]any)
+	if _, ok := enginesMap["strata-qwen4"]; !ok {
+		t.Fatalf("upserted engine missing from config response: %v", enginesMap)
+	}
+
+	// Delete while running is rejected with 409 ENGINE_BUSY
+	view.instances["strata-qwen4"] = localengine.Instance{EngineID: "strata-qwen4", State: localengine.StateReady}
+	w, body = doHarnessRequest(t, env, http.MethodDelete, "/api/harness/engines/strata-qwen4", nil, "")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("delete running engine status = %d, want 409; body = %v", w.Code, body)
+	}
+
+	// Delete after stopped succeeds and triggers hot-apply
+	view.instances["strata-qwen4"] = localengine.Instance{EngineID: "strata-qwen4", State: localengine.StateStopped}
+	w, body = doHarnessRequest(t, env, http.MethodDelete, "/api/harness/engines/strata-qwen4", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete stopped engine status = %d; body = %v", w.Code, body)
+	}
+	if len(applied) != 2 {
+		t.Fatalf("expected 2 hot-apply calls, got %d", len(applied))
+	}
+	if _, exists := applied[1].Engines["strata-qwen4"]; exists {
+		t.Fatalf("deleted engine still present in applied config")
+	}
+}

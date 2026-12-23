@@ -1,3 +1,8 @@
+## 2026-12-23 — Local Engine 独立管理弹窗与热更新
+
+- Settings 左侧边栏 `QuickSlot Only` 下方新增 Local Engine Toggle + 管理弹窗入口，移除 Providers 列表中的 LocalEngine 卡片。
+- 新增 `internal/api/localengines/register.go`、`localengine.Manager.ReloadEngines`、`App.applyLocalEnginesConfig` 及 Harness `engine_config`/`engine_upsert`/`engine_delete`（工具 40→43），实现配置与开关热生效。
+
 ## 2026-12-23 — Local Engine UI 修复与 Harness AI 使用指南
 
 - 修复 `createProvider` 带 `engineId` 绑定丢失、前端启停/调用未捕获异常、alias 重复建模型与详情摘要未刷新/缺分隔符。

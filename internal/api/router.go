@@ -33,6 +33,7 @@ import (
 	apimagebatch "github.com/tinylab/tinylab/internal/api/imagebatch"
 	jethubapi "github.com/tinylab/tinylab/internal/api/jethub"
 	"github.com/tinylab/tinylab/internal/api/keys"
+	"github.com/tinylab/tinylab/internal/api/localengines"
 	"github.com/tinylab/tinylab/internal/api/models"
 	apimonitor "github.com/tinylab/tinylab/internal/api/monitor"
 	"github.com/tinylab/tinylab/internal/api/music"
@@ -121,6 +122,9 @@ type deps struct {
 	// harness (read by the Deps closure at call time — the app wires it
 	// after Routes(), so value capture here would miss it).
 	harnessApplyFn func(config.HarnessConfig)
+	// localEnginesApplyFn pushes localEngines settings/spec updates into the
+	// running app so toggling or editing engines takes effect without restart.
+	localEnginesApplyFn func(config.LocalEnginesConfig)
 }
 
 // Router wires up HTTP routes for the admin API. It embeds the shared deps;
@@ -274,6 +278,12 @@ func (rt *Router) SetHarnessApplyFn(fn func(config.HarnessConfig)) {
 	rt.harnessApplyFn = fn
 }
 
+// SetLocalEnginesApplyFn configures the callback that hot-applies localEngines
+// enabled toggles and engine spec updates into the running Manager.
+func (rt *Router) SetLocalEnginesApplyFn(fn func(config.LocalEnginesConfig)) {
+	rt.localEnginesApplyFn = fn
+}
+
 func (rt *Router) DebugMode() bool {
 	return rt.debugMode.Load()
 }
@@ -402,6 +412,11 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 				rt.harnessApplyFn(hc)
 			}
 		},
+		LocalEnginesFn: func(lc config.LocalEnginesConfig) {
+			if rt.localEnginesApplyFn != nil {
+				rt.localEnginesApplyFn(lc)
+			}
+		},
 		ArchiveSettingsFn: func(cfg config.ArchiveConfig) {
 			if rt.archiveRunner != nil {
 				rt.archiveRunner.UpdateSettings(cfg)
@@ -426,6 +441,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	quickslotsHandler := quickslots.NewHandler(apiDeps)
 	imageHandler := image.NewHandler(apiDeps)
 	settingsHandler := settings.NewHandler(apiDeps)
+	localEnginesHandler := localengines.NewHandler(apiDeps, rt.harnessService)
 	providersHandler := providers.NewHandler(apiDeps)
 	monitorHandler := apimonitor.NewHandler(apiDeps)
 	downloadHandler := apidownload.NewHandler(apiDeps)
@@ -528,6 +544,9 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 
 			// Models
 			modelsHandler.Register(r)
+
+			// Local Engines (Web UI config + lifecycle management)
+			localEnginesHandler.Register(r)
 
 			// Assistant
 			r.Route("/assistant", rt.assistantHandler.Register)

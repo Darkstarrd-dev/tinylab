@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-23，Local Engine 使用指南与 AI 反馈增强）：** 新增只读 `engine_guide` 工具（`GET /api/harness/engines/guide` + `tinylab://engines/guide`；工具总数 39→40、资源总数 9→10），向无文档 AI 智能体返回工作流、约束、实时引擎绑定/profile/allowedOverrides 与调用示例；`engine_list` 附带 `guideEndpoint`/`usageHint`，引擎错误响应在 `details.hint`/`details.guideEndpoint` 提供可执行恢复建议。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-23，Local Engine 独立管理弹窗与配置热更新）：** 新增 `engine_config` / `engine_upsert` / `engine_delete` 工具与 REST 端点（`GET /api/harness/engines/config`、`PUT/DELETE /api/harness/engines/{id}`，工具总数 40→43）；`Service.SetLocalEngine` 与 `LocalEnginesApplyFn` 支持 `localEngines.enabled` 开关与引擎配置热生效，无需重启 TinyLab。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -38,7 +38,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - **`modalityProfile` 快捷映射**（7 个）：`text-only`→[text]、`text+image`→[text,vision]、`text+image+video`→[text,vision,video]、`image-generate`→[image-generate]、`image-edit`→[image-edit]、`image-generate+edit`→[image-generate,image-edit]、`embedding`→[embedding]；写入时展开为标签，读取时归并。
 - **历史配置推断**：无 `Capabilities` 时 `InferCapabilities` 按 `Kind` + `Note` 关键词只读推断（`capabilitySource="inferred"`），不破坏原配置；显式声明 → `"explicit"`。
 
-## 5. 40 工具 / REST 端点
+## 5. 43 工具 / REST 端点
 
 统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 22 个：原 14 个及 `ENGINE_CONTROL_DISABLED`(403)/`ENGINE_BUSY`(409)/`ENGINE_EXTERNAL_NOT_MANAGED`(409)/`ENGINE_PORT_OCCUPIED_EXTERNAL`(409)/`ENGINE_START_FAILED`(500)/`ENGINE_STOP_FAILED`(500)/`ENGINE_NOT_READY`(503)/`ENGINE_PREFLIGHT_FAILED`(422)。
 
@@ -54,7 +54,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 | F Trace | `trace_list`、`trace_get`（structured/raw-jsonl/otlp-lite） | `GET /api/harness/traces`、`GET /api/harness/traces/{id}` |
 | G Combo | `combo_list/get/create/update/delete/reorder`（update 支持改名、策略、模型增删与排序 `models`、组合级开关 `disabled`、单模型开关 `disabledModels`；delete 同步清理 QuickSlot 陈旧引用；reorder 按 `ids` 重排列表顺序） | `GET/POST /api/harness/combos`、`GET/PATCH/DELETE /api/harness/combos/{id}`、`POST /api/harness/combos/reorder` |
 | H QuickSlot | `quickslot_list/get/create/update/delete/reorder`（list 按 `order` 升序；update 支持改名、模型增删与排序 `models` [自动跟随原选中模型]、槽位级开关 `disabled`、单模型开关 `disabledModels`、`order` 与活跃模型 `selectedIndex`/`selectedModel` 切换；reorder 重排并重赋 1..N `order`） | `GET/POST /api/harness/quickslots`、`GET/PATCH/DELETE /api/harness/quickslots/{id}`、`POST /api/harness/quickslots/reorder` |
-| I 本地引擎 | `engine_guide/engine_list/engine_status/engine_start/engine_stop/engine_stop_all/engine_logs`；`engine_guide` 面向无文档 AI 智能体返回实时使用指南、绑定前缀、可用 profile/allowedOverrides 与调用示例；`engine_list` 附带 `guideEndpoint`/`usageHint`，生命周期错误附带 `details.hint`；启停复用 Manager 的 preflight、exclusiveGroup、singleflight、Job Object 和外部进程保护；readOnly 或控制未启用时仅指南/列表/状态/日志，启停 403 | `GET /api/harness/engines/guide`、`GET /api/harness/engines`、`GET /api/harness/engines/{id}/status`、`POST /api/harness/engines/{id}/start`、`POST /api/harness/engines/{id}/stop`、`POST /api/harness/engines/stop-all`、`GET /api/harness/engines/{id}/logs` |
+| I 本地引擎 | `engine_guide/engine_config/engine_upsert/engine_delete/engine_list/engine_status/engine_start/engine_stop/engine_stop_all/engine_logs`；`engine_upsert`/`engine_delete` 支持热重载 Manager 无需重启；`engine_guide` 面向无文档 AI 智能体返回实时使用指南与调用示例；`engine_list` 附带 `guideEndpoint`/`usageHint`，生命周期错误附带 `details.hint`；启停复用 Manager 的 preflight、exclusiveGroup、singleflight、Job Object 和外部进程保护；readOnly 或控制未启用时仅指南/配置/列表/状态/日志，写操作 403 | `GET /api/harness/engines/guide`、`GET /api/harness/engines/config`、`PUT/DELETE /api/harness/engines/{id}`、`GET /api/harness/engines`、`GET /api/harness/engines/{id}/status`、`POST /api/harness/engines/{id}/start`、`POST /api/harness/engines/{id}/stop`、`POST /api/harness/engines/stop-all`、`GET /api/harness/engines/{id}/logs` |
 
 自发现：`GET /api/harness/schema`（工具/资源/错误码/能力词表全量 JSON）+ `GET /.well-known/ai.json`（机器可读引导文档：mcpEndpoint/schemaEndpoint/enginesGuideEndpoint/authRequired/信任边界/直连提示，不泄露 token）+ `GET /api/harness`（根摘要，指引各端点含 `enginesGuide`）；MCP Resources：`tinylab://availability|freehub|providers|models|combos|quickslots|engines|engines/guide|traces/recent|traces/{id}`。`availability_overview` 的 `engineState` 是同一只读列表视图。
 

@@ -45,7 +45,7 @@ type localEngineControlTimeout interface {
 
 func (s *Service) engineControlContext(ctx context.Context, engineID string) (context.Context, context.CancelFunc) {
 	budget := defaultEngineControlTimeout
-	if view, ok := s.deps.LocalEngine.(localEngineControlTimeout); ok {
+	if view, ok := s.localEngineView().(localEngineControlTimeout); ok {
 		if configured := view.LocalEngineControlTimeout(engineID); configured > 0 {
 			budget = configured
 		}
@@ -143,6 +143,15 @@ type EngineLogsRequest struct {
 	EngineID string `json:"engineId,omitempty"`
 }
 
+// EngineConfigResponse 是 GET /api/harness/engines/config 的响应，
+// 返回完整的配置参数（供无文档 AI 或 Web UI 编辑回显）。
+type EngineConfigResponse struct {
+	Enabled        bool                        `json:"enabled"`
+	ControlEnabled bool                        `json:"controlEnabled"`
+	ReadOnly       bool                        `json:"readOnly"`
+	Engines        map[string]config.EngineSpec `json:"engines"`
+}
+
 // EngineList 实现 engine_list，返回按 ID 排序的只读快照。
 func (s *Service) EngineList() *EngineListResponse {
 	out := &EngineListResponse{
@@ -150,7 +159,7 @@ func (s *Service) EngineList() *EngineListResponse {
 		Engines:       make([]localengine.Instance, 0),
 		GuideEndpoint: engineGuideEndpointPath,
 	}
-	view := s.deps.LocalEngine
+	view := s.localEngineView()
 	if view == nil {
 		out.UsageHint = "Local engine control is disabled. Call GET /api/harness/engines/guide (or tool engine_guide) for setup and usage instructions."
 		return out
@@ -182,7 +191,8 @@ func (s *Service) EngineList() *EngineListResponse {
 func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError) {
 	engineID = strings.TrimSpace(engineID)
 	readOnly := s.Runtime().ReadOnly
-	controlEnabled := s.deps.LocalEngine != nil
+	view := s.localEngineView()
+	controlEnabled := view != nil
 
 	var cfg config.Config
 	if s.deps.Reg != nil {
@@ -196,8 +206,8 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 	}
 
 	var snapshot map[string]localengine.Instance
-	if s.deps.LocalEngine != nil {
-		snapshot = s.deps.LocalEngine.Snapshot()
+	if view != nil {
+		snapshot = view.Snapshot()
 	}
 
 	// 合并配置与运行时快照中的 engine ID，确保无 Manager 或仅 fake view 时都能给出准确引导。
@@ -352,6 +362,9 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 		Summary:        summary,
 		Endpoints: map[string]string{
 			"guide":                 "GET /api/harness/engines/guide (optional ?engineId=<id>; MCP tool: engine_guide; resource: tinylab://engines/guide)",
+			"config":                "GET /api/harness/engines/config (MCP tool: engine_config)",
+			"upsert":                "PUT /api/harness/engines/{id} (MCP tool: engine_upsert; hot-reloads manager)",
+			"delete":                "DELETE /api/harness/engines/{id} (MCP tool: engine_delete; requires stopped engine)",
 			"list":                  "GET /api/harness/engines (MCP tool: engine_list; resource: tinylab://engines)",
 			"status":                "GET /api/harness/engines/{id}/status (MCP tool: engine_status)",
 			"start":                 "POST /api/harness/engines/{id}/start (MCP tool: engine_start)",
@@ -379,16 +392,121 @@ func (s *Service) EngineGuide(engineID string) (*EngineGuideResponse, *APIError)
 	}, nil
 }
 
+// EngineConfig 返回完整的 localEngines 配置（只读）。
+func (s *Service) EngineConfig() *EngineConfigResponse {
+	view := s.localEngineView()
+	out := &EngineConfigResponse{
+		ControlEnabled: view != nil,
+		ReadOnly:       s.Runtime().ReadOnly,
+		Engines:        make(map[string]config.EngineSpec),
+	}
+	if s.deps.Reg != nil {
+		cfg := s.deps.Reg.Config()
+		out.Enabled = cfg.LocalEngines.Enabled
+		for id, spec := range cfg.LocalEngines.Engines {
+			spec.ID = id
+			out.Engines[id] = spec
+		}
+	}
+	return out
+}
+
+// EngineUpsert 新增或更新一个本地引擎配置，持久化到 config.yaml 并热更新 Manager。
+func (s *Service) EngineUpsert(engineID string, spec config.EngineSpec) (config.EngineSpec, *APIError) {
+	if apiErr := s.checkWrite(); apiErr != nil {
+		return config.EngineSpec{}, apiErr
+	}
+	engineID = strings.TrimSpace(engineID)
+	if engineID == "" {
+		engineID = strings.TrimSpace(spec.ID)
+	}
+	if engineID == "" {
+		return config.EngineSpec{}, NewAPIError(ErrCodeValidation, "engineId is required")
+	}
+	spec.ID = engineID
+	if spec.Host == "" {
+		spec.Host = "127.0.0.1"
+	}
+	if err := config.ValidateEngineSpec(&spec); err != nil {
+		return config.EngineSpec{}, NewAPIError(ErrCodeValidation, err.Error())
+	}
+	if s.deps.Reg == nil {
+		return config.EngineSpec{}, NewAPIError(ErrCodeInternal, "registry unavailable")
+	}
+	cfg := s.deps.Reg.Config()
+	if cfg.LocalEngines.Engines == nil {
+		cfg.LocalEngines.Engines = make(config.EngineMap)
+	}
+	if spec.ProviderID != "" {
+		for otherID, other := range cfg.LocalEngines.Engines {
+			if otherID != engineID && other.ProviderID == spec.ProviderID {
+				return config.EngineSpec{}, NewAPIError(ErrCodeConflict, "provider "+spec.ProviderID+" is already bound to local engine "+otherID)
+			}
+		}
+	}
+	cfg.LocalEngines.Engines[engineID] = spec
+	if s.deps.SaveConfig != nil {
+		if err := s.deps.SaveConfig(&cfg); err != nil {
+			return config.EngineSpec{}, NewAPIError(ErrCodeInternal, "failed to save config: "+err.Error())
+		}
+	}
+	s.deps.Reg.Reload(&cfg)
+	if s.deps.LocalEnginesApplyFn != nil {
+		s.deps.LocalEnginesApplyFn(cfg.LocalEngines)
+	}
+	return spec, nil
+}
+
+// EngineDelete 删除已停止的本地引擎配置，持久化并热更新 Manager。
+func (s *Service) EngineDelete(engineID string) (map[string]any, *APIError) {
+	if apiErr := s.checkWrite(); apiErr != nil {
+		return nil, apiErr
+	}
+	engineID = strings.TrimSpace(engineID)
+	if engineID == "" {
+		return nil, NewAPIError(ErrCodeValidation, "engineId is required")
+	}
+	if view := s.localEngineView(); view != nil {
+		if inst, ok := view.Get(engineID); ok && (inst.State == localengine.StateStarting || inst.State == localengine.StateReady || inst.State == localengine.StateStopping) {
+			return nil, NewAPIError(ErrCodeEngineBusy, "local engine "+engineID+" is currently "+string(inst.State)+"; stop it before deleting").WithDetails(map[string]any{
+				"engineId":      engineID,
+				"state":         inst.State,
+				"hint":          "Call engine_stop first, then retry engine_delete.",
+				"guideEndpoint": engineGuideEndpointPath,
+			})
+		}
+	}
+	if s.deps.Reg == nil {
+		return nil, NewAPIError(ErrCodeInternal, "registry unavailable")
+	}
+	cfg := s.deps.Reg.Config()
+	if _, ok := cfg.LocalEngines.Engines[engineID]; !ok {
+		return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
+	}
+	delete(cfg.LocalEngines.Engines, engineID)
+	if s.deps.SaveConfig != nil {
+		if err := s.deps.SaveConfig(&cfg); err != nil {
+			return nil, NewAPIError(ErrCodeInternal, "failed to save config: "+err.Error())
+		}
+	}
+	s.deps.Reg.Reload(&cfg)
+	if s.deps.LocalEnginesApplyFn != nil {
+		s.deps.LocalEnginesApplyFn(cfg.LocalEngines)
+	}
+	return map[string]any{"deleted": true, "engineId": engineID}, nil
+}
+
 // EngineStatus 实现 engine_status，只读查询单个引擎。
 func (s *Service) EngineStatus(engineID string) (localengine.Instance, *APIError) {
 	engineID = strings.TrimSpace(engineID)
 	if engineID == "" {
 		return localengine.Instance{}, NewAPIError(ErrCodeValidation, "engineId is required")
 	}
-	if s.deps.LocalEngine == nil {
+	view := s.localEngineView()
+	if view == nil {
 		return localengine.Instance{}, NewAPIError(ErrCodeNotFound, "local engine control is disabled")
 	}
-	instance, ok := s.deps.LocalEngine.Get(engineID)
+	instance, ok := view.Get(engineID)
 	if !ok {
 		return localengine.Instance{}, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
 	}
@@ -400,16 +518,17 @@ func (s *Service) EngineStatus(engineID string) (localengine.Instance, *APIError
 func (s *Service) EngineLogs(engineID string) (*EngineLogsResponse, *APIError) {
 	engineID = strings.TrimSpace(engineID)
 	out := &EngineLogsResponse{EngineID: engineID, Logs: make([]localengine.LogEntry, 0)}
-	if s.deps.LocalEngine == nil {
+	view := s.localEngineView()
+	if view == nil {
 		return out, nil
 	}
 	out.ControlEnabled = true
 	if engineID != "" {
-		if _, ok := s.deps.LocalEngine.Get(engineID); !ok {
+		if _, ok := view.Get(engineID); !ok {
 			return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
 		}
 	}
-	if entries := s.deps.LocalEngine.Logs(engineID); len(entries) > 0 {
+	if entries := view.Logs(engineID); len(entries) > 0 {
 		out.Logs = append(out.Logs, entries...)
 	}
 	return out, nil
@@ -423,10 +542,10 @@ func (s *Service) checkEngineWrite() *APIError {
 			"hint":          "Harness is in readOnly mode. Already-ready engines can still serve inference, but start/stop is blocked.",
 		})
 	}
-	if s.deps.LocalEngine == nil {
+	if s.localEngineView() == nil {
 		return NewAPIError(ErrCodeEngineControlDisabled, "local engine control is disabled; start/stop is rejected").WithDetails(map[string]any{
 			"guideEndpoint": engineGuideEndpointPath,
-			"hint":          "Enable localEngines.enabled in config.yaml and restart TinyLab to allow engine start/stop.",
+			"hint":          "Enable localEngines.enabled in Settings (or config.yaml) to allow engine start/stop.",
 		})
 	}
 	return nil
@@ -441,18 +560,19 @@ func (s *Service) EngineStart(ctx context.Context, req EngineStartRequest) (loca
 	if apiErr := s.checkEngineWrite(); apiErr != nil {
 		return localengine.Instance{}, apiErr
 	}
+	view := s.localEngineView()
 	ctx, cancel := s.engineControlContext(ctx, req.EngineID)
 	defer cancel()
 	overrides := make(map[string]string, len(req.Overrides))
 	for key, value := range req.Overrides {
 		overrides[key] = value
 	}
-	if err := s.deps.LocalEngine.Start(ctx, req.EngineID, localengine.StartOptions{
+	if err := view.Start(ctx, req.EngineID, localengine.StartOptions{
 		Profile: req.Profile, ModelID: req.ModelID, ForceSwitch: req.ForceSwitch, Overrides: overrides,
 	}); err != nil {
 		return localengine.Instance{}, engineLifecycleError(err, "start", req.EngineID)
 	}
-	instance, ok := s.deps.LocalEngine.Get(req.EngineID)
+	instance, ok := view.Get(req.EngineID)
 	if !ok {
 		return localengine.Instance{}, NewAPIError(ErrCodeNotFound, "local engine "+req.EngineID+" disappeared after start")
 	}
@@ -469,13 +589,14 @@ func (s *Service) EngineStop(ctx context.Context, engineID string) (localengine.
 	if apiErr := s.checkEngineWrite(); apiErr != nil {
 		return localengine.Instance{}, apiErr
 	}
+	view := s.localEngineView()
 	ctx, cancel := s.engineControlContext(ctx, engineID)
 	defer cancel()
-	err := s.deps.LocalEngine.Stop(ctx, engineID)
+	err := view.Stop(ctx, engineID)
 	if err != nil && !errors.Is(err, localengine.ErrNotRunning) {
 		return localengine.Instance{}, engineLifecycleError(err, "stop", engineID)
 	}
-	instance, ok := s.deps.LocalEngine.Get(engineID)
+	instance, ok := view.Get(engineID)
 	if !ok {
 		return localengine.Instance{}, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found after stop")
 	}
@@ -487,9 +608,10 @@ func (s *Service) EngineStopAll(ctx context.Context) (*EngineListResponse, *APIE
 	if apiErr := s.checkEngineWrite(); apiErr != nil {
 		return nil, apiErr
 	}
+	view := s.localEngineView()
 	ctx, cancel := s.engineControlContext(ctx, "")
 	defer cancel()
-	if err := s.deps.LocalEngine.ShutdownAll(ctx); err != nil && !errors.Is(err, localengine.ErrNotRunning) {
+	if err := view.ShutdownAll(ctx); err != nil && !errors.Is(err, localengine.ErrNotRunning) {
 		return nil, engineLifecycleError(err, "stop-all", "")
 	}
 	return s.EngineList(), nil
@@ -590,6 +712,38 @@ func (s *Service) handleEngineList(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleEngineGuide(w http.ResponseWriter, r *http.Request) {
 	data, apiErr := s.EngineGuide(r.URL.Query().Get("engineId"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleEngineConfig(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.EngineConfig())
+}
+
+func (s *Service) handleEngineUpsert(w http.ResponseWriter, r *http.Request) {
+	var spec config.EngineSpec
+	if apiErr := decodeEngineJSON(w, r, &spec, false); apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	id, apiErr := enginePathID(r, spec.ID)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	data, apiErr := s.EngineUpsert(id, spec)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleEngineDelete(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.EngineDelete(chi.URLParam(r, "id"))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return

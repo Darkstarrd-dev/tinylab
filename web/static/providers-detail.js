@@ -12,11 +12,11 @@ async function renderProviderDetail(c, id) {
   }
   // The provider list no longer embeds keys (secret-minimized DTO): fetch the
   // masked key list separately for the detail view.
-  const local = isLocalEngineProvider(p);
-  if (local) p.keys = []; else await loadDetailKeys(p);
+  await loadDetailKeys(p);
   providerDetailCache = p;
-  var totalProviders = allProviders.length;
-  var currentOrder = orderedProviders(allProviders).findIndex(function(x) { return x.id === id; }) + 1;
+  var visible = typeof visibleProviders === 'function' ? visibleProviders(allProviders) : allProviders;
+  var totalProviders = visible.length;
+  var currentOrder = visible.findIndex(function(x) { return x.id === id; }) + 1;
   var orderTitle = (t('providerOrderTooltip') || 'Display order (1-{0})').replace('{0}', totalProviders);
   var baseUrlEsc = escapeHtml(p.baseUrl);
   var baseUrlAttr = escapeHtml(p.baseUrl);
@@ -24,14 +24,14 @@ async function renderProviderDetail(c, id) {
     <div class="provider-detail">\
       <div class="provider-detail-header">\
         <div style="display:flex;align-items:baseline;gap:10px;min-width:0;flex:1;flex-wrap:wrap">\
-          <h2>' + escapeHtml(local ? 'LocalEngine' : p.name) + '</h2>\
-          <p class="muted" id="detail-info-summary" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (local ? 'Local Engine | ' : t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + baseUrlAttr + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + baseUrlEsc + '</span></p>\
+          <h2>' + escapeHtml(p.name) + '</h2>\
+          <p class="muted" id="detail-info-summary" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ' + t('baseUrl') + ' <span class="code copyable" data-copy="' + baseUrlAttr + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + baseUrlEsc + '</span></p>\
           <div class="flex" style="gap:8px;flex-shrink:0;align-items:center;white-space:nowrap">\
             <button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="backToProviderList()">' + t('back') + '</button>\
             <button type="button" class="btn btn-sm" style="white-space:nowrap;flex-shrink:0" onclick="showEditProvider(\'' + escapeForJsString(p.id) + '\')">' + t('edit') + '</button>\
             <button type="button" class="btn btn-sm ' + (p.isActive ? '' : 'btn-primary') + '" style="white-space:nowrap;flex-shrink:0" onclick="toggleProvider(\'' + escapeForJsString(p.id) + '\',' + (!p.isActive) + ')">' + (p.isActive ? t('disable') : t('enable')) + '</button>\
             <button type="button" class="btn btn-sm btn-danger" style="white-space:nowrap;flex-shrink:0" onclick="deleteProvider(\'' + escapeForJsString(p.id) + '\')">' + t('delete') + '</button>\
-            ' + (local ? '' : renderStepperHtml('provider-order-input', currentOrder, 1, totalProviders, 1, 'max-width:110px;display:inline-flex;', 'changeProviderOrder(\'' + escapeForJsString(p.id) + '\', ' + currentOrder + ', ' + totalProviders + ', this.value)')) + '\
+            ' + renderStepperHtml('provider-order-input', currentOrder, 1, totalProviders, 1, 'max-width:110px;display:inline-flex;', 'changeProviderOrder(\'' + escapeForJsString(p.id) + '\', ' + currentOrder + ', ' + totalProviders + ', this.value)') + '\
           </div>\
         </div>\
       </div>\
@@ -42,7 +42,7 @@ async function renderProviderDetail(c, id) {
         <div id="detail-models"></div>\
       </div>\
     </div>';
-  if (local) renderLocalEnginePanel(p); else renderDetailKeys(p);
+  renderDetailKeys(p);
   renderDetailModels(p);
 }
 
@@ -89,13 +89,9 @@ async function reloadProviderDetail(providerId) {
   const data = await apiGet('/providers');
   const p = (data.providers || []).find(function(x) { return x.id === providerId; });
   if (p) {
-    if (isLocalEngineProvider(p)) p.keys = []; else await loadDetailKeys(p);
+    await loadDetailKeys(p);
     providerDetailCache = p;
-    var summary = document.getElementById('detail-info-summary');
-    if (summary) {
-      summary.innerHTML = (isLocalEngineProvider(p) ? 'Local Engine | ' : t('prefix') + ' <span class="code">' + escapeHtml(p.prefix) + '</span> | ') + t('baseUrl') + ' <span class="code copyable" data-copy="' + escapeHtml(p.baseUrl) + '" onclick="copyToClipboard(this.getAttribute(\'data-copy\'))" data-tooltip="' + t('clickToCopy') + '">' + escapeHtml(p.baseUrl) + '</span>';
-    }
-    if (isLocalEngineProvider(p)) renderLocalEnginePanel(p); else renderDetailKeys(p);
+    renderDetailKeys(p);
     renderDetailModels(p);
   }
   return p;

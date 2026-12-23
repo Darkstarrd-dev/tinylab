@@ -1,6 +1,6 @@
 # Local engine core manager — 阶段 1/2/3/4/5/6/7 架构基线
 
-> **最后核对（2026-12-23，Local Engine UI 修复 + Harness AI 使用指南）：** 修复 `POST /api/providers` 带 `engineId` 创建丢失绑定、前端启停/调用错误静默吞没、alias 调用重复建模型及详情页头部摘要未刷新/缺分隔符；Harness 新增 `GET /api/harness/engines/guide` / `engine_guide` / `tinylab://engines/guide` 及生命周期错误 `details.hint`。引擎启动/停止语义与 deadline 行为不变。过程叙述见 docs/changelog/localengine-architecture.md。
+> **最后核对（2026-12-23，独立 Local Engine 设置入口与热更新管理弹窗）：** Settings 左侧边栏 QuickSlot Only 下方新增 Local Engine 入口（文字点击打开独立管理弹窗，右侧 Toggle 控制 `localEngines.enabled` 并热生效）；从 Providers 列表与新增弹窗中移除 LocalEngine 卡片耦合；弹窗与 `/api/local-engines*`、Harness `/api/harness/engines*` 完全对齐，支持多端口引擎全字段配置 CRUD、启停、日志、API 调用与热重载。过程叙述见 docs/changelog/localengine-architecture.md。
 
 ## 1. 边界与启动契約
 
@@ -51,8 +51,7 @@
 - `harness.readOnly` 返回 `403 READ_ONLY_MODE`；控制未启用返回 `403 ENGINE_CONTROL_DISABLED`。列表/状态/日志不触发启停守卫。
 - 错误语义：`ENGINE_BUSY`、`ENGINE_EXTERNAL_NOT_MANAGED`、`ENGINE_PORT_OCCUPIED_EXTERNAL`、`ENGINE_START_FAILED`、`ENGINE_STOP_FAILED`、`ENGINE_NOT_READY`、`ENGINE_PREFLIGHT_FAILED`。Stop 的 `ErrNotRunning` 是幂等成功；外部占用绝不转换为进程终止。
 
-## 7. Provider UI 与模型发现
+## 7. Settings 独立管理入口与多引擎配置
 
-- `apiType=local-engine` 的 Provider 可在不填写普通 Provider 字段时创建，名称固定为 `LocalEngine`；`POST /providers/{id}/local-engine/bind` 只保存 `EngineSpec.ProviderID` 绑定，不启动或停止进程，运行中 Manager 需要重启 TinyLab 才能观察新绑定。
-- Provider Detail 复用 `/api/harness/engines*` 完成列表、启动、停止、停止全部和日志；启动参数与 API 调用的 endpoint/method/JSON body 均可在 UI 中编辑。
-- 管理的 Local Engine 上游返回 2xx 时，proxy 回调 app 持久化已解析的上游 model ID；Alias 沿用现有模型 API，手动添加的模型也可直接调用。普通 Provider 与失败响应不进入此记录路径。
+- Settings 左侧边栏 `QuickSlot Only` 下方提供 `Local Engine` 行：右侧 Toggle 开关通过 `PATCH /api/settings {localEngines:{enabled}}` 热启停 `localengine.Manager`（无需重启 TinyLab）；点击左侧文字打开独立管理弹窗（不再复用 Providers 卡片）。
+- 管理弹窗经 `/api/local-engines*` 复用 `harness.Service` 的同一套实现，与 Harness `GET /api/harness/engines/config`、`PUT/DELETE /api/harness/engines/{id}` 及启停/日志 API 100% 双向同步：支持多端口引擎的完整 `EngineSpec` 人工配置、热重载、启停参数编辑、日志查看与 API 调用。

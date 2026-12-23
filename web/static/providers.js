@@ -11,11 +11,9 @@ function isLocalEngineProvider(p) {
   return !!(p && p.apiType === 'local-engine');
 }
 
-function orderedProviders(providers) {
-  return (providers || []).slice().sort(function(a, b) {
-    var al = isLocalEngineProvider(a) ? 0 : 1;
-    var bl = isLocalEngineProvider(b) ? 0 : 1;
-    return al - bl;
+function visibleProviders(providers) {
+  return (providers || []).filter(function(p) {
+    return !isLocalEngineProvider(p);
   });
 }
 
@@ -27,7 +25,7 @@ async function renderProviders(c) {
   }
   showSkeleton(c, 3);
   const data = await apiGet('/providers');
-  providersCache = orderedProviders(data.providers || []);
+  providersCache = visibleProviders(data.providers || []);
   c.innerHTML = '\
     <h2>' + t('providers') + '</h2>\
     <button type="button" class="btn btn-primary mb-12" onclick="showAddProvider()">' + t('addProvider') + '</button>\
@@ -38,19 +36,19 @@ async function renderProviders(c) {
 
 function renderProviderList() {
   const el = document.getElementById('provider-list');
-  if (providersCache.length === 0) {
+  if (!el) return;
+  const list = visibleProviders(providersCache);
+  if (list.length === 0) {
     el.innerHTML = emptyState(t('noProviders'));
     return;
   }
-  el.innerHTML = orderedProviders(providersCache).map(function(p) {
-    const local = isLocalEngineProvider(p);
+  el.innerHTML = list.map(function(p) {
     return '\
-    <div class="card provider-card' + (local ? ' local-engine-provider-card' : '') + '" data-provider-id="' + escapeHtml(p.id) + '" data-provider-prefix="' + escapeHtml(p.prefix) + '">\
+    <div class="card provider-card" data-provider-id="' + escapeHtml(p.id) + '" data-provider-prefix="' + escapeHtml(p.prefix) + '">\
       <div class="provider-card-row">\
         <div class="provider-card-left">\
-          ' + (local ? '' : '<span class="code provider-prefix-tag">' + escapeHtml(p.prefix) + '</span>') + '\
-          <span class="card-title">' + escapeHtml(local ? 'LocalEngine' : p.name) + '</span>\
-          ' + (local ? '<span class="badge local-engine-badge">Local Engine</span>' : '') + '\
+          <span class="code provider-prefix-tag">' + escapeHtml(p.prefix) + '</span>\
+          <span class="card-title">' + escapeHtml(p.name) + '</span>\
         </div>\
         <div class="provider-card-actions">\
           <span class="badge provider-btn-col1 ' + (p.isActive ? 'badge-active' : 'badge-inactive') + '">' + (p.isActive ? t('active') : t('inactive')) + '</span>\
@@ -143,16 +141,6 @@ function showAddProvider() {
         <span class="toggle-slider"></span>\
       </label>\
     </div>\
-    <div class="form-group" style="display:flex;align-items:center;justify-content:space-between;margin-top:14px;margin-bottom:0">\
-      <div>\
-        <label style="margin-bottom:2px;display:block">' + t('localEngine') + '</label>\
-        <div class="form-hint" style="margin-top:2px;margin-bottom:0">' + t('localEngineCreateHint') + '</div>\
-      </div>\
-      <label class="toggle-switch" for="p-local-engine" style="flex-shrink:0;margin-left:16px">\
-        <input type="checkbox" id="p-local-engine" onchange="toggleLocalEngineCreateFields()">\
-        <span class="toggle-slider"></span>\
-      </label>\
-    </div>\
     <div id="p-check-result" class="mt-12"></div>\
     <div class="modal-footer">\
       <button type="button" class="btn" onclick="closeModalOverlay()">' + t('cancel') + '</button>\
@@ -163,18 +151,7 @@ function showAddProvider() {
   requestAnimationFrame(function() { overlay.classList.add('show'); });
 }
 
-function toggleLocalEngineCreateFields() {
-  var local = document.getElementById('p-local-engine').checked;
-  ['p-name', 'p-prefix', 'p-url', 'p-apikey', 'p-modelid', 'p-useproxy', 'p-allownet', 'p-check-btn'].forEach(function(id) {
-    var el = document.getElementById(id);
-    if (el) el.disabled = local;
-  });
-  var result = document.getElementById('p-check-result');
-  if (result) result.style.display = local ? 'none' : '';
-}
-
 async function checkProvider() {
-  if (document.getElementById('p-local-engine').checked) return;
   const baseUrl = document.getElementById('p-url').value.trim();
   const apiKey = document.getElementById('p-apikey').value.trim();
   const modelId = document.getElementById('p-modelid').value.trim();
@@ -197,22 +174,17 @@ async function checkProvider() {
 }
 
 async function addProvider() {
-  const local = document.getElementById('p-local-engine').checked;
   const p = {
     name: document.getElementById('p-name').value.trim(),
     prefix: document.getElementById('p-prefix').value.trim(),
     baseUrl: document.getElementById('p-url').value.trim(),
-    apiType: local ? 'local-engine' : 'openai-compatible',
+    apiType: 'openai-compatible',
     isActive: true,
     models: []
   };
   p.useProxy = document.getElementById('p-useproxy').checked;
   p.allowPrivateNetwork = document.getElementById('p-allownet').checked;
-  if (local) {
-    p.name = 'LocalEngine';
-    p.prefix = '';
-    p.baseUrl = '';
-  } else if (!p.name || !p.prefix || !p.baseUrl) {
+  if (!p.name || !p.prefix || !p.baseUrl) {
     toast(t('requiredFields'), 'error');
     return;
   }
@@ -221,7 +193,7 @@ async function addProvider() {
   toast(t('providerCreated'), 'success');
 
   const data = await apiGet('/providers');
-  providersCache = orderedProviders(data.providers || []);
+  providersCache = visibleProviders(data.providers || []);
 
   var settingsPanel = document.querySelector('.settings-panel-section');
   if (settingsPanel) {

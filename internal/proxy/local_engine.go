@@ -14,10 +14,11 @@ const (
 )
 
 func (h *Handler) localEngineManaged(providerID string) bool {
-	if h.localEngineEnsurer == nil {
+	ensurer := h.getLocalEngineEnsurer()
+	if ensurer == nil {
 		return false
 	}
-	if binding, ok := h.localEngineEnsurer.(LocalEngineBinding); ok {
+	if binding, ok := ensurer.(LocalEngineBinding); ok {
 		return binding.IsLocalEngineProvider(providerID)
 	}
 	// A directly injected custom ensurer explicitly opts into the hook. The
@@ -37,7 +38,7 @@ func (h *Handler) SetLocalEngineModelRecorder(recorder LocalEngineModelRecorder)
 // finite EnsureReady context budget only when this request needs a start/switch.
 func (h *Handler) localEngineColdStartBudget(providerID, modelID string) time.Duration {
 	budget := defaultLocalEngineColdStartBudget
-	if cold, ok := h.localEngineEnsurer.(LocalEngineColdStartBudget); ok {
+	if cold, ok := h.getLocalEngineEnsurer().(LocalEngineColdStartBudget); ok {
 		budget = cold.LocalEngineColdStartBudget(providerID, modelID)
 	}
 	return budget

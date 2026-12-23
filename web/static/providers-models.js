@@ -102,10 +102,6 @@ function buildModelRowMainInner(p, m) {
 }
 
 function renderDetailModels(p) {
-  if (isLocalEngineProvider(p)) {
-    renderLocalEngineModels(p);
-    return;
-  }
   const el = document.getElementById('detail-models');
   const models = p.models || [];
   var modelsHtml = models.map(function(m) {

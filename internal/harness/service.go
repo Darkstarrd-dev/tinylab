@@ -120,6 +120,8 @@ type Deps struct {
 	FreeHub FreeHubView
 	// LocalEngine 是本地引擎 Manager 的窄只读/启停接口（可空：控制未启用）。
 	LocalEngine LocalEngineView
+	// LocalEnginesApplyFn 在通过 Harness 修改 localEngines 配置后热更新运行中的 Manager。
+	LocalEnginesApplyFn func(config.LocalEnginesConfig)
 	// TraceCacheMax 内存 Trace 缓存上限（<=0 用默认）。
 	TraceCacheMax int
 }
@@ -140,9 +142,25 @@ type Service struct {
 	traces *TraceCache
 	rt     atomic.Pointer[RuntimeConfig]
 
+	localEngineMu sync.RWMutex
+
 	sem     chan struct{}
 	semMu   sync.Mutex
 	callSeq atomic.Uint64
+}
+
+// SetLocalEngine 热更新运行中的本地引擎控制视图（开启/关闭 localEngines.enabled 时调用）。
+func (s *Service) SetLocalEngine(view LocalEngineView) {
+	s.localEngineMu.Lock()
+	s.deps.LocalEngine = view
+	s.localEngineMu.Unlock()
+}
+
+func (s *Service) localEngineView() LocalEngineView {
+	s.localEngineMu.RLock()
+	v := s.deps.LocalEngine
+	s.localEngineMu.RUnlock()
+	return v
 }
 
 // NewService 构造 Service 并把内存 Trace 缓存注册为 proxy 的 TraceSink。
@@ -4017,6 +4035,23 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, apiErr
 		}
 		return s.EngineGuide(req.EngineID)
+	case "engine_config":
+		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineConfig(), nil
+	case "engine_upsert":
+		var spec config.EngineSpec
+		if apiErr := rebindEngineArguments(arguments, &spec); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineUpsert(spec.ID, spec)
+	case "engine_delete":
+		var req EngineStopRequest
+		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.EngineDelete(req.EngineID)
 	case "engine_list":
 		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
 			return nil, apiErr

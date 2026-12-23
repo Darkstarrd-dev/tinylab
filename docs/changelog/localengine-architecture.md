@@ -1,3 +1,8 @@
+## 2026-12-23 — Settings 独立 Local Engine 开关与管理弹窗 + 热更新
+
+- Settings 左侧边栏 `QuickSlot Only` 下方新增 `Local Engine`（文字点击打开独立管理弹窗，Toggle 开关热控 `localEngines.enabled`）；移除 Providers 卡片与 Add Provider 弹窗中的 LocalEngine 耦合。
+- `localengine.Manager.ReloadEngines` + `App.applyLocalEnginesConfig` 支持运行期热启用/热重载配置，新增 `/api/local-engines*` 与 Harness `engine_config`/`engine_upsert`/`engine_delete` 实现 API 与 UI 全字段双向同步。
+
 ## 2026-12-23 — Local Engine UI 缺陷修复 + Harness AI 使用指南
 
 - 修复 `createProvider` 携带 `engineId` 时 `spec.ProviderID` 被覆盖丢失的绑定 Bug；前端 `local-engine.js` 补齐启停/API 调用错误处理与 alias 去重；`providers-detail.js` 补齐头部 `Local Engine | Base URL` 分隔符与绑定后摘要刷新；`providers.js` 勾选 Local Engine 时同步禁用 Check 按钮。

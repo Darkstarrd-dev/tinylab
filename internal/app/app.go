@@ -62,6 +62,7 @@ type App struct {
 	selector               *rotation.Selector
 	comboRes               *combo.Resolver
 	proxyHandler           *proxy.Handler
+	localEngineMu          sync.Mutex
 	localEngineManager     localEngineManager
 	localEngineModelSaveMu sync.Mutex
 	downloadMgr            *download.Manager
@@ -373,8 +374,9 @@ func (a *App) buildComponents() error {
 			defer a.harnessSaveMu.Unlock()
 			return config.Save(a.configPath, c)
 		},
-		FreeHub:     newFreeHubView(a.jethubManager),
-		LocalEngine: localEngineView,
+		FreeHub:             newFreeHubView(a.jethubManager),
+		LocalEngine:         localEngineView,
+		LocalEnginesApplyFn: a.applyLocalEnginesConfig,
 	})
 	a.harnessService.SetRuntimeConfig(harness.RuntimeConfig{
 		Token:            cfg.Harness.Token,
@@ -386,6 +388,7 @@ func (a *App) buildComponents() error {
 	})
 	a.apiRouter.SetHarness(a.harnessService)
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
+	a.apiRouter.SetLocalEnginesApplyFn(a.applyLocalEnginesConfig)
 	// 次级 harness 监听端口（harness.port > 0）：独立 127.0.0.1 轻量
 	// HTTP server，仅挂载 /mcp + /api/harness/*（含端口冲突检测）。
 	// 注意：harnessPortCur 只在 startHarnessServer 监听成功后写入——

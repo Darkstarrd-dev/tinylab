@@ -180,14 +180,16 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		// EnsureReady is bounded only by its context. Non-streaming requests
 		// must not call SetWriteDeadline: the http.Server deadline remains the
 		// original response-write contract, including when EnsureReady fails.
-		if err := h.localEngineEnsurer.EnsureReady(ensureCtx, providerID, upstreamModel); err != nil {
-			if r.Context().Err() != nil {
-				return false, ""
+		if ensurer := h.getLocalEngineEnsurer(); ensurer != nil {
+			if err := ensurer.EnsureReady(ensureCtx, providerID, upstreamModel); err != nil {
+				if r.Context().Err() != nil {
+					return false, ""
+				}
+				msg := "local engine not ready: " + err.Error()
+				h.recordNoKeyFailure(reqID, providerID, dispName, upstreamModel, msg, r.Header, sessionKey)
+				writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
+				return true, reqID
 			}
-			msg := "local engine not ready: " + err.Error()
-			h.recordNoKeyFailure(reqID, providerID, dispName, upstreamModel, msg, r.Header, sessionKey)
-			writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
-			return true, reqID
 		}
 	}
 

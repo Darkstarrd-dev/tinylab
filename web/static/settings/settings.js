@@ -73,6 +73,10 @@ async function renderEndpoint(c) {
           <span class="settings-row-title" data-tooltip="' + escapeHtml(t('quickSlotOnlyDesc')) + '" onclick="document.getElementById(\'quickslot-only-toggle\').click()">' + t('quickSlotOnly') + '</span>\
           <label class="toggle-switch settings-row-toggle" data-tooltip="' + escapeHtml(t('quickSlotOnlyDesc')) + '"><input type="checkbox" id="quickslot-only-toggle"' + (s.quickSlotOnly ? ' checked' : '') + ' onchange="toggleQuickSlotOnly(this.checked)"><span class="toggle-slider"></span></label>\
         </div>\
+        <div class="settings-row">\
+          <span class="settings-row-title" data-tooltip="' + escapeHtml(t('localEngineDesc')) + '" onclick="openLocalEngineModal()">' + t('localEngine') + '</span>\
+          <label class="toggle-switch settings-row-toggle" data-tooltip="' + escapeHtml(t('localEngineDesc')) + '"><input type="checkbox" id="local-engine-toggle"' + (s.localEngines && s.localEngines.enabled ? ' checked' : '') + ' onchange="toggleLocalEngine(this.checked)"><span class="toggle-slider"></span></label>\
+        </div>\
       </div>\
       <div class="settings-panel-right">\
         <div class="settings-panel-section" id="settings-section-providers" data-collapse-key="settings-providers">\
@@ -250,6 +254,20 @@ async function toggleQuickSlotOnly(enabled) {
   } catch (e) {
     toast(t('failed', [e.message]), 'error');
     var toggle = document.getElementById('quickslot-only-toggle');
+    if (toggle) toggle.checked = !enabled;
+  }
+}
+
+async function toggleLocalEngine(enabled) {
+  try {
+    await apiPatch('/settings', { localEngines: { enabled: enabled } });
+    if (window.__settings) {
+      window.__settings.localEngines = Object.assign({}, window.__settings.localEngines, { enabled: enabled });
+    }
+    toast(enabled ? t('localEngineOn') : t('localEngineOff'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+    var toggle = document.getElementById('local-engine-toggle');
     if (toggle) toggle.checked = !enabled;
   }
 }
