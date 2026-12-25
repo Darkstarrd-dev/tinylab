@@ -20,7 +20,6 @@ import (
 	"github.com/tinylab/tinylab/internal/download"
 	"github.com/tinylab/tinylab/internal/fsutil"
 	"github.com/tinylab/tinylab/internal/hotkey"
-	"github.com/tinylab/tinylab/internal/petstate"
 	"github.com/tinylab/tinylab/internal/procutil"
 )
 
@@ -747,26 +746,27 @@ func applyGalleryExcludeUpdates(cfg *config.Config, patch *galleryExcludePatch) 
 	config.FinalizeGalleryExcludeConfig(&cfg.GalleryExclude)
 }
 
-// assistantPatch is a presence-aware partial update for AssistantConfig:
-// only fields the frontend sends are applied, so a PATCH can change the model
-// alone without touching the action list. Pointer fields distinguish "absent"
-// (nil, leave as-is) from "explicit empty string" (clear the model). Actions
-// is replaced wholesale when present — the settings modal always edits and
-// saves the full list.
+// assistantPatch is a presence-aware partial update for AssistantConfig.
 type assistantPatch struct {
-	Model   *string                   `json:"model"`
-	Actions *[]config.AssistantAction `json:"actions"`
-	Presets *[]config.AssistantPreset `json:"presets"`
-	Enabled *bool                     `json:"enabled"`
-	Debug   *bool                     `json:"debug"`
+	ExposureStrategy *string                   `json:"exposureStrategy"`
+	ApprovalPolicy   *string                   `json:"approvalPolicy"`
+	MaxSteps         *int                      `json:"maxSteps"`
+	Actions          *[]config.AssistantAction `json:"actions"`
+	Presets          *[]config.AssistantPreset `json:"presets"`
 }
 
 func applyAssistantUpdates(cfg *config.Config, patch *assistantPatch) {
 	if patch == nil {
 		return
 	}
-	if patch.Model != nil {
-		cfg.Assistant.Model = *patch.Model
+	if patch.ExposureStrategy != nil {
+		cfg.Assistant.ExposureStrategy = strings.TrimSpace(*patch.ExposureStrategy)
+	}
+	if patch.ApprovalPolicy != nil {
+		cfg.Assistant.ApprovalPolicy = strings.TrimSpace(*patch.ApprovalPolicy)
+	}
+	if patch.MaxSteps != nil && *patch.MaxSteps >= 0 {
+		cfg.Assistant.MaxSteps = *patch.MaxSteps
 	}
 	if patch.Actions != nil {
 		cfg.Assistant.Actions = *patch.Actions
@@ -774,76 +774,6 @@ func applyAssistantUpdates(cfg *config.Config, patch *assistantPatch) {
 	if patch.Presets != nil {
 		cfg.Assistant.Presets = *patch.Presets
 	}
-	if patch.Enabled != nil {
-		cfg.Assistant.Enabled = patch.Enabled
-	}
-	if patch.Debug != nil {
-		cfg.Assistant.Debug = *patch.Debug
-	}
-	petstate.SetEnabled(cfg.Assistant.PetEnabled())
-	petstate.SetDebug(cfg.Assistant.Debug)
-	if patch.Enabled != nil {
-		enabled := cfg.Assistant.PetEnabled()
-		// 去耦：绝不在 HTTP handler 线程直接觸碰窗口。在 HTTP 线程内直接调用
-		// petstate.HideAll/ShowAll 会經跨線程 SendMessage 进入宠物的消息泵，
-		// 若泵正忙（WebView2 初始化/Resize），则表现为主窗口锁死（API 仍活）。
-		// 同時創建/銷毀 Chromium 子进程的競態也會誘發 WebView2 冻結。改為：
-		// 1) 立刻仅切状态；2) 由单例的 petToggleWorker 串行执行显隐，避免
-		//    频繁切换排队出多个 LockOSThread/CreateWindow 序列。
-		ctxEnabled := enabled
-		select {
-		case petToggleCh <- ctxEnabled:
-		default:
-			// 队列满：以最新状态覆盖队尾
-			select {
-			case <-petToggleCh:
-			default:
-			}
-			petToggleCh <- ctxEnabled
-		}
-	}
-}
-
-var petToggleCh = make(chan bool, 4)
-
-func init() {
-	go func() {
-		for enabled := range petToggleCh {
-			if enabled {
-				if !petstate.ShowAll() {
-					petstate.Open()
-				}
-			} else {
-				if !petstate.HideAll() {
-					petstate.CloseAll()
-				}
-			}
-			// 合并抖动：连续切换只保留最终态
-			for {
-				select {
-				case v := <-petToggleCh:
-					enabled = v
-					continue
-				default:
-				}
-				// 若队列在本次处理期间又进了新值，则以新值再做一次
-				select {
-				case v := <-petToggleCh:
-					if v {
-						if !petstate.ShowAll() {
-							petstate.Open()
-						}
-					} else {
-						if !petstate.HideAll() {
-							petstate.CloseAll()
-						}
-					}
-				default:
-				}
-				break
-			}
-		}
-	}()
 }
 
 // validateProxyConfig checks that the proxy host and port are well-formed when

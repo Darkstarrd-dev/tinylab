@@ -168,28 +168,6 @@ function openAssistantModal() {
       '@media(max-width:640px){.assistant-grid-2{grid-template-columns:1fr}.assistant-modal{max-width:min(94vw,760px)!important}}' +
     '</style>' +
     '<p class="muted assistant-head-desc">' + escapeHtml(t('assistantSettingsDesc')) + '</p>' +
-    '<div class="assistant-section" id="assistant-section-model">' +
-      '<div class="assistant-section-head"><h3 class="assistant-section-title">' + escapeHtml(t('assistantModel')) + '</h3></div>' +
-      '<div class="assistant-grid-2">' +
-        '<div class="form-group">' +
-          '<label class="assistant-field-label">' + escapeHtml(t('assistantModel')) + '</label>' +
-          '<div class="assistant-model-row">' +
-            '<button type="button" class="input" id="settings-assistant-model-btn" onclick="assistantModelBtnClick()" style="text-align:left;cursor:pointer;display:flex;justify-content:space-between;align-items:center">' + escapeHtml(a.model || t('assistantKeywordFallback')) + ' <span style="opacity:0.5">▼</span></button>' +
-          '</div>' +
-          '<input type="hidden" id="settings-modal-assistant-model" value="' + escapeHtml(a.model || '') + '">' +
-          '<p class="assistant-hint">' + escapeHtml(t('assistantModelDesc')) + '</p>' +
-        '</div>' +
-        '<div class="form-group">' +
-          '<label class="assistant-field-label">' + escapeHtml(t('assistantModelSettings')) + '</label>' +
-          '<button type="button" class="btn btn-ghost" onclick="openAssistantModelSettings()" style="width:100%;justify-content:center">' + escapeHtml(t('assistantModelSettingsOpen')) + '</button>' +
-          '<p class="assistant-hint">' + escapeHtml(t('assistantMSParams') || 'Parameters (only enabled ones are sent)') + '</p>' +
-        '</div>' +
-      '</div>' +
-      '<div class="assistant-debug-row" style="margin-top:12px">' +
-        '<div style="min-width:0"><div style="font-size:13px;font-weight:600;color:var(--text)">' + escapeHtml(t('assistantDebug')) + '</div><div class="muted">' + escapeHtml(t('assistantDebugDesc')) + '</div></div>' +
-        '<label class="toggle-switch" data-tooltip="' + escapeHtml(t('assistantDebugDesc')) + '"><input type="checkbox" id="settings-assistant-debug"' + (a.debug ? ' checked' : '') + '><span class="toggle-slider"></span></label>' +
-      '</div>' +
-    '</div>' +
     '<div class="assistant-section" id="assistant-section-preset">' +
       '<div class="assistant-section-head"><h3 class="assistant-section-title">' + escapeHtml(t('assistantPreset') || 'Assistant Preset') + '</h3></div>' +
       '<div id="assistant-preset-bar"></div>' +
@@ -420,8 +398,6 @@ async function saveProxyModal() {
 }
 
 async function saveAssistantModal() {
-  var modelEl = document.getElementById('settings-modal-assistant-model');
-  var model = ((modelEl && modelEl.value) || '').trim();
   var actions = (window.__assistantActions || []).map(function(a) {
     return {
       name: a.name || '',
@@ -451,18 +427,14 @@ async function saveAssistantModal() {
       })
     };
   }).filter(function(p) { return !!p.name; });
-  var dbgEl = document.getElementById('settings-assistant-debug');
-  var debug = !!(dbgEl && dbgEl.checked);
   try {
-    await apiPatch('/settings', { assistant: { model: model, actions: actions, presets: presets, debug: debug } });
-    if (window.__assistantMSOuterBound) { try { if (typeof __assistantMSSyncFromOuter === 'function') await __assistantMSSyncFromOuter(presets); } catch(e2){} }
+    await apiPatch('/settings', { assistant: { actions: actions, presets: presets } });
     if (window.__settings) {
-      window.__settings.assistant = Object.assign({}, window.__settings.assistant, { model: model, actions: actions, presets: presets, debug: debug });
+      window.__settings.assistant = Object.assign({}, window.__settings.assistant, { actions: actions, presets: presets });
     }
     window.__assistantActions = null;
     window.__assistantPresets = null;
     window.__assistantPresetSel = '';
-    window.__assistantMSOuterBound = false;
     toast(t('assistantSaved'), 'success');
     closeModalOverlay();
   } catch (e) {

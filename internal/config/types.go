@@ -476,27 +476,24 @@ type ArchiveConfig struct {
 	TempDir      string `yaml:"tempDir,omitempty" json:"tempDir,omitempty"`
 }
 
-// AssistantConfig configures the 小精灵 (sprite) assistant. Model is the
-// model id (provider-prefix/model or combo name) used for LLM-assisted intent
-// classification — the smart-assistant reply path that replaces the keyword
-// brain when a routable model is available (empty = keyword fallback only).
-// Actions configure the character animation: each action names one spritesheet
-// split into Cols×Rows cells (numbered row-major, 0 = top-left), of which
-// frames [FrameStart, FrameEnd] inclusive play at Fps.
+// AssistantConfig configures the intelligent assistant foundation and the
+// sprite animation actions shared by the Demo testbed / future desktop pet.
+// Legacy desktop-pet fields (model/enabled/debug) were removed and are
+// auto-migrated by persistence.go::deprecatedFieldPaths.
 type AssistantConfig struct {
-	Model   string            `yaml:"model,omitempty" json:"model,omitempty"`
+	// ExposureStrategy selects the default tool-exposure strategy:
+	// "hybrid" (default) | "full" | "progressive".
+	ExposureStrategy string `yaml:"exposureStrategy,omitempty" json:"exposureStrategy,omitempty"`
+	// ApprovalPolicy selects the default tool approval policy:
+	// "tiered" (default) | "auto" | "read-only".
+	ApprovalPolicy string `yaml:"approvalPolicy,omitempty" json:"approvalPolicy,omitempty"`
+	// MaxSteps caps agent tool-calling iterations per run (default 16).
+	MaxSteps int `yaml:"maxSteps,omitempty" json:"maxSteps,omitempty"`
+	// Actions and Presets store sprite animation cuts used by the Demo testbed
+	// and future desktop pet rebuild.
 	Actions []AssistantAction `yaml:"actions,omitempty" json:"actions,omitempty"`
-	// Enabled gates the desktop pet feature; nil means enabled (default on).
-	// Pointer so the settings PATCH can distinguish "absent" from "off".
-	Enabled *bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
-	// Debug turns on per-message pet window logging (default off).
-	Debug bool `yaml:"debug,omitempty" json:"debug,omitempty"`
-	// Presets stores named action bundles (see AssistantPreset / settings_assistant.js).
 	Presets []AssistantPreset `yaml:"presets,omitempty" json:"presets,omitempty"`
 }
-
-// PetEnabled reports whether the desktop pet feature is on; nil = enabled.
-func (c *AssistantConfig) PetEnabled() bool { return c.Enabled == nil || *c.Enabled }
 
 // AssistantAction is one named sprite animation cut from a spritesheet image.
 type AssistantAction struct {

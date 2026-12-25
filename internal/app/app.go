@@ -16,10 +16,8 @@ import (
 
 	"github.com/tinylab/tinylab/internal/api"
 	"github.com/tinylab/tinylab/internal/api/apibase"
-	assistantapi "github.com/tinylab/tinylab/internal/api/assistant"
 	"github.com/tinylab/tinylab/internal/api/games"
 	"github.com/tinylab/tinylab/internal/archivetool"
-	"github.com/tinylab/tinylab/internal/assistant"
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/console"
@@ -29,7 +27,6 @@ import (
 	"github.com/tinylab/tinylab/internal/hotkey"
 	"github.com/tinylab/tinylab/internal/jethub"
 	"github.com/tinylab/tinylab/internal/localengine"
-	"github.com/tinylab/tinylab/internal/petstate"
 	"github.com/tinylab/tinylab/internal/proxy"
 	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/rotation"
@@ -429,58 +426,6 @@ func (a *App) buildComponents() error {
 	a.sm = NewServerManager(a.apiRouter.Routes(a.proxyHandler), a.addr, a.logger, cfg.Server)
 	a.sm.SetConfigDir(a.configDir)
 
-	// Start Assistant Scheduler & Reactor (Execution Layer R1-R5)
-	if astHandler := a.apiRouter.AssistantHandler(); astHandler != nil {
-		if ast := astHandler.Assistant(); ast != nil && ast.Scheduler() != nil {
-			ast.Scheduler().Start(a.shutdownCtx, func(name string) {
-				switch name {
-				case "clean-traces", "clean-traces-daily":
-					a.proxyHandler.SweepTracesOnce(cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)
-				}
-			})
-		}
-
-		// Initialize & Start Assistant Reactor
-		reactor := assistant.NewReactor(nil, func(area, title, message, level string, data map[string]any) {
-			astHandler.EventsBroadcaster().Broadcast(assistantapi.Event{
-				Type:    "notify",
-				Area:    area,
-				Title:   title,
-				Message: message,
-				Level:   level,
-				Data:    data,
-			})
-		}, nil)
-
-		// Wire Todo Checker (R2)
-		reactor.SetTodoChecker(func() []assistant.TodoInfo {
-			dueTodos := astHandler.Todos().CheckDue(time.Now())
-			res := make([]assistant.TodoInfo, 0, len(dueTodos))
-			for _, td := range dueTodos {
-				res = append(res, assistant.TodoInfo{ID: td.ID, Text: td.Text})
-			}
-			return res
-		})
-
-		// Wire Model Availability Checker (R4/R5)
-		reactor.SetModelChecker(func() map[string]bool {
-			res := make(map[string]bool)
-			for _, p := range a.reg.Config().Providers {
-				if !p.IsActive {
-					continue
-				}
-				for _, m := range p.Models {
-					if m.ID != "" {
-						res[m.ID] = a.selector.IsModelAvailable(p.ID, m.ID)
-					}
-				}
-			}
-			return res
-		})
-
-		reactor.Start(a.shutdownCtx)
-	}
-
 	return nil
 }
 
@@ -540,10 +485,6 @@ func (a *App) Run(hostLoop HostLoopFunc) error {
 
 	// Block on the host loop until shutdown is requested (signal or UI or tray quit).
 	// runHostLoop (and its shutdown wiring) is implemented per build tag in host_*.go.
-	// Seed the pet switches from the initial config; the settings PATCH keeps
-	// them in sync afterwards (internal/petstate).
-	petstate.SetEnabled(a.cfg.Assistant.PetEnabled())
-	petstate.SetDebug(a.cfg.Assistant.Debug)
 
 	// Systray global hotkeys (Windows RegisterHotKey; internal/hotkey): the
 	// "Open Browser" action is wired for every build; "Open Console" is wired

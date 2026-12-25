@@ -8,7 +8,6 @@ import (
 	"fyne.io/systray"
 	"github.com/tinylab/tinylab/internal/app"
 	"github.com/tinylab/tinylab/internal/hotkey"
-	"github.com/tinylab/tinylab/internal/petstate"
 )
 
 // addWebviewMenuItem adds the "开启/关闭控制台" toggle item to the tray menu:
@@ -37,10 +36,6 @@ func addWebviewMenuItem(hctx *app.HostContext) interface{} {
 		hctx.Logger.Info("terminating webview windows (UI)")
 		terminateAllWebviews()
 	}()
-	petstate.SetCloseAll(terminateAllPetWindows)
-	petstate.SetOpen(func() { openPetIfNeeded(hctx) })
-	petstate.SetHideAll(func() bool { return setPetWindowVisible(false) })
-	petstate.SetShowAll(func() bool { return setPetWindowVisible(true) })
 	return mToggle
 }
 

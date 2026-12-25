@@ -1,4 +1,4 @@
-> **最后核对（2026-12-23，Local Engine Provider 排序与绑定）：** `APITypeLocalEngine` 与 `Provider.IsLocalEngine` 统一类型判定；Provider CRUD 绑定/删除清理 `EngineSpec.ProviderID`，`ReorderProvider` 按展示索引固定 Local Engine 在前，配置持久化与 reload merge 语义不变。
+> **最后核对（2026-12-25，AssistantConfig 重构与旧宠物字段自动迁移）：** `Config.Assistant` 移除旧桌面小精灵字段 `model`/`enabled`/`debug`（加入 `persistence.go::deprecatedFieldPaths` 按 Pattern B 自动迁移剥离，仍保持严格拼写错误拦截），新增基座可选字段 `exposureStrategy`/`approvalPolicy`/`maxSteps`，保留 `actions`/`presets` 供 Demo 测试台使用。
 >
 > **最后核对（2026-09-07，删除后 QuickSlot/Playground 残留修复）：** `registry/combos.go::DeleteCombo` 成功路径补 `sweepStaleQuickSlotModelsLocked()`——删 combo 按名清 quickslot 引用（combo 名是 quickslot 存活判定口径之一），与 `DeleteProvider`/`DeleteModel` 的 `sweepStaleRefsLocked()` 对齐；`sweep_test.go` 新增 `TestDeleteComboSweepsQuickSlots`（删 c1 后 q1 无 `C1` 残留且 `SelectedIndex` 合法）。前端三处删模型路径（`providers-models.js::deleteModelDetail`/`batchKeepSelected`/`batchRemoveSelected`）与 `providers.js::deleteProviderFromList` 成功后无条件调 `renderHeaderQuickSlots()`——此前独立 Providers 页无 `#combo-list` 不触发 `renderEndpoint`，header 按钮残留已删模型名。
 >

@@ -415,57 +415,15 @@ function renderAssistantStateMatrix() {
   '</div>';
   // Subtle containment for rows: keep header visually separated from the grouped lists.
   box.innerHTML = header + '<div style="border-top:1px solid var(--glass-border);margin:0 -8px 6px"></div>' + assistantStateRows();
-  // Kick a backend poll to fill live state when not in same browsing context.
-  fetch('/api/assistant/pet-state').then(function(r){ return r.json(); }).then(function(j){
-    if (!j || !j.state) return;
-    var span = box.querySelector('[data-live-cur]');
-    if (span) span.textContent = t('assistantStateCurrent', [j.state]);
-  }).catch(function(){});
-  // Poll live state while the modal is open.
   clearInterval(__assistantSMCurPoll);
-  var pollEl = box;
-  __assistantSMCurPoll = setInterval(function() {
-    if (!document.getElementById('assistant-state-matrix')) { clearInterval(__assistantSMCurPoll); __assistantSMCurPoll = null; return; }
-    // Prefer backend (authoritative across webviews), fall back to in-page.
-    fetch('/api/assistant/pet-state').then(function(r){ return r.json(); }).then(function(j){
-      if (j && j.state) {
-        var liveSpan = pollEl.querySelector('[data-live-cur]');
-        if (liveSpan) liveSpan.textContent = t('assistantStateCurrent', [j.state]);
-      }
-    }).catch(function(){});
-    try {
-      var cur = null;
-      if (window.__petState && window.__petState.cur) cur = window.__petState.cur;
-      else if (window.petSM && typeof window.petSM.state === 'function') cur = window.petSM.state();
-      if (cur) {
-        var liveSpan2 = pollEl.querySelector('[data-live-cur]');
-        if (liveSpan2) liveSpan2.textContent = t('assistantStateCurrent', [cur]);
-      }
-    } catch(ePoll) {}
-  }, 900);
+  __assistantSMCurPoll = null;
 }
 function assistantTriggerState(evt) {
-  // Prefer in-page petSM when available (modal opened from same browsing context).
-  try {
-    if (window.petSM && typeof window.petSM.dispatch === 'function') {
-      var ok = window.petSM.dispatch(evt);
-      if (!ok && window.__petTrigger) ok = window.__petTrigger(evt);
-      toast(ok ? (evt + ' → ' + (window.petSM.state() || '?')) : (evt + ': ' + t('assistantStateUnmapped')), ok ? 'success' : 'warning');
-      setTimeout(function(){ try{ renderAssistantStateMatrix(); }catch(e){} }, 180);
-      return;
-    }
-    if (window.__petTrigger) {
-      var ok2 = window.__petTrigger(evt);
-      toast(ok2 ? (evt + ' dispatched') : (evt + ': ' + t('assistantStateUnmapped')), ok2 ? 'success' : 'warning');
-      return;
-    }
-  } catch(eTrig) {}
-  // Fallback: ask backend to trigger via Eval on the pet window (tray webview).
-  fetch('/api/assistant/pet-trigger', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: evt }) })
-    .then(function(r){ return r.json(); }).then(function(j){
-      toast(j.ok ? (evt + ' → ' + (j.state || '?')) : (j.error || t('assistantStateUnmapped')), j.ok ? 'success' : 'warning');
-      setTimeout(function(){ try{ renderAssistantStateMatrix(); }catch(e){} }, 280);
-    }).catch(function(err){ toast(t('failed', [err.message]), 'error'); });
+  if (typeof assistantTriggerDemoState === 'function') {
+    assistantTriggerDemoState(evt);
+    return;
+  }
+  toast(evt + ': ' + t('assistantStateUnmapped'), 'warning');
 }
 
 function assistantTriggerAllStates() {

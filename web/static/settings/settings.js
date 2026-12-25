@@ -51,7 +51,6 @@ async function renderEndpoint(c) {
         </div>\
         <div class="settings-row">\
           <span class="settings-row-title" data-tooltip="' + escapeHtml(t('assistantSettingsDesc')) + '" onclick="openAssistantModal()">' + t('assistantSettings') + '</span>\
-          <label class="toggle-switch settings-row-toggle" data-tooltip="' + escapeHtml(t('assistantSettingsDesc')) + '"><input type="checkbox" id="assistant-toggle"' + (s.assistant && s.assistant.enabled === false ? '' : ' checked') + ' onchange="toggleAssistant(this.checked)"><span class="toggle-slider"></span></label>\
         </div>\
         <div class="settings-row">\
           <span class="settings-row-title" data-tooltip="' + escapeHtml(t('proxyDesc')) + '" onclick="openProxyModal()">' + t('proxySettings') + '</span>\
@@ -125,36 +124,6 @@ async function renderEndpoint(c) {
   // ThemeSystem: sync backend variants.
   ThemeSystem.initFromSettings(settings);
 }
-
-// Pet window "close" writes localStorage 'assistant-enabled=false' (best-effort).
-// Settings page is a different window/origin partition, so listen for
-// storage + window focus to re-render.
-(function assistantCloseSync() {
-  function syncToggleOff() {
-    try {
-      if (localStorage.getItem('assistant-enabled') !== 'false') return;
-      localStorage.removeItem('assistant-enabled');
-      if (window.__settings && window.__settings.assistant) {
-        window.__settings.assistant.enabled = false;
-      }
-      var t = document.getElementById('assistant-toggle');
-      if (t) t.checked = false;
-    } catch (e) {}
-  }
-  window.addEventListener('storage', function(e) {
-    if (e.key === 'assistant-enabled' && e.newValue === 'false') syncToggleOff();
-  });
-  // Also on focus, in case the event was missed (same-tab nav / no storage event).
-  window.addEventListener('focus', syncToggleOff);
-  // Custom event path for same-window listeners (optional).
-  window.addEventListener('assistant-switch', function(e) {
-    try {
-      if (e && e.detail && e.detail.enabled === false) {
-        localStorage.removeItem('assistant-enabled');
-      }
-    } catch (ex) {}
-  });
-})();
 
 // Collapsed Settings sections persist across re-renders (renderEndpoint re-runs
 // on every combo/quickslot/provider toggle).
@@ -299,20 +268,6 @@ async function togglePasswordProtection(enabled) {
     toast(t('failed', [e.message]), 'error');
     var toggle = document.getElementById('password-toggle');
     if (toggle) toggle.checked = true;
-  }
-}
-
-async function toggleAssistant(enabled) {
-  try {
-    await apiPatch('/settings', { assistant: { enabled: enabled } });
-    if (window.__settings) {
-      window.__settings.assistant = Object.assign({}, window.__settings.assistant, { enabled: enabled });
-    }
-    window.dispatchEvent(new CustomEvent('assistant-switch', { detail: { enabled: enabled } }));
-  } catch (e) {
-    toast(t('failed', [e.message]), 'error');
-    var toggle = document.getElementById('assistant-toggle');
-    if (toggle) toggle.checked = !enabled;
   }
 }
 

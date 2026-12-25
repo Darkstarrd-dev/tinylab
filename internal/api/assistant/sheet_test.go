@@ -55,7 +55,7 @@ func (j *ownerJar) do(r chi.Router, req *http.Request) *httptest.ResponseRecorde
 }
 
 func TestSheetPreviewRegisterAndServe(t *testing.T) {
-	h := NewHandler(nil, nil, nil, nil, nil)
+	h := NewHandler(nil, nil)
 	r := chi.NewRouter()
 	r.Route("/api/assistant", func(sub chi.Router) { h.Register(sub) })
 	jar := &ownerJar{}
@@ -113,7 +113,7 @@ func TestSheetImageServesConfiguredAction(t *testing.T) {
 	cfg.Assistant.Actions = []config.AssistantAction{
 		{Name: "walk", SpritesheetPath: pngPath, Cols: 2, Rows: 1, Fps: 6},
 	}
-	h := NewHandler(&apibase.Deps{Reg: registry.New(cfg)}, nil, nil, nil, nil)
+	h := NewHandler(&apibase.Deps{Reg: registry.New(cfg)}, nil)
 	r := chi.NewRouter()
 	r.Route("/api/assistant", func(sub chi.Router) { h.Register(sub) })
 

@@ -18,6 +18,7 @@
 |`gamedemo-progress.md`|Demo 页游戏插件：磁盘插件契约（game.json/TRGames/host adapter）、`/api/games*`+`/games/*`+seed、热更新工作流、Phaser v4 注意事项、边界与代价|
 |`jethub-upstream-sync.md`|Free Hub 上游同步（周期性流程文档）：判定原则（搬/不搬+三条硬判据）、每轮 SOP、不搬清单、待办 R1-*、轮次日志、当前 pin|
 |`harness-architecture.md`|Harness AI 管理端口（MCP Streamable HTTP + /api/harness REST）：单核 Service 双协议、独立鉴权（回环白名单+token+fail-closed）、FreeHub 只读守卫、pinnedKeyID 探活、媒体净化红线、TraceCache|
+|`assistant-architecture.md`|智能助手系统基座（基于 Harness API）：7 大可扩展插件接口、全量 44 工具动态桥接、混合分层暴露、分级审批门控、进程内流式 Tool-Calling、Playground Normal 模式 Assistant 测试台|
 
 ### 高频变更速查（完整表见 PROJECT_MAP.md §24）
 
@@ -38,6 +39,7 @@
 | 新增/修改 Free Hub **claim/快照**（harness claim/credit 面，2026-12-21 新增） | jethub-architecture（§2.2）、harness-architecture（§5/§6） | `internal/jethub/claim_snapshot.go`（快照持久化）+ `claim_dispatch.go`（**21 家分发表——新增渠道 claim 路由必须同步 + 守卫测试**）+ `internal/api/jethub/claim_outcome.go`（writeClaimOutcome 信封点）+ `internal/harness/freehub_credit.go`（freehub_balance/claim/claim_all 3 工具）+ `internal/app/harness_freehub.go`（FreeHubView 桥接） |
 | 修改 QuotaMonitor **Provider 列的余额读数**（Free Hub 渠道级合计，2026-10-06 新增） | jethub-architecture（§6.9）、proxy-architecture | `internal/jethub/balance_summary.go`（`BalanceSummaryOf`：归一单位 token/credit 分组求和、失败账号不进合计、成功 120s·全失败 15s TTL、空轮次不缓存、`InvalidateBalanceSummary` 挂账号/凭据变更）+ `internal/api/jethub/balances.go`（`GET /api/jethub/balances`，**路径不得改成 `/balance`**）+ `web/static/monitor/monitor_quota.js`（`jethubProviderIdOf` 靠 `apiType==='jethub'` 判定、`providerBalanceTick` 60s 节流搭既有 1s 节奏、格式化**复用** `jethub.js` 的 `__jethubFormatUnits`）+ `web/static/monitor/monitor_state.js`+`style-monitor.css`（`.quota-provider-balance` = `--font-badge`）+ `web/static/i18n.js`（`quotaProviderBalance*` en+cn）+ `internal/jethub/balance_summary_test.go`/`internal/api/jethub/balances_test.go`/`web/monitor-quota-balance.test.js` |
 | 新增/修改 Harness（MCP + /api/harness AI 管理端口）|harness-architecture、config-registry-state、proxy|`internal/harness/`（types/auth/trace_store/service/http_handler/mcp_handler/**freehub_credit**）、`internal/app/harness_server.go`+`harness_freehub.go`、`internal/api/router.go`（根挂载）、`internal/api/settings/register.go`（harnessPatch）、`internal/proxy/{media_redact,pinned_key,multipart,trace_sink}.go`、`internal/config/types.go`（`HarnessConfig`/`ModelDef.Capabilities`）|
+| 新增/修改智能助手系统基座或 Playground Assistant 测试台 | assistant-architecture、harness-architecture、playground-architecture | `internal/assistant/`（`types/registry/harness_provider/exposure/policy/approval/hooks/llm_proxy/session/engine`）+ `internal/api/assistant/`（`handler/register/sheet`）+ `web/playground/static-pg/playground/pg-assistant.js` + `pg-ui.js` + `playground.css` |
 
 > 模块文件清单与 build tag 矩阵详见 PROJECT_MAP.md §1–§21；涉及结构变更时须同步更新该文件。
 

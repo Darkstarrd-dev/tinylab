@@ -185,6 +185,9 @@ var deprecatedFieldPaths = [][]string{
 	{"monitor"},
 	{"assistant", "spritesheetFps"},
 	{"assistant", "spritesheetPath"},
+	{"assistant", "model"},
+	{"assistant", "enabled"},
+	{"assistant", "debug"},
 	{"textReview", "nodes", "batchChars"},
 }
 

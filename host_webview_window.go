@@ -432,24 +432,6 @@ func setTransparentBackground(ctrl *edge.ICoreWebView2Controller) error {
 	})
 }
 
-// openPetWindow creates a lightweight, borderless desktop pet window (L3).
-//
-// Transparency recipe (verified in webview-pet-test, see
-// docs/desktop-pet-progress.md): DefaultBackgroundColor=transparent only
-// reveals the HOST window; the host window itself must composite per-pixel
-// alpha against the desktop. That requires a window class whose background
-// brush is BLACK_BRUSH (zeroes redirection-surface alpha) plus
-// DwmEnableBlurBehindWindow with an EMPTY region (enables DWM per-pixel alpha
-// compositing, no blur). The former DwmExtendFrameIntoClientArea(-1) call was
-// the wrong API and never produced transparency; WS_EX_LAYERED/colorkey break
-// DirectComposition content and must NOT be used.
-//
-// jchv/go-webview2's webview2.New() creates its own window class (opaque
-// brush), so the pet window is built by hand (RegisterClassExW + CreateWindowExW)
-// and the WebView2 controller is embedded via edge.Chromium.Embed. Interactions
-// (drag/close/scale) use chrome.webview.postMessage — the Bind host-object API
-// is not available on the raw edge.Chromium.
-
 type tagWINDOWPLACEMENT struct {
 	length           uint32
 	flags            uint32
@@ -465,3 +447,28 @@ type tagMONITORINFO struct {
 	rcWork    windows.Rect
 	dwFlags   uint32
 }
+
+// Win32 fullscreen procs & constants used by toggleNativeFullscreen.
+var (
+	wvUser32               = windows.NewLazySystemDLL("user32.dll")
+	procGetWindowLongPtrW  = wvUser32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW  = wvUser32.NewProc("SetWindowLongPtrW")
+	procGetWindowPlacement = wvUser32.NewProc("GetWindowPlacement")
+	procSetWindowPlacement = wvUser32.NewProc("SetWindowPlacement")
+	procMonitorFromWindow  = wvUser32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW    = wvUser32.NewProc("GetMonitorInfoW")
+	procSetWindowPos       = wvUser32.NewProc("SetWindowPos")
+)
+
+const (
+	gwlStyle                = ^uintptr(15) // GWL_STYLE (-16)
+	wsPopup                 = 0x80000000
+	wsCaption               = 0x00C00000
+	wsSysMenu               = 0x00080000
+	wsThickFrame            = 0x00040000
+	swpNoSize               = 0x0001
+	swpNoMove               = 0x0002
+	swpFrameChanged         = 0x0020
+	swpShowWindow           = 0x0040
+	monitorDefaultToNearest = 0x00000002
+)

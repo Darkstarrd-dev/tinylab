@@ -1,0 +1,557 @@
+package assistant
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// ChatProxyHandler is the narrow in-process proxy surface required to invoke
+// any TinyLab-configured model (Provider / Combo / QuickSlot / FreeHub /
+// LocalEngine). *proxy.Handler satisfies this structurally.
+type ChatProxyHandler interface {
+	ChatCompletions(w http.ResponseWriter, r *http.Request)
+}
+
+// ProxyLLMClient executes OpenAI-compatible streaming chat completions with
+// tool-calling directly against TinyLab's in-process proxy.Handler.
+type ProxyLLMClient struct {
+	proxy  ChatProxyHandler
+	source string
+}
+
+// NewProxyLLMClient creates an in-process ProxyLLMClient. source defaults to
+// "playground" so assistant model calls appear in Playground usage metrics.
+func NewProxyLLMClient(proxy ChatProxyHandler, source string) *ProxyLLMClient {
+	if strings.TrimSpace(source) == "" {
+		source = "playground"
+	}
+	return &ProxyLLMClient{proxy: proxy, source: source}
+}
+
+type streamRW struct {
+	ctx        context.Context
+	header     http.Header
+	statusCode int
+	mu         sync.Mutex
+	body       bytes.Buffer
+	chunks     chan []byte
+	closeOnce  sync.Once
+}
+
+func newStreamRW(ctx context.Context) *streamRW {
+	return &streamRW{
+		ctx:    ctx,
+		header: http.Header{},
+		chunks: make(chan []byte, 64),
+	}
+}
+
+func (w *streamRW) Header() http.Header { return w.header }
+
+func (w *streamRW) WriteHeader(code int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.statusCode == 0 {
+		w.statusCode = code
+	}
+}
+
+func (w *streamRW) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	if w.statusCode == 0 {
+		w.statusCode = http.StatusOK
+	}
+	w.body.Write(p)
+	w.mu.Unlock()
+	cp := append([]byte(nil), p...)
+	select {
+	case w.chunks <- cp:
+	case <-w.ctx.Done():
+	}
+	return len(p), nil
+}
+
+func (w *streamRW) Flush() {}
+
+func (w *streamRW) closeChunks() {
+	w.closeOnce.Do(func() { close(w.chunks) })
+}
+
+func (w *streamRW) status() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.statusCode == 0 {
+		return http.StatusOK
+	}
+	return w.statusCode
+}
+
+func (w *streamRW) rawBody() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.body.Bytes()...)
+}
+
+// StreamChat calls TinyLab's /v1/chat/completions in-process and streams text,
+// reasoning, and tool_calls incrementally.
+func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onDelta func(LLMStreamDelta)) (*LLMChatResponse, error) {
+	if c.proxy == nil {
+		return nil, fmt.Errorf("proxy handler is not wired")
+	}
+	if strings.TrimSpace(req.Model) == "" {
+		return nil, fmt.Errorf("model is required")
+	}
+
+	payload := map[string]any{
+		"model":    req.Model,
+		"messages": req.Messages,
+		"stream":   true,
+	}
+	if len(req.Tools) > 0 {
+		payload["tools"] = req.Tools
+		payload["tool_choice"] = "auto"
+	}
+	rawReq, err := json.Marshal(payload)
+	if err != nil {
+		return nil, fmt.Errorf("marshal chat request: %w", err)
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tinylab.assistant/v1/chat/completions", bytes.NewReader(rawReq))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "text/event-stream")
+	httpReq.Header.Set("X-TinyLab-Source", c.source)
+
+	rw := newStreamRW(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer rw.closeChunks()
+		c.proxy.ChatCompletions(rw, httpReq)
+	}()
+
+	acc := newStreamAccumulator(onDelta)
+	var lineBuf strings.Builder
+	sawSSE := false
+
+	for chunk := range rw.chunks {
+		if ctx.Err() != nil {
+			continue
+		}
+		lineBuf.Write(chunk)
+		text := lineBuf.String()
+		for {
+			idx := strings.IndexByte(text, '\n')
+			if idx < 0 {
+				break
+			}
+			line := strings.TrimSpace(text[:idx])
+			text = text[idx+1:]
+			if strings.HasPrefix(line, "data:") {
+				sawSSE = true
+				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				if data == "" || data == "[DONE]" {
+					continue
+				}
+				acc.feedSSEJSON([]byte(data))
+			}
+		}
+		lineBuf.Reset()
+		lineBuf.WriteString(text)
+	}
+	<-done
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	// Process any trailing line without newline.
+	if rem := strings.TrimSpace(lineBuf.String()); strings.HasPrefix(rem, "data:") {
+		sawSSE = true
+		data := strings.TrimSpace(strings.TrimPrefix(rem, "data:"))
+		if data != "" && data != "[DONE]" {
+			acc.feedSSEJSON([]byte(data))
+		}
+	}
+
+	status := rw.status()
+	rawResp := rw.rawBody()
+	if status >= 400 {
+		return nil, fmt.Errorf("model %q returned HTTP %d: %s", req.Model, status, extractUpstreamErrorMessage(rawResp))
+	}
+
+	// Non-streaming JSON fallback if upstream ignored stream=true.
+	if !sawSSE && len(bytes.TrimSpace(rawResp)) > 0 {
+		if err := acc.feedNonStreamJSON(rawResp); err != nil {
+			return nil, fmt.Errorf("parse model response: %w", err)
+		}
+	}
+
+	out := acc.finalize()
+	out.RequestID = rw.Header().Get("X-TinyLab-Request-Id")
+	out.Provider = rw.Header().Get("X-TinyLab-Provider")
+	out.KeyName = rw.Header().Get("X-TinyLab-Key")
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------
+// SSE / JSON Stream Accumulator (text + reasoning + <think> tags + tool_calls)
+// ---------------------------------------------------------------------------
+
+type partialToolCall struct {
+	id   string
+	typ  string
+	name string
+	args strings.Builder
+}
+
+type streamAccumulator struct {
+	onDelta      func(LLMStreamDelta)
+	content      strings.Builder
+	reasoning    strings.Builder
+	finishReason string
+	tools        map[int]*partialToolCall
+	nextToolIdx  int
+
+	// Inline <think>...</think> splitter state
+	inThinkTag bool
+	tagCarry   string
+}
+
+func newStreamAccumulator(onDelta func(LLMStreamDelta)) *streamAccumulator {
+	return &streamAccumulator{
+		onDelta: onDelta,
+		tools:   make(map[int]*partialToolCall),
+	}
+}
+
+func (a *streamAccumulator) emit(textDelta, thinkDelta string) {
+	if textDelta != "" {
+		a.content.WriteString(textDelta)
+	}
+	if thinkDelta != "" {
+		a.reasoning.WriteString(thinkDelta)
+	}
+	if a.onDelta != nil && (textDelta != "" || thinkDelta != "") {
+		a.onDelta(LLMStreamDelta{
+			TextDelta:     textDelta,
+			ThinkingDelta: thinkDelta,
+		})
+	}
+}
+
+// feedContent routes text through a streaming <think>...</think> state machine
+// so models that emit reasoning inline inside content still surface cleanly.
+func (a *streamAccumulator) feedContent(s string) {
+	if s == "" {
+		return
+	}
+	buf := a.tagCarry + s
+	a.tagCarry = ""
+
+	for len(buf) > 0 {
+		if !a.inThinkTag {
+			openIdx := strings.Index(buf, "<think>")
+			if openIdx >= 0 {
+				if openIdx > 0 {
+					a.emit(buf[:openIdx], "")
+				}
+				buf = buf[openIdx+len("<think>"):]
+				a.inThinkTag = true
+				continue
+			}
+			// Keep any trailing prefix of "<think>" across chunk boundaries.
+			carry := partialTagSuffix(buf, "<think>")
+			if carry > 0 {
+				emitPart := buf[:len(buf)-carry]
+				if emitPart != "" {
+					a.emit(emitPart, "")
+				}
+				a.tagCarry = buf[len(buf)-carry:]
+				return
+			}
+			a.emit(buf, "")
+			return
+		}
+		// Inside <think>
+		closeIdx := strings.Index(buf, "</think>")
+		if closeIdx >= 0 {
+			if closeIdx > 0 {
+				a.emit("", buf[:closeIdx])
+			}
+			buf = buf[closeIdx+len("</think>"):]
+			a.inThinkTag = false
+			continue
+		}
+		carry := partialTagSuffix(buf, "</think>")
+		if carry > 0 {
+			emitPart := buf[:len(buf)-carry]
+			if emitPart != "" {
+				a.emit("", emitPart)
+			}
+			a.tagCarry = buf[len(buf)-carry:]
+			return
+		}
+		a.emit("", buf)
+		return
+	}
+}
+
+func partialTagSuffix(s, tag string) int {
+	max := len(tag) - 1
+	if len(s) < max {
+		max = len(s)
+	}
+	for n := max; n >= 1; n-- {
+		if strings.HasSuffix(s, tag[:n]) {
+			return n
+		}
+	}
+	return 0
+}
+
+type sseChunkPayload struct {
+	Choices []struct {
+		FinishReason string `json:"finish_reason"`
+		Delta        struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
+			Thinking         string `json:"thinking"`
+			Thought          string `json:"thought"`
+			ToolCalls        []struct {
+				Index    *int   `json:"index"`
+				ID       string `json:"id"`
+				Type     string `json:"type"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
+		} `json:"delta"`
+		Message *nonStreamMessage `json:"message"`
+	} `json:"choices"`
+}
+
+type nonStreamMessage struct {
+	Content          json.RawMessage `json:"content"`
+	ReasoningContent string          `json:"reasoning_content"`
+	Reasoning        string          `json:"reasoning"`
+	Thinking         string          `json:"thinking"`
+	ToolCalls        []LLMToolCall   `json:"tool_calls"`
+}
+
+func (a *streamAccumulator) feedSSEJSON(data []byte) {
+	var chunk sseChunkPayload
+	if err := json.Unmarshal(data, &chunk); err != nil {
+		return
+	}
+	if len(chunk.Choices) == 0 {
+		return
+	}
+	ch := chunk.Choices[0]
+	if ch.FinishReason != "" {
+		a.finishReason = ch.FinishReason
+	}
+	d := ch.Delta
+	reason := d.ReasoningContent
+	if reason == "" {
+		reason = d.Reasoning
+	}
+	if reason == "" {
+		reason = d.Thinking
+	}
+	if reason == "" {
+		reason = d.Thought
+	}
+	if reason != "" {
+		a.emit("", reason)
+	}
+	if d.Content != "" {
+		a.feedContent(d.Content)
+	}
+	for _, tc := range d.ToolCalls {
+		idx := a.nextToolIdx
+		if tc.Index != nil {
+			idx = *tc.Index
+			if idx >= a.nextToolIdx {
+				a.nextToolIdx = idx + 1
+			}
+		} else if tc.ID != "" || tc.Function.Name != "" {
+			a.nextToolIdx++
+		} else if a.nextToolIdx > 0 {
+			idx = a.nextToolIdx - 1
+		}
+		pt, ok := a.tools[idx]
+		if !ok {
+			pt = &partialToolCall{typ: "function"}
+			a.tools[idx] = pt
+		}
+		if tc.ID != "" {
+			pt.id = tc.ID
+		}
+		if tc.Type != "" {
+			pt.typ = tc.Type
+		}
+		if tc.Function.Name != "" {
+			pt.name += tc.Function.Name
+		}
+		if tc.Function.Arguments != "" {
+			pt.args.WriteString(tc.Function.Arguments)
+		}
+	}
+	// Some upstreams put full message on a single SSE chunk.
+	if ch.Message != nil && len(ch.Message.ToolCalls) > 0 && len(a.tools) == 0 {
+		for i, tc := range ch.Message.ToolCalls {
+			pt := &partialToolCall{id: tc.ID, typ: tc.Type, name: tc.Function.Name}
+			pt.args.WriteString(tc.Function.Arguments)
+			a.tools[i] = pt
+		}
+	}
+}
+
+func (a *streamAccumulator) feedNonStreamJSON(raw []byte) error {
+	var resp struct {
+		Choices []struct {
+			FinishReason string           `json:"finish_reason"`
+			Message      nonStreamMessage `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return err
+	}
+	if len(resp.Choices) == 0 {
+		return fmt.Errorf("empty choices")
+	}
+	ch := resp.Choices[0]
+	a.finishReason = ch.FinishReason
+	reason := ch.Message.ReasoningContent
+	if reason == "" {
+		reason = ch.Message.Reasoning
+	}
+	if reason == "" {
+		reason = ch.Message.Thinking
+	}
+	if reason != "" {
+		a.emit("", reason)
+	}
+	if text := decodeMessageContent(ch.Message.Content); text != "" {
+		a.feedContent(text)
+	}
+	for i, tc := range ch.Message.ToolCalls {
+		pt := &partialToolCall{id: tc.ID, typ: tc.Type, name: tc.Function.Name}
+		pt.args.WriteString(tc.Function.Arguments)
+		a.tools[i] = pt
+	}
+	return nil
+}
+
+func (a *streamAccumulator) finalize() *LLMChatResponse {
+	if a.tagCarry != "" {
+		if a.inThinkTag {
+			a.emit("", a.tagCarry)
+		} else {
+			a.emit(a.tagCarry, "")
+		}
+		a.tagCarry = ""
+	}
+	indices := make([]int, 0, len(a.tools))
+	for idx := range a.tools {
+		indices = append(indices, idx)
+	}
+	sort.Ints(indices)
+	calls := make([]LLMToolCall, 0, len(indices))
+	for pos, idx := range indices {
+		pt := a.tools[idx]
+		if strings.TrimSpace(pt.name) == "" {
+			continue
+		}
+		id := pt.id
+		if id == "" {
+			id = fmt.Sprintf("call_%d_%s", pos+1, newRandomID("tc"))
+		}
+		typ := pt.typ
+		if typ == "" {
+			typ = "function"
+		}
+		args := strings.TrimSpace(pt.args.String())
+		if args == "" {
+			args = "{}"
+		}
+		calls = append(calls, LLMToolCall{
+			ID:   id,
+			Type: typ,
+			Function: LLMFunctionCall{
+				Name:      strings.TrimSpace(pt.name),
+				Arguments: args,
+			},
+		})
+	}
+	return &LLMChatResponse{
+		Content:      a.content.String(),
+		Reasoning:    a.reasoning.String(),
+		ToolCalls:    calls,
+		FinishReason: a.finishReason,
+	}
+}
+
+func decodeMessageContent(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &parts); err == nil {
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Type == "" || p.Type == "text" {
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String()
+	}
+	return ""
+}
+
+func extractUpstreamErrorMessage(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return "empty error response"
+	}
+	var parsed struct {
+		Error any `json:"error"`
+	}
+	if err := json.Unmarshal(body, &parsed); err == nil && parsed.Error != nil {
+		switch e := parsed.Error.(type) {
+		case string:
+			if strings.TrimSpace(e) != "" {
+				return strings.TrimSpace(e)
+			}
+		case map[string]any:
+			if msg, ok := e["message"].(string); ok && strings.TrimSpace(msg) != "" {
+				return strings.TrimSpace(msg)
+			}
+		}
+	}
+	if len(trimmed) > 300 {
+		return trimmed[:300] + "..."
+	}
+	return trimmed
+}

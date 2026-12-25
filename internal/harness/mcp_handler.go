@@ -283,24 +283,14 @@ func (s *Service) mcpResourcesList(req *mcpRequest) *mcpResponse {
 	return mcpResult(req, map[string]any{"resources": resources})
 }
 
-// mcpResourcesRead 读取资源：tinylab://availability | freehub | providers |
-// models | traces/recent | traces/{id}。
-func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
-	var params struct {
-		URI string `json:"uri"`
-	}
-	if len(req.Params) > 0 {
-		if err := json.Unmarshal(req.Params, &params); err != nil {
-			return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
-				Error: &mcpError{Code: jsonrpcInvalidParams, Message: "invalid params: " + err.Error()}}
-		}
-	}
+// ReadResource 按 URI 读取 Harness 只读资源（MCP resources/read 与
+// 智能助手基座共享单一真相源）。返回 JSON 文本。
+func (s *Service) ReadResource(uri string) (string, *APIError) {
 	const prefix = "tinylab://"
-	if !strings.HasPrefix(params.URI, prefix) {
-		return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
-			Error: &mcpError{Code: jsonrpcInvalidParams, Message: "unsupported resource URI (expected tinylab://...)"}}
+	if !strings.HasPrefix(uri, prefix) {
+		return "", NewAPIError(ErrCodeValidation, "unsupported resource URI (expected tinylab://...)")
 	}
-	path := strings.TrimPrefix(params.URI, prefix)
+	path := strings.TrimPrefix(uri, prefix)
 
 	var data any
 	var apiErr *APIError
@@ -327,20 +317,45 @@ func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
 		id := strings.TrimPrefix(path, "traces/")
 		data, apiErr = s.TraceGet(id, "structured")
 	default:
-		return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
-			Error: &mcpError{Code: jsonrpcResourceNotFound, Message: "unknown resource: " + params.URI}}
+		return "", NewAPIError(ErrCodeNotFound, "unknown resource: "+uri)
 	}
+	if apiErr != nil {
+		return "", apiErr
+	}
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return "", NewAPIError(ErrCodeInternal, "failed to marshal resource: "+err.Error())
+	}
+	return string(raw), nil
+}
+
+// mcpResourcesRead 读取资源：tinylab://availability | freehub | providers |
+// models | traces/recent | traces/{id}。
+func (s *Service) mcpResourcesRead(req *mcpRequest) *mcpResponse {
+	var params struct {
+		URI string `json:"uri"`
+	}
+	if len(req.Params) > 0 {
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
+				Error: &mcpError{Code: jsonrpcInvalidParams, Message: "invalid params: " + err.Error()}}
+		}
+	}
+	if !strings.HasPrefix(params.URI, "tinylab://") {
+		return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
+			Error: &mcpError{Code: jsonrpcInvalidParams, Message: "unsupported resource URI (expected tinylab://...)"}}
+	}
+	text, apiErr := s.ReadResource(params.URI)
 	if apiErr != nil {
 		// 资源读取失败：JSON-RPC error（MCP 规范），非 result。
 		return &mcpResponse{JSONRPC: "2.0", ID: req.ID,
 			Error: &mcpError{Code: jsonrpcResourceNotFound, Message: apiErr.Error()}}
 	}
-	raw, _ := json.Marshal(data)
 	return mcpResult(req, map[string]any{
 		"contents": []any{map[string]any{
 			"uri":      params.URI,
 			"mimeType": "application/json",
-			"text":     string(raw),
+			"text":     text,
 		}},
 	})
 }

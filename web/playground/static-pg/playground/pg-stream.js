@@ -423,6 +423,10 @@ function pgFail(i, assistantIdx, errMsg, errorCode) {
 
 // ----- Module 6: Stop / Clear / Global controls --------------------
 function pgStop() {
+  if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) {
+    if (typeof pgAssistantStop === 'function') pgAssistantStop();
+    return;
+  }
   // Signal auto chat to suppress finish hooks during shutdown.
   if (pgState.autoChat && pgState.autoChat.isRunning) {
     pgState.autoChat.abortFlag = true;
@@ -458,6 +462,10 @@ function pgStop() {
 }
 
 function pgClear() {
+  if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) {
+    if (typeof pgAssistantClear === 'function') pgAssistantClear();
+    return;
+  }
   pgStop();
   if (pgState.mode === 'search') {
     // In search mode, clear the active search's messages and reset state
@@ -499,6 +507,7 @@ function pgClearWindowMessages(winIdx) {
 }
 
 function pgIsGenerating() {
+  if (pgState.assistant && pgState.assistant.running) return true;
   return pgState.windows.some(function(w) { return w.streaming; });
 }
 

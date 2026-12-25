@@ -2,7 +2,7 @@
 
 > **文档定位：** Playground 前后端实现的 canonical 架构事实基线。
 > **当前导航覆盖（2026-08-08）：** 后续 Utility 重组已将顶层 Download/GIF 收入 Utility；F5 打开 Utility 菜单，F4 直达 Gallery。下方 2026-07-26 导航条目保留为历史叙述，不代表当前入口。
-> **最后核对（2026-12-21，Text Review Step2 去重区改造：块级选择 + 首现/后现对比 + 不透明表头）：** Dedup Scan 按钮移入顶部按钮行（五按钮单行）；报告块级勾选，未勾选块经 `applyDedup` 新 `discardBlocks` 选项保留（首轮按块身份、复扫轮按 `blockSig` 内容签名过滤，不动点复扫不误删；广告行照常清除）；点击报告行右侧面板上下分块对比首现（保留）/后现（待删）（`trS2ShowDedupBlock`，与章节预览互斥还原 `trS2CloseDedupCmp`）；`.tr-preview-table th` sticky 背景改 `var(--bg)` 不透明（修复滚动内容透过表头，style-textreview.css + playground.css 双文件同步）；i18n +5 键（en/zh）；契约 21→23。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
+> **最后核对（2026-12-25，Playground Normal 模式 Assistant 测试台接入）：** Normal 模式右侧边栏顶部 `Window Setup` 标题行右对齐新增 `Assistant` 切换开关（`pg-assistant.js`）；开启后强制单窗口全宽（隐藏分屏控制、左侧 Recent Requests 栏并锁定 `Ctrl+1..4`/`Shift+1..4`），右侧下方仅保留 `Select Model` 面板；主界面通过 `POST /api/assistant/runs`（SSE）实时渲染模型思考、工具发现/调用步骤卡片、分级审批（批准/拒绝）交互卡片与 Markdown 回答，头部提供可点击能力目录徽标弹窗。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
 
 ## 1. 范围与结论
 
@@ -255,7 +255,7 @@ katex -> marked -> marked-katex-extension -> DOMPurify -> highlight.js -> mermai
 modules:
 pg-i18n -> pg-core -> pg-state -> pg-markdown -> pg-request -> pg-stream
 -> pg-comfyui -> pg-image-model -> pg-image-inspire -> pg-image-batch
--> pg-autochat -> pg-setup -> pg-director -> pg-search -> pg-render -> pg-ui-params
+-> pg-autochat -> pg-setup -> pg-director -> pg-search -> pg-assistant -> pg-render -> pg-ui-params
 -> pg-presets -> pg-ui-reqleft -> pg-ui-events -> pg-ui -> pg-modal -> pg-lifecycle
 -> gallery modules
 
@@ -286,6 +286,7 @@ pg-i18n -> pg-core -> pg-state -> pg-markdown -> pg-request -> pg-stream
 | `pg-setup.js` | 场景向导、ScenarioProfile、导入导出和应用 |
 | `pg-director.js` | Director 判断、Narrator 生成和生命周期 |
 | `pg-search.js` | Search 模式：3 步 AI 编排、搜索设置面板、结果渲染 |
+| `pg-assistant.js` | Normal 模式 Assistant 测试台：`Window Setup` 行开关、强制单窗全宽、`/api/assistant/*` SSE 流、工具卡片、审批交互与能力目录弹窗 |
 | `pg-lifecycle.js` | render/cleanup；Batch 离开页面只关闭 SSE，不取消后端任务；离开页面不中止在途聊天请求 |
 | `pg-i18n.js` | Playground 独立中英文字典 + 共享 `T()` 回退 |
 | `playground.css` | 全屏布局、Manual Canvas、Batch、侧栏、modal 与既有模块样式 |

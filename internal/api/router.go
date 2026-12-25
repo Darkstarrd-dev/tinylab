@@ -137,55 +137,7 @@ type Router struct {
 // New creates an API Router. The signature is kept stable so existing callers
 // (main.go and the package tests) do not need to change.
 func New(reg *registry.Registry, cfg *config.Config, configPath string, usageBuf *usage.RingBuffer, pgUsageBuf *usage.RingBuffer, quotaTracker *usage.QuotaTracker, logger *console.Logger, proxyHandler *proxy.Handler, shutdown context.CancelFunc, selector *rotation.Selector, comboRes *combo.Resolver, downloadMgr *download.Manager) *Router {
-	contract, _ := assistant.LoadContract()
-	events := assistantapi.NewEventBroadcaster()
-	todos := assistantapi.NewTodoStore()
-	astHandler := assistantapi.NewHandler(nil, nil, contract, events, todos)
-	// Per-preset assistant persona + memory (separate from config.yaml, under {configDir}/assistant/).
-	assistantDir := config.ResolveAssistantDir("", filepath.Dir(configPath))
-	presetStore := assistant.LoadPresets(filepath.Join(assistantDir, "model-presets.json"))
-	chatSessions := assistant.NewChatSessions()
-	memMgr := &assistant.MemoryManager{
-		Dir:  filepath.Join(assistantDir, "memory"),
-		Idle: 10 * time.Minute,
-	}
-	memMgr.History = chatSessions.Get
-	memMgr.Logf = func(format string, args ...any) {
-		if logger != nil {
-			logger.Warn(format, args...)
-		}
-	}
-	memMgr.Summarize = func(ctx context.Context, preset assistant.ModelPreset, transcript, existing string) (string, error) {
-		// Resolve model: per-preset override → main assistant.model.
-		model := preset.MemoryModel
-		if model == "" && reg != nil {
-			model = reg.Config().Assistant.Model
-		}
-		if model == "" {
-			return "", fmt.Errorf("no model for summarization")
-		}
-		// Resolve addr from live config port.
-		port := 0
-		if reg != nil {
-			port = reg.Config().Port
-		}
-		if port <= 0 {
-			port = 20128
-		}
-		addr := fmt.Sprintf("http://127.0.0.1:%d", port)
-		msgs := []assistant.ChatMessage{
-			{Role: "system", Content: assistant.SummarizeSystemPrompt},
-			{Role: "user", Content: "【既有记忆】\n" + func() string {
-				if strings.TrimSpace(existing) == "" {
-					return "（空）"
-				}
-				return existing
-			}() + "\n\n【新对话记录】\n" + transcript},
-		}
-		client := &assistant.ChatClient{Addr: addr, Model: model}
-		return client.Chat(ctx, msgs, nil)
-	}
-	astHandler.SetChatDeps(presetStore, memMgr, chatSessions)
+	astHandler := assistantapi.NewHandler(nil, nil)
 
 	rt := &Router{
 		deps: deps{
@@ -476,6 +428,32 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		galleryHandler.SetArchive(archiveHandler)
 	}
 	rt.assistantHandler.SetDeps(apiDeps)
+	// Wire the intelligent assistant foundation Engine over the in-process
+	// Harness Service + Proxy Handler. Additional ToolProviders, ContextProviders,
+	// and Hooks can register onto rt.assistantHandler.Engine().
+	if rt.harnessService != nil && rt.proxyHandler != nil {
+		astReg := assistant.NewRegistry()
+		harnessProvider := assistant.NewHarnessToolProvider(rt.harnessService)
+		astReg.RegisterToolProvider(harnessProvider)
+		astReg.RegisterResourceProvider(harnessProvider)
+		astReg.SetReadOnlyProbe(harnessProvider.IsReadOnly)
+		astReg.RegisterContextProvider(assistant.CoreInstructionContextProvider{})
+		astReg.RegisterContextProvider(assistant.CatalogContextProvider{})
+
+		astCfg := rt.reg.Config().Assistant
+		eng := assistant.NewEngine(assistant.EngineOptions{
+			Registry:        astReg,
+			LLM:             assistant.NewProxyLLMClient(rt.proxyHandler, "playground"),
+			DefaultStrategy: assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),
+			DefaultPolicy:   assistant.ResolvePolicyEngine(astCfg.ApprovalPolicy),
+			MaxSteps:        astCfg.MaxSteps,
+			Hooks: []assistant.Hook{
+				assistant.AuditLogHook{Logger: rt.logger},
+				assistant.ResultBudgetHook{MaxBytes: assistant.DefaultMaxToolResultBytes},
+			},
+		})
+		rt.assistantHandler.SetEngine(eng)
+	}
 	r.Route("/api", func(r chi.Router) {
 		// 1 MB API request body limit
 		r.Use(func(next http.Handler) http.Handler {
@@ -610,24 +588,6 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 
 	rt.registerDemoStatic(r)
 	r.Get("/*", rt.serveUI)
-
-	// Walk routes to dynamically build the assistant contract-backed router
-	routeSet := make(map[string]bool)
-	_ = chi.Walk(r, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		p := assistant.NormalizePath(route)
-		if !strings.HasPrefix(p, "/v1/") && !strings.HasPrefix(p, "/api/") {
-			return nil
-		}
-		if method == http.MethodOptions || method == http.MethodHead {
-			return nil
-		}
-		routeSet[method+" "+p] = true
-		return nil
-	})
-	if contract, err := assistant.LoadContract(); err == nil {
-		ast, _ := contract.BuildAssistant(routeSet, true)
-		rt.assistantHandler.SetAssistant(ast)
-	}
 
 	return r
 }

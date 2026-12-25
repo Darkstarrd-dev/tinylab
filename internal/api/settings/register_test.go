@@ -186,29 +186,29 @@ func TestArchivePatchNilLeavesConfig(t *testing.T) {
 	}
 }
 
-// TestAssistantPatchModelAndActions verifies the presence-aware assistant
-// patch: the model alone can change without touching actions, actions are
+// TestAssistantPatchFieldsAndActions verifies the presence-aware assistant
+// patch: foundation settings can change without touching actions, actions are
 // replaced wholesale when sent, and the block survives a Save/Load round-trip.
-func TestAssistantPatchModelAndActions(t *testing.T) {
+func TestAssistantPatchFieldsAndActions(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Assistant.Model = "openai/old"
+	cfg.Assistant.ExposureStrategy = "hybrid"
 	cfg.Assistant.Actions = []config.AssistantAction{
 		{Name: "idle", SpritesheetPath: "/keep/idle.png", Cols: 4, Rows: 2, FrameStart: 0, FrameEnd: 7, Fps: 8},
 	}
 
-	// Model-only patch must not touch the action list.
-	var modelOnly struct {
+	// Strategy-only patch must not touch the action list.
+	var strategyOnly struct {
 		Assistant *assistantPatch `json:"assistant"`
 	}
-	if err := json.Unmarshal([]byte(`{"assistant":{"model":"openai/new"}}`), &modelOnly); err != nil {
-		t.Fatalf("decode model-only patch: %v", err)
+	if err := json.Unmarshal([]byte(`{"assistant":{"exposureStrategy":"full","maxSteps":20}}`), &strategyOnly); err != nil {
+		t.Fatalf("decode strategy-only patch: %v", err)
 	}
-	applyAssistantUpdates(cfg, modelOnly.Assistant)
-	if cfg.Assistant.Model != "openai/new" {
-		t.Errorf("Model = %q, want openai/new", cfg.Assistant.Model)
+	applyAssistantUpdates(cfg, strategyOnly.Assistant)
+	if cfg.Assistant.ExposureStrategy != "full" || cfg.Assistant.MaxSteps != 20 {
+		t.Errorf("ExposureStrategy=%q MaxSteps=%d, want full / 20", cfg.Assistant.ExposureStrategy, cfg.Assistant.MaxSteps)
 	}
 	if len(cfg.Assistant.Actions) != 1 || cfg.Assistant.Actions[0].Name != "idle" {
-		t.Errorf("actions mutated by model-only patch: %+v", cfg.Assistant.Actions)
+		t.Errorf("actions mutated by strategy-only patch: %+v", cfg.Assistant.Actions)
 	}
 
 	// Actions patch replaces the list wholesale.
@@ -236,7 +236,7 @@ func TestAssistantPatchModelAndActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if loaded.Assistant.Model != "openai/new" || len(loaded.Assistant.Actions) != 1 || loaded.Assistant.Actions[0].Fps != 10 {
+	if loaded.Assistant.ExposureStrategy != "full" || loaded.Assistant.MaxSteps != 20 || len(loaded.Assistant.Actions) != 1 || loaded.Assistant.Actions[0].Fps != 10 {
 		t.Errorf("assistant block lost in round-trip: %+v", loaded.Assistant)
 	}
 }
