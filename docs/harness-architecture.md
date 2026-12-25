@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-25，Harness Batch 1 高危操作 UI 弹窗确认底座与 48→52 工具安全加固）：** 新增共享审批内核 `internal/approval/`（L0~L3 四级风险分级、`DefaultTimeout=120s`、活跃 UI 感知与 fail-closed `APPROVAL_NO_UI_CLIENT`、128-bit `uiConfirmNonce` 防 AI 自批）；新增 Web UI 专用端点 `internal/api/approvals/`（`GET /api/approvals/events`、`GET /api/approvals/pending`、`POST /api/approvals/{id}/resolve`，三道防线拒绝 `Authorization` 头、校验同源、ConstantTimeCompare 校验 nonce）；Harness 新增 4 个审批辅助工具（`approval_list`/`approval_status`/`approval_wait`/`approval_cancel`，总计 52 工具）与 5 个审批错误码（`APPROVAL_REQUIRED`/`APPROVAL_PENDING`/`APPROVAL_DENIED`/`APPROVAL_TIMEOUT`/`APPROVAL_NO_UI_CLIENT`），并对 12 个高危操作完成 L2/L3 加固；前端新增 `web/static/app-approval.js` 全局高优先级确认弹窗。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-25，Harness Batch 1 盲审全量 P0/P1/P2 修复收口）：** 共享审批内核 `internal/approval/` 完成异步执行去竞态（`Resolve` 异步受控 goroutine 持锁写结果后 `close(doneCh)`，`Wait`/`Get` 严格持锁与 `doneCh` 同步，新增 `SetWakeUI`/UI 会话集合/256-bit `WindowToken`）；`/api/approvals/*` 补齐多值 `Authorization` 拦截、强制同源回环端口校验、`tinylab_ui_session` HttpOnly Cookie 与 WebView2 原生注入 `X-UI-Approval-Token` 强隔离及 SSE `SetWriteDeadline(0)`；Harness 52 工具补齐 `provider_create` 私网动态 L2 与 `engine_upsert` 全字段 L3/L2/L1 动态分级、JSON 往返深度 `SanitizeArgsPreview` 脱敏、前置存在性/FreeHub 预检、52 工具风险表与 28 错误码 100% 一致性及 MCP `tools/list` 风险元数据；生产接线将 `approvalBroker` 上移 `app.buildComponents()`（先于 `startHarnessServer`）并接通托盘/WebView2 `SetWakeUI` 与 `assistant` `WithBypassApproval`；前端弹窗根除 XSS、对齐 `__getCsrfToken`/`__tinylabApprovalToken`、移至 `auth.js:initApp()` 并改为倒计时原地更新。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -38,9 +38,9 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - **`modalityProfile` 快捷映射**（7 个）：`text-only`→[text]、`text+image`→[text,vision]、`text+image+video`→[text,vision,video]、`image-generate`→[image-generate]、`image-edit`→[image-edit]、`image-generate+edit`→[image-generate,image-edit]、`embedding`→[embedding]；写入时展开为标签，读取时归并。
 - **历史配置推断**：无 `Capabilities` 时 `InferCapabilities` 按 `Kind` + `Note` 关键词只读推断（`capabilitySource="inferred"`），不破坏原配置；显式声明 → `"explicit"`。
 
-## 5. 48 工具 / REST 端点
+## 5. 52 工具 / REST 端点
 
-统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 22 个：原 14 个及 `ENGINE_CONTROL_DISABLED`(403)/`ENGINE_BUSY`(409)/`ENGINE_EXTERNAL_NOT_MANAGED`(409)/`ENGINE_PORT_OCCUPIED_EXTERNAL`(409)/`ENGINE_START_FAILED`(500)/`ENGINE_STOP_FAILED`(500)/`ENGINE_NOT_READY`(503)/`ENGINE_PREFLIGHT_FAILED`(422)。
+统一信封：成功 `{"ok":true,"data":...}`，失败 `{"ok":false,"error":{"code","message","retryable","details"}}`；MCP 业务错误 → `result:{isError:true, content, structuredContent}`。错误码 28 个：原 14 个 + 9 个引擎错误码（含 `ENGINE_DISABLED`(403)）+ 5 个高危审批错误码（`APPROVAL_REQUIRED`(409)/`APPROVAL_PENDING`(202)/`APPROVAL_DENIED`(403)/`APPROVAL_TIMEOUT`(504)/`APPROVAL_NO_UI_CLIENT`(409)），由单测守卫 `ErrorCodeDocs` 与 `ErrCodeStatus` 100% 一致、`toolRiskTable` 与 `HarnessTools`（52 工具）100% 一致。
 
 | 组 | 工具 | REST |
 |---|---|---|
@@ -54,9 +54,10 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 | F Monitor & Trace | `monitor_snapshot`（总览/在途含 `stuckSuspected`/配额/冷却锁/最近错误，绝不暴露本地脱敏开关或宿主机路径）、`trace_dates`、`trace_diagnose`（窗口/按日错误聚类 + p50/p95 + 关联 Key 实时锁态 + 排查建议）、`trace_session`（会话时间线与切换点）、`trace_list`（`source=memory\|disk\|all` + `origin/provider/model/keyId/sessionKey/provenance/onlyErrors/includeInflight/dedup/q`）、`trace_get`（`structured\|raw-jsonl\|otlp-lite`，含 `attempts[]`、`bodyView=preview\|raw\|none` SSE 折叠摘要与 8KiB/64KiB 上限） | `GET /api/harness/monitor/snapshot`、`GET /api/harness/traces`、`GET /api/harness/traces/dates`、`GET /api/harness/traces/diagnose`、`GET /api/harness/traces/sessions/{sessionKey}`、`GET /api/harness/traces/{id}` |
 | G Combo | `combo_list/get/create/update/delete/reorder`（update 支持改名、策略、模型增删与排序 `models`、组合级开关 `disabled`、单模型开关 `disabledModels`；delete 同步清理 QuickSlot 陈旧引用；reorder 按 `ids` 重排列表顺序） | `GET/POST /api/harness/combos`、`GET/PATCH/DELETE /api/harness/combos/{id}`、`POST /api/harness/combos/reorder` |
 | H QuickSlot | `quickslot_list/get/create/update/delete/reorder`（list 按 `order` 升序；update 支持改名、模型增删与排序 `models` [自动跟随原选中模型]、槽位级开关 `disabled`、单模型开关 `disabledModels`、`order` 与活跃模型 `selectedIndex`/`selectedModel` 切换；reorder 重排并重赋 1..N `order`） | `GET/POST /api/harness/quickslots`、`GET/PATCH/DELETE /api/harness/quickslots/{id}`、`POST /api/harness/quickslots/reorder` |
-| I 本地引擎 | `engine_guide/engine_config/engine_upsert/engine_delete/engine_list/engine_status/engine_start/engine_stop/engine_stop_all/engine_logs`；`engine_upsert`/`engine_delete` 支持热重载 Manager 无需重启；`engine_guide` 面向无文档 AI 智能体返回实时使用指南与调用示例；`engine_list` 附带 `guideEndpoint`/`usageHint`，生命周期错误附带 `details.hint`；启停复用 Manager 的 preflight、exclusiveGroup、singleflight、Job Object 和外部进程保护；readOnly 或控制未启用时仅指南/配置/列表/状态/日志，写操作 403 | `GET /api/harness/engines/guide`、`GET /api/harness/engines/config`、`PUT/DELETE /api/harness/engines/{id}`、`GET /api/harness/engines`、`GET /api/harness/engines/{id}/status`、`POST /api/harness/engines/{id}/start`、`POST /api/harness/engines/{id}/stop`、`POST /api/harness/engines/stop-all`、`GET /api/harness/engines/{id}/logs` |
+| I 本地引擎 | `engine_guide/engine_config/engine_upsert/engine_set_enabled/engine_delete/engine_list/engine_status/engine_start/engine_stop/engine_stop_all/engine_logs`；`engine_upsert`/`engine_set_enabled`/`engine_delete` 支持热重载 Manager 无需重启；`engine_upsert` 按变更字段动态分级（新建或改执行/命令/安全字段 L3_CRITICAL，改 `Enabled`/`Host`/`Port` L2_HIGH，仅改纯元信息 L1_LOW）；`engine_guide` 面向无文档 AI 智能体返回实时使用指南与调用示例；`engine_list` 附带 `guideEndpoint`/`usageHint`，生命周期错误附带 `details.hint`；启停复用 Manager 的 preflight、exclusiveGroup、singleflight、Job Object 和外部进程保护；readOnly 或控制未启用时仅指南/配置/列表/状态/日志，写操作 403 | `GET /api/harness/engines/guide`、`GET /api/harness/engines/config`、`PUT/DELETE /api/harness/engines/{id}`、`PUT /api/harness/engines/{id}/enabled`、`GET /api/harness/engines`、`GET /api/harness/engines/{id}/status`、`POST /api/harness/engines/{id}/start`、`POST /api/harness/engines/{id}/stop`、`POST /api/harness/engines/stop-all`、`GET /api/harness/engines/{id}/logs` |
+| J 高危审批 | `approval_list`/`approval_status`/`approval_wait`/`approval_cancel`（所有返回绝不含 `uiConfirmNonce`；高危写操作 `provider_create`/`provider_update` 开私网、6 项删除、引擎启停/开关/配置变更统一经 `internal/approval.Broker` 强制 UI 确认；`assistant` 自身审批通过后经未导出 `approval.WithBypassApproval(ctx)` 避免二次弹窗） | `GET /api/harness/approvals`、`GET /api/harness/approvals/{id}`、`POST /api/harness/approvals/{id}/wait`、`POST /api/harness/approvals/{id}/cancel` |
 
-自发现：`GET /api/harness/schema`（工具/资源/错误码/能力词表全量 JSON）+ `GET /.well-known/ai.json`（机器可读引导文档：mcpEndpoint/schemaEndpoint/enginesGuideEndpoint/authRequired/信任边界/直连提示，不泄露 token）+ `GET /api/harness`（根摘要，指引各端点含 `enginesGuide`）；MCP Resources（14 个）：`tinylab://availability|freehub|providers|models|combos|quickslots|engines|engines/guide|monitor/snapshot|monitor/inflight|traces/dates|traces/errors|traces/recent|traces/{id}`。`availability_overview` 的 `engineState` 是同一只读列表视图。
+自发现：`GET /api/harness/schema`（52 工具含 `riskLevel`/`dynamicRisk`、14 资源、28 错误码、能力词表全量 JSON）+ `GET /.well-known/ai.json`（机器可读引导文档：mcpEndpoint/schemaEndpoint/enginesGuideEndpoint/approvalsEndpoint/authRequired/信任边界/直连提示，不泄露 token）+ `GET /api/harness`（根摘要，指引各端点含 `enginesGuide`/`approvals`）；MCP `tools/list` 同步输出 `riskLevel`/`dynamicRisk` 及规范 `annotations`（`readOnlyHint`/`destructiveHint`）；MCP Resources（14 个）：`tinylab://availability|freehub|providers|models|combos|quickslots|engines|engines/guide|monitor/snapshot|monitor/inflight|traces/dates|traces/errors|traces/recent|traces/{id}`。`availability_overview` 的 `engineState` 是同一只读列表视图。
 
 **资源控制**：CRUD/MCP body 1 MiB；invoke body `MaxInvokeBodyMB`（默认 8）；探测/调用共享 semaphore（`MaxConcurrency`，默认 8，超限 `429 RATE_LIMITED`）；SSE 经 `ResponseController.SetWriteDeadline(0)` 豁免 WriteTimeout，context 超时 `StreamTimeoutSec`（默认 120s，上限 300s）。 Invoke 失败契约（返工轮定型）：上游 4xx/5xx 时仍返回结果对象，`error.details` 同时携带 `status`/`body`（捕获的响应体）/`traceId`（失败路径同样 Collect，waiters 不泄漏）；REST 层对 details 合并而非覆盖。combo fallback 时 `TraceID` 取最后一跳成功者（全失败取最后一跳，`pickTraceRecord`）；非钉选调用从 trace 记录回填实际使用的 `KeyID`。
 
@@ -94,11 +95,22 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 - `DELETE /mcp`：会话关闭（幂等，恒 200）。
 - 鉴权与 REST 同一中间件；body 1 MiB。
 
-## 10. 变更维护清单
+## 10. 高危操作审批安全边界（`internal/approval` + `internal/api/approvals`）
+
+高危操作（L2_HIGH / L3_CRITICAL）采用 fail-closed UI 确认机制：无活跃 Web UI 客户端时尝试通过 `SetWakeUI` 唤起窗口并等待宽限期（默认 15s），超时仍无 UI 一律返回 `409 APPROVAL_NO_UI_CLIENT`；`uiConfirmNonce`（128-bit）仅通过 Web UI 专用端点下发且绝不出现在任何 Harness/MCP/日志输出中；`/api/approvals/*` 显式拒绝任意 `Authorization` 头（含多值头）、校验 `Sec-Fetch-Site: same-origin`、对 `POST /resolve` 强制校验 `Origin` 协议/回环主机/端口与 `r.Host` 完全一致，并执行分层会话校验：
+
+| 运行模式 | 凭证与隔离机制 | 实际安全边界说明 |
+|---|---|---|
+| **WebView2 原生桌面窗口（推荐）** | 进程内生成 256-bit `WindowToken`，仅通过 `AddScriptToExecuteOnDocumentCreated`（`host_webview_window.go`）在精确控制台 Origin 注入 `window.__tinylabApprovalToken`（绝不经 HTTP 响应下发），配合 `tinylab_ui_session` Cookie + `X-UI-Approval-Token` + `uiConfirmNonce` | **跨进程隔离**：同机外部 AI/脚本无法从 HTTP 响应或进程外读取 `WindowToken`，具备强防自批隔离 |
+| **密码模式浏览器（`passwordEnabled=true`）** | `authMW` 叠加校验管理员 `tinylab_session` HttpOnly Cookie + `X-CSRF-Token`，再叠加 `tinylab_ui_session` + 同源 `Origin` + `uiConfirmNonce` | **浏览器可信基强隔离**：外部 AI 仅持 `harness.token` 不知管理员密码，无法伪造登录态完成自批 |
+| **无密码纯浏览器（`passwordEnabled=false`）** | `GET /` 首页下发 `HttpOnly; SameSite=Strict` `tinylab_ui_session` Cookie + 拒绝 `Authorization` 头 + 强制同源端口 `Origin` + `uiConfirmNonce` | **纵深防御（非对抗本机恶意脚本的密码学边界）**：可阻断跨站请求、跨端口页面及常规带 Bearer token 的 AI 工具调用；但在同机同用户权限且完全开放 `GET /` 的场景下，有意绕过的本机脚本仍可能抓取首页 Cookie 并伪造请求头——生产使用建议开启密码保护或使用 WebView2 原生窗口 |
+
+## 11. 变更维护清单
 
 | 变更 | 同步点 |
 |---|---|
-| 新增工具/端点 | `service.go`（操作实现）+ `types.go`（`ToolMeta`/路由表）+ `http_handler.go`/`mcp_handler.go`（挂载）+ 本文 §5 表 + PROJECT_MAP §13s |
+| 新增工具/端点 | `service.go`（操作实现）+ `types.go`（`ToolMeta`/路由表）+ `approval_gate.go`（`toolRiskTable` 1:1 映射）+ `http_handler.go`/`mcp_handler.go`（挂载）+ 本文 §5 表 + PROJECT_MAP §13s |
+| 高危审批内核/UI 端点 | `internal/approval/{types,broker,broker_test}.go` + `internal/api/approvals/{handler,handler_test}.go` + `internal/harness/{approval_gate,approval_wrappers,approval_gate_test}.go` + `internal/app/app.go` + `host_webview_*.go` + `web/static/{app-approval,auth}.js` + `web/harness-approval.test.js` + 本文 §5/§10 |
 | 新增本地引擎控制面 | `engines.go`（LocalEngineView/REST/MCP Shared methods/控制预算）+ `service.go`（Deps/CallTool/CallToolContext/availability engineState）+ `mcp_handler.go`（请求 context 传播）+ `types.go`（6 工具/资源/错误码）+ app `localEngineView` 装配 + `engines_test.go` |
 | provider_update 运行时覆盖重算 | `service.go::saveConfigAndReload` 在持久化后 reload 同一配置快照，触发 app registry reload hook；`local_engine_provider_test.go` 覆盖 BaseURL 非 loopback/loopback 切换与权限重算 |
 | 新增/修改 FreeHub claim/快照 | `freehub_credit.go`（3 工具 + FreeHubView 本地类型）+ `service.go`（接口扩展 + CallTool）+ `types.go`（工具表）+ `http_handler.go`（挂载）+ app 桥接 `harness_freehub.go` + jethub 数据面 `claim_snapshot.go`/`claim_dispatch.go`（**21 家分发表——新增渠道 claim 路由必须同步**）+ 本文 §5/§6 + jethub-architecture §2.2 |

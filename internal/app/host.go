@@ -1,6 +1,7 @@
 package app
 
 import (
+	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/pet"
 )
@@ -16,6 +17,8 @@ type HostContext struct {
 	SM         *ServerManager
 	// Pet is the desktop pet visual companion service (state, config, standalone window sync).
 	Pet *pet.Service
+	// Approval is the shared high-risk approval broker (UI wake callback + WebView2 native window token).
+	Approval *approval.Broker
 	// Quit returns a channel that closes when the UI requests shutdown
 	// (POST /api/shutdown).
 	Quit func() <-chan struct{}

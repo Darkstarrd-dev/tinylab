@@ -6,7 +6,9 @@ import (
 	"embed"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
+	"time"
 
 	"fyne.io/systray"
 	"github.com/tinylab/tinylab/internal/app"
@@ -55,7 +57,23 @@ func runHostLoop(hctx *app.HostContext) {
 		setTrayBrowserItem(mOpen)
 		// "开启/关闭控制台" toggle entry is only present when the `webview` tag
 		// is set; otherwise addWebviewMenuItem is nil-typed and the menu skips it.
-		_ = addWebviewMenuItem(hctx)
+		webviewItem := addWebviewMenuItem(hctx)
+		if webviewItem == nil && hctx.Approval != nil {
+			var wakeMu sync.Mutex
+			var lastWake time.Time
+			hctx.Approval.SetWakeUI(func() {
+				wakeMu.Lock()
+				if time.Since(lastWake) < 5*time.Second {
+					wakeMu.Unlock()
+					return
+				}
+				lastWake = time.Now()
+				wakeMu.Unlock()
+				if err := app.OpenBrowser(hctx.ConsoleURL); err != nil {
+					hctx.Logger.Info("approval wake UI (browser) failed: %v", err)
+				}
+			})
+		}
 		_ = addPetMenuItem(hctx)
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("退出", "Quit TinyLab")

@@ -35,13 +35,13 @@ func TestBroker_WakeUISuccessDuringGrace(t *testing.T) {
 	b = NewBroker(BrokerOptions{
 		Timeout:       2 * time.Second,
 		UIGracePeriod: 500 * time.Millisecond,
-		OnWakeUI: func() {
-			woke.Store(true)
-			time.Sleep(20 * time.Millisecond)
-			_, unsub := b.Subscribe()
-			// 保持连接直到测试结束
-			t.Cleanup(unsub)
-		},
+	})
+	b.SetWakeUI(func() {
+		woke.Store(true)
+		time.Sleep(20 * time.Millisecond)
+		_, unsub := b.Subscribe()
+		// 保持连接直到测试结束
+		t.Cleanup(unsub)
 	})
 
 	req, err := b.Submit(context.Background(), Request{
@@ -57,6 +57,26 @@ func TestBroker_WakeUISuccessDuringGrace(t *testing.T) {
 	}
 	if req.Status != StatusPending {
 		t.Fatalf("expected pending status, got %s", req.Status)
+	}
+}
+
+func TestBroker_EnsureUIOnlineNoWaiterLeak(t *testing.T) {
+	b := NewBroker(BrokerOptions{
+		Timeout:       time.Second,
+		UIGracePeriod: 15 * time.Millisecond,
+		OnWakeUI:      func() {},
+	})
+	for i := 0; i < 5; i++ {
+		_, err := b.Submit(context.Background(), Request{Source: "mcp", ToolName: "engine_delete", Risk: RiskHigh}, nil)
+		if !errors.Is(err, ErrNoUIClient) {
+			t.Fatalf("expected ErrNoUIClient, got %v", err)
+		}
+	}
+	b.mu.Lock()
+	remaining := len(b.uiWaiters)
+	b.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected uiWaiters to be cleaned up, got %d leaked waiters", remaining)
 	}
 }
 
@@ -128,6 +148,14 @@ func TestBroker_NonceAndConcurrentResolve(t *testing.T) {
 	if okCount.Load() != 1 || alreadyCount.Load() != 9 {
 		t.Fatalf("expected 1 ok and 9 already resolved, got ok=%d already=%d", okCount.Load(), alreadyCount.Load())
 	}
+
+	waitedReq, waitedRes, err := b.Wait(context.Background(), req.ApprovalID, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Wait failed: %v", err)
+	}
+	if waitedReq.Status != StatusApproved || waitedRes == nil || !waitedRes.Executed {
+		t.Fatalf("unexpected Wait result: req=%+v res=%+v", waitedReq, waitedRes)
+	}
 	if execCount.Load() != 1 {
 		t.Fatalf("expected ExecuteFn to run exactly once, ran %d times", execCount.Load())
 	}
@@ -135,6 +163,129 @@ func TestBroker_NonceAndConcurrentResolve(t *testing.T) {
 	gotReq, gotRes, ok := b.Get(req.ApprovalID)
 	if !ok || gotReq.Status != StatusApproved || gotRes == nil || !gotRes.Executed {
 		t.Fatalf("unexpected Get result: ok=%v req=%+v res=%+v", ok, gotReq, gotRes)
+	}
+}
+
+// TestBroker_SlowExecConcurrentGetWaitResolveRace 验证 P0-3：
+// Resolve 立即返回而不被慢速 execFn 阻塞；执行期间并发调用 Get/Wait/Resolve
+// 在 -race 下零竞态，且所有 Wait 都必须拿到非 nil 的完整执行结果。
+func TestBroker_SlowExecConcurrentGetWaitResolveRace(t *testing.T) {
+	b := NewBroker(BrokerOptions{Timeout: 5 * time.Second})
+	ch, unsub := b.Subscribe()
+	defer unsub()
+
+	var execCount atomic.Int32
+	req, err := b.Submit(context.Background(), Request{
+		Source:   "rest",
+		ToolName: "engine_start",
+		Risk:     RiskHigh,
+	}, func(ctx context.Context) (any, error) {
+		execCount.Add(1)
+		time.Sleep(60 * time.Millisecond)
+		return map[string]any{"engineId": "llama", "state": "ready"}, nil
+	})
+	if err != nil {
+		t.Fatalf("submit failed: %v", err)
+	}
+
+	var nonce string
+	select {
+	case ev := <-ch:
+		nonce = ev.Request.UIConfirmNonce
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for event")
+	}
+
+	start := time.Now()
+	resolvedReq, err := b.Resolve(req.ApprovalID, true, nonce, "approved", true)
+	resolveElapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if resolvedReq.Status != StatusApproved {
+		t.Fatalf("expected approved status, got %s", resolvedReq.Status)
+	}
+	// Resolve 必须异步执行 execFn，不能阻塞满 60ms
+	if resolveElapsed >= 50*time.Millisecond {
+		t.Fatalf("expected Resolve to return promptly without waiting for slow execFn, took %v", resolveElapsed)
+	}
+
+	// 立即并发调用 Get、Wait、二次 Resolve
+	var wg sync.WaitGroup
+	waitErrCh := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, res, err := b.Wait(context.Background(), req.ApprovalID, 2*time.Second)
+			if err != nil {
+				waitErrCh <- err
+				return
+			}
+			if r == nil || r.Status != StatusApproved {
+				waitErrCh <- errors.New("unexpected status from Wait")
+				return
+			}
+			if res == nil || !res.Executed || res.Result == nil {
+				waitErrCh <- errors.New("Wait returned before slow execFn finished (nil or unexecuted result)")
+				return
+			}
+		}()
+	}
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				gotReq, gotRes, ok := b.Get(req.ApprovalID)
+				if !ok || gotReq == nil || gotReq.Status != StatusApproved || gotRes == nil {
+					waitErrCh <- errors.New("unexpected Get state during slow execution")
+					return
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := b.Resolve(req.ApprovalID, true, nonce, "dup", true); !errors.Is(err, ErrAlreadyResolved) {
+				waitErrCh <- errors.New("expected ErrAlreadyResolved on duplicate Resolve")
+			}
+		}()
+	}
+	wg.Wait()
+	close(waitErrCh)
+	for e := range waitErrCh {
+		t.Fatal(e)
+	}
+	if execCount.Load() != 1 {
+		t.Fatalf("expected execFn once, got %d", execCount.Load())
+	}
+}
+
+func TestBroker_UISessionAndWindowToken(t *testing.T) {
+	b := NewBroker(BrokerOptions{Timeout: time.Second})
+	if len(b.WindowToken()) != 64 {
+		t.Fatalf("expected 64-char hex window token, got len=%d", len(b.WindowToken()))
+	}
+	if !b.ValidateWindowToken(b.WindowToken()) {
+		t.Fatal("expected valid window token")
+	}
+	if b.ValidateWindowToken("") || b.ValidateWindowToken("wrong") {
+		t.Fatal("expected invalid window token to be rejected")
+	}
+
+	sid, err := b.IssueUISession()
+	if err != nil || len(sid) != 64 {
+		t.Fatalf("IssueUISession failed: sid=%q err=%v", sid, err)
+	}
+	if !b.ValidateUISession(sid) {
+		t.Fatal("expected issued UI session to be valid")
+	}
+	if b.ValidateUISession("") || b.ValidateUISession("forged") {
+		t.Fatal("expected forged UI session to be rejected")
 	}
 }
 

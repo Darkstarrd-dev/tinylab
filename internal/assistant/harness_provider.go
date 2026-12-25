@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/harness"
 )
 
@@ -102,7 +103,9 @@ func (p *HarnessToolProvider) Tools(_ context.Context) []ToolSpec {
 
 // Execute invokes a Harness tool in-process via CallToolContext, inheriting
 // every Harness security redline (no plaintext keys, FreeHub read-only guard,
-// media redaction, concurrency semaphore, readOnly guard).
+// media redaction, concurrency semaphore, readOnly guard). Callers that already
+// obtained explicit user approval in Assistant pass approval.WithBypassApproval(ctx)
+// to prevent double confirmation prompts while direct Harness callers remain gated.
 func (p *HarnessToolProvider) Execute(ctx context.Context, name string, args map[string]any) ToolResult {
 	if p.backend == nil {
 		return ToolResult{
@@ -189,17 +192,33 @@ func classifyHarnessDomain(name string) string {
 		return "quickslots"
 	case strings.HasPrefix(name, "engine_"):
 		return "engines"
+	case strings.HasPrefix(name, "approval_"):
+		return "approvals"
 	default:
 		return "general"
 	}
 }
 
-// classifyHarnessRisk assigns a fail-safe risk tier using REST method + name:
-//   - GET -> RiskRead
-//   - DELETE (or *_delete) -> RiskDestructive
-//   - explicit probe/invoke/claim actions -> RiskAction
-//   - all other POST/PUT/PATCH -> RiskWrite (fail-safe for future mutations)
+// classifyHarnessRisk assigns a fail-safe risk tier using ToolMeta.RiskLevel &
+// DynamicRisk first (authoritative Harness risk table), falling back to REST
+// method + name heuristics when RiskLevel is unset:
+//   - L0_READ -> RiskRead (includes approval_list / approval_status / approval_wait)
+//   - L2_HIGH / L3_CRITICAL -> RiskDestructive
+//   - L1_LOW + explicitActionHarnessTools (non-dynamic) -> RiskAction
+//   - L1_LOW (including dynamic-risk mutations like provider_create/update) -> RiskWrite
 func classifyHarnessRisk(tm harness.ToolMeta) RiskLevel {
+	switch strings.TrimSpace(tm.RiskLevel) {
+	case string(approval.RiskReadOnly):
+		return RiskRead
+	case string(approval.RiskCritical), string(approval.RiskHigh):
+		return RiskDestructive
+	case string(approval.RiskLow):
+		if !tm.DynamicRisk && explicitActionHarnessTools[tm.Name] {
+			return RiskAction
+		}
+		return RiskWrite
+	}
+
 	method := strings.ToUpper(strings.TrimSpace(tm.REST.Method))
 	if method == http.MethodGet {
 		return RiskRead

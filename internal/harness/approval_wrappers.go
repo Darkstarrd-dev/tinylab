@@ -8,10 +8,62 @@ import (
 
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/localengine"
 )
 
 func (s *Service) checkWritable() *APIError {
 	return s.checkWrite()
+}
+
+// ProviderCreateApproved 带动态风险审批门控的 ProviderCreate：
+// 当 AllowPrivateNetwork == true 时升级为 L2_HIGH 强制弹窗确认，否则为 L1_LOW 直接执行。
+func (s *Service) ProviderCreateApproved(ctx context.Context, in config.Provider, opts ApprovalWaitOptions) (any, *APIError) {
+	if err := s.checkWritable(); err != nil {
+		return nil, err
+	}
+	if IsFreeHubProvider(in) || config.IsBridgedAPIType(in.APIType) || strings.HasPrefix(in.ID, "jethub-") {
+		return nil, NewAPIError(ErrCodeFreeHubReadOnly, "Free Hub providers are bridge-managed; they cannot be created/modified via the harness")
+	}
+	if strings.TrimSpace(in.Prefix) == "" {
+		return nil, NewAPIError(ErrCodeValidation, "prefix is required")
+	}
+	if !strings.HasPrefix(in.BaseURL, "http://") && !strings.HasPrefix(in.BaseURL, "https://") {
+		return nil, NewAPIError(ErrCodeValidation, "baseUrl must be an http(s) URL")
+	}
+	if s.deps.Reg != nil {
+		for _, existing := range s.deps.Reg.ListProviders() {
+			if existing.Prefix == in.Prefix {
+				return nil, NewAPIError(ErrCodeConflict, "prefix "+in.Prefix+" already used by provider "+existing.ID)
+			}
+		}
+		if in.ID != "" && s.deps.Reg.HasProvider(in.ID) {
+			return nil, NewAPIError(ErrCodeConflict, "provider "+in.ID+" already exists")
+		}
+	}
+
+	risk := approval.RiskLow
+	if in.AllowPrivateNetwork {
+		risk = approval.RiskHigh
+	}
+	target := in.ID
+	if target == "" {
+		target = in.Prefix
+	}
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "provider_create",
+		Domain:      "providers",
+		Risk:        risk,
+		Summary:     fmt.Sprintf("创建 Provider %s（开启允许私网访问 allowPrivateNetwork）", target),
+		Target:      target,
+		ArgsPreview: in,
+		WaitOpts:    opts,
+	}, func(context.Context) (any, error) {
+		res, apiErr := s.ProviderCreate(in)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
 }
 
 // ProviderUpdateApproved 带高危审批门控的 ProviderUpdate（仅当将 allowPrivateNetwork 从 false 改为 true 时触发 L2_HIGH）。
@@ -24,19 +76,19 @@ func (s *Service) ProviderUpdateApproved(ctx context.Context, id string, patch P
 		return nil, NewAPIError(ErrCodeValidation, "provider id is required")
 	}
 	risk := approval.RiskLow
-	if patch.AllowPrivateNetwork != nil && *patch.AllowPrivateNetwork {
-		if s.deps.Reg != nil {
-			for _, p := range s.deps.Reg.Config().Providers {
-				if p.ID == id {
-					if IsFreeHubProvider(p) {
-						return nil, NewAPIError(ErrCodeFreeHubReadOnly, "freehub provider is read-only")
-					}
-					if !p.AllowPrivateNetwork {
-						risk = approval.RiskHigh
-					}
-					break
-				}
-			}
+	if s.deps.Reg != nil {
+		cur, ok := s.deps.Reg.GetProvider(id)
+		if !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "provider "+id+" not found")
+		}
+		if err := s.checkFreeHubWrite(*cur); err != nil {
+			return nil, err
+		}
+		if patch.APIType != nil && config.IsBridgedAPIType(*patch.APIType) {
+			return nil, NewAPIError(ErrCodeFreeHubReadOnly, "apiType jethub is bridge-managed")
+		}
+		if patch.AllowPrivateNetwork != nil && *patch.AllowPrivateNetwork && !cur.AllowPrivateNetwork {
+			risk = approval.RiskHigh
 		}
 	}
 	return s.runWithApproval(ctx, ApprovalSpec{
@@ -65,6 +117,15 @@ func (s *Service) ProviderDeleteApproved(ctx context.Context, id string, opts Ap
 	if id == "" {
 		return nil, NewAPIError(ErrCodeValidation, "provider id is required")
 	}
+	if s.deps.Reg != nil {
+		p, ok := s.deps.Reg.GetProvider(id)
+		if !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "provider "+id+" not found")
+		}
+		if err := s.checkFreeHubWrite(*p); err != nil {
+			return nil, err
+		}
+	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "provider_delete",
 		Domain:      "providers",
@@ -91,16 +152,27 @@ func (s *Service) KeyDeleteApproved(ctx context.Context, providerID string, keyI
 	if providerID == "" || len(keyIDs) == 0 {
 		return nil, NewAPIError(ErrCodeValidation, "providerId and keyIds are required")
 	}
+	if s.deps.Reg != nil {
+		p, ok := s.deps.Reg.GetProvider(providerID)
+		if !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "provider "+providerID+" not found")
+		}
+		if err := s.checkFreeHubWrite(*p); err != nil {
+			return nil, err
+		}
+	}
+	// 防御性拷贝 slice，防止调用方在审批等待期间篡改底层数组
+	idsCopy := append([]string(nil), keyIDs...)
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "key_delete",
 		Domain:      "keys",
 		Risk:        approval.RiskHigh,
-		Summary:     fmt.Sprintf("删除 Provider %s 下的 %d 个 API Key", providerID, len(keyIDs)),
+		Summary:     fmt.Sprintf("删除 Provider %s 下的 %d 个 API Key", providerID, len(idsCopy)),
 		Target:      providerID,
-		ArgsPreview: map[string]any{"providerId": providerID, "keyIds": keyIDs},
+		ArgsPreview: map[string]any{"providerId": providerID, "keyIds": idsCopy},
 		WaitOpts:    opts,
 	}, func(context.Context) (any, error) {
-		res, apiErr := s.KeyDelete(providerID, keyIDs)
+		res, apiErr := s.KeyDelete(providerID, idsCopy)
 		if apiErr != nil {
 			return nil, apiErr
 		}
@@ -113,8 +185,29 @@ func (s *Service) ModelDeleteApproved(ctx context.Context, providerID, modelID s
 	if err := s.checkWritable(); err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(providerID) == "" || strings.TrimSpace(modelID) == "" {
+	providerID = strings.TrimSpace(providerID)
+	modelID = strings.TrimSpace(modelID)
+	if providerID == "" || modelID == "" {
 		return nil, NewAPIError(ErrCodeValidation, "providerId and modelId are required")
+	}
+	if s.deps.Reg != nil {
+		p, ok := s.deps.Reg.GetProvider(providerID)
+		if !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "provider "+providerID+" not found")
+		}
+		if err := s.checkFreeHubWrite(*p); err != nil {
+			return nil, err
+		}
+		foundModel := false
+		for _, m := range p.Models {
+			if m.ID == modelID {
+				foundModel = true
+				break
+			}
+		}
+		if !foundModel {
+			return nil, NewAPIError(ErrCodeNotFound, "model "+modelID+" not found on provider "+providerID)
+		}
 	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "model_delete",
@@ -142,6 +235,9 @@ func (s *Service) ComboDeleteApproved(ctx context.Context, id string, opts Appro
 	if id == "" {
 		return nil, NewAPIError(ErrCodeValidation, "combo id is required")
 	}
+	if s.deps.Reg != nil && !s.deps.Reg.HasCombo(id) {
+		return nil, NewAPIError(ErrCodeNotFound, "combo "+id+" not found")
+	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "combo_delete",
 		Domain:      "combos",
@@ -168,6 +264,9 @@ func (s *Service) QuickSlotDeleteApproved(ctx context.Context, id string, opts A
 	if id == "" {
 		return nil, NewAPIError(ErrCodeValidation, "quickslot id is required")
 	}
+	if s.deps.Reg != nil && !s.deps.Reg.HasQuickSlot(id) {
+		return nil, NewAPIError(ErrCodeNotFound, "quickslot "+id+" not found")
+	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "quickslot_delete",
 		Domain:      "quickslots",
@@ -185,40 +284,109 @@ func (s *Service) QuickSlotDeleteApproved(ctx context.Context, id string, opts A
 	})
 }
 
-// EngineUpsertApproved 带动态 L3_CRITICAL/L1_LOW 审批门控的 EngineUpsert。
+// classifyEngineUpsertRisk 依据新建与字段变更精细分级：
+// - 新建引擎，或修改任何命令/执行/安全相关字段（Executable/Args/Env/WorkingDir/AllowedOverrides/RequiredPaths/HealthCheck/Profiles）-> L3_CRITICAL
+// - 未改上述字段，但修改 Enabled/Host/Port -> L2_HIGH（封堵经 engine_upsert 绕过 engine_set_enabled 的旁路）
+// - 仅修改纯元信息（如 UpstreamModel/ExclusiveGroup/StartTimeoutSec）-> L1_LOW
+func classifyEngineUpsertRisk(existing *config.EngineSpec, spec config.EngineSpec) approval.RiskLevel {
+	if existing == nil {
+		return approval.RiskCritical
+	}
+	if existing.Executable != spec.Executable ||
+		!stringSlicesEqual(existing.Args, spec.Args) ||
+		!stringMapsEqual(existing.Env, spec.Env) ||
+		existing.WorkingDir != spec.WorkingDir ||
+		!stringSlicesEqual(existing.AllowedOverrides, spec.AllowedOverrides) ||
+		!stringSlicesEqual(existing.RequiredPaths, spec.RequiredPaths) ||
+		existing.HealthCheck != spec.HealthCheck ||
+		!reflect.DeepEqual(normalizeProfiles(existing.Profiles), normalizeProfiles(spec.Profiles)) {
+		return approval.RiskCritical
+	}
+
+	nextEnabled := existing.IsEnabled()
+	if spec.Enabled != nil {
+		nextEnabled = *spec.Enabled
+	}
+	existingHost := strings.TrimSpace(existing.Host)
+	if existingHost == "" {
+		existingHost = "127.0.0.1"
+	}
+	nextHost := strings.TrimSpace(spec.Host)
+	if nextHost == "" {
+		nextHost = "127.0.0.1"
+	}
+	if nextEnabled != existing.IsEnabled() || existingHost != nextHost || existing.Port != spec.Port {
+		return approval.RiskHigh
+	}
+	return approval.RiskLow
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func stringMapsEqual(a, b map[string]string) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	return reflect.DeepEqual(a, b)
+}
+
+func normalizeProfiles(p config.ProfileMap) config.ProfileMap {
+	if len(p) == 0 {
+		return nil
+	}
+	return p
+}
+
+// EngineUpsertApproved 带动态 L3_CRITICAL / L2_HIGH / L1_LOW 审批门控的 EngineUpsert。
 func (s *Service) EngineUpsertApproved(ctx context.Context, engineID string, spec config.EngineSpec, opts ApprovalWaitOptions) (any, *APIError) {
 	if err := s.checkWritable(); err != nil {
 		return nil, err
 	}
 	engineID = strings.TrimSpace(engineID)
 	if engineID == "" {
+		engineID = strings.TrimSpace(spec.ID)
+	}
+	if engineID == "" {
 		return nil, NewAPIError(ErrCodeValidation, "engine id is required")
 	}
 
-	risk := approval.RiskCritical
+	// 前置结构化校验，避免非法配置先弹窗打扰用户
+	specCheck := spec
+	specCheck.ID = engineID
+	if specCheck.Host == "" {
+		specCheck.Host = "127.0.0.1"
+	}
+	if err := config.ValidateEngineSpec(&specCheck); err != nil {
+		return nil, NewAPIError(ErrCodeValidation, err.Error())
+	}
+
+	var existingPtr *config.EngineSpec
 	if s.deps.Reg != nil {
-		for _, existing := range s.deps.Reg.Config().LocalEngines.Engines {
-			if existing.ID == engineID {
-				// 若已有引擎且未修改任何可执行相关字段，则降为 L1_LOW
-				if existing.Executable == spec.Executable &&
-					reflect.DeepEqual(existing.Args, spec.Args) &&
-					reflect.DeepEqual(existing.Env, spec.Env) &&
-					existing.WorkingDir == spec.WorkingDir &&
-					reflect.DeepEqual(existing.Profiles, spec.Profiles) {
-					risk = approval.RiskLow
-				}
-				break
-			}
+		cfg := s.deps.Reg.Config()
+		if cur, ok := cfg.LocalEngines.Engines[engineID]; ok {
+			curCopy := cur
+			existingPtr = &curCopy
 		}
+	}
+
+	risk := classifyEngineUpsertRisk(existingPtr, specCheck)
+	summary := fmt.Sprintf("创建或修改本地引擎 %s 执行配置", engineID)
+	if risk == approval.RiskHigh {
+		summary = fmt.Sprintf("修改本地引擎 %s 启用状态或监听地址", engineID)
 	}
 
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "engine_upsert",
 		Domain:      "engines",
 		Risk:        risk,
-		Summary:     fmt.Sprintf("创建或修改本地引擎 %s 执行配置", engineID),
+		Summary:     summary,
 		Target:      engineID,
-		ArgsPreview: map[string]any{"id": engineID, "executable": spec.Executable, "args": spec.Args, "workingDir": spec.WorkingDir},
+		ArgsPreview: specCheck,
 		WaitOpts:    opts,
 	}, func(context.Context) (any, error) {
 		res, apiErr := s.EngineUpsert(engineID, spec)
@@ -237,6 +405,11 @@ func (s *Service) EngineSetEnabledApproved(ctx context.Context, engineID string,
 	engineID = strings.TrimSpace(engineID)
 	if engineID == "" {
 		return nil, NewAPIError(ErrCodeValidation, "engine id is required")
+	}
+	if s.deps.Reg != nil {
+		if _, ok := s.deps.Reg.Config().LocalEngines.Engines[engineID]; !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
+		}
 	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "engine_set_enabled",
@@ -264,6 +437,21 @@ func (s *Service) EngineDeleteApproved(ctx context.Context, engineID string, opt
 	if engineID == "" {
 		return nil, NewAPIError(ErrCodeValidation, "engine id is required")
 	}
+	if view := s.localEngineView(); view != nil {
+		if inst, ok := view.Get(engineID); ok && (inst.State == localengine.StateStarting || inst.State == localengine.StateReady || inst.State == localengine.StateStopping) {
+			return nil, NewAPIError(ErrCodeEngineBusy, "local engine "+engineID+" is currently "+string(inst.State)+"; stop it before deleting").WithDetails(map[string]any{
+				"engineId":      engineID,
+				"state":         inst.State,
+				"hint":          "Call engine_stop first, then retry engine_delete.",
+				"guideEndpoint": engineGuideEndpointPath,
+			})
+		}
+	}
+	if s.deps.Reg != nil {
+		if _, ok := s.deps.Reg.Config().LocalEngines.Engines[engineID]; !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
+		}
+	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "engine_delete",
 		Domain:      "engines",
@@ -283,11 +471,17 @@ func (s *Service) EngineDeleteApproved(ctx context.Context, engineID string, opt
 
 // EngineStartApproved 带 L2_HIGH 审批门控的 EngineStart。
 func (s *Service) EngineStartApproved(ctx context.Context, req EngineStartRequest, opts ApprovalWaitOptions) (any, *APIError) {
-	if err := s.checkWritable(); err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(req.EngineID) == "" {
+	req.EngineID = strings.TrimSpace(req.EngineID)
+	if req.EngineID == "" {
 		return nil, NewAPIError(ErrCodeValidation, "engineId is required")
+	}
+	if apiErr := s.checkEngineWrite(); apiErr != nil {
+		return nil, apiErr
+	}
+	if view := s.localEngineView(); view != nil {
+		if _, ok := view.Get(req.EngineID); !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "local engine "+req.EngineID+" not found")
+		}
 	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "engine_start",
@@ -308,12 +502,17 @@ func (s *Service) EngineStartApproved(ctx context.Context, req EngineStartReques
 
 // EngineStopApproved 带 L2_HIGH 审批门控的 EngineStop。
 func (s *Service) EngineStopApproved(ctx context.Context, engineID string, opts ApprovalWaitOptions) (any, *APIError) {
-	if err := s.checkWritable(); err != nil {
-		return nil, err
-	}
 	engineID = strings.TrimSpace(engineID)
 	if engineID == "" {
-		return nil, NewAPIError(ErrCodeValidation, "engine id is required")
+		return nil, NewAPIError(ErrCodeValidation, "engineId is required")
+	}
+	if apiErr := s.checkEngineWrite(); apiErr != nil {
+		return nil, apiErr
+	}
+	if view := s.localEngineView(); view != nil {
+		if _, ok := view.Get(engineID); !ok {
+			return nil, NewAPIError(ErrCodeNotFound, "local engine "+engineID+" not found")
+		}
 	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "engine_stop",
@@ -334,8 +533,8 @@ func (s *Service) EngineStopApproved(ctx context.Context, engineID string, opts 
 
 // EngineStopAllApproved 带 L2_HIGH 审批门控的 EngineStopAll。
 func (s *Service) EngineStopAllApproved(ctx context.Context, opts ApprovalWaitOptions) (any, *APIError) {
-	if err := s.checkWritable(); err != nil {
-		return nil, err
+	if apiErr := s.checkEngineWrite(); apiErr != nil {
+		return nil, apiErr
 	}
 	return s.runWithApproval(ctx, ApprovalSpec{
 		ToolName:    "engine_stop_all",

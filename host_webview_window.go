@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"net/url"
 	"runtime"
 	"sync"
@@ -21,6 +22,25 @@ func hasAnyWebview() bool {
 	n := len(webviews)
 	webviewMu.Unlock()
 	return n > 0
+}
+
+// bringFirstWebviewToFront 若已有 WebView2 主控制台窗口打开，将其还原并置前，
+// 供高危审批唤起回调（SetWakeUI）复用。
+func bringFirstWebviewToFront() bool {
+	webviewMu.Lock()
+	var hwnd uintptr
+	for h := range webviews {
+		hwnd = h
+		break
+	}
+	webviewMu.Unlock()
+	if hwnd == 0 {
+		return false
+	}
+	const swRestore = 9
+	_, _, _ = wvUser32.NewProc("ShowWindow").Call(hwnd, swRestore)
+	_, _, _ = wvUser32.NewProc("SetForegroundWindow").Call(hwnd)
+	return true
 }
 
 // terminateAllWebviews force-closes every currently-open WebView2 window. Safe
@@ -265,6 +285,17 @@ func openWebviewWindow(hctx *app.HostContext) {
 		hctx.Logger.Info("tray lang -> %s", lang)
 		return nil
 	})
+
+	// 原生窗口强隔离：通过 WebView2 AddScriptToExecuteOnDocumentCreated（w.Init）
+	// 仅向精确匹配的控制台 Origin 注入 256-bit 进程内审批令牌（绝不经 HTTP 响应下发）。
+	if hctx.Approval != nil {
+		if tok := hctx.Approval.WindowToken(); tok != "" {
+			if parsed, err := url.Parse(hctx.ConsoleURL); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+				origin := parsed.Scheme + "://" + parsed.Host
+				w.Init(fmt.Sprintf(`(function(){try{if(window.location.origin===%q){Object.defineProperty(window,'__tinylabApprovalToken',{value:%q,writable:false,configurable:false,enumerable:false});}}catch(e){}})();`, origin, tok))
+			}
+		}
+	}
 
 	// Inject auto-fullscreen sync and external link interception script into every document load.
 	w.Init(`

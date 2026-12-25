@@ -25,6 +25,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/tinylab/tinylab/internal/approval"
 )
 
 // mcpProtocolVersion 是本实现遵循的 MCP 规范版本。
@@ -214,7 +216,7 @@ func (s *Service) mcpInitialize(req *mcpRequest) *mcpResponse {
 	})
 }
 
-// mcpToolsList 返回工具元数据（MCP 线格式：name/description/inputSchema）。
+// mcpToolsList 返回工具元数据（MCP 线格式：name/description/inputSchema + riskLevel/dynamicRisk + annotations）。
 func (s *Service) mcpToolsList(req *mcpRequest) *mcpResponse {
 	tools := make([]map[string]any, 0, len(HarnessTools))
 	for _, t := range HarnessTools {
@@ -222,6 +224,14 @@ func (s *Service) mcpToolsList(req *mcpRequest) *mcpResponse {
 			"name":        t.Name,
 			"description": t.Description,
 			"inputSchema": t.InputSchema,
+			"riskLevel":   t.RiskLevel,
+			"dynamicRisk": t.DynamicRisk,
+			"annotations": map[string]any{
+				"readOnlyHint":    t.RiskLevel == string(approval.RiskReadOnly),
+				"destructiveHint": t.RiskLevel == string(approval.RiskHigh) || t.RiskLevel == string(approval.RiskCritical),
+				"riskLevel":       t.RiskLevel,
+				"dynamicRisk":     t.DynamicRisk,
+			},
 		})
 	}
 	return mcpResult(req, map[string]any{"tools": tools})

@@ -241,6 +241,9 @@ function initApp() {
   if (typeof initPetOverlay === 'function') {
     initPetOverlay();
   }
+  if (window.HarnessApproval && typeof window.HarnessApproval.initHarnessApprovalUI === 'function') {
+    window.HarnessApproval.initHarnessApprovalUI();
+  }
   document.querySelectorAll('.nav-item').forEach(function(el) {
     el.addEventListener('click', function() {
       var page = el.dataset.page;

@@ -255,6 +255,13 @@ func (rt *Router) SetPetService(svc *domainpet.Service) {
 	rt.petService = svc
 }
 
+// SetApprovalBroker wires the shared high-risk approval Broker built by the app.
+// Must be called before Routes() so /api/approvals/*, serveUI, and Harness share
+// the exact same Broker instance.
+func (rt *Router) SetApprovalBroker(b *approval.Broker) {
+	rt.approvalBroker = b
+}
+
 func (rt *Router) DebugMode() bool {
 	return rt.debugMode.Load()
 }
@@ -718,6 +725,25 @@ func (rt *Router) serveUI(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, indexFile+" not found", http.StatusInternalServerError)
 		return
+	}
+	// 主控制台首页入口签发 HttpOnly/SameSite=Strict 的 tinylab_ui_session Cookie，
+	// 供 /api/approvals/* 校验 UI 会话身份（WebView2 原生窗口叠加 X-UI-Approval-Token）。
+	if rt.approvalBroker != nil {
+		hasValid := false
+		if c, err := r.Cookie(approvals.UISessionCookieName); err == nil && rt.approvalBroker.ValidateUISession(c.Value) {
+			hasValid = true
+		}
+		if !hasValid {
+			if sid, err := rt.approvalBroker.IssueUISession(); err == nil {
+				http.SetCookie(w, &http.Cookie{
+					Name:     approvals.UISessionCookieName,
+					Value:    sid,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteStrictMode,
+				})
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "text/html")
 	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")

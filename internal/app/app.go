@@ -17,6 +17,7 @@ import (
 	"github.com/tinylab/tinylab/internal/api"
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/api/games"
+	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/archivetool"
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
@@ -81,6 +82,9 @@ type App struct {
 	// (MCP Streamable HTTP + /api/harness REST). Always constructed; the
 	// secondary listener (harnessSrv) exists only when harness.port > 0.
 	harnessService *harness.Service
+	// approvalBroker coordinates high-risk UI approval dialogs, active UI
+	// presence (fail-closed), UI sessions, and native WebView2 window tokens.
+	approvalBroker *approval.Broker
 	// harnessSrv/harnessLn are the optional dedicated 127.0.0.1 listener
 	// (harness.port > 0). harnessPortCur tracks the port that is ACTUALLY
 	// listening (0 when not listening) — never pre-assigned before a
@@ -397,6 +401,23 @@ func (a *App) buildComponents() error {
 		StreamTimeoutSec: cfg.Harness.StreamTimeoutSec,
 		Port:             cfg.Harness.Port,
 	})
+	// 在 startHarnessServer 监听次级端口之前完成 approvalBroker 构造与注入，
+	// 根除 harness.port > 0 模式启动瞬间 broker==nil 的竞态窗。
+	petSvc := a.petService
+	a.approvalBroker = approval.NewBroker(approval.BrokerOptions{
+		OnPending: func(req approval.Request) {
+			if petSvc != nil {
+				petSvc.OnApprovalPending("harness", req.ApprovalID)
+			}
+		},
+		OnResolved: func(req approval.Request) {
+			if petSvc != nil {
+				petSvc.OnApprovalResolved("harness", req.ApprovalID)
+			}
+		},
+	})
+	a.harnessService.SetApprovalBroker(a.approvalBroker)
+	a.apiRouter.SetApprovalBroker(a.approvalBroker)
 	a.apiRouter.SetHarness(a.harnessService)
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
 	a.apiRouter.SetLocalEnginesApplyFn(a.applyLocalEnginesConfig)
@@ -520,6 +541,7 @@ func (a *App) Run(hostLoop HostLoopFunc) error {
 		ConsoleURL: fmt.Sprintf("http://%s", a.addr),
 		SM:         a.sm,
 		Pet:        a.petService,
+		Approval:   a.approvalBroker,
 		Quit:       a.shutdownCtx.Done,
 	}
 	hostLoop(hctx)

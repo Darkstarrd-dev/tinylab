@@ -1,3 +1,11 @@
+## 2026-12-25 — Harness Batch 1 高危操作 UI 审批底座与盲审 P0/P1/P2 全量修复
+
+- 新增跨模块共享审批内核 `internal/approval/`（L0~L3 风险分级、128-bit `uiConfirmNonce`、256-bit 原生 `WindowToken`、内存 `uiSessions`、`SetWakeUI` 唤起回调、异步受控 goroutine 执行与 `doneCh`+锁同步彻底消除竞态与提前返回空结果、防 `uiWaiters` 泄露与 `crypto/rand` 错误显式处理）。
+- 新增 Web UI 专用端点 `internal/api/approvals/`（SSE + pending + resolve）：拒绝任意多值 `Authorization` 头、强制同源回环与端口匹配 `Origin`、校验 `tinylab_ui_session` HttpOnly Cookie 或 WebView2 原生 `X-UI-Approval-Token`、SSE 调用 `SetWriteDeadline(0)` 防 300s 断连。
+- Harness 扩展至 52 工具 / 28 错误码：新增 4 审批工具（`approval_list`/`approval_status`/`approval_wait`/`approval_cancel`）与 5 审批错误码，封堵 `provider_create` 私网与 `engine_upsert` `Enabled`/`Host`/`Port`/`AllowedOverrides`/`RequiredPaths`/`HealthCheck` 审批旁路，升级 `SanitizeArgsPreview` 为 JSON 往返深度脱敏，补齐前置存在性/FreeHub 预检、`toolRiskTable` 52 工具精确一致与 `ErrorCodeDocs` 28 错误码精确一致单测守卫，MCP `tools/list` 输出 `riskLevel`/`dynamicRisk`/`annotations`，`GET /api/harness` 与 `/.well-known/ai.json` 暴露审批入口。
+- 生产接线：`approvalBroker` 上移至 `app.buildComponents()`（先于 `startHarnessServer` 消除启动竞态），`host_webview_window.go` 通过 `w.Init` 注入 `window.__tinylabApprovalToken`，`host_webview_tray_i18n.go`/`host_tray_windows.go`/`host_console.go` 接通防抖 `SetWakeUI`，`internal/assistant` 审批通过后注入 `approval.WithBypassApproval(ctx)` 并对齐风险分类与 `approvals` 域。
+- 前端新增 `web/static/app-approval.js`（并在 `auth.js:initApp()` 登录后初始化）：全字段 `escapeHtml` 根除 XSS、对齐 `__getCsrfToken()`/`__tinylabApprovalToken` 与 `credentials: 'same-origin'`、倒计时原地更新不重写 `innerHTML`，扩充 `web/harness-approval.test.js` 全覆盖。
+
 ## 2026-12-25 — Harness 可观测性扩展（44→48 工具 / 10→14 资源）与强制脱敏红线
 
 - 新增 `internal/harness/observability.go`：`monitor_snapshot`（`GET /api/harness/monitor/snapshot`）、`trace_dates`（`GET /api/harness/traces/dates`）、`trace_diagnose`（`GET /api/harness/traces/diagnose`）、`trace_session`（`GET /api/harness/traces/sessions/{sessionKey}`），并新增 `tinylab://monitor/snapshot|inflight` 与 `tinylab://traces/dates|errors` 4 个 MCP 资源。

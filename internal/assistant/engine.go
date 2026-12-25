@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tinylab/tinylab/internal/approval"
 )
 
 const (
@@ -684,6 +686,7 @@ func (e *Engine) executeRegisteredTool(
 	}
 
 	// 1. Policy evaluation & interactive approval gate.
+	execCtx := ctx
 	decision := policy.Evaluate(ctx, spec, args)
 	switch decision.Action {
 	case PolicyDeny:
@@ -767,17 +770,20 @@ func (e *Engine) executeRegisteredTool(
 			})
 			return res
 		}
+		// Assistant 自身已完成用户审批并决定执行工具：为调入 Harness 后端的上下文
+		// 注入进程内绕过标记，避免再次弹出第二道 Harness 审批窗或报 APPROVAL_NO_UI_CLIENT。
+		execCtx = approval.WithBypassApproval(ctx)
 	}
 
 	// 2. BeforeToolCall hooks.
 	for _, h := range hooks {
-		if err := h.BeforeToolCall(ctx, callCtx); err != nil {
+		if err := h.BeforeToolCall(execCtx, callCtx); err != nil {
 			res := ToolResult{
 				OK:    false,
 				Error: &ToolError{Code: "HOOK_BLOCKED", Message: err.Error()},
 			}
 			for _, ah := range hooks {
-				ah.AfterToolCall(ctx, callCtx, &res)
+				ah.AfterToolCall(execCtx, callCtx, &res)
 			}
 			emit(Event{
 				Type: EventToolCallResult,
@@ -789,7 +795,7 @@ func (e *Engine) executeRegisteredTool(
 	}
 
 	// 3. Execute tool via Registry.
-	res := e.reg.Execute(ctx, name, args)
+	res := e.reg.Execute(execCtx, name, args)
 
 	// 4. AfterToolCall hooks (e.g. ResultBudgetHook, AuditLogHook).
 	for _, h := range hooks {

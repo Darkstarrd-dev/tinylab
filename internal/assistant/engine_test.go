@@ -8,6 +8,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/tinylab/tinylab/internal/approval"
+	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/harness"
+	"github.com/tinylab/tinylab/internal/registry"
 )
 
 type scriptedLLM struct {
@@ -320,5 +325,100 @@ func TestProxyLLMClientStreamsThinkAndToolCalls(t *testing.T) {
 	}
 	if resp.RequestID != "req-test-1" || resp.Provider != "mock-prov" {
 		t.Errorf("missing proxy identity headers: reqID=%q prov=%q", resp.RequestID, resp.Provider)
+	}
+}
+
+// TestEngineApprovalBypassesSecondHarnessPopup 验证 P0-4：
+// 1. 外部直接调用 Harness 高危工具仍 100% 受 approval.Broker 强制弹窗保护（无 UI 返回 APPROVAL_NO_UI_CLIENT）；
+// 2. Assistant 自身审批通过后执行同一个高危工具，会自动注入 WithBypassApproval(ctx)，
+//    不会触发第二道 Harness 弹窗或报 APPROVAL_NO_UI_CLIENT。
+func TestEngineApprovalBypassesSecondHarnessPopup(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.Provider{{
+		ID:       "p-ast-del",
+		Name:     "To Delete",
+		Prefix:   "pastdel",
+		BaseURL:  "https://api.example.com/v1",
+		APIType:  "openai",
+		IsActive: true,
+	}}
+	reg := registry.New(cfg)
+	svc := harness.NewService(harness.Deps{Reg: reg})
+	// 挂载无活跃 UI 客户端的 Broker（fail-closed）
+	broker := approval.NewBroker(approval.BrokerOptions{
+		Timeout:       2 * time.Second,
+		UIGracePeriod: 10 * time.Millisecond,
+	})
+	svc.SetApprovalBroker(broker)
+
+	// 1. 外部直接调用 Harness 仍 100% 被审批门控拦截
+	if _, apiErr := svc.CallToolContext(context.Background(), "provider_delete", map[string]any{"id": "p-ast-del"}); apiErr == nil || apiErr.Code != harness.ErrCodeApprovalNoUIClient {
+		t.Fatalf("direct harness call must be gated by approval broker, got %v", apiErr)
+	}
+	if !reg.HasProvider("p-ast-del") {
+		t.Fatal("provider should still exist after blocked direct call")
+	}
+
+	// 2. 通过 Assistant 审批批准后执行同一个高危工具 -> 注入 bypass 成功执行，无二次弹窗
+	astReg := NewRegistry()
+	hp := NewHarnessToolProvider(svc)
+	astReg.RegisterToolProvider(hp)
+	astReg.RegisterResourceProvider(hp)
+
+	llm := &scriptedLLM{
+		steps: []*LLMChatResponse{
+			{
+				ToolCalls: []LLMToolCall{{
+					ID:   "call_discover",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      MetaToolDiscover,
+						Arguments: `{"domain":"providers"}`,
+					},
+				}},
+			},
+			{
+				ToolCalls: []LLMToolCall{{
+					ID:   "call_del",
+					Type: "function",
+					Function: LLMFunctionCall{
+						Name:      "provider_delete",
+						Arguments: `{"id":"p-ast-del"}`,
+					},
+				}},
+			},
+			{Content: "Deleted provider p-ast-del."},
+		},
+	}
+
+	eng := NewEngine(EngineOptions{
+		Registry: astReg,
+		LLM:      llm,
+	})
+
+	approvalTriggered := false
+	summary, err := eng.Run(context.Background(), RunRequest{
+		Model:   "test/model",
+		Message: "Delete provider p-ast-del",
+	}, func(ev Event) {
+		if ev.Type == EventApprovalRequired {
+			approvalTriggered = true
+			aprID, _ := ev.Data["approvalId"].(string)
+			go func() {
+				_ = eng.ResolveApproval(ev.RunID, aprID, true, "confirmed in assistant")
+			}()
+		}
+	})
+	if err != nil {
+		t.Fatalf("Engine.Run failed: %v", err)
+	}
+	if !approvalTriggered {
+		t.Fatal("expected Assistant approval to be triggered for provider_delete")
+	}
+	if summary.Status != "completed" {
+		t.Fatalf("unexpected summary status: %+v", summary)
+	}
+	if reg.HasProvider("p-ast-del") {
+		t.Fatal("expected provider p-ast-del to be deleted after Assistant approval")
 	}
 }

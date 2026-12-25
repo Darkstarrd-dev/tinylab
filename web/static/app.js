@@ -604,15 +604,3 @@ function changeStepper(id, delta) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
-
-
-
-
-
-if (typeof window !== 'undefined' && window.HarnessApproval && typeof window.HarnessApproval.initHarnessApprovalUI === 'function') {
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => window.HarnessApproval.initHarnessApprovalUI());
-  } else {
-    window.HarnessApproval.initHarnessApprovalUI();
-  }
-}

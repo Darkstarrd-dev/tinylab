@@ -1,7 +1,7 @@
 // Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
 // Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
 // SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
-// Service。39 个工具/端点一一映射，另提供 GET /api/harness/schema
+// Service。52 个工具/端点一一映射，另提供 GET /api/harness/schema
 // 自发现与 MCP Resources。
 //
 // 安全红线（违反即返工）：
@@ -1017,6 +1017,7 @@ var ErrorCodeDocs = []ErrorCodeDoc{
 	{ErrCodeUpstreamTimeout, 504, "上游超时"},
 	{ErrCodeInternal, 500, "内部错误"},
 	{ErrCodeEngineControlDisabled, 403, "localEngines.enabled 未启用，仅列表/状态/日志只读"},
+	{ErrCodeEngineDisabled, 403, "单个本地引擎已禁用"},
 	{ErrCodeEngineBusy, 409, "本地引擎互斥组忙或 wait_then_reject 切换被拒绝"},
 	{ErrCodeEngineExternalNotManaged, 409, "停止目标不属于本管理器，绝不 terminate 外部进程"},
 	{ErrCodeEnginePortOccupiedExternal, 409, "目标端口被外部进程占用"},
@@ -1024,4 +1025,9 @@ var ErrorCodeDocs = []ErrorCodeDoc{
 	{ErrCodeEngineStopFailed, 500, "本地引擎停止失败"},
 	{ErrCodeEngineNotReady, 503, "本地引擎健康探活未就绪"},
 	{ErrCodeEnginePreflightFailed, 422, "本地引擎 executable/workingDir/requiredPaths/allowedOverrides preflight 失败"},
+	{ErrCodeApprovalRequired, 409, "高危操作需要 Web UI 弹窗审批"},
+	{ErrCodeApprovalPending, 202, "审批单已提交并等待用户确认，可调用 approval_wait 继续等待"},
+	{ErrCodeApprovalDenied, 403, "用户拒绝执行或调用方已撤销审批"},
+	{ErrCodeApprovalTimeout, 504, "高危操作审批等待超时"},
+	{ErrCodeApprovalNoUIClient, 409, "当前无活跃 Web UI 客户端可确认高危操作（fail-closed）"},
 }

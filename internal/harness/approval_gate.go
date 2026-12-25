@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -48,23 +49,45 @@ type ToolRiskInfo struct {
 	DynamicRisk bool
 }
 
+// toolRiskTable 显式声明全部 52 个 Harness 工具的风险分级，
+// 由单测 TestToolRiskTableMatchesHarnessToolsExact 强制保证与 HarnessTools 100% 精确相等。
 var toolRiskTable = map[string]ToolRiskInfo{
-	// L3_CRITICAL
+	// L3_CRITICAL（新建或改执行/命令/安全配置为 L3，改 Enabled/Host/Port 为 L2，仅改元信息为 L1）
 	"engine_upsert": {RiskLevel: string(approval.RiskCritical), DynamicRisk: true},
 
 	// L2_HIGH
-	"provider_delete":  {RiskLevel: string(approval.RiskHigh)},
-	"key_delete":       {RiskLevel: string(approval.RiskHigh)},
-	"model_delete":     {RiskLevel: string(approval.RiskHigh)},
-	"combo_delete":     {RiskLevel: string(approval.RiskHigh)},
-	"quickslot_delete": {RiskLevel: string(approval.RiskHigh)},
-	"engine_delete":    {RiskLevel: string(approval.RiskHigh)},
-	"engine_start":     {RiskLevel: string(approval.RiskHigh)},
-	"engine_stop":      {RiskLevel: string(approval.RiskHigh)},
-	"engine_stop_all":  {RiskLevel: string(approval.RiskHigh)},
-	"provider_update":  {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
+	"provider_delete":    {RiskLevel: string(approval.RiskHigh)},
+	"key_delete":         {RiskLevel: string(approval.RiskHigh)},
+	"model_delete":       {RiskLevel: string(approval.RiskHigh)},
+	"combo_delete":       {RiskLevel: string(approval.RiskHigh)},
+	"quickslot_delete":   {RiskLevel: string(approval.RiskHigh)},
+	"engine_set_enabled": {RiskLevel: string(approval.RiskHigh)},
+	"engine_delete":      {RiskLevel: string(approval.RiskHigh)},
+	"engine_start":       {RiskLevel: string(approval.RiskHigh)},
+	"engine_stop":        {RiskLevel: string(approval.RiskHigh)},
+	"engine_stop_all":    {RiskLevel: string(approval.RiskHigh)},
 
-	// L0_READ
+	// L1_LOW（动态风险：开启 allowPrivateNetwork 升级为 L2_HIGH）
+	"provider_create": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
+	"provider_update": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
+
+	// L1_LOW（普通写/显式动作）
+	"freehub_claim":     {RiskLevel: string(approval.RiskLow)},
+	"freehub_claim_all": {RiskLevel: string(approval.RiskLow)},
+	"key_add":           {RiskLevel: string(approval.RiskLow)},
+	"key_update":        {RiskLevel: string(approval.RiskLow)},
+	"model_upsert":      {RiskLevel: string(approval.RiskLow)},
+	"model_probe":       {RiskLevel: string(approval.RiskLow)},
+	"model_invoke":      {RiskLevel: string(approval.RiskLow)},
+	"combo_create":      {RiskLevel: string(approval.RiskLow)},
+	"combo_update":      {RiskLevel: string(approval.RiskLow)},
+	"combo_reorder":     {RiskLevel: string(approval.RiskLow)},
+	"quickslot_create":  {RiskLevel: string(approval.RiskLow)},
+	"quickslot_update":  {RiskLevel: string(approval.RiskLow)},
+	"quickslot_reorder": {RiskLevel: string(approval.RiskLow)},
+	"approval_cancel":   {RiskLevel: string(approval.RiskLow)},
+
+	// L0_READ（纯只读查询/等待）
 	"availability_overview": {RiskLevel: string(approval.RiskReadOnly)},
 	"freehub_list":          {RiskLevel: string(approval.RiskReadOnly)},
 	"freehub_balance":       {RiskLevel: string(approval.RiskReadOnly)},
@@ -72,13 +95,19 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	"provider_get":          {RiskLevel: string(approval.RiskReadOnly)},
 	"key_list":              {RiskLevel: string(approval.RiskReadOnly)},
 	"model_list":            {RiskLevel: string(approval.RiskReadOnly)},
-	"combo_list":            {RiskLevel: string(approval.RiskReadOnly)},
-	"quickslot_list":        {RiskLevel: string(approval.RiskReadOnly)},
-	"settings_get":          {RiskLevel: string(approval.RiskReadOnly)},
+	"monitor_snapshot":      {RiskLevel: string(approval.RiskReadOnly)},
+	"trace_dates":           {RiskLevel: string(approval.RiskReadOnly)},
+	"trace_diagnose":        {RiskLevel: string(approval.RiskReadOnly)},
+	"trace_session":         {RiskLevel: string(approval.RiskReadOnly)},
 	"trace_list":            {RiskLevel: string(approval.RiskReadOnly)},
 	"trace_get":             {RiskLevel: string(approval.RiskReadOnly)},
+	"combo_list":            {RiskLevel: string(approval.RiskReadOnly)},
+	"combo_get":             {RiskLevel: string(approval.RiskReadOnly)},
+	"quickslot_list":        {RiskLevel: string(approval.RiskReadOnly)},
+	"quickslot_get":         {RiskLevel: string(approval.RiskReadOnly)},
+	"engine_guide":          {RiskLevel: string(approval.RiskReadOnly)},
+	"engine_config":         {RiskLevel: string(approval.RiskReadOnly)},
 	"engine_list":           {RiskLevel: string(approval.RiskReadOnly)},
-	"engine_get":            {RiskLevel: string(approval.RiskReadOnly)},
 	"engine_status":         {RiskLevel: string(approval.RiskReadOnly)},
 	"engine_logs":           {RiskLevel: string(approval.RiskReadOnly)},
 	"approval_list":         {RiskLevel: string(approval.RiskReadOnly)},
@@ -94,8 +123,25 @@ func ToolRiskProfile(name string) ToolRiskInfo {
 	return ToolRiskInfo{RiskLevel: string(approval.RiskLow)}
 }
 
-// SanitizeArgsPreview 对审批弹窗预览参数做脱敏，严禁泄露任何明文 Key/Token/密码。
+// SanitizeArgsPreview 对审批弹窗预览参数做递归脱敏，严禁泄露任何明文 Key/Token/密码。
+// 先通过 JSON 往返将任意 struct / map[string]string / []string 等类型归一化为通用树，
+// 确保所有嵌套结构体与非 any 映射的敏感字段均无遗漏地被脱敏。
 func SanitizeArgsPreview(v any) any {
+	if v == nil {
+		return nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "<unserializable>"
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return "<unserializable>"
+	}
+	return sanitizeNormalized(normalized)
+}
+
+func sanitizeNormalized(v any) any {
 	switch val := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(val))
@@ -104,13 +150,13 @@ func SanitizeArgsPreview(v any) any {
 				out[k] = "***"
 				continue
 			}
-			out[k] = SanitizeArgsPreview(item)
+			out[k] = sanitizeNormalized(item)
 		}
 		return out
 	case []any:
 		out := make([]any, len(val))
 		for i, item := range val {
-			out[i] = SanitizeArgsPreview(item)
+			out[i] = sanitizeNormalized(item)
 		}
 		return out
 	default:
@@ -120,11 +166,22 @@ func SanitizeArgsPreview(v any) any {
 
 func isSensitiveFieldName(key string) bool {
 	k := strings.ToLower(strings.TrimSpace(key))
-	switch k {
-	case "apikey", "api_key", "key", "password", "token", "secret", "authorization", "uiconfirmnonce", "ui_confirm_nonce", "harness_token":
+	compact := strings.NewReplacer("_", "", "-", "", ".", "").Replace(k)
+	switch compact {
+	case "key", "keys", "apikey", "token", "secret", "password", "pass",
+		"cookie", "cookies", "credential", "credentials",
+		"authorization", "auth", "uiconfirmnonce", "harnesstoken":
 		return true
 	}
-	return strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "token") || strings.Contains(k, "apikey")
+	for _, needle := range []string{
+		"secret", "password", "passphrase", "token", "apikey",
+		"cookie", "credential", "authorization", "uiconfirmnonce", "privatekey",
+	} {
+		if strings.Contains(compact, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // runWithApproval 在必要时将 L2/L3 高危操作提交到共享 ApprovalBroker 等待用户 UI 确认。
@@ -195,6 +252,14 @@ func (s *Service) runWithApproval(ctx context.Context, spec ApprovalSpec, execFn
 
 	switch resolved.Status {
 	case approval.StatusApproved:
+		if execRes != nil && !execRes.Executed {
+			return nil, NewAPIError(ErrCodeApprovalPending, "operation approved and still executing; call approval_wait to retrieve result").
+				WithDetails(map[string]any{
+					"status":     resolved.Status,
+					"approvalId": resolved.ApprovalID,
+					"executing":  true,
+				})
+		}
 		if execRes != nil && execRes.Err != nil {
 			var apiErr *APIError
 			if errors.As(execRes.Err, &apiErr) {

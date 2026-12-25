@@ -261,7 +261,7 @@ func (s *Service) handleProviderCreate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	data, apiErr := s.ProviderCreate(in)
+	data, apiErr := s.ProviderCreateApproved(r.Context(), in, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -807,6 +807,7 @@ func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
 		"schemaEndpoint":       "/api/harness/schema",
 		"rootEndpoint":         "/api/harness",
 		"enginesGuideEndpoint": "/api/harness/engines/guide",
+		"approvalsEndpoint":    "/api/harness/approvals",
 		"authRequired":         authRequired,
 		"auth": map[string]any{
 			"type": "bearer",
@@ -838,6 +839,7 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"enginesGuide": "GET /api/harness/engines/guide（本地引擎自包含使用指南、绑定前缀、profile/overrides 与调用示例）",
 			"combos":       "GET /api/harness/combos",
 			"quickslots":   "GET /api/harness/quickslots",
+			"approvals":    "GET /api/harness/approvals；GET /api/harness/approvals/{id}；POST /api/harness/approvals/{id}/wait|cancel（高危操作审批查询、等待与撤销）",
 			"invoke":       "POST /api/harness/invoke",
 			"probe":        "POST /api/harness/probe",
 		},
@@ -898,7 +900,10 @@ func (s *Service) handleApprovalWait(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		WaitSec int `json:"waitSec"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeHarnessJSONOptional(w, r, &body, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
 	res, apiErr := s.ApprovalWait(r.Context(), chi.URLParam(r, "id"), body.WaitSec)
 	if apiErr != nil {
 		writeErr(w, apiErr)
@@ -911,7 +916,10 @@ func (s *Service) handleApprovalCancel(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	if err := decodeHarnessJSONOptional(w, r, &body, 1); err != nil {
+		writeErr(w, err)
+		return
+	}
 	res, apiErr := s.ApprovalCancel(chi.URLParam(r, "id"), body.Reason)
 	if apiErr != nil {
 		writeErr(w, apiErr)

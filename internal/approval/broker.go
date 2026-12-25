@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const maxUISessions = 256
+
 // BrokerOptions 配置共享审批 Broker 的行为。
 type BrokerOptions struct {
 	Timeout       time.Duration
@@ -31,7 +33,7 @@ type entry struct {
 	expireAt   time.Time
 }
 
-// Broker 协调高危操作审批、活跃 UI 感知、防自批 nonce 校验与单次执行结果缓存。
+// Broker 协调高危操作审批、活跃 UI 感知、防自批 nonce/UI 会话/窗口令牌校验与单次执行结果缓存。
 type Broker struct {
 	mu            sync.Mutex
 	timeout       time.Duration
@@ -45,6 +47,13 @@ type Broker struct {
 	history     map[string]*entry
 	subscribers map[chan Event]struct{}
 	uiWaiters   []chan struct{}
+
+	// WebView2 原生窗口进程内 256-bit 隔离令牌（绝不通过 HTTP 响应下发）。
+	windowToken string
+
+	// 主控制台首页下发的内存有效 UI session 集合（FIFO 淘汰防泄露）。
+	uiSessions     map[string]struct{}
+	uiSessionOrder []string
 }
 
 // NewBroker 创建共享审批 Broker。
@@ -60,6 +69,11 @@ func NewBroker(opts BrokerOptions) *Broker {
 	if opts.ResultTTL <= 0 {
 		opts.ResultTTL = DefaultResultTTL
 	}
+	winTok, err := newRandomHex("", 32)
+	if err != nil {
+		// 遵循 AGENTS.md 约定：crypto/rand 失败属不可恢复安全契约违背
+		panic("approval: crypto/rand failed: " + err.Error())
+	}
 	return &Broker{
 		timeout:       opts.Timeout,
 		uiGracePeriod: opts.UIGracePeriod,
@@ -70,7 +84,69 @@ func NewBroker(opts BrokerOptions) *Broker {
 		pending:       make(map[string]*entry),
 		history:       make(map[string]*entry),
 		subscribers:   make(map[chan Event]struct{}),
+		windowToken:   winTok,
+		uiSessions:    make(map[string]struct{}),
 	}
+}
+
+// SetWakeUI 线程安全地注册或替换无活跃 UI 时的窗口唤起回调。
+func (b *Broker) SetWakeUI(fn func()) {
+	b.mu.Lock()
+	b.onWakeUI = fn
+	b.mu.Unlock()
+}
+
+// WindowToken 返回进程内 256-bit 原生窗口隔离令牌（专供 WebView2 原生脚本注入）。
+func (b *Broker) WindowToken() string {
+	return b.windowToken
+}
+
+// ValidateWindowToken 使用常量时间比对校验原生窗口令牌。
+func (b *Broker) ValidateWindowToken(tok string) bool {
+	if tok == "" || b.windowToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(tok), []byte(b.windowToken)) == 1
+}
+
+// IssueUISession 签发一个新的 256-bit Web UI 会话令牌并登记到内存集合。
+func (b *Broker) IssueUISession() (string, error) {
+	sid, err := newRandomHex("", 32)
+	if err != nil {
+		return "", err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.uiSessions == nil {
+		b.uiSessions = make(map[string]struct{})
+	}
+	b.uiSessions[sid] = struct{}{}
+	b.uiSessionOrder = append(b.uiSessionOrder, sid)
+	for len(b.uiSessionOrder) > maxUISessions {
+		oldest := b.uiSessionOrder[0]
+		b.uiSessionOrder = b.uiSessionOrder[1:]
+		delete(b.uiSessions, oldest)
+	}
+	return sid, nil
+}
+
+// ValidateUISession 校验传入的 Web UI 会话 Cookie 值是否有效。
+func (b *Broker) ValidateUISession(sid string) bool {
+	if sid == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.uiSessions) == 0 {
+		return false
+	}
+	matched := false
+	for k := range b.uiSessions {
+		if subtle.ConstantTimeCompare([]byte(sid), []byte(k)) == 1 {
+			matched = true
+		}
+	}
+	return matched
 }
 
 // Subscribe 注册一个 Web UI SSE 客户端，返回事件通道与取消函数。
@@ -114,6 +190,17 @@ func (b *Broker) broadcastLocked(ev Event) {
 	}
 }
 
+func (b *Broker) removeUIWaiter(waitCh chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, w := range b.uiWaiters {
+		if w == waitCh {
+			b.uiWaiters = append(b.uiWaiters[:i], b.uiWaiters[i+1:]...)
+			return
+		}
+	}
+}
+
 // ensureUIOnline 在无活跃 UI 时尝试唤起桌面窗口并等待宽限期；若仍无 UI 则 fail-closed。
 func (b *Broker) ensureUIOnline(ctx context.Context) error {
 	b.mu.Lock()
@@ -141,11 +228,13 @@ func (b *Broker) ensureUIOnline(ctx context.Context) error {
 	case <-waitCh:
 		return nil
 	case <-timer.C:
+		b.removeUIWaiter(waitCh)
 		if b.ActiveUIClients() > 0 {
 			return nil
 		}
 		return ErrNoUIClient
 	case <-ctx.Done():
+		b.removeUIWaiter(waitCh)
 		return ctx.Err()
 	}
 }
@@ -161,9 +250,17 @@ func (b *Broker) Submit(ctx context.Context, req Request, execFn func(context.Co
 	}
 
 	if req.ApprovalID == "" {
-		req.ApprovalID = newRandomHex("apr", 8)
+		id, err := newRandomHex("apr", 8)
+		if err != nil {
+			return nil, err
+		}
+		req.ApprovalID = id
 	}
-	req.uiConfirmNonce = newRandomHex("", 16)
+	nonce, err := newRandomHex("", 16)
+	if err != nil {
+		return nil, err
+	}
+	req.uiConfirmNonce = nonce
 	now := time.Now()
 	req.Status = StatusPending
 	req.CreatedAt = now.UnixMilli()
@@ -175,13 +272,13 @@ func (b *Broker) Submit(ctx context.Context, req Request, execFn func(context.Co
 		doneCh: make(chan struct{}),
 	}
 
-	e.timer = time.AfterFunc(b.timeout, func() {
-		b.expire(req.ApprovalID)
-	})
-
 	b.mu.Lock()
 	b.cleanupHistoryLocked(now)
 	b.pending[req.ApprovalID] = e
+	// 在写入 b.pending 后再启动超时计时器，避免极短超时下 timer 先于入队触发而漏过期
+	e.timer = time.AfterFunc(b.timeout, func() {
+		b.expire(req.ApprovalID)
+	})
 	uiReq := req.ToUIRequest()
 	b.broadcastLocked(Event{
 		Type:    "approval-required",
@@ -229,6 +326,8 @@ func (b *Broker) expire(approvalID string) {
 }
 
 // Resolve 由 Web UI 提交审批决定；当 checkNonce 为 true 时强制校验 128-bit nonce。
+// 批准且存在 execFn 时，释放锁后在受控 goroutine 中异步执行原操作快照，完成后持锁写入
+// execResult 并关闭 doneCh，从而使 POST /api/approvals/{id}/resolve 立即返回而不阻塞弹窗。
 func (b *Broker) Resolve(approvalID string, approved bool, nonce string, reason string, checkNonce bool) (*Request, error) {
 	b.mu.Lock()
 	e, ok := b.pending[approvalID]
@@ -269,24 +368,31 @@ func (b *Broker) Resolve(approvalID string, approved bool, nonce string, reason 
 	})
 	onResolved := b.onResolved
 	reqCopy := e.req
+	runAsync := approved && e.execFn != nil
+	if !runAsync {
+		close(e.doneCh)
+	}
 	b.mu.Unlock()
 
-	// 在锁外执行受保护的原操作快照（sync.Once 保证至多执行一次），完成后再关闭 doneCh 唤醒等待者
-	if approved && e.execFn != nil {
-		e.execOnce.Do(func() {
-			res, err := e.execFn(context.Background())
-			er := &ExecutionResult{
-				Executed: true,
-				Result:   res,
-				Err:      err,
-			}
-			if err != nil {
-				er.ErrText = err.Error()
-			}
-			e.execResult = er
-		})
+	if runAsync {
+		go func() {
+			defer close(e.doneCh)
+			e.execOnce.Do(func() {
+				res, err := e.execFn(context.Background())
+				er := &ExecutionResult{
+					Executed: true,
+					Result:   res,
+					Err:      err,
+				}
+				if err != nil {
+					er.ErrText = err.Error()
+				}
+				b.mu.Lock()
+				e.execResult = er
+				b.mu.Unlock()
+			})
+		}()
 	}
-	close(e.doneCh)
 
 	if onResolved != nil {
 		onResolved(reqCopy)
@@ -336,21 +442,27 @@ func (b *Broker) Cancel(approvalID string, reason string) (*Request, error) {
 	return &reqCopy, nil
 }
 
-// Wait 阻塞等待审批单进入终态，或达到 waitTimeout / ctx 取消。
+// Wait 阻塞等待审批单进入终态且受保护操作执行完成，或达到 waitTimeout / ctx 取消。
+// 无论记录在 pending 还是已迁入 history，只要 doneCh 尚未关闭都会严格等待，避免提前返回空结果。
 func (b *Broker) Wait(ctx context.Context, approvalID string, waitTimeout time.Duration) (*Request, *ExecutionResult, error) {
 	b.mu.Lock()
 	e, ok := b.pending[approvalID]
 	if !ok {
 		e, ok = b.history[approvalID]
+	}
+	if !ok {
 		b.mu.Unlock()
-		if !ok {
-			return nil, nil, ErrNotFound
-		}
-		cp := e.req
-		return &cp, e.execResult, nil
+		return nil, nil, ErrNotFound
 	}
 	doneCh := e.doneCh
 	b.mu.Unlock()
+
+	// 快路径：若 doneCh 已关闭，直接持锁读取最终结果
+	select {
+	case <-doneCh:
+		return b.snapshotEntry(e)
+	default:
+	}
 
 	if waitTimeout <= 0 {
 		waitTimeout = b.timeout
@@ -360,34 +472,46 @@ func (b *Broker) Wait(ctx context.Context, approvalID string, waitTimeout time.D
 
 	select {
 	case <-doneCh:
-		b.mu.Lock()
-		cp := e.req
-		res := e.execResult
-		b.mu.Unlock()
-		return &cp, res, nil
+		return b.snapshotEntry(e)
 	case <-timer.C:
-		b.mu.Lock()
-		cp := e.req
-		res := e.execResult
-		b.mu.Unlock()
-		return &cp, res, nil
+		return b.snapshotEntry(e)
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
 }
 
-// Get 查询单条审批单状态与执行结果缓存（不含 uiConfirmNonce）。
+func (b *Broker) snapshotEntry(e *entry) (*Request, *ExecutionResult, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	cp, res := snapshotEntryLocked(e)
+	return cp, res, nil
+}
+
+func snapshotEntryLocked(e *entry) (*Request, *ExecutionResult) {
+	cp := e.req
+	if e.execResult != nil {
+		resCopy := *e.execResult
+		return &cp, &resCopy
+	}
+	// 已批准且存在执行回调但尚未执行完成：明确返回 Executed=false 的执行中状态
+	if e.req.Status == StatusApproved && e.execFn != nil {
+		return &cp, &ExecutionResult{Executed: false}
+	}
+	return &cp, nil
+}
+
+// Get 持锁安全查询单条审批单状态与执行结果副本（不含 uiConfirmNonce）。
 func (b *Broker) Get(approvalID string) (*Request, *ExecutionResult, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.cleanupHistoryLocked(time.Now())
 	if e, ok := b.pending[approvalID]; ok {
-		cp := e.req
-		return &cp, e.execResult, true
+		cp, res := snapshotEntryLocked(e)
+		return cp, res, true
 	}
 	if e, ok := b.history[approvalID]; ok {
-		cp := e.req
-		return &cp, e.execResult, true
+		cp, res := snapshotEntryLocked(e)
+		return cp, res, true
 	}
 	return nil, nil, false
 }
@@ -436,12 +560,14 @@ func (b *Broker) cleanupHistoryLocked(now time.Time) {
 	}
 }
 
-func newRandomHex(prefix string, numBytes int) string {
+func newRandomHex(prefix string, numBytes int) (string, error) {
 	buf := make([]byte, numBytes)
-	_, _ = rand.Read(buf)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("approval: crypto/rand failed: %w", err)
+	}
 	h := hex.EncodeToString(buf)
 	if prefix == "" {
-		return h
+		return h, nil
 	}
-	return prefix + "_" + h
+	return prefix + "_" + h, nil
 }

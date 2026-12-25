@@ -1,6 +1,11 @@
 // Package approvals 提供面向 Web UI 的高危操作审批专用端点（SSE + pending + resolve），
-// 严格执行三道防 AI 自我批准防线：拒绝 Authorization 头、校验同源 Origin/Sec-Fetch-Site、
-// 以及 ConstantTimeCompare 校验 128-bit uiConfirmNonce。
+// 执行纵深防 AI 自我批准防线：
+//  1. 拒绝携带任意 Authorization 头的请求（含多值/空首值绕过）；
+//  2. 强制校验同源 Origin（POST /resolve 必传且 scheme/回环主机/端口与 r.Host 精确匹配）
+//     与 Sec-Fetch-Site（若非空必须为 same-origin）；
+//  3. 强制要求有效 tinylab_ui_session HttpOnly Cookie 或 WebView2 原生注入的 256-bit
+//     X-UI-Approval-Token 令牌；
+//  4. resolve 阶段由 Broker 通过 ConstantTimeCompare 校验 128-bit uiConfirmNonce。
 package approvals
 
 import (
@@ -15,6 +20,13 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/approval"
+)
+
+const (
+	// UISessionCookieName 是主控制台入口下发的 HttpOnly/SameSite=Strict UI 会话 Cookie 名。
+	UISessionCookieName = "tinylab_ui_session"
+	// UIApprovalTokenHeader 是桌面 WebView2 原生窗口注入的 256-bit 隔离令牌头名。
+	UIApprovalTokenHeader = "X-UI-Approval-Token"
 )
 
 // Handler 处理 /api/approvals/* 请求。
@@ -38,11 +50,13 @@ func (h *Handler) RegisterRoutes(r chi.Router) {
 }
 
 // securityGuard 执行防 AI 自我批准的前置安全校验：
-// 1. 显式拒绝携带 Authorization 头的请求（彻底隔离 Harness Bearer Token）。
-// 2. 校验 Origin（若非空必须为回环地址）与 Sec-Fetch-Site（若非空必须为 same-origin）。
+// 1. 显式拒绝携带任意 Authorization 头的请求（含多值头/空首值绕过）。
+// 2. 校验 Sec-Fetch-Site（若非空必须为 same-origin）。
+// 3. 校验 Origin：POST /resolve 强制要求非空且与 r.Host 同源回环端口一致；其他方法若非空亦严格校验。
+// 4. 校验必须具备有效 WebView2 X-UI-Approval-Token 或有效 tinylab_ui_session Cookie。
 func (h *Handler) securityGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		if len(r.Header.Values("Authorization")) > 0 {
 			writeJSONError(w, http.StatusForbidden, "authorization header is forbidden on UI approval endpoints")
 			return
 		}
@@ -50,25 +64,90 @@ func (h *Handler) securityGuard(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusForbidden, "cross-site request rejected")
 			return
 		}
-		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" && !isLoopbackOrigin(origin) {
-			writeJSONError(w, http.StatusForbidden, "non-loopback origin rejected")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if r.Method == http.MethodPost {
+			if origin == "" || !isSameOriginLoopback(origin, r.Host) {
+				writeJSONError(w, http.StatusForbidden, "missing or mismatched loopback origin")
+				return
+			}
+		} else if origin != "" && !isSameOriginLoopback(origin, r.Host) {
+			writeJSONError(w, http.StatusForbidden, "non-loopback or mismatched origin rejected")
 			return
 		}
+
+		if h.broker == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "approval broker not initialized")
+			return
+		}
+
+		// 若显式提供 X-UI-Approval-Token，则严格校验该原生窗口令牌（错误不降级）
+		if rawTok := strings.TrimSpace(r.Header.Get(UIApprovalTokenHeader)); rawTok != "" {
+			if !h.broker.ValidateWindowToken(rawTok) {
+				writeJSONError(w, http.StatusForbidden, "invalid ui approval window token")
+				return
+			}
+		} else {
+			cookie, err := r.Cookie(UISessionCookieName)
+			if err != nil || !h.broker.ValidateUISession(cookie.Value) {
+				writeJSONError(w, http.StatusForbidden, "missing or invalid ui session")
+				return
+			}
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
 
-func isLoopbackOrigin(origin string) bool {
+// isSameOriginLoopback 严格校验 Origin 为 http/https 回环地址且端口与请求 Host 完全一致。
+func isSameOriginLoopback(origin, reqHost string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Host == "" {
 		return false
 	}
-	host := u.Hostname()
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if !isLoopbackHostname(u.Hostname()) {
+		return false
+	}
+	originPort := u.Port()
+	if originPort == "" {
+		if u.Scheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+
+	reqHost = strings.TrimSpace(reqHost)
+	if reqHost == "" {
+		return false
+	}
+	reqHostname, reqPort := splitHostPortDefault(reqHost, u.Scheme)
+	if !isLoopbackHostname(reqHostname) {
+		return false
+	}
+	return originPort == reqPort
+}
+
+func isLoopbackHostname(host string) bool {
 	if strings.EqualFold(host, "localhost") {
 		return true
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+func splitHostPortDefault(hostport, scheme string) (string, string) {
+	if h, p, err := net.SplitHostPort(hostport); err == nil {
+		return h, p
+	}
+	// 处理无端口形式（如 "localhost" / "127.0.0.1" / "[::1]"）
+	trimmed := strings.TrimPrefix(strings.TrimSuffix(hostport, "]"), "[")
+	if scheme == "https" {
+		return trimmed, "443"
+	}
+	return trimmed, "80"
 }
 
 func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -86,6 +165,12 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	// 豁免主服务默认 300s WriteTimeout，保持审批长连接不被周期性掐断。
+	if rc := http.NewResponseController(w); rc != nil {
+		_ = rc.SetWriteDeadline(time.Time{})
+	}
 
 	ch, unsub := h.broker.Subscribe()
 	defer unsub()

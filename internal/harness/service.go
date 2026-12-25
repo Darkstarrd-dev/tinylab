@@ -33,8 +33,8 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
-	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/approval"
+	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/proxy"
@@ -772,11 +772,11 @@ func (s *Service) ProviderGet(id string) (*ProviderDTO, *APIError) {
 
 // ProviderPatch 是 provider_update 的部分更新体（nil = 不修改）。
 type ProviderPatch struct {
-	Name             *string `json:"name,omitempty"`
-	Prefix           *string `json:"prefix,omitempty"`
-	BaseURL          *string `json:"baseUrl,omitempty"`
-	APIType          *string `json:"apiType,omitempty"`
-	IsActive         *bool   `json:"isActive,omitempty"`
+	Name                *string `json:"name,omitempty"`
+	Prefix              *string `json:"prefix,omitempty"`
+	BaseURL             *string `json:"baseUrl,omitempty"`
+	APIType             *string `json:"apiType,omitempty"`
+	IsActive            *bool   `json:"isActive,omitempty"`
 	RotationStrategy    *string `json:"rotationStrategy,omitempty"`
 	StickyLimit         *int    `json:"stickyLimit,omitempty"`
 	AllowPrivateNetwork *bool   `json:"allowPrivateNetwork,omitempty"`
@@ -3786,7 +3786,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if err := rebind(&in); err != nil {
 			return nil, err
 		}
-		return s.ProviderCreate(in)
+		return s.ProviderCreateApproved(ctx, in, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "provider_update":
 		id := strArg("id")
 		if id == "" {

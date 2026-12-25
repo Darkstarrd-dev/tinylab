@@ -1,3 +1,9 @@
+## 2026-12-25 — Harness Batch 1 高危操作 UI 审批底座与盲审 P0/P1/P2 全量修复
+
+- 新增跨模块共享审批内核 `internal/approval/{types,broker,broker_test}.go` 与 Web UI 审批端点 `internal/api/approvals/{handler,handler_test}.go`、`internal/api/approvals_session_test.go`；`internal/harness/` 新增 `approval_gate.go`/`approval_wrappers.go`/`approval_gate_test.go`（工具 48→52，错误码 28 个 100% 精确一致，封堵 `provider_create`/`engine_upsert` 审批旁路与 struct/嵌套脱敏，补齐前置预检与 MCP `tools/list` 风险元数据）。
+- 完成生产接线：`internal/app/app.go` 在 `startHarnessServer` 前构造并注入 `approvalBroker`，`host_webview_window.go` 通过 `w.Init` 注入 `window.__tinylabApprovalToken`，`host_webview_tray_i18n.go`/`host_tray_windows.go`/`host_console.go` 接通防抖 `SetWakeUI`，`internal/api/router.go` 在 `serveUI` 下发 `tinylab_ui_session` Cookie，`internal/assistant/{engine,harness_provider}.go` 接线 `WithBypassApproval` 并对齐风险分类与 `approvals` 域。
+- 前端新增 `web/static/app-approval.js`（移至 `auth.js:initApp()` 登录后初始化、全字段防 XSS、对齐 `__getCsrfToken()`/`__tinylabApprovalToken`、原地更新倒计时）与 `web/harness-approval.test.js`。
+
 ## 2026-12-25 — Monitor/Trace/Request Info 统一审计修复、本地脱敏开关与 Harness 可观测性扩展
 
 - 新增 `TraceConfig.RedactSensitive *bool`（默认开，Settings Tracing 弹窗支持关闭用于本地调试）及 `logredact` Cookie/Set-Cookie/CSRF 整值脱敏；Harness 严守不可见/不可改与强制脱敏红线。

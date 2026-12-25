@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/harness"
 )
 
@@ -83,17 +84,32 @@ func TestHarnessProviderCoversAllHarnessTools(t *testing.T) {
 		if spec.Domain == "" {
 			t.Errorf("tool %q has empty domain", ht.Name)
 		}
+		if ht.RiskLevel == string(approval.RiskReadOnly) && spec.Risk != RiskRead {
+			t.Errorf("L0_READ tool %q has risk=%q, want read", ht.Name, spec.Risk)
+		}
+		if (ht.RiskLevel == string(approval.RiskHigh) || ht.RiskLevel == string(approval.RiskCritical)) && spec.Risk != RiskDestructive {
+			t.Errorf("high-risk tool %q (%s) has risk=%q, want destructive", ht.Name, ht.RiskLevel, spec.Risk)
+		}
+		if ht.RiskLevel == string(approval.RiskLow) && spec.Risk != RiskWrite && spec.Risk != RiskAction {
+			t.Errorf("L1_LOW tool %q (%s) has risk=%q, want write or action", ht.Name, ht.REST.Method, spec.Risk)
+		}
 		if ht.REST.Method == http.MethodDelete && spec.Risk != RiskDestructive {
 			t.Errorf("DELETE tool %q has risk=%q, want destructive", ht.Name, spec.Risk)
 		}
 		if ht.REST.Method == http.MethodGet && spec.Risk != RiskRead {
 			t.Errorf("GET tool %q has risk=%q, want read", ht.Name, spec.Risk)
 		}
-		if ht.REST.Method != http.MethodGet && ht.REST.Method != http.MethodDelete {
-			if spec.Risk != RiskWrite && spec.Risk != RiskAction {
-				t.Errorf("mutating tool %q (%s) has risk=%q, want write or action", ht.Name, ht.REST.Method, spec.Risk)
-			}
+	}
+
+	// 验证 P0-4：approval_* 归入 approvals 域，且 approval_list/status/wait 均为只读
+	for _, tn := range []string{"approval_list", "approval_status", "approval_wait"} {
+		sp, ok := byName[tn]
+		if !ok || sp.Domain != "approvals" || sp.Risk != RiskRead || !sp.ReadOnly {
+			t.Fatalf("%s spec unexpected (want domain=approvals, risk=read, readOnly=true): %+v", tn, sp)
 		}
+	}
+	if sp, ok := byName["approval_cancel"]; !ok || sp.Domain != "approvals" || sp.Risk != RiskWrite || sp.ReadOnly {
+		t.Fatalf("approval_cancel spec unexpected: %+v", sp)
 	}
 
 	if ms, ok := byName["monitor_snapshot"]; !ok || ms.Domain != "monitor" || !ms.CoreDirect || ms.Risk != RiskRead {

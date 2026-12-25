@@ -4,6 +4,7 @@ package main
 
 import (
 	"sync"
+	"time"
 
 	"fyne.io/systray"
 	"github.com/tinylab/tinylab/internal/app"
@@ -30,6 +31,9 @@ func addWebviewMenuItem(hctx *app.HostContext) interface{} {
 	trayWebviewItem = mToggle
 	go runWebviewToggleLoop(hctx, mToggle)
 	hotkey.SetActionHandler(hotkey.ActionOpenConsole, func() { toggleConsoleWindow(hctx) })
+	if hctx.Approval != nil {
+		hctx.Approval.SetWakeUI(func() { wakeConsoleWindow(hctx) })
+	}
 	applyTrayLang(currentTrayLang())
 	go func() {
 		<-hctx.Quit()
@@ -62,6 +66,32 @@ func toggleConsoleWindow(hctx *app.HostContext) {
 		hctx.Logger.Info("console toggle: opening console window")
 		go openWebviewWindow(hctx)
 	}
+}
+
+var (
+	wakeConsoleMu   sync.Mutex
+	wakeConsoleLast time.Time
+)
+
+// wakeConsoleWindow 在无活跃 UI 客户端收到高危审批请求时唤起主控制台窗口（带 3s 防抖）：
+// 若无打开窗口则拉起 WebView2 控制台，若已有窗口则还原置前。
+func wakeConsoleWindow(hctx *app.HostContext) {
+	wakeConsoleMu.Lock()
+	now := time.Now()
+	if now.Sub(wakeConsoleLast) < 3*time.Second {
+		wakeConsoleMu.Unlock()
+		return
+	}
+	wakeConsoleLast = now
+	wakeConsoleMu.Unlock()
+
+	if hasAnyWebview() {
+		hctx.Logger.Info("approval wake UI: bringing existing console window to front")
+		bringFirstWebviewToFront()
+		return
+	}
+	hctx.Logger.Info("approval wake UI: opening WebView2 console window for high-risk confirmation")
+	go openWebviewWindow(hctx)
 }
 
 // onWebviewCountChanged refreshes tray labels after a console window opened or
