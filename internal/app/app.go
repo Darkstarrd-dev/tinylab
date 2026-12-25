@@ -375,6 +375,10 @@ func (a *App) buildComponents() error {
 	if a.localEngineManager != nil {
 		localEngineView, _ = a.localEngineManager.(harness.LocalEngineView)
 	}
+	var saveStateFn func()
+	if a.stateManager != nil {
+		saveStateFn = a.stateManager.ScheduleWrite
+	}
 	a.harnessService = harness.NewService(harness.Deps{
 		Reg:          a.reg,
 		Selector:     a.selector,
@@ -389,6 +393,7 @@ func (a *App) buildComponents() error {
 			defer a.harnessSaveMu.Unlock()
 			return config.Save(a.configPath, c)
 		},
+		SaveState:           saveStateFn,
 		FreeHub:             newFreeHubView(a.jethubManager),
 		LocalEngine:         localEngineView,
 		LocalEnginesApplyFn: a.applyLocalEnginesConfig,

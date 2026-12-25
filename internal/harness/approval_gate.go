@@ -75,6 +75,8 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	// L1_LOW（动态风险：开启 allowPrivateNetwork 升级为 L2_HIGH）
 	"provider_create": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
 	"provider_update": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
+	// L1_LOW（动态风险：allowPrivate 或 useProxy 为 true 时受 readOnly 拦截并升级为 L2_HIGH）
+	"provider_validate": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
 
 	// L1_LOW（普通写/显式动作）
 	"freehub_claim":         {RiskLevel: string(approval.RiskLow)},
@@ -103,7 +105,6 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	"freehub_balance":       {RiskLevel: string(approval.RiskReadOnly)},
 	"provider_list":         {RiskLevel: string(approval.RiskReadOnly)},
 	"provider_get":          {RiskLevel: string(approval.RiskReadOnly)},
-	"provider_validate":     {RiskLevel: string(approval.RiskReadOnly)},
 	"key_list":              {RiskLevel: string(approval.RiskReadOnly)},
 	"key_state":             {RiskLevel: string(approval.RiskReadOnly)},
 	"model_list":            {RiskLevel: string(approval.RiskReadOnly)},

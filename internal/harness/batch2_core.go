@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -78,8 +79,12 @@ func (s *Service) ProviderReorder(id string, targetIndex int) (map[string]any, *
 	if id == "" {
 		return nil, NewAPIError(ErrCodeValidation, "provider id is required")
 	}
-	if _, ok := s.deps.Reg.GetProvider(id); !ok {
+	p, ok := s.deps.Reg.GetProvider(id)
+	if !ok {
 		return nil, NewAPIError(ErrCodeNotFound, "provider "+id+" not found")
+	}
+	if err := s.checkFreeHubWrite(*p); err != nil {
+		return nil, err
 	}
 	if err := s.deps.Reg.ReorderProvider(id, targetIndex); err != nil {
 		return nil, NewAPIError(ErrCodeValidation, err.Error())
@@ -99,6 +104,7 @@ func (s *Service) ProviderReorder(id string, targetIndex int) (map[string]any, *
 }
 
 // ProviderValidate 校验未落盘的 Provider 配置连通性（不写入配置、不回显明文 apiKey）。
+// REST/MCP 对外入口必须通过 ProviderValidateApproved 调用以执行动态风险审批与 readOnly 守卫。
 func (s *Service) ProviderValidate(ctx context.Context, req ProviderValidateRequest) (*ProviderValidateResponse, *APIError) {
 	baseURL := strings.TrimSpace(req.BaseURL)
 	apiKey := req.APIKey
@@ -109,14 +115,26 @@ func (s *Service) ProviderValidate(ctx context.Context, req ProviderValidateRequ
 		return nil, NewAPIError(ErrCodeValidation, "baseUrl must be an http(s) URL")
 	}
 
+	ok, release := s.acquireSlot()
+	if !ok {
+		return nil, NewAPIError(ErrCodeRateLimited, "too many concurrent probe/invoke operations")
+	}
+	defer release()
+
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
 	modelsURL := urlutil.BuildUpstreamURL(baseURL, "/v1/models")
-	if u, err := outbound.ValidateURL(modelsURL); err != nil {
+	u, err := outbound.ValidateURL(modelsURL)
+	if err != nil {
 		return &ProviderValidateResponse{
 			Valid: false,
 			Error: "blocked baseUrl: " + redactSecret(err.Error(), apiKey),
 		}, nil
-	} else if !req.UseProxy {
-		if err := (outbound.Policy{AllowPrivate: req.AllowPrivate}).CheckHost(ctx, u.Hostname()); err != nil {
+	}
+	// 即使开启 useProxy，只要未显式允许私网，也必须对目标主机执行私网/回环拦截。
+	if !req.AllowPrivate {
+		if err := (outbound.Policy{AllowPrivate: false}).CheckHost(probeCtx, u.Hostname()); err != nil {
 			return &ProviderValidateResponse{
 				Valid: false,
 				Error: "blocked baseUrl: " + redactSecret(err.Error(), apiKey),
@@ -128,9 +146,6 @@ func (s *Service) ProviderValidate(ctx context.Context, req ProviderValidateRequ
 		UseProxy:            req.UseProxy,
 		AllowPrivateNetwork: req.AllowPrivate,
 	})
-
-	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 
 	httpReq, err := http.NewRequestWithContext(probeCtx, http.MethodGet, modelsURL, nil)
 	if err != nil {
@@ -208,13 +223,32 @@ func (s *Service) ProviderValidate(ctx context.Context, req ProviderValidateRequ
 	}, nil
 }
 
+// validationHTTPClient 构建 provider_validate 专用客户端：
+//   - 直连路径强制走 outbound.Policy.Client()（DialContext IP 钉选 + CheckRedirect 逐跳重检）；
+//   - 代理路径复用 Proxy.ManagementClient 的 Transport，并挂载 CheckRedirect 逐跳重检与 15s 超时。
 func (s *Service) validationHTTPClient(p config.Provider) *http.Client {
-	if s.deps.Proxy != nil {
+	return s.outboundHTTPClient(p, p.AllowPrivateNetwork, 15*time.Second)
+}
+
+// speedTestHTTPClient 构建 combo_speed_test 专用客户端：
+// 不设 15s 短硬截断（Timeout=0，由单模型 30s modelCtx 与总 60s probeCtx 驱动），
+// 且直连路径严格遵守 outbound.Policy 私网策略与重定向/DNS-Rebinding 防护。
+func (s *Service) speedTestHTTPClient(p config.Provider) *http.Client {
+	return s.outboundHTTPClient(p, p.PrivateNetworkAllowed(), 0)
+}
+
+func (s *Service) outboundHTTPClient(p config.Provider, allowPrivate bool, timeout time.Duration) *http.Client {
+	policy := outbound.Policy{AllowPrivate: allowPrivate, Timeout: timeout}
+	if p.UseProxy && s.deps.Proxy != nil {
 		if c := s.deps.Proxy.ManagementClient(p); c != nil {
-			return c
+			return &http.Client{
+				Transport:     c.Transport,
+				Timeout:       timeout,
+				CheckRedirect: policy.CheckRedirect(),
+			}
 		}
 	}
-	return &http.Client{Timeout: 15 * time.Second}
+	return policy.Client()
 }
 
 func localEngineBaseURL(spec config.EngineSpec) string {
@@ -269,19 +303,28 @@ func (s *Service) ProviderBindLocalEngine(providerID, engineID string) (map[stri
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	if s.deps.SaveConfig == nil {
+		return nil, NewAPIError(ErrCodeInternal, "config persistence is not wired")
+	}
+	// 在 cfg 深拷贝副本内原子合并 Providers 与 LocalEngines 更新，落盘成功后再 Reload。
 	cfg := s.deps.Reg.Config()
 	if p.BaseURL == "" {
-		p.BaseURL = localEngineBaseURL(spec)
-		s.deps.Reg.UpdateProvider(providerID, *p)
-		cfg = s.deps.Reg.Config()
-		spec = cfg.LocalEngines.Engines[engineID]
+		baseURL := localEngineBaseURL(spec)
+		for i := range cfg.Providers {
+			if cfg.Providers[i].ID == providerID {
+				cfg.Providers[i].BaseURL = baseURL
+				break
+			}
+		}
 	}
+	if cfg.LocalEngines.Engines == nil {
+		cfg.LocalEngines.Engines = make(map[string]config.EngineSpec)
+	}
+	spec = cfg.LocalEngines.Engines[engineID]
 	spec.ProviderID = providerID
 	cfg.LocalEngines.Engines[engineID] = spec
-	if s.deps.SaveConfig != nil {
-		if err := s.deps.SaveConfig(&cfg); err != nil {
-			return nil, NewAPIError(ErrCodeInternal, "failed to save config: "+err.Error())
-		}
+	if err := s.deps.SaveConfig(&cfg); err != nil {
+		return nil, NewAPIError(ErrCodeInternal, "failed to save config: "+err.Error())
 	}
 	s.deps.Reg.Reload(&cfg)
 	if s.deps.LocalEnginesApplyFn != nil {
@@ -293,7 +336,7 @@ func (s *Service) ProviderBindLocalEngine(providerID, engineID string) (map[stri
 	return map[string]any{
 		"ok":              true,
 		"localEngineId":   engineID,
-		"restartRequired": true,
+		"restartRequired": s.deps.LocalEnginesApplyFn == nil,
 		"provider":        dto,
 	}, nil
 }
@@ -370,7 +413,13 @@ func (s *Service) KeyState(providerID, keyID string) (*KeyStateDTO, *APIError) {
 	if !ks.LastUsedAt.IsZero() {
 		out.LastUsedAt = ks.LastUsedAt.Format(time.RFC3339)
 	}
-	for m, t := range ks.ModelLocks {
+	models := make([]string, 0, len(ks.ModelLocks))
+	for m := range ks.ModelLocks {
+		models = append(models, m)
+	}
+	sort.Strings(models)
+	for _, m := range models {
+		t := ks.ModelLocks[m]
 		out.ModelLocks[m] = t.Format(time.RFC3339)
 		st := ks.ModelStatus[m]
 		if st == "" {
@@ -381,9 +430,10 @@ func (s *Service) KeyState(providerID, keyID string) (*KeyStateDTO, *APIError) {
 			active = false
 		}
 		if errMsg, exists := ks.ModelErrors[m]; exists {
-			out.ModelErrors[m] = redactSecret(errMsg, k.Key)
-			if out.LastError == "" {
-				out.LastError = redactSecret(errMsg, k.Key)
+			redacted := redactSecret(errMsg, k.Key)
+			out.ModelErrors[m] = redacted
+			if out.LastError == "" && redacted != "" {
+				out.LastError = redacted
 			}
 		}
 	}
@@ -410,16 +460,25 @@ func (s *Service) KeyActivate(providerID, keyID string) (map[string]any, *APIErr
 	if err := s.checkFreeHubWrite(*p); err != nil {
 		return nil, err
 	}
-	if _, ok := findProviderKey(p, keyID); !ok {
+	k, ok := findProviderKey(p, keyID)
+	if !ok {
 		return nil, NewAPIError(ErrCodeNotFound, "key "+keyID+" not found on provider "+providerID)
 	}
+	if !k.IsActive {
+		return nil, NewAPIError(ErrCodeValidation, "key "+keyID+" is disabled and cannot be activated")
+	}
+	clearedState := false
 	if ks := s.deps.Reg.GetKeyState(providerID, keyID); ks != nil {
 		ks.Lock()
+		clearedState = ks.BackoffLevel != 0 || len(ks.ModelLocks) > 0 || len(ks.ModelStatus) > 0 || len(ks.ModelErrors) > 0
 		ks.BackoffLevel = 0
 		ks.ModelLocks = make(map[string]time.Time)
 		ks.ModelStatus = make(map[string]string)
 		ks.ModelErrors = make(map[string]string)
 		ks.Unlock()
+	}
+	if clearedState && s.deps.SaveState != nil {
+		s.deps.SaveState()
 	}
 	if s.deps.Selector != nil {
 		s.deps.Selector.SetManualKey(providerID, keyID)
@@ -448,6 +507,38 @@ func (s *Service) ComboCleanup() (map[string]any, *APIError) {
 	}
 	s.logf("combos cleaned up: removed=%d", removed)
 	return map[string]any{"ok": true, "removed": removed}, nil
+}
+
+// redactComboSpeedResults 对测速结果中的错误文本执行防御性密钥脱敏，
+// 防止任意历史缓存或上游异常回显明文 API Key。
+func (s *Service) redactComboSpeedResults(results []combos.ComboSpeedTestResult) []combos.ComboSpeedTestResult {
+	if len(results) == 0 {
+		return results
+	}
+	var secrets []string
+	if s.deps.Reg != nil {
+		for _, p := range s.deps.Reg.ListProviders() {
+			for _, k := range p.Keys {
+				if k.Key != "" {
+					secrets = append(secrets, k.Key)
+				}
+			}
+		}
+	}
+	out := make([]combos.ComboSpeedTestResult, len(results))
+	copy(out, results)
+	if len(secrets) == 0 {
+		return out
+	}
+	for i := range out {
+		if out[i].Error == "" {
+			continue
+		}
+		for _, secret := range secrets {
+			out[i].Error = redactSecret(out[i].Error, secret)
+		}
+	}
+	return out
 }
 
 // ComboSpeedTest 复用 internal/api/combos 的并发测速实现，按结果重排 Combo 模型并持久化。
@@ -481,7 +572,7 @@ func (s *Service) ComboSpeedTest(ctx context.Context, comboID string) (*combos.C
 			s.deps.Reg.Reload(cfg)
 			return nil
 		},
-		ManagementClient: s.validationHTTPClient,
+		ManagementClient: s.speedTestHTTPClient,
 	}, comboID, nil, nil)
 	if err != nil {
 		switch status {
@@ -489,10 +580,13 @@ func (s *Service) ComboSpeedTest(ctx context.Context, comboID string) (*combos.C
 			return nil, NewAPIError(ErrCodeNotFound, err.Error())
 		case http.StatusBadRequest:
 			return nil, NewAPIError(ErrCodeValidation, err.Error())
+		case http.StatusRequestTimeout:
+			return nil, NewAPIError(ErrCodeUpstreamTimeout, err.Error())
 		default:
 			return nil, NewAPIError(ErrCodeInternal, err.Error())
 		}
 	}
+	summary.Results = s.redactComboSpeedResults(summary.Results)
 	return summary, nil
 }
 
@@ -505,7 +599,7 @@ func (s *Service) ComboSpeedResults(comboID string) (map[string]any, *APIError) 
 	if !s.deps.Reg.HasCombo(comboID) {
 		return nil, NewAPIError(ErrCodeNotFound, "combo "+comboID+" not found")
 	}
-	results := combos.GetComboSpeedResults(comboID)
+	results := s.redactComboSpeedResults(combos.GetComboSpeedResults(comboID))
 	if len(results) == 0 {
 		return map[string]any{"comboId": comboID, "results": nil}, nil
 	}
@@ -665,7 +759,7 @@ func (s *Service) handleProviderValidate(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err)
 		return
 	}
-	data, apiErr := s.ProviderValidate(r.Context(), req)
+	data, apiErr := s.ProviderValidateApproved(r.Context(), req, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return

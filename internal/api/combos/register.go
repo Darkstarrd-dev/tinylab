@@ -186,10 +186,24 @@ func RunComboSpeedTest(ctx context.Context, deps SpeedTestDeps, comboID string, 
 		wg.Add(1)
 		go func(idx int, input comboSpeedTestInput) {
 			defer wg.Done()
-			sem <- struct{}{}
+			// 信号量等待响应取消，防止调用方取消后 goroutine 卡死。
+			select {
+			case sem <- struct{}{}:
+			case <-probeCtx.Done():
+				ch <- resultWithIndex{idx: idx, result: ComboSpeedTestResult{
+					FullId:     input.fullId,
+					ProviderId: input.provider.ID,
+					Ok:         false,
+					Error:      redactComboSecret(probeCtx.Err().Error(), input.key.Key),
+				}}
+				return
+			}
 			defer func() { <-sem }()
+			// 单模型探测上下文受 speedTestMaxSec(30s) 与总预算 probeCtx(60s) 共同约束。
+			modelCtx, modelCancel := context.WithTimeout(probeCtx, speedTestMaxSec*time.Second)
+			defer modelCancel()
 			chatURL := urlutil.BuildUpstreamURL(input.provider.BaseURL, "/v1/chat/completions")
-			res := probeComboModelWithDeps(probeCtx, deps, input, chatURL)
+			res := probeComboModelWithDeps(modelCtx, deps, input, chatURL)
 			ch <- resultWithIndex{idx: idx, result: res}
 		}(i, in)
 	}
@@ -233,25 +247,61 @@ func RunComboSpeedTest(ctx context.Context, deps SpeedTestDeps, comboID string, 
 		return ri.LatencyMs < rj.LatencyMs
 	})
 
+	// 若调用方已取消/超时，绝不写缓存或将未测完的正常模型误标禁用写回 config.yaml。
+	if ctx.Err() != nil {
+		return nil, http.StatusRequestTimeout, ctx.Err()
+	}
+
+	// 防 TOCTOU：写回前重新读取最新 Combo；若期间已被删除则中止且不污染缓存。
+	latestCombo, ok := deps.Reg.GetComboByID(comboID)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("combo not found")
+	}
+
 	comboSpeedCache.mu.Lock()
 	comboSpeedCache.results[comboID] = append([]ComboSpeedTestResult{}, results...)
 	comboSpeedCache.mu.Unlock()
 
-	newModels := make([]string, 0, len(combo.Models))
-	newDisabledModels := make([]string, 0, len(combo.DisabledModels))
+	latestEnabled := make(map[string]bool, len(latestCombo.Models))
+	for _, m := range latestCombo.Models {
+		latestEnabled[m] = true
+	}
+	latestDisabled := make(map[string]bool, len(latestCombo.DisabledModels))
+	for _, m := range latestCombo.DisabledModels {
+		latestDisabled[m] = true
+	}
+	seenTested := make(map[string]bool, len(results))
+
+	newModels := make([]string, 0, len(latestCombo.Models))
+	newDisabledModels := make([]string, 0, len(latestCombo.DisabledModels))
 	for _, res := range results {
+		seenTested[res.FullId] = true
+		if !latestEnabled[res.FullId] && !latestDisabled[res.FullId] {
+			continue
+		}
 		if !res.Ok {
 			newDisabledModels = append(newDisabledModels, res.FullId)
 		} else {
 			newModels = append(newModels, res.FullId)
 		}
 	}
+	// 保留测速期间并发新增的模型，避免覆盖丢失。
+	for _, m := range latestCombo.Models {
+		if !seenTested[m] {
+			newModels = append(newModels, m)
+		}
+	}
+	for _, m := range latestCombo.DisabledModels {
+		if !seenTested[m] {
+			newDisabledModels = append(newDisabledModels, m)
+		}
+	}
 
 	deps.Reg.UpdateCombo(comboID, config.Combo{
-		Name:           combo.Name,
-		Strategy:       combo.Strategy,
+		Name:           latestCombo.Name,
+		Strategy:       latestCombo.Strategy,
 		Models:         newModels,
-		Disabled:       combo.Disabled,
+		Disabled:       latestCombo.Disabled,
 		DisabledModels: newDisabledModels,
 	})
 	summary := &ComboSpeedTestSummary{
@@ -268,13 +318,13 @@ func RunComboSpeedTest(ctx context.Context, deps SpeedTestDeps, comboID string, 
 		if err := deps.SaveConfigAndReload(&cfg); err != nil {
 			summary.Warning = fmt.Sprintf("speed test completed but failed to persist: %v", err)
 			if deps.Logger != nil {
-				deps.Logger.Error("SPEED-TEST %s | %s", combo.Name, summary.Warning)
+				deps.Logger.Error("SPEED-TEST %s | %s", latestCombo.Name, summary.Warning)
 			}
 			return summary, http.StatusOK, nil
 		}
 	}
 	if deps.Logger != nil {
-		deps.Logger.Info("SPEED-TEST %s | ok=%d fail=%d total=%d | saved %d models", combo.Name, okCount, failCount, len(results), len(newModels))
+		deps.Logger.Info("SPEED-TEST %s | ok=%d fail=%d total=%d | saved %d models", latestCombo.Name, okCount, failCount, len(results), len(newModels))
 	}
 	return summary, http.StatusOK, nil
 }
@@ -470,6 +520,14 @@ func fullSortedOrder(results []comboSpeedTestResult) []string {
 	return out
 }
 
+// redactComboSecret 将文本中的明文 API Key 替换为 ***，防止上游回显或网络错误泄露密钥。
+func redactComboSecret(s, secret string) string {
+	if s == "" || secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, secret, "***")
+}
+
 // probeComboModelWithDeps performs a single streaming probe against one model,
 // measuring its output speed. Used by both Web UI SSE and Harness API.
 func probeComboModelWithDeps(ctx context.Context, deps SpeedTestDeps, input comboSpeedTestInput, chatURL string) ComboSpeedTestResult {
@@ -488,18 +546,18 @@ func probeComboModelWithDeps(ctx context.Context, deps SpeedTestDeps, input comb
 	}
 	bodyBytes, _ := json.Marshal(bodyMap)
 	if u, err := outbound.ValidateURL(chatURL); err != nil {
-		res.Error = "blocked url: " + err.Error()
+		res.Error = "blocked url: " + redactComboSecret(err.Error(), input.key.Key)
 		return res
 	} else if !input.provider.UseProxy {
 		if err := (outbound.Policy{AllowPrivate: input.provider.PrivateNetworkAllowed()}).CheckHost(ctx, u.Hostname()); err != nil {
-			res.Error = "blocked url: " + err.Error()
+			res.Error = "blocked url: " + redactComboSecret(err.Error(), input.key.Key)
 			return res
 		}
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, "POST", chatURL, bytes.NewReader(bodyBytes))
 	if err != nil {
-		res.Error = err.Error()
+		res.Error = redactComboSecret(err.Error(), input.key.Key)
 		return res
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
@@ -511,10 +569,16 @@ func probeComboModelWithDeps(ctx context.Context, deps SpeedTestDeps, input comb
 		deps.Logger.Debug("SPEED-TEST SEND %s/%s | url=%s", input.provider.Name, input.modelId, chatURL)
 	}
 
-	client := &http.Client{Timeout: speedTestTotalMaxSec * time.Second}
+	var client *http.Client
 	if deps.ManagementClient != nil {
-		if c := deps.ManagementClient(*input.provider); c != nil {
-			client = c
+		client = deps.ManagementClient(*input.provider)
+	}
+	if client == nil {
+		if !input.provider.UseProxy {
+			// 直连默认走 outbound.Policy（IP 钉选 + 重定向校验），超时交由 modelCtx/probeCtx 驱动。
+			client = (outbound.Policy{AllowPrivate: input.provider.PrivateNetworkAllowed()}).Client()
+		} else {
+			client = &http.Client{Timeout: speedTestTotalMaxSec * time.Second}
 		}
 	}
 	traceID := "probe:combo:provider=" + input.provider.ID + ":model=" + input.modelId + ":key=" + input.key.ID
@@ -522,21 +586,24 @@ func probeComboModelWithDeps(ctx context.Context, deps SpeedTestDeps, input comb
 	t0 := time.Now()
 	resp, err := client.Do(httpReq)
 	if err != nil {
+		errMsg := redactComboSecret(err.Error(), input.key.Key)
 		if deps.Logger != nil {
-			deps.Logger.Error("SPEED-TEST ERR %s/%s | %v", input.provider.Name, input.modelId, err)
+			deps.Logger.Error("SPEED-TEST ERR %s/%s | %s", input.provider.Name, input.modelId, errMsg)
 		}
 		if deps.TraceMgmtCall != nil {
-			deps.TraceMgmtCall(traceID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, 0, nil, nil, err.Error(), time.Since(t0).Milliseconds())
+			deps.TraceMgmtCall(traceID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, 0, nil, nil, errMsg, time.Since(t0).Milliseconds())
 		}
-		res.Error = err.Error()
+		res.Error = errMsg
 		res.LatencyMs = time.Since(t0).Milliseconds()
 		return res
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errBody, _ := io.ReadAll(resp.Body)
+		// 限制错误体读取上限为 4096 字节，防止异常上游触发 OOM。
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		errMsg := strings.TrimSpace(string(errBody))
+		// 先脱敏再截断，避免密钥刚好跨截断边界泄露前半段。
+		errMsg := redactComboSecret(strings.TrimSpace(string(errBody)), input.key.Key)
 		if len(errMsg) > 500 {
 			errMsg = errMsg[:500]
 		}

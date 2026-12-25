@@ -554,8 +554,68 @@ func (s *Service) EngineStopAllApproved(ctx context.Context, opts ApprovalWaitOp
 }
 
 // ---------------------------------------------------------------------------
-// Batch 2 新增 L2_HIGH 审批包装函数（REST 与 MCP 双入口共用）
+// Batch 2 新增审批包装函数（REST 与 MCP 双入口共用）
 // ---------------------------------------------------------------------------
+
+// ProviderValidateApproved 带动态风险审批门控的 ProviderValidate：
+//   - 当 req.AllowPrivate == true 或 req.UseProxy == true 时：
+//     1. 先检查 readOnly（harness.readOnly == true 返回 403 READ_ONLY_MODE）；
+//     2. 动态升级为 L2_HIGH 强制 UI 弹窗审批；
+//     3. 审批单 ArgsPreview 显式将 apiKey 脱敏为 "***"，绝不暴露明文。
+//   - 纯公网直连（!AllowPrivate && !UseProxy）维持 L1_LOW 低危无需弹窗，仍受严格 SSRF 防护。
+func (s *Service) ProviderValidateApproved(ctx context.Context, req ProviderValidateRequest, opts ApprovalWaitOptions) (any, *APIError) {
+	baseURL := strings.TrimSpace(req.BaseURL)
+	if baseURL == "" || strings.TrimSpace(req.APIKey) == "" {
+		return nil, NewAPIError(ErrCodeValidation, "baseUrl and apiKey are required")
+	}
+	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+		return nil, NewAPIError(ErrCodeValidation, "baseUrl must be an http(s) URL")
+	}
+
+	risk := approval.RiskLow
+	summary := fmt.Sprintf("校验公网 Provider %s 连通性", baseURL)
+	if req.AllowPrivate || req.UseProxy {
+		if err := s.checkWritable(); err != nil {
+			return nil, err
+		}
+		risk = approval.RiskHigh
+		var flags []string
+		if req.AllowPrivate {
+			flags = append(flags, "allowPrivate=true")
+		}
+		if req.UseProxy {
+			flags = append(flags, "useProxy=true")
+		}
+		summary = fmt.Sprintf("校验 Provider %s 连通性（%s）", baseURL, strings.Join(flags, ", "))
+	}
+
+	// 显式脱敏 apiKey，不依赖下游兜底，确保审批卡片与规范哈希均不含明文密钥。
+	preview := map[string]any{
+		"baseUrl":      baseURL,
+		"apiKey":       "***",
+		"modelId":      strings.TrimSpace(req.ModelID),
+		"useProxy":     req.UseProxy,
+		"allowPrivate": req.AllowPrivate,
+	}
+	reqCopy := req
+	reqCopy.BaseURL = baseURL
+
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "provider_validate",
+		Domain:      "providers",
+		Risk:        risk,
+		Summary:     summary,
+		Target:      baseURL,
+		ArgsPreview: preview,
+		WaitOpts:    opts,
+	}, func(execCtx context.Context) (any, error) {
+		res, apiErr := s.ProviderValidate(execCtx, reqCopy)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
+}
 
 // ProviderBindLocalEngineApproved 带 L2_HIGH 审批门控的 ProviderBindLocalEngine。
 func (s *Service) ProviderBindLocalEngineApproved(ctx context.Context, providerID, engineID string, opts ApprovalWaitOptions) (any, *APIError) {

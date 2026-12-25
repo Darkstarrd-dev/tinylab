@@ -543,13 +543,13 @@ var HarnessTools = []ToolMeta{
 	},
 	{
 		Name:        "provider_validate",
-		Description: "校验未落盘的 Provider 配置连通性（只探活不写入配置；临时 apiKey 绝不在响应、错误详情或 Trace 中回显；遵守 allowPrivate 与 SSRF 策略）。",
+		Description: "校验未落盘的 Provider 配置连通性（只探活不写入配置；临时 apiKey 绝不在响应、错误详情、审批预览或 Trace 中回显；纯公网直连走严格 SSRF/重定向/DNS-Rebinding 防护，开启 allowPrivate 或 useProxy 时受 readOnly 拦截并升级为 L2_HIGH 审批确认）。",
 		InputSchema: obj(map[string]any{
 			"baseUrl":      str("上游 Base URL"),
 			"apiKey":       str("临时 API Key（仅用于探测，永不落盘或回显）"),
 			"modelId":      str("可选：/v1/models 失败时回退探测 /v1/chat/completions 的模型 ID"),
-			"useProxy":     boolean("是否走全局代理"),
-			"allowPrivate": boolean("是否允许探测私网/回环地址（默认 false）"),
+			"useProxy":     boolean("是否走全局代理（开启时受 readOnly 拦截并触发 L2_HIGH 审批；allowPrivate=false 时仍拦截私网/回环目标）"),
+			"allowPrivate": boolean("是否允许探测私网/回环地址（默认 false；开启时受 readOnly 拦截并触发 L2_HIGH 审批）"),
 		}, "baseUrl", "apiKey"),
 		REST: ToolREST{Method: "POST", Path: "/api/harness/providers/validate"},
 	},

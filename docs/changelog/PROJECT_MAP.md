@@ -1,3 +1,7 @@
+## 2026-12-25 — Harness Batch 2 盲审 P0/P1/P2 全量修复
+
+- 修复 `internal/harness/`（`approval_gate.go`/`approval_wrappers.go`/`batch2_core.go`/`service.go`/`types.go`/`batch2_core_test.go`）、`internal/app/app.go`（注入 `Deps.SaveState`）与 `internal/api/combos/`（`register.go`/`register_test.go`）的全部盲审 P0/P1/P2 项，详见 `docs/changelog/harness-architecture.md` 同日记录。
+
 ## 2026-12-25 — Harness Batch 2 核心网关路由与资源管理补齐（52→66 工具）
 
 - `internal/harness/` 新增 `batch2_core.go`/`batch2_core_test.go`（52→66 工具），扩展 `types.go`/`approval_gate.go`/`approval_wrappers.go`/`http_handler.go`/`service.go`，完成 Providers/Keys/Combos/QuickSlots 14 项核心路由补齐与 5 项 L2 双入口审批包装；`internal/api/combos/register.go` 导出 `RunComboSpeedTest`/`GetComboSpeedResults` 供复用并修复 `err.Error()` 空指针 bug。

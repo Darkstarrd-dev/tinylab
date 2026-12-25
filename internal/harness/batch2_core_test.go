@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tinylab/tinylab/internal/api/combos"
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/config"
 )
@@ -203,6 +205,17 @@ func TestBatch2_ProvidersAndKeys_NormalAndSecretRedaction(t *testing.T) {
 		t.Fatalf("expected p1 first after MCP reorder, got %s", env.Reg.ListProviders()[0].ID)
 	}
 
+	// P1-1: FreeHub Provider 调用 provider_reorder (REST + MCP) 一律 403 FREEHUB_READ_ONLY
+	w, _ = doHarnessRequest(t, env, http.MethodPut, "/api/harness/providers/jethub-demo/reorder", map[string]any{"index": 1}, "")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), ErrCodeFreeHubReadOnly) {
+		t.Fatalf("REST expected FREEHUB_READ_ONLY on jethub provider_reorder, got %d %s", w.Code, w.Body.String())
+	}
+	w, mcpJH := mcpCall(t, env, "provider_reorder", map[string]any{"id": "jethub-demo", "index": 1})
+	rawJH, _ := json.Marshal(mcpJH)
+	if w.Code != http.StatusOK || !strings.Contains(string(rawJH), ErrCodeFreeHubReadOnly) {
+		t.Fatalf("MCP expected FREEHUB_READ_ONLY on jethub provider_reorder, got %d %s", w.Code, string(rawJH))
+	}
+
 	// 2. provider_validate: allowPrivate=false 拦截回环；allowPrivate=true 通过且零明文泄露
 	w, _ = doHarnessRequest(t, env, http.MethodPost, "/api/harness/providers/validate", map[string]any{
 		"baseUrl":      fakeUpstream.URL,
@@ -354,7 +367,7 @@ func TestBatch2_L2ApprovalGates_DualProtocol(t *testing.T) {
 	assertNoPendingApproval(t, broker)
 
 	// Helper：验证拒绝拦截与批准执行
-	testApproveDeny := func(name string, trigger func() (int, string), wantApproveOK func()) {
+	testApproveDeny := func(label, toolName string, trigger func() (int, string), wantApproveOK func()) {
 		t.Helper()
 		// Deny
 		errCh := make(chan struct {
@@ -369,15 +382,15 @@ func TestBatch2_L2ApprovalGates_DualProtocol(t *testing.T) {
 			}{c, b}
 		}()
 		req := waitNextApproval(t, ch)
-		if req.ToolName != name || req.Risk != approval.RiskHigh {
-			t.Fatalf("unexpected approval req: %+v", req)
+		if req.ToolName != toolName || req.Risk != approval.RiskHigh {
+			t.Fatalf("%s unexpected approval req: %+v", label, req)
 		}
 		if _, err := broker.Resolve(req.ApprovalID, false, req.UIConfirmNonce, "denied by test", true); err != nil {
-			t.Fatalf("resolve deny failed: %v", err)
+			t.Fatalf("%s resolve deny failed: %v", label, err)
 		}
 		res := <-errCh
 		if !strings.Contains(res.body, ErrCodeApprovalDenied) {
-			t.Fatalf("%s deny expected APPROVAL_DENIED, got code=%d body=%s", name, res.code, res.body)
+			t.Fatalf("%s deny expected APPROVAL_DENIED, got code=%d body=%s", label, res.code, res.body)
 		}
 
 		// Approve
@@ -390,17 +403,17 @@ func TestBatch2_L2ApprovalGates_DualProtocol(t *testing.T) {
 		}()
 		req = waitNextApproval(t, ch)
 		if _, err := broker.Resolve(req.ApprovalID, true, req.UIConfirmNonce, "approved by test", true); err != nil {
-			t.Fatalf("resolve approve failed: %v", err)
+			t.Fatalf("%s resolve approve failed: %v", label, err)
 		}
 		res = <-errCh
 		if res.code != http.StatusOK || strings.Contains(res.body, `"isError":true`) {
-			t.Fatalf("%s approve failed: code=%d body=%s", name, res.code, res.body)
+			t.Fatalf("%s approve failed: code=%d body=%s", label, res.code, res.body)
 		}
 		wantApproveOK()
 	}
 
-	// provider_bind_local_engine (REST)
-	testApproveDeny("provider_bind_local_engine", func() (int, string) {
+	// 1. provider_bind_local_engine (REST + MCP)
+	testApproveDeny("provider_bind_local_engine[REST]", "provider_bind_local_engine", func() (int, string) {
 		w, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/providers/le-1/local-engine/bind", map[string]any{"engineId": "eng-a"}, "")
 		return w.Code, w.Body.String()
 	}, func() {
@@ -408,47 +421,110 @@ func TestBatch2_L2ApprovalGates_DualProtocol(t *testing.T) {
 			t.Fatal("expected eng-a bound to le-1")
 		}
 	})
+	// 复位绑定以便测 MCP 侧
+	resetCfg := env.Reg.Config()
+	engSpec := resetCfg.LocalEngines.Engines["eng-a"]
+	engSpec.ProviderID = ""
+	resetCfg.LocalEngines.Engines["eng-a"] = engSpec
+	env.Reg.Reload(&resetCfg)
+	testApproveDeny("provider_bind_local_engine[MCP]", "provider_bind_local_engine", func() (int, string) {
+		w, _ := mcpCall(t, env, "provider_bind_local_engine", map[string]any{"id": "le-1", "engineId": "eng-a"})
+		return w.Code, w.Body.String()
+	}, func() {
+		if env.Reg.Config().LocalEngines.Engines["eng-a"].ProviderID != "le-1" {
+			t.Fatal("expected eng-a bound to le-1 via MCP")
+		}
+	})
 
-	// combo_cleanup (MCP)
-	testApproveDeny("combo_cleanup", func() (int, string) {
+	// 2. combo_cleanup (REST + MCP)
+	testApproveDeny("combo_cleanup[REST]", "combo_cleanup", func() (int, string) {
+		w, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/combos/cleanup", nil, "")
+		return w.Code, w.Body.String()
+	}, func() {
+		cb, _ := env.Reg.GetComboByID("cb-1")
+		if len(cb.Models) != 1 || cb.Models[0] != "p1/m1" {
+			t.Fatalf("expected stale combo ref removed via REST, got %v", cb.Models)
+		}
+	})
+	resetCfg = env.Reg.Config()
+	resetCfg.Combos[0].Models = []string{"p1/m1", "gone/bad2"}
+	env.Reg.Reload(&resetCfg)
+	testApproveDeny("combo_cleanup[MCP]", "combo_cleanup", func() (int, string) {
 		w, _ := mcpCall(t, env, "combo_cleanup", map[string]any{})
 		return w.Code, w.Body.String()
 	}, func() {
 		cb, _ := env.Reg.GetComboByID("cb-1")
 		if len(cb.Models) != 1 || cb.Models[0] != "p1/m1" {
-			t.Fatalf("expected stale combo ref removed, got %v", cb.Models)
+			t.Fatalf("expected stale combo ref removed via MCP, got %v", cb.Models)
 		}
 	})
 
-	// quickslot_cleanup (REST)
-	testApproveDeny("quickslot_cleanup", func() (int, string) {
+	// 3. quickslot_cleanup (REST + MCP)
+	testApproveDeny("quickslot_cleanup[REST]", "quickslot_cleanup", func() (int, string) {
 		w, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/quickslots/cleanup", nil, "")
 		return w.Code, w.Body.String()
 	}, func() {
 		qs, _ := env.Reg.GetQuickSlot("qs-1")
 		if len(qs.Models) != 1 || qs.Models[0] != "p1/m1" {
-			t.Fatalf("expected stale quickslot ref removed, got %v", qs.Models)
+			t.Fatalf("expected stale quickslot ref removed via REST, got %v", qs.Models)
+		}
+	})
+	resetCfg = env.Reg.Config()
+	resetCfg.QuickSlots[0].Models = []string{"p1/m1", "gone/bad2"}
+	env.Reg.Reload(&resetCfg)
+	testApproveDeny("quickslot_cleanup[MCP]", "quickslot_cleanup", func() (int, string) {
+		w, _ := mcpCall(t, env, "quickslot_cleanup", map[string]any{})
+		return w.Code, w.Body.String()
+	}, func() {
+		qs, _ := env.Reg.GetQuickSlot("qs-1")
+		if len(qs.Models) != 1 || qs.Models[0] != "p1/m1" {
+			t.Fatalf("expected stale quickslot ref removed via MCP, got %v", qs.Models)
 		}
 	})
 
-	// quickslot_preset_apply (MCP)
-	testApproveDeny("quickslot_preset_apply", func() (int, string) {
+	// 4. quickslot_preset_apply (REST + MCP)
+	testApproveDeny("quickslot_preset_apply[REST]", "quickslot_preset_apply", func() (int, string) {
+		w, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/quickslots/presets/preset-a/apply", nil, "")
+		return w.Code, w.Body.String()
+	}, func() {
+		qs, _ := env.Reg.GetQuickSlot("qs-1")
+		if len(qs.Models) != 2 || qs.Models[0] != "p1/m2" {
+			t.Fatalf("expected preset-a applied via REST, got %v", qs.Models)
+		}
+	})
+	resetCfg = env.Reg.Config()
+	resetCfg.QuickSlots[0].Models = []string{"p1/m1"}
+	env.Reg.Reload(&resetCfg)
+	testApproveDeny("quickslot_preset_apply[MCP]", "quickslot_preset_apply", func() (int, string) {
 		w, _ := mcpCall(t, env, "quickslot_preset_apply", map[string]any{"id": "preset-a"})
 		return w.Code, w.Body.String()
 	}, func() {
 		qs, _ := env.Reg.GetQuickSlot("qs-1")
 		if len(qs.Models) != 2 || qs.Models[0] != "p1/m2" {
-			t.Fatalf("expected preset-a applied, got %v", qs.Models)
+			t.Fatalf("expected preset-a applied via MCP, got %v", qs.Models)
 		}
 	})
 
-	// quickslot_preset_delete (REST)
-	testApproveDeny("quickslot_preset_delete", func() (int, string) {
+	// 5. quickslot_preset_delete (REST + MCP)
+	testApproveDeny("quickslot_preset_delete[REST]", "quickslot_preset_delete", func() (int, string) {
 		w, _ := doHarnessRequest(t, env, http.MethodDelete, "/api/harness/quickslots/presets/preset-a", nil, "")
 		return w.Code, w.Body.String()
 	}, func() {
 		if len(env.Reg.ListQuickSlotPresets()) != 0 {
-			t.Fatal("expected preset-a deleted")
+			t.Fatal("expected preset-a deleted via REST")
+		}
+	})
+	resetCfg = env.Reg.Config()
+	resetCfg.QuickSlotPresets = []config.QuickSlotPreset{
+		{Name: "preset-b", Slots: []config.QuickSlotPresetSlot{{QsID: "qs-1", Models: []string{"p1/m1"}, SelectedIndex: 0}}},
+	}
+	env.Reg.Reload(&resetCfg)
+	testApproveDeny("quickslot_preset_delete[MCP]", "quickslot_preset_delete", func() (int, string) {
+		w, _ := mcpCall(t, env, "quickslot_preset_delete", map[string]any{"name": "preset-b"})
+		return w.Code, w.Body.String()
+	}, func() {
+		if len(env.Reg.ListQuickSlotPresets()) != 0 {
+			t.Fatal("expected preset-b deleted via MCP")
 		}
 	})
 }
@@ -538,5 +614,325 @@ func TestBatch2_CombosSpeedAndQuickSlotPresets(t *testing.T) {
 	}
 	if _, apiErr := env.Svc.CallToolContext(context.Background(), "quickslot_select", map[string]any{"id": "qs-sel"}); apiErr == nil || apiErr.Code != ErrCodeValidation {
 		t.Fatalf("expected VALIDATION_ERROR for missing selectedIndex, got %v", apiErr)
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestBatch2_ProviderValidate_SecurityAndApproval 验证 P0-1 全部安全加固：
+//   - toolRiskTable 为 L1_LOW + DynamicRisk=true；
+//   - allowPrivate=true 与 useProxy=true 均受 readOnly 拦截且动态升为 L2_HIGH；
+//   - 审批 ArgsPreview 显式将 apiKey 脱敏为 "***"（不含明文）；
+//   - useProxy=true && allowPrivate=false 仍拦截回环目标；
+//   - 302 跳转至 127.0.0.1 被 outbound.Policy.CheckRedirect 拦截；
+//   - acquireSlot() 并发限流生效。
+func TestBatch2_ProviderValidate_SecurityAndApproval(t *testing.T) {
+	risk := ToolRiskProfile("provider_validate")
+	if risk.RiskLevel != string(approval.RiskLow) || !risk.DynamicRisk {
+		t.Fatalf("provider_validate risk profile=%+v, want L1_LOW dynamicRisk=true", risk)
+	}
+
+	const secret = "sk-validate-approval-SECRET-9900"
+	fakeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"data":[{"id":"m1"}]}`))
+	}))
+	defer fakeUpstream.Close()
+
+	env := newTestEnv(t, testEnvOpts{})
+	broker, ch, unsub := attachBatch2Broker(t, env.Svc)
+	defer unsub()
+
+	// 1. readOnly=true 拦截 allowPrivate=true 与 useProxy=true
+	rc := env.Svc.Runtime()
+	rc.ReadOnly = true
+	env.Svc.SetRuntimeConfig(rc)
+
+	w, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/providers/validate", map[string]any{
+		"baseUrl":      fakeUpstream.URL,
+		"apiKey":       secret,
+		"allowPrivate": true,
+	}, "")
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), ErrCodeReadOnlyMode) {
+		t.Fatalf("expected READ_ONLY_MODE for allowPrivate=true, got %d %s", w.Code, w.Body.String())
+	}
+	w, _ = mcpCall(t, env, "provider_validate", map[string]any{
+		"baseUrl":  "https://example.com",
+		"apiKey":   secret,
+		"useProxy": true,
+	})
+	if !strings.Contains(w.Body.String(), ErrCodeReadOnlyMode) {
+		t.Fatalf("expected READ_ONLY_MODE for MCP useProxy=true, got %d %s", w.Code, w.Body.String())
+	}
+	assertNoPendingApproval(t, broker)
+
+	rc.ReadOnly = false
+	env.Svc.SetRuntimeConfig(rc)
+
+	// 2. allowPrivate=true 触发 L2_HIGH 审批，且 ArgsPreview apiKey 为 "***"（REST）
+	resCh := make(chan struct {
+		code int
+		body string
+	}, 1)
+	go func() {
+		rw, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/providers/validate", map[string]any{
+			"baseUrl":      fakeUpstream.URL,
+			"apiKey":       secret,
+			"allowPrivate": true,
+		}, "")
+		resCh <- struct {
+			code int
+			body string
+		}{rw.Code, rw.Body.String()}
+	}()
+	aprReq := waitNextApproval(t, ch)
+	if aprReq.ToolName != "provider_validate" || aprReq.Risk != approval.RiskHigh {
+		t.Fatalf("unexpected approval req: %+v", aprReq)
+	}
+	previewJSON, _ := json.Marshal(aprReq.ArgsPreview)
+	if strings.Contains(string(previewJSON), secret) {
+		t.Fatalf("approval ArgsPreview leaked plaintext apiKey: %s", string(previewJSON))
+	}
+	if pm, ok := aprReq.ArgsPreview.(map[string]any); !ok || pm["apiKey"] != "***" {
+		t.Fatalf("expected ArgsPreview.apiKey=\"***\", got %#v", aprReq.ArgsPreview)
+	}
+	if _, err := broker.Resolve(aprReq.ApprovalID, true, aprReq.UIConfirmNonce, "ok", true); err != nil {
+		t.Fatalf("resolve approve failed: %v", err)
+	}
+	got := <-resCh
+	if got.code != http.StatusOK || !strings.Contains(got.body, `"valid":true`) {
+		t.Fatalf("approved allowPrivate validate failed: %d %s", got.code, got.body)
+	}
+
+	// 3. useProxy=true 触发 L2_HIGH 审批（MCP），且 allowPrivate=false 时依然拦截回环目标
+	go func() {
+		rw, _ := mcpCall(t, env, "provider_validate", map[string]any{
+			"baseUrl":      fakeUpstream.URL,
+			"apiKey":       secret,
+			"useProxy":     true,
+			"allowPrivate": false,
+		})
+		resCh <- struct {
+			code int
+			body string
+		}{rw.Code, rw.Body.String()}
+	}()
+	aprReq = waitNextApproval(t, ch)
+	if aprReq.Risk != approval.RiskHigh {
+		t.Fatalf("expected L2_HIGH for useProxy=true, got %s", aprReq.Risk)
+	}
+	previewJSON, _ = json.Marshal(aprReq.ArgsPreview)
+	if strings.Contains(string(previewJSON), secret) {
+		t.Fatalf("MCP approval ArgsPreview leaked plaintext apiKey: %s", string(previewJSON))
+	}
+	if _, err := broker.Resolve(aprReq.ApprovalID, true, aprReq.UIConfirmNonce, "ok", true); err != nil {
+		t.Fatalf("resolve approve failed: %v", err)
+	}
+	got = <-resCh
+	if !strings.Contains(got.body, "blocked baseUrl") {
+		t.Fatalf("expected useProxy=true && allowPrivate=false to block loopback target, got %s", got.body)
+	}
+
+	// 4. 302 跳转至 127.0.0.1 被 outbound.Policy.Client().CheckRedirect 拦截
+	directClient := env.Svc.validationHTTPClient(config.Provider{UseProxy: false, AllowPrivateNetwork: false})
+	if directClient.CheckRedirect == nil {
+		t.Fatal("expected CheckRedirect on direct validationHTTPClient")
+	}
+	redirectReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8080/v1/models", nil)
+	prevReq := httptest.NewRequest(http.MethodGet, "https://public.example.com/v1/models", nil)
+	if err := directClient.CheckRedirect(redirectReq, []*http.Request{prevReq}); err == nil {
+		t.Fatal("expected 302 redirect to 127.0.0.1 to be blocked by outbound.Policy.CheckRedirect")
+	}
+
+	// 代理客户端路径同样挂载 CheckRedirect
+	proxyClient := env.Svc.validationHTTPClient(config.Provider{UseProxy: true, AllowPrivateNetwork: false})
+	proxyClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() == "127.0.0.1" {
+			t.Fatalf("SSRF! redirected request reached loopback host %s", r.URL.String())
+		}
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": []string{"http://127.0.0.1:8080/v1/models"}},
+			Body:       http.NoBody,
+		}, nil
+	})
+	testReq := httptest.NewRequest(http.MethodGet, "https://public.example.com/v1/models", nil)
+	if _, err := proxyClient.Do(testReq); err == nil {
+		t.Fatal("expected proxied 302 redirect to 127.0.0.1 to be blocked")
+	}
+
+	// 5. 并发限流 acquireSlot()
+	envLimit := newTestEnv(t, testEnvOpts{MaxConcurrency: 1})
+	ok, release := envLimit.Svc.acquireSlot()
+	if !ok {
+		t.Fatal("expected to acquire single slot")
+	}
+	defer release()
+	_, apiErr := envLimit.Svc.ProviderValidate(context.Background(), ProviderValidateRequest{
+		BaseURL: "https://example.com",
+		APIKey:  secret,
+	})
+	if apiErr == nil || apiErr.Code != ErrCodeRateLimited {
+		t.Fatalf("expected RATE_LIMITED when semaphore full, got %v", apiErr)
+	}
+}
+
+// TestBatch2_ComboSpeedTest_RedactionAndCancel 验证 Harness 侧 combo_speed_test /
+// combo_speed_results 的防御性脱敏、取消态映射以及无 15s 短截断客户端预算。
+func TestBatch2_ComboSpeedTest_RedactionAndCancel(t *testing.T) {
+	const secret = "sk-harness-speed-SECRET-5566"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = fmt.Fprintf(w, "invalid key: %s", secret)
+	}))
+	defer srv.Close()
+
+	env := newTestEnv(t, testEnvOpts{})
+	cfg := env.Reg.Config()
+	cfg.Providers = []config.Provider{{
+		ID:                  "p-hs",
+		Name:                "HS",
+		Prefix:              "hs",
+		BaseURL:             srv.URL,
+		IsActive:            true,
+		AllowPrivateNetwork: true,
+		Keys:                []config.Key{{ID: "k1", Key: secret, IsActive: true}},
+		Models:              []config.ModelDef{{ID: "m1"}},
+	}}
+	cfg.Combos = []config.Combo{{ID: "cb-hs", Name: "cb-hs", Models: []string{"hs/m1"}}}
+	env.Reg.Reload(&cfg)
+
+	// 验证 Harness speedTestHTTPClient 不使用 15s 硬截断
+	if c := env.Svc.speedTestHTTPClient(cfg.Providers[0]); c.Timeout != 0 {
+		t.Fatalf("expected speedTestHTTPClient Timeout=0, got %v", c.Timeout)
+	}
+
+	w, _ := doHarnessRequest(t, env, http.MethodPost, "/api/harness/combos/cb-hs/speed-test", nil, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("combo_speed_test status=%d body=%s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("combo_speed_test leaked secret: %s", w.Body.String())
+	}
+	w, _ = doHarnessRequest(t, env, http.MethodGet, "/api/harness/combos/cb-hs/speed-results", nil, "")
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), secret) {
+		t.Fatalf("combo_speed_results leaked secret or failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 验证防御性脱敏函数对任意历史错误体有效
+	redacted := env.Svc.redactComboSpeedResults([]combos.ComboSpeedTestResult{{Error: "echo " + secret}})
+	if strings.Contains(redacted[0].Error, secret) || !strings.Contains(redacted[0].Error, "***") {
+		t.Fatalf("expected defensive redaction, got %q", redacted[0].Error)
+	}
+
+	// 取消态映射为 UPSTREAM_TIMEOUT (504)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, apiErr := env.Svc.ComboSpeedTest(ctx, "cb-hs"); apiErr == nil || apiErr.Code != ErrCodeUpstreamTimeout {
+		t.Fatalf("expected UPSTREAM_TIMEOUT on canceled ctx, got %v", apiErr)
+	}
+}
+
+// TestBatch2_P2Fixes 验证 P2-1/P2-2/P2-3 修复：
+//   - ProviderBindLocalEngine SaveConfig==nil 报错、SaveConfig 失败不污染内存、restartRequired 语义；
+//   - KeyActivate 拒绝禁用 Key、清除冷却态触发 SaveState；
+//   - KeyState 多模型报错 lastError 按模型名排序确定性返回。
+func TestBatch2_P2Fixes(t *testing.T) {
+	// P2-1: SaveConfig 失败不污染内存 + restartRequired 语义
+	env := newTestEnv(t, testEnvOpts{})
+	cfg := env.Reg.Config()
+	cfg.Providers = []config.Provider{
+		{ID: "le-p", Name: "LE", Prefix: "le", APIType: config.APITypeLocalEngine, IsActive: true},
+		{
+			ID:       "p-k",
+			Name:     "PK",
+			Prefix:   "pk",
+			BaseURL:  "https://pk.example.com",
+			IsActive: true,
+			Keys: []config.Key{
+				{ID: "k-on", Key: "sk-on-1234", IsActive: true},
+				{ID: "k-off", Key: "sk-off-5678", IsActive: false},
+			},
+			Models: []config.ModelDef{{ID: "a-model"}, {ID: "z-model"}},
+		},
+	}
+	cfg.LocalEngines = config.LocalEnginesConfig{
+		Enabled: true,
+		Engines: map[string]config.EngineSpec{
+			"eng-p2": {ID: "eng-p2", Host: "127.0.0.1", Port: 19992, Executable: "fake.exe"},
+		},
+	}
+	env.Reg.Reload(&cfg)
+
+	env.Svc.deps.SaveConfig = nil
+	if _, apiErr := env.Svc.ProviderBindLocalEngine("le-p", "eng-p2"); apiErr == nil || apiErr.Code != ErrCodeInternal {
+		t.Fatalf("expected INTERNAL_ERROR when SaveConfig==nil, got %v", apiErr)
+	}
+
+	env.Svc.deps.SaveConfig = func(*config.Config) error { return errors.New("disk full") }
+	if _, apiErr := env.Svc.ProviderBindLocalEngine("le-p", "eng-p2"); apiErr == nil || apiErr.Code != ErrCodeInternal {
+		t.Fatalf("expected INTERNAL_ERROR on SaveConfig failure, got %v", apiErr)
+	}
+	if p, _ := env.Reg.GetProvider("le-p"); p.BaseURL != "" {
+		t.Fatalf("SaveConfig failure must not mutate in-memory BaseURL, got %q", p.BaseURL)
+	}
+
+	env.Svc.deps.SaveConfig = func(*config.Config) error { return nil }
+	res, apiErr := env.Svc.ProviderBindLocalEngine("le-p", "eng-p2")
+	if apiErr != nil {
+		t.Fatalf("bind failed: %v", apiErr)
+	}
+	if res["restartRequired"] != true {
+		t.Fatalf("expected restartRequired=true when LocalEnginesApplyFn==nil, got %v", res["restartRequired"])
+	}
+
+	// LocalEnginesApplyFn != nil 时 restartRequired=false
+	resetCfg := env.Reg.Config()
+	es := resetCfg.LocalEngines.Engines["eng-p2"]
+	es.ProviderID = ""
+	resetCfg.LocalEngines.Engines["eng-p2"] = es
+	env.Reg.Reload(&resetCfg)
+	applied := false
+	env.Svc.deps.LocalEnginesApplyFn = func(config.LocalEnginesConfig) { applied = true }
+	res, apiErr = env.Svc.ProviderBindLocalEngine("le-p", "eng-p2")
+	if apiErr != nil || !applied || res["restartRequired"] != false {
+		t.Fatalf("expected applied=true and restartRequired=false, got applied=%v res=%v err=%v", applied, res, apiErr)
+	}
+
+	// P2-2: key_activate 拒绝禁用 Key，且重置冷却触发 SaveState
+	if _, apiErr := env.Svc.KeyActivate("p-k", "k-off"); apiErr == nil || apiErr.Code != ErrCodeValidation {
+		t.Fatalf("expected VALIDATION_ERROR activating disabled key, got %v", apiErr)
+	}
+	saveStateCalls := 0
+	env.Svc.deps.SaveState = func() { saveStateCalls++ }
+	ks := env.Reg.GetKeyState("p-k", "k-on")
+	ks.Lock()
+	ks.BackoffLevel = 3
+	ks.ModelLocks = map[string]time.Time{
+		"z-model": time.Now().Add(time.Minute),
+		"a-model": time.Now().Add(time.Minute),
+	}
+	ks.ModelStatus = map[string]string{"z-model": "cooldown", "a-model": "cooldown"}
+	ks.ModelErrors = map[string]string{"z-model": "err-z", "a-model": "err-a"}
+	ks.Unlock()
+
+	// P2-3: key_state lastError 必须按模型名排序确定性返回 err-a
+	for i := 0; i < 10; i++ {
+		st, err := env.Svc.KeyState("p-k", "k-on")
+		if err != nil {
+			t.Fatalf("KeyState failed: %v", err)
+		}
+		if st.LastError != "err-a" {
+			t.Fatalf("expected deterministic lastError=err-a, got %q", st.LastError)
+		}
+	}
+
+	if _, apiErr := env.Svc.KeyActivate("p-k", "k-on"); apiErr != nil {
+		t.Fatalf("KeyActivate failed: %v", apiErr)
+	}
+	if saveStateCalls != 1 {
+		t.Fatalf("expected SaveState called once after clearing cooldown, got %d", saveStateCalls)
 	}
 }

@@ -1,4 +1,4 @@
-// service.go — Harness 单核 Service：39 个工具/REST 端点的共享实现。
+// service.go — Harness 单核 Service：66 个工具/REST 端点的共享实现。
 //
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
@@ -118,6 +118,8 @@ type Deps struct {
 	Logger       *console.Logger
 	// SaveConfig 持久化 config.yaml（apibase.Deps.SaveConfig 语义）。
 	SaveConfig func(*config.Config) error
+	// SaveState 触发 state.yaml 去抖持久化（可空：未接线时跳过落盘）。
+	SaveState func()
 	// FreeHub 就绪/视图表面（可空：未接线时 FreeHub 调用一律 503）。
 	FreeHub FreeHubView
 	// LocalEngine 是本地引擎 Manager 的窄只读/启停接口（可空：控制未启用）。
@@ -3814,7 +3816,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if err := rebind(&req); err != nil {
 			return nil, err
 		}
-		return s.ProviderValidate(ctx, req)
+		return s.ProviderValidateApproved(ctx, req, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "provider_bind_local_engine":
 		var req ProviderBindLocalEngineRequest
 		if err := rebind(&req); err != nil {

@@ -1,3 +1,11 @@
+## 2026-12-25 — Harness Batch 2 盲审 P0/P1/P2 全量修复
+
+- **P0-1 (`provider_validate`)**：`toolRiskTable` 调整为 `L1_LOW` + `DynamicRisk: true`（同步从 `internal/assistant` 脱离 `RiskRead`）；新增 `ProviderValidateApproved` 统一包裹 REST 与 MCP 双入口，`allowPrivate: true` 或 `useProxy: true` 时先走 `checkWritable()` 拦截 `readOnly` 再升为 `L2_HIGH` 审批确认，并在 `ArgsPreview` 显式写入 `apiKey: "***"`；直连路径强制改用 `outbound.Policy.Client()`（IP 钉选 + 逐跳 `CheckRedirect` 封堵 302/DNS Rebinding）；`useProxy: true && !allowPrivate` 仍执行 `CheckHost` 并挂载 `CheckRedirect`；入口接入 `acquireSlot()` 并发限流。
+- **P1-1 (`provider_reorder`)**：补充 `checkFreeHubWrite(*p)` 拦截 FreeHub Provider（REST/MCP 均返回 `403 FREEHUB_READ_ONLY`）。
+- **P1-2 (`combo_speed_test`/`combo_speed_results`)**：`internal/api/combos/register.go` 非 2xx 读取改为 `io.LimitReader(resp.Body, 4096)` 并在截断前统一脱敏 `input.key.Key`（覆盖 `client.Do`/非 2xx/缓存/日志/Trace）；Harness 侧出口再叠加 `redactComboSpeedResults` 防御性兜底。
+- **P1-3 (`RunComboSpeedTest`)**：信号量等待监听 `probeCtx.Done()`，单模型增加 30s `modelCtx` 预算；调用方 `ctx.Err() != nil` 时中止写回且不污染缓存；写回前重新 `GetComboByID` 防 TOCTOU 删除/覆盖并保留并发新增模型；Harness 侧传入无 15s 短截断的 `speedTestHTTPClient`。
+- **P2-1 ~ P2-5**：`ProviderBindLocalEngine` 校验 `SaveConfig != nil` 并在深拷贝副本内原子合并后 `SaveConfig`→`Reload`、`restartRequired` 按 `LocalEnginesApplyFn == nil` 计算；`KeyActivate` 拒绝禁用 Key 并在清除状态时触发 `Deps.SaveState`；`KeyState` 对 `ModelLocks` 排序保证 `lastError` 确定性；同步修正 `service.go` 顶部过时工具数注释（39→66）、`docs/harness-architecture.md` J 高危审批行及双协议回归单测。
+
 ## 2026-12-25 — Harness Batch 2 核心网关路由与资源管理补齐（52→66 工具）
 
 - 新增 `internal/harness/batch2_core.go` 与 `batch2_core_test.go`，补齐 4 大模块 14 个工具：Providers（`provider_reorder`/`provider_validate`/`provider_bind_local_engine`）、API Keys（`key_state`/`key_activate`）、Combos（`combo_cleanup`/`combo_speed_test`/`combo_speed_results`）、QuickSlots（`quickslot_select`/`quickslot_cleanup`/`quickslot_preset_list`/`quickslot_preset_save`/`quickslot_preset_apply`/`quickslot_preset_delete`）。
