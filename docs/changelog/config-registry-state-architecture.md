@@ -1,3 +1,7 @@
+## 2026-12-25 — `TraceConfig.RedactSensitive` 本地调试脱敏开关
+
+- `TraceConfig` 新增 `RedactSensitive *bool`（`redactSensitive,omitempty`，未设置/nil 时 `ShouldRedactSensitive()` 返回 `true` 保持向后兼容），`PATCH /api/settings` 按指针 presence-aware 合并，修改其他 `trace.*` 字段不重置该开关；Settings Request Tracing 弹窗新增切换与告警提示；该字段对 Harness 严格不可见不可改。
+
 ## 2026-12-23 — Local Engine Provider 类型、排序与绑定
 
 - 新增 `APITypeLocalEngine`/`IsLocalEngine`，Provider API 支持空字段创建、engine 绑定和删除解绑；ReorderProvider 按展示索引固定 Local Engine 在前。

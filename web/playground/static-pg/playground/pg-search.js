@@ -43,6 +43,23 @@ function pgSearchSend(query) {
     }),
     signal: w0.abortCtrl.signal,
   }).then(function(resp) {
+    var classifyReqId = resp.headers && resp.headers.get('X-TinyLab-Request-Id');
+    if (classifyReqId) {
+      var wC = pgWinAt(0);
+      var msgC = wC && wC.messages && wC.messages[wC.messages.length - 1];
+      if (msgC) {
+        if (!msgC.searchReqIds) msgC.searchReqIds = {};
+        msgC.searchReqIds.classify = classifyReqId;
+        if (!msgC.reqId) msgC.reqId = classifyReqId;
+      }
+      var w1C = pgWinAt(1);
+      var msg1C = w1C && w1C.messages && w1C.messages[wC ? wC.messages.length - 1 : -1];
+      if (msg1C) {
+        if (!msg1C.searchReqIds) msg1C.searchReqIds = {};
+        msg1C.searchReqIds.classify = classifyReqId;
+        if (!msg1C.reqId) msg1C.reqId = classifyReqId;
+      }
+    }
     if (!resp.ok) {
       return resp.text().then(function(text) {
         throw new Error('Classify HTTP ' + resp.status + ': ' + text);
@@ -135,6 +152,25 @@ function pgSearchSend(query) {
         body: JSON.stringify(synthBody),
         signal: w3.abortCtrl.signal,
       }).then(function(resp3) {
+        var synthReqId = resp3.headers && resp3.headers.get('X-TinyLab-Request-Id');
+        if (synthReqId) {
+          var sIdx = w3.messages.length - 1;
+          var sMsg0 = w3.messages[sIdx];
+          if (sMsg0) {
+            sMsg0.reqId = synthReqId;
+            if (!sMsg0.searchReqIds) sMsg0.searchReqIds = {};
+            sMsg0.searchReqIds.synthesize = synthReqId;
+            if (typeof pgRenderMsgMeta === 'function') pgRenderMsgMeta(0, sIdx);
+          }
+          var sW1 = pgWinAt(1);
+          var sMsg1 = sW1 && sW1.messages && sW1.messages[sIdx];
+          if (sMsg1) {
+            sMsg1.reqId = synthReqId;
+            if (!sMsg1.searchReqIds) sMsg1.searchReqIds = {};
+            sMsg1.searchReqIds.synthesize = synthReqId;
+            if (typeof pgRenderMsgMeta === 'function') pgRenderMsgMeta(1, sIdx);
+          }
+        }
         if (!resp3.ok || !resp3.body) {
           return resp3.text().then(function(text) {
             throw new Error('Synthesize HTTP ' + resp3.status + ': ' + text);
@@ -515,6 +551,12 @@ function pgRepairSearchMarkdownAI(i, idx) {
     headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream', 'X-TinyLab-Source': 'playground' },
     body: JSON.stringify(reqBody)
   }).then(function(resp) {
+    var repairReqId = resp.headers && resp.headers.get('X-TinyLab-Request-Id');
+    if (repairReqId) {
+      if (!msg.searchReqIds) msg.searchReqIds = {};
+      msg.searchReqIds.repair = repairReqId;
+      if (!msg.reqId) msg.reqId = repairReqId;
+    }
     if (!resp.ok) {
       return resp.text().then(function(text) {
         throw new Error('HTTP ' + resp.status + ': ' + text);

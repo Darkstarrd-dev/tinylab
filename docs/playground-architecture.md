@@ -2,7 +2,7 @@
 
 > **文档定位：** Playground 前后端实现的 canonical 架构事实基线。
 > **当前导航覆盖（2026-08-08）：** 后续 Utility 重组已将顶层 Download/GIF 收入 Utility；F5 打开 Utility 菜单，F4 直达 Gallery。下方 2026-07-26 导航条目保留为历史叙述，不代表当前入口。
-> **最后核对（2026-12-25，Playground Normal 模式 Assistant 测试台接入）：** Normal 模式右侧边栏顶部 `Window Setup` 标题行右对齐新增 `Assistant` 切换开关（`pg-assistant.js`）；开启后强制单窗口全宽（隐藏分屏控制、左侧 Recent Requests 栏并锁定 `Ctrl+1..4`/`Shift+1..4`），右侧下方仅保留 `Select Model` 面板；主界面通过 `POST /api/assistant/runs`（SSE）实时渲染模型思考、工具发现/调用步骤卡片、分级审批（批准/拒绝）交互卡片与 Markdown 回答，头部提供可点击能力目录徽标弹窗。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
+> **最后核对（2026-12-25，Playground 全模式 Request Info 统一与入口同步解耦）：** `pg-ui-reqleft.js` 将 `pgStartReqEntrySync` 与左侧栏可见性解耦（在 `pg-lifecycle.js` 挂载启动、`cleanupPlayground` 停止），修复多窗 Normal 与 AutoChat 指标不刷新；`pgShowReqEntry` 委托共享 `openRequestInfoModal`（修复 404 `{error}` 兜底与磁盘 Trace 回读）；Search（Classify/Synthesize/Repair）、Image（`remoteSubmit` + `pgImageShowRequestInfo` 画布按钮）与 Assistant（`run_done` `requestIds` + 委托点击 `data-ast-req-info`）全量接入 `X-TinyLab-Request-Id` 与 Request Info 弹窗；`pg-director.js` 三处请求补齐 `X-TinyLab-Source: playground` 防污染 Monitor。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
 
 ## 1. 范围与结论
 

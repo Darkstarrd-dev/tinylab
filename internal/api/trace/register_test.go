@@ -894,8 +894,8 @@ func TestTraceReq_TransparentRecord(t *testing.T) {
 	if got := headerVal("X-Api-Key"); got != "******" {
 		t.Errorf("X-Api-Key not masked, got %q", got)
 	}
-	if got := headerVal("Cookie"); got != "session=visible" {
-		t.Errorf("ordinary Cookie header should pass through, got %q", got)
+	if got := headerVal("Cookie"); got != "******" {
+		t.Errorf("Cookie header should be masked when redactSensitive is enabled, got %q", got)
 	}
 	if got := headerVal("X-Custom"); got != "ok" {
 		t.Errorf("non-secret header should pass through, got %q", got)

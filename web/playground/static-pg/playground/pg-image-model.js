@@ -259,14 +259,36 @@
   // path): POST /v1/images/{generations|edits}, then for ModelScope an async
   // submit is polled via /v1/tasks/{id} until the images are ready. Resolves
   // with the canonical payload the normalize path understands.
-  function remoteSubmit(body, signal, req, generation) {
+  function remoteSubmit(body, signal, req, generation, w, convRow) {
     var reqHeaders = { 'Content-Type': 'application/json', 'X-TinyLab-Source': 'playground' };
     // ModelScope submits image tasks asynchronously; the header tells the
     // upstream to return task_id immediately instead of blocking for the
     // whole generation (the old pgSendImage flow did the same).
     if (req.protocol === 'modelscope') reqHeaders['X-Modelscope-Async-Mode'] = 'true';
+    if (w) w.debugRequest = body;
     return fetch(req.endpoint === 'edits' ? '/v1/images/edits' : '/v1/images/generations', { method: 'POST', headers: reqHeaders, body: JSON.stringify(body), signal: signal })
-      .then(function (resp) { return resp.json().then(function (json) { if (!resp.ok || (json && json.error)) throw new Error((json && json.error && (json.error.message || json.error)) || 'HTTP ' + resp.status); return json; }); })
+      .then(function (resp) {
+        var reqId = resp.headers && resp.headers.get('X-TinyLab-Request-Id');
+        var prov = resp.headers && resp.headers.get('X-TinyLab-Provider');
+        var keyName = resp.headers && resp.headers.get('X-TinyLab-Key');
+        if (generation) {
+          if (reqId) {
+            generation.reqId = reqId;
+            if (!Array.isArray(generation.reqIds)) generation.reqIds = [];
+            if (generation.reqIds.indexOf(reqId) < 0) generation.reqIds.push(reqId);
+          }
+          if (prov && !generation.provider) generation.provider = prov;
+          if (keyName && !generation.key) generation.key = keyName;
+        }
+        if (reqId && convRow && typeof pgConvBindEntry === 'function') {
+          pgConvBindEntry(convRow.id, reqId);
+        }
+        return resp.json().then(function (json) {
+          if (w) w.debugResponse = json;
+          if (!resp.ok || (json && json.error)) throw new Error((json && json.error && (json.error.message || json.error)) || 'HTTP ' + resp.status);
+          return json;
+        });
+      })
       .then(function (json) {
         // ModelScope async: a 2xx submit response carries only a task id —
         // poll /v1/tasks/{id} until the poll status says done (or failed)
@@ -336,12 +358,12 @@
   window.pgImageExecUnit = function (w, prompt, req, unit, signal, generation) {
     // Left panel: one row per executed image request (memory only). Image
     // requests carry no conversation, so the row only records time + title.
-    if (typeof pgConvCreate === 'function') pgConvCreate(pgConvTitleFromText(prompt), null);
+    var convRow = typeof pgConvCreate === 'function' ? pgConvCreate(pgConvTitleFromText(prompt), null) : null;
     var p;
     if (req.protocol === 'comfyui') {
       p = comfyResult(w, prompt, signal, generation, unit ? unit.seed : null);
     } else {
-      p = remoteSubmit(unit ? unit.body : req.body, signal, req, generation);
+      p = remoteSubmit(unit ? unit.body : req.body, signal, req, generation, w, convRow);
     }
     return p.then(function (payload) {
       return window.pgImageNormalizeResult(payload, req.protocol);

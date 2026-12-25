@@ -96,6 +96,15 @@ func TestHarnessProviderCoversAllHarnessTools(t *testing.T) {
 		}
 	}
 
+	if ms, ok := byName["monitor_snapshot"]; !ok || ms.Domain != "monitor" || !ms.CoreDirect || ms.Risk != RiskRead {
+		t.Fatalf("monitor_snapshot spec unexpected: %+v", ms)
+	}
+	for _, tn := range []string{"trace_dates", "trace_diagnose", "trace_session"} {
+		if sp, ok := byName[tn]; !ok || sp.Domain != "traces" || sp.Risk != RiskRead {
+			t.Fatalf("%s spec unexpected: %+v", tn, sp)
+		}
+	}
+
 	resources := p.Resources(context.Background())
 	if len(resources) != len(harness.MCPResources) {
 		t.Fatalf("exposed %d resources, want %d", len(resources), len(harness.MCPResources))

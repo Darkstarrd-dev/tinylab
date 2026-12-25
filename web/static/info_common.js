@@ -50,6 +50,46 @@ function infoHasValue(value) {
   return value !== undefined && value !== null;
 }
 
+// formatSSEText pretty-prints SSE streams (data: JSON payloads) line by line.
+function formatSSEText(s) {
+  return String(s).split(/\r?\n/).map(function(line) {
+    if (line.indexOf('data: ') === 0) {
+      var payload = line.slice(6);
+      if (payload === '[DONE]') return 'data: [DONE]';
+      try { return 'data: ' + JSON.stringify(JSON.parse(payload), null, 2); }
+      catch (e) { return line; }
+    }
+    return line;
+  }).join('\n');
+}
+
+// formatBodyWithEnvelope formats raw string/object bodies AND unwraps TinyLab's
+// truncated body envelope { raw, truncated: true, truncatedBytes, totalBytes }
+// so truncated SSE streams render line-by-line instead of escaped \n JSON.
+function formatBodyWithEnvelope(body) {
+  if (body == null) return '';
+  if (typeof body === 'object') {
+    if (body.truncated === true && typeof body.raw === 'string') {
+      var shown = body.truncatedBytes || body.raw.length;
+      var total = body.totalBytes || shown;
+      var notice = (typeof t === 'function' ? t('infoTruncatedNotice', [shown, total]) : ('[Truncated: showing ' + shown + ' / ' + total + ' bytes]'));
+      var inner = body.raw;
+      if (inner.indexOf('data:') === 0 || inner.indexOf('\ndata:') >= 0) {
+        inner = formatSSEText(inner);
+      } else {
+        try { inner = JSON.stringify(JSON.parse(inner), null, 2); } catch (e) {}
+      }
+      return notice + '\n\n' + inner;
+    }
+    try { return JSON.stringify(body, null, 2); } catch (e) { return String(body); }
+  }
+  var s = String(body);
+  if (s.indexOf('data:') === 0 || s.indexOf('\ndata:') >= 0) {
+    return formatSSEText(s);
+  }
+  return s;
+}
+
 function renderInfoSection(title, data, rawOverrides, options) {
   options = options || {};
   var isMonitor = options.monitor === true;

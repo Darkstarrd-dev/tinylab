@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+func boolPtr(v bool) *bool { return &v }
+
 // DefaultServerConfig returns the default server timeout settings.
 func DefaultServerConfig() ServerConfig {
 	return ServerConfig{
@@ -53,9 +55,10 @@ func DefaultConfig() *Config {
 		},
 		EnablePlayground: true,
 		Trace: TraceConfig{
-			Enabled:    false,
-			RetainDays: 2,
-			MaxDiskMB:  500,
+			Enabled:         false,
+			RetainDays:      2,
+			MaxDiskMB:       500,
+			RedactSensitive: boolPtr(true),
 		},
 		Providers:  []Provider{},
 		Combos:     []Combo{},
@@ -329,6 +332,9 @@ func finalizeConfig(cfg *Config, raw []byte) *Config {
 	}
 	if cfg.Trace.MaxDiskMB == 0 {
 		cfg.Trace.MaxDiskMB = 500
+	}
+	if cfg.Trace.RedactSensitive == nil {
+		cfg.Trace.RedactSensitive = boolPtr(true)
 	}
 	// Harness 默认值：Port=0（复用主服务，无需求值）；invoke body 8 MiB、
 	// 探测/调用并发 8、SSE 流超时 120s（上限 300s）。越界值夹紧到安全区间。

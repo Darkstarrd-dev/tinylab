@@ -153,7 +153,11 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 				}
 				lastPush = time.Now()
 				lastIn, lastOut, lastRes = it, int64(eff), int64(effRes)
-				h.EntryTracker.UpdateTokensSplit(reqID, -1, eff, effRes, effCt)
+				inForTracker := -1
+				if it > 0 {
+					inForTracker = int(it)
+				}
+				h.EntryTracker.UpdateTokensSplit(reqID, inForTracker, eff, effRes, effCt)
 				h.broadcastTokensSplit(reqID, int(it), eff, effRes, effCt, firstContentMs.Load())
 			}
 		}

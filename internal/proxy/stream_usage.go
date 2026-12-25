@@ -57,7 +57,7 @@ func sseContentLength(payload []byte) int {
 // reasoning field is present.
 func sseReasoningLength(payload []byte) int {
 	maxLen := 0
-	for _, marker := range []string{`"reasoning_content":"`, `"reasoning":"`, `"reasoning_text":"`} {
+	for _, marker := range []string{`"reasoning_content":"`, `"reasoning":"`, `"reasoning_text":"`, `"thinking":"`} {
 		idx := bytes.Index(payload, []byte(marker))
 		if idx < 0 {
 			continue
@@ -125,6 +125,16 @@ func countContentSplit(payload []byte, nowUnixMilli int64, lastChatUnixMilli *in
 		if !isResponsesDeltaEvent(payload) {
 			return 0, 0
 		}
+	}
+	// Gemini thinking parts carry `"thought":true` alongside `"text":"..."`.
+	// Route their text length to RES instead of CT so thinking does not inflate
+	// the content column.
+	if bytes.Contains(payload, []byte(`"thought":true`)) || bytes.Contains(payload, []byte(`"thought": true`)) {
+		res := sseReasoningLength(payload)
+		if textLen := sseContentLength(payload); textLen > res {
+			res = textLen
+		}
+		return 0, res
 	}
 	return sseContentLength(payload), sseReasoningLength(payload)
 }
@@ -207,8 +217,11 @@ func parseSSEChunkDelta(payload []byte) []chunkDelta {
 			if !ok {
 				continue
 			}
-			if v, ok := delta["reasoning_content"].(string); ok && v != "" {
-				result = append(result, chunkDelta{section: "reasoning", delta: v})
+			for _, key := range []string{"reasoning_content", "reasoning", "thinking", "thought"} {
+				if v, ok := delta[key].(string); ok && v != "" {
+					result = append(result, chunkDelta{section: "reasoning", delta: v})
+					break
+				}
 			}
 			if v, ok := delta["content"].(string); ok && v != "" {
 				result = append(result, chunkDelta{section: "assistant", delta: v})
@@ -216,13 +229,25 @@ func parseSSEChunkDelta(payload []byte) []chunkDelta {
 		}
 	}
 
-	// Extract usage
+	// Extract usage (supports both OpenAI chat prompt/completion and Responses input/output)
 	if usage, ok := obj["usage"].(map[string]any); ok {
-		if in, ok := usage["input_tokens"].(float64); ok && in > 0 {
-			result = append(result, chunkDelta{section: "usage", delta: formatTokenDelta("input_tokens", int(in))})
+		inVal := 0
+		if v, ok := usage["input_tokens"].(float64); ok && v > 0 {
+			inVal = int(v)
+		} else if v, ok := usage["prompt_tokens"].(float64); ok && v > 0 {
+			inVal = int(v)
 		}
-		if out, ok := usage["output_tokens"].(float64); ok && out > 0 {
-			result = append(result, chunkDelta{section: "usage", delta: formatTokenDelta("output_tokens", int(out))})
+		if inVal > 0 {
+			result = append(result, chunkDelta{section: "usage", delta: formatTokenDelta("input_tokens", inVal)})
+		}
+		outVal := 0
+		if v, ok := usage["output_tokens"].(float64); ok && v > 0 {
+			outVal = int(v)
+		} else if v, ok := usage["completion_tokens"].(float64); ok && v > 0 {
+			outVal = int(v)
+		}
+		if outVal > 0 {
+			result = append(result, chunkDelta{section: "usage", delta: formatTokenDelta("output_tokens", outVal)})
 		}
 	}
 

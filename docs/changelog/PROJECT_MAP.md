@@ -1,3 +1,9 @@
+## 2026-12-25 — Monitor/Trace/Request Info 统一审计修复、本地脱敏开关与 Harness 可观测性扩展
+
+- 新增 `TraceConfig.RedactSensitive *bool`（默认开，Settings Tracing 弹窗支持关闭用于本地调试）及 `logredact` Cookie/Set-Cookie/CSRF 整值脱敏；Harness 严守不可见/不可改与强制脱敏红线。
+- 新增 `internal/harness/observability.go`（+ `observability_test.go`）扩展 `monitor_snapshot`/`trace_dates`/`trace_diagnose`/`trace_session` 4 工具与 4 个 MCP 资源（工具 44→48，资源 10→14），升级 `trace_list`/`trace_get` 支持磁盘回读、多尝试时间线与 SSE 折叠摘要；`internal/assistant` 自动暴露新观测工具并记录多步 `RequestIDs`。
+- 落地全链路一致性修复（Monitor 在途排序切片、统一 `SweepStaleEntries` 隔离、`/api/traces/*` 前置 `FlushTraces` 与去重、LocalEngine 流式指标、`streamResponsesAsChat` 去双写、Log Reader 最新尝试头、截断信封 SSE 美化、Playground 全模式 Request Info 与同步解耦）及 `web/monitor-trace-audit.test.js` 等全量测试。
+
 ## 2026-12-25 — QuickSlot/Combo 在途请求即时切换与 Web 弹窗修复
 
 - 新增 `internal/registry/route_watch.go`（+ 测试）与 `internal/proxy/route_watch.go`（+ `route_reroute_test.go`），在 QuickSlot/Combo 被修改时立即打断在途重试/退避/挂起上游调用并重解析切换；`internal/combo/resolver.go` 按 `ComboVersion` 重置 `round-robin` 游标；`proxy` 补齐 QuickSlot `Disabled`/`DisabledModels` 门控。

@@ -788,6 +788,21 @@ function pgImageShowDetails(i, gi) {
   if (!g) return;
   pgShowModal('<div class="pg-modal-header"><span class="pg-modal-title">' + pgEscapeHtml(pgT('pgImageDetails')) + '</span><button class="pg-modal-close" onclick="pgCloseModal()">✕</button></div><div class="pg-modal-body"><h4>' + pgEscapeHtml(pgT('pgImagePrompt')) + '</h4><pre class="pg-debug-pre">' + pgEscapeHtml(g.prompt || '') + '</pre><h4>' + pgEscapeHtml(pgT('pgImageParameters')) + '</h4><pre class="pg-debug-pre">' + pgEscapeHtml(JSON.stringify(g.params || {}, null, 2)) + '</pre></div>');
 }
+function pgImageShowRequestInfo(i, gi) {
+  var src = pgImageViewSource(i), g = src && src.generations && src.generations[gi];
+  if (!g || !g.reqId) return;
+  if (typeof pgShowReqEntry === 'function') {
+    pgShowReqEntry(g.reqId, {
+      reqId: g.reqId,
+      provider: g.provider || '',
+      model: g.model || '',
+      keyName: g.key || '',
+      status: g.status === 'error' ? 'error' : 'success',
+      durationMs: g.durationMs,
+      error: g.error || ''
+    });
+  }
+}
 function pgImageRenderCanvas(i) {
   var box = document.getElementById('pg-messages-' + i), src = pgImageViewSource(i);
   if (!box || !src) return;
@@ -834,6 +849,9 @@ function pgImageRenderCanvas(i) {
       html += '<button class="pg-image-nav-btn pg-image-nav-next" onclick="pgImageSelectAsset(' + i + ',' + Math.min(total - 1, index + 1) + ')" ' + (index >= total - 1 ? 'disabled' : '') + '>›</button>';
     }
     html += '<div class="pg-image-actions">';
+    if (g && g.reqId) {
+      html += '<button class="pg-btn" onclick="pgImageShowRequestInfo(' + i + ',' + entry.gi + ')" data-tooltip="' + pgEscapeHtml(pgT('pgReqDetailTip')) + '">' + PG_ICON_INFO + ' ' + pgEscapeHtml(t('infoRequestInfo')) + '</button>';
+    }
     html += '<button class="pg-btn" onclick="pgImageShowDetails(' + i + ',' + entry.gi + ')">' + pgEscapeHtml(pgT('pgImagePromptParameters')) + '</button>';
     html += '<button class="pg-btn" onclick="pgCopyImage(\'' + pgEscapeAttr(asset.url) + '\',this)">' + pgEscapeHtml(pgT('pgCopy')) + '</button>';
     html += '<button class="pg-btn" onclick="pgSaveImage(\'' + pgEscapeAttr(asset.url) + '\',this)">' + pgEscapeHtml(pgT('pgSave')) + '</button>';
@@ -845,10 +863,13 @@ function pgImageRenderCanvas(i) {
     html += '<div class="pg-image-empty pg-image-generating">' + hamsterHtml + '<strong style="margin-top:20px;font-size:16px;font-weight:500;color:var(--text)">' + pgEscapeHtml(pgT('pgGenerating')) + '</strong></div>';
   } else if (effPhase === 'error') {
     var errTxt = src.error || pgT('pgError');
+    var errGenIdx = (src && src.generations && src.generations.length) ? (src.generations.length - 1) : -1;
+    var errGen = errGenIdx >= 0 ? src.generations[errGenIdx] : null;
     html += '<div class="pg-image-error-card">' +
       '<div class="pg-image-error-title">⚠️ ' + pgEscapeHtml(pgT('pgImgGenerationError')) + '</div>' +
       '<div class="pg-image-error-detail">' + pgEscapeHtml(errTxt) + '</div>' +
       '<div class="pg-image-error-actions">' +
+        (errGen && errGen.reqId ? '<button class="pg-btn" onclick="pgImageShowRequestInfo(' + i + ',' + errGenIdx + ')">' + PG_ICON_INFO + ' ' + pgEscapeHtml(t('infoRequestInfo')) + '</button>' : '') +
         '<button class="pg-btn" onclick="pgUserSend()">' + pgEscapeHtml(pgT('pgRetry')) + '</button>' +
       '</div>' +
     '</div>';

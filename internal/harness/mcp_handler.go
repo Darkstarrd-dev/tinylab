@@ -210,7 +210,7 @@ func (s *Service) mcpInitialize(req *mcpRequest) *mcpResponse {
 			"name":    "tinylab-harness",
 			"version": Version,
 		},
-		"instructions": "TinyLab AI-friendly availability & management port. 39 tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.",
+		"instructions": fmt.Sprintf("TinyLab AI-friendly availability & management port. %d tools map 1:1 to /api/harness/* REST endpoints; see GET /api/harness/schema for self-discovery. Free Hub providers are read-only (403 FREEHUB_READ_ONLY); API key material is never returned.", len(HarnessTools)),
 	})
 }
 
@@ -311,11 +311,24 @@ func (s *Service) ReadResource(uri string) (string, *APIError) {
 		data = s.EngineList()
 	case path == "engines/guide":
 		data, apiErr = s.EngineGuide("")
+	case path == "monitor/snapshot":
+		data, apiErr = s.MonitorSnapshot(MonitorSnapshotRequest{})
+	case path == "monitor/inflight":
+		snap, err := s.MonitorSnapshot(MonitorSnapshotRequest{})
+		if err != nil {
+			apiErr = err
+		} else {
+			data = map[string]any{"inflight": snap["inflight"], "timestamp": snap["timestamp"]}
+		}
+	case path == "traces/dates":
+		data, apiErr = s.TraceDates()
+	case path == "traces/errors":
+		data, apiErr = s.TraceList(TraceListFilter{OnlyErrors: true, Limit: 50})
 	case path == "traces/recent":
-		data, apiErr = s.TraceList(TraceListFilter{Limit: 50})
+		data, apiErr = s.TraceList(TraceListFilter{Limit: 50, IncludeInflight: true})
 	case strings.HasPrefix(path, "traces/"):
 		id := strings.TrimPrefix(path, "traces/")
-		data, apiErr = s.TraceGet(id, "structured")
+		data, apiErr = s.TraceGetWithOptions(id, TraceGetOptions{Format: "structured", BodyView: "preview"})
 	default:
 		return "", NewAPIError(ErrCodeNotFound, "unknown resource: "+uri)
 	}

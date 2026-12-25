@@ -53,6 +53,7 @@ function openTraceModal() {
   var trace = (s && s.trace) || {};
   var rd = trace.retainDays || 2;
   var md = trace.maxDiskMB || 500;
+  var redact = trace.redactSensitive !== false;
   openSettingsModal(t('requestTracing'),
     '<p class="muted">' + escapeHtml(t('traceModalDesc')) + '</p>\
     <div class="settings-form-grid" style="margin-top:16px">\
@@ -65,6 +66,19 @@ function openTraceModal() {
         ' + renderStepperHtml('trace-modal-maxdisk', md, { min: 50, step: 50 }) + '\
       </div>\
     </div>\
+    <div class="form-group" style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border)">\
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">\
+        <div>\
+          <div style="font-weight:500">' + escapeHtml(t('traceRedactSensitive')) + '</div>\
+          <div class="muted" style="font-size:var(--font-badge);margin-top:4px">' + escapeHtml(t('traceRedactSensitiveDesc')) + '</div>\
+        </div>\
+        <label class="toggle-switch" style="flex-shrink:0">\
+          <input type="checkbox" id="trace-modal-redact"' + (redact ? ' checked' : '') + ' onchange="updateTraceRedactWarning()">\
+          <span class="toggle-slider"></span>\
+        </label>\
+      </div>\
+      <div id="trace-modal-redact-warn" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:rgba(245,158,11,0.12);color:var(--warning,#d97706);font-size:var(--font-badge);display:' + (redact ? 'none' : 'block') + '">' + escapeHtml(t('traceRedactSensitiveWarn')) + '</div>\
+    </div>\
     <div style="margin-top:20px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">\
       <button type="button" class="btn btn-ghost btn-sm" onclick="traceResetDefaults()">' + escapeHtml(t('resetDefaults')) + '</button>\
       <button type="button" class="btn btn-danger btn-sm" onclick="confirmClearTraces()">' + escapeHtml(t('clearTraceData')) + '</button>\
@@ -74,21 +88,33 @@ function openTraceModal() {
   if (saveBtn) saveBtn.onclick = function() { withLoading(this, function() { return saveTraceModal(); }); };
 }
 
+function updateTraceRedactWarning() {
+  var cb = document.getElementById('trace-modal-redact');
+  var warn = document.getElementById('trace-modal-redact-warn');
+  if (warn && cb) warn.style.display = cb.checked ? 'none' : 'block';
+}
+
 function traceResetDefaults() {
   var r = document.getElementById('trace-modal-retain'); if (r) r.value = 2;
   var m = document.getElementById('trace-modal-maxdisk'); if (m) m.value = 500;
+  var cb = document.getElementById('trace-modal-redact'); if (cb) cb.checked = true;
+  updateTraceRedactWarning();
 }
 
 async function saveTraceModal() {
   var r = parseInt(document.getElementById('trace-modal-retain').value, 10);
   var m = parseInt(document.getElementById('trace-modal-maxdisk').value, 10);
+  var cb = document.getElementById('trace-modal-redact');
+  var redact = cb ? !!cb.checked : true;
   if (!r || r < 1) r = 2;
   if (!m || m < 50) m = 500;
   try {
-    await apiPatch('/settings', { trace: { retainDays: r, maxDiskMB: m } });
-    if (window.__settings && window.__settings.trace) {
+    await apiPatch('/settings', { trace: { retainDays: r, maxDiskMB: m, redactSensitive: redact } });
+    if (window.__settings) {
+      if (!window.__settings.trace) window.__settings.trace = {};
       window.__settings.trace.retainDays = r;
       window.__settings.trace.maxDiskMB = m;
+      window.__settings.trace.redactSensitive = redact;
     }
     closeModalOverlay();
     toast(t('saved'), 'success');

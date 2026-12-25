@@ -30,6 +30,7 @@ type traceLine struct {
 	Model           string              `json:"model,omitempty"`
 	OriginalModel   string              `json:"originalModel,omitempty"`
 	Provider        string              `json:"provider,omitempty"`
+	ProviderID      string              `json:"providerId,omitempty"`
 	UpstreamURLBase string              `json:"upstreamURLBase,omitempty"`
 	UpstreamURL     string              `json:"upstreamURL,omitempty"`
 	ReqHeaders      map[string][]string `json:"reqHeaders,omitempty"`
@@ -47,6 +48,8 @@ type traceLine struct {
 	FinalKeyName    string              `json:"finalKeyName,omitempty"`
 	InputTokens     int                 `json:"inputTokens,omitempty"`
 	OutputTokens    int                 `json:"outputTokens,omitempty"`
+	ReasoningTokens int                 `json:"reasoningTokens,omitempty"`
+	ContentTokens   int                 `json:"contentTokens,omitempty"`
 	HTTPStatus      int                 `json:"httpStatus,omitempty"`
 	Status          string              `json:"status,omitempty"`
 	N               int                 `json:"n,omitempty"`
@@ -69,6 +72,21 @@ type traceLine struct {
 //
 // This method never panics or affects the request path.
 func (h *Handler) writeRequestLog(reqID, provider, model string, sel *rotation.SelectedKey, status string, latencyMs, ttftMs int64, inputTokens, outputTokens int, errMsg string, reqBody, respBody []byte, respHeaders http.Header, respStatus int, reqHeaders http.Header, upstreamURL, originalModel, sessionKey, decision, provenance string) {
+	providerID := ""
+	if sel != nil {
+		providerID = sel.Provider.ID
+		if provider == "" {
+			provider = sel.Provider.Name
+		}
+	}
+	h.writeRequestLogPrepared(reqID, providerID, provider, model, sel, status, latencyMs, ttftMs, inputTokens, outputTokens, 0, 0, errMsg, reqBody, respBody, respHeaders, respStatus, reqHeaders, upstreamURL, originalModel, sessionKey, decision, provenance, false)
+}
+
+func (h *Handler) writeRequestLogNoKey(reqID, providerID, provider, model, originalModel, status string, latencyMs int64, errMsg, decision string, reqHeaders http.Header, reqBody []byte, upstreamURL, sessionKey, provenance string) {
+	h.writeRequestLogPrepared(reqID, providerID, provider, model, nil, status, latencyMs, 0, 0, 0, 0, 0, errMsg, reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, decision, provenance, false)
+}
+
+func (h *Handler) writeRequestLogPrepared(reqID, providerID, provider, model string, sel *rotation.SelectedKey, status string, latencyMs, ttftMs int64, inputTokens, outputTokens, reasoningTokens, contentTokens int, errMsg string, reqBody, respBody []byte, respHeaders http.Header, respStatus int, reqHeaders http.Header, upstreamURL, originalModel, sessionKey, decision, provenance string, alreadyPrepared bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			h.logger.Warn("writeRequestLog panic recovered: %v", r)
@@ -80,26 +98,42 @@ func (h *Handler) writeRequestLog(reqID, provider, model string, sel *rotation.S
 	}
 
 	credential := ""
+	keyID := ""
+	keyName := ""
 	if sel != nil {
 		credential = sel.Key.Key
+		keyID = sel.Key.ID
+		keyName = sel.KeyName
 	}
-	reqBody = []byte(logredact.MaskString(string(reqBody), credential))
-	respBody = []byte(logredact.MaskString(string(respBody), credential))
-	upstreamURL = redactURL(upstreamURL, credential)
-	// 统一媒体净化（安全红线）：落盘前对 multipart/二进制/媒体载荷做与
-	// usage ring 相同的净化+截断（recordUsage 已净化过时本步近似透传）。
-	reqCT, respCT := "", ""
-	if reqHeaders != nil {
-		reqCT = reqHeaders.Get("Content-Type")
+	if provenance == "" && reqHeaders != nil {
+		provenance = reqHeaders.Get("X-TinyLab-Provenance")
 	}
-	if respHeaders != nil {
-		respCT = respHeaders.Get("Content-Type")
+	redact := h.redactSensitive()
+	if !alreadyPrepared {
+		if redact {
+			errMsg = logredact.MaskString(errMsg, credential)
+			decision = logredact.MaskString(decision, credential)
+			provenance = logredact.MaskString(provenance, credential)
+			reqBody = []byte(logredact.MaskString(string(reqBody), credential))
+			respBody = []byte(logredact.MaskString(string(respBody), credential))
+			upstreamURL = redactURL(upstreamURL, credential)
+		}
+		reqCT, respCT := "", ""
+		if reqHeaders != nil {
+			reqCT = reqHeaders.Get("Content-Type")
+		}
+		if respHeaders != nil {
+			respCT = respHeaders.Get("Content-Type")
+		}
+		reqBody = RedactBodyForTrace(reqBody, reqCT)
+		respBody = RedactBodyForTrace(respBody, respCT)
 	}
-	reqBody = RedactBodyForTrace(reqBody, reqCT)
-	respBody = RedactBodyForTrace(respBody, respCT)
 
 	// Compute source from headers and provenance.
-	source := reqHeaders.Get("X-TinyLab-Source")
+	source := ""
+	if reqHeaders != nil {
+		source = reqHeaders.Get("X-TinyLab-Source")
+	}
 	if source == "" {
 		if provenance != "" {
 			if idx := strings.Index(provenance, ":"); idx > 0 {
@@ -141,16 +175,19 @@ func (h *Handler) writeRequestLog(reqID, provider, model string, sel *rotation.S
 		Model:           model,
 		OriginalModel:   originalModel,
 		Provider:        provider,
+		ProviderID:      providerID,
 		UpstreamURLBase: upstreamURL,
 		Status:          status,
 		HTTPStatus:      respStatus,
 		LatencyMs:       latencyMs,
 		TTFTms:          ttftMs,
 		Attempts:        count,
-		FinalKey:        sel.Key.ID,
-		FinalKeyName:    sel.KeyName,
+		FinalKey:        keyID,
+		FinalKeyName:    keyName,
 		InputTokens:     inputTokens,
 		OutputTokens:    outputTokens,
+		ReasoningTokens: reasoningTokens,
+		ContentTokens:   contentTokens,
 		Error:           errMsg,
 		Decision:        decision,
 	}
@@ -165,10 +202,12 @@ func (h *Handler) writeRequestLog(reqID, provider, model string, sel *rotation.S
 	// which cannot see lines still held in the flush buffer — F-10).
 	reqFilePath := filepath.Join(reqDir, reqID+".jsonl")
 	if count == 1 {
-		// Build masked request headers.
-		maskedReqHeaders := h.maskHeaderMap(reqHeaders, credential)
-
-		// Build the complete request body.
+		var reqHdrMap map[string][]string
+		if redact {
+			reqHdrMap = h.maskHeaderMap(reqHeaders, credential)
+		} else if reqHeaders != nil {
+			reqHdrMap = map[string][]string(cloneHeaderMap(reqHeaders))
+		}
 
 		requestLine := traceLine{
 			Type:            "request",
@@ -180,45 +219,57 @@ func (h *Handler) writeRequestLog(reqID, provider, model string, sel *rotation.S
 			Model:           model,
 			OriginalModel:   originalModel,
 			Provider:        provider,
+			ProviderID:      providerID,
 			UpstreamURLBase: upstreamURL,
-			ReqHeaders:      maskedReqHeaders,
+			ReqHeaders:      reqHdrMap,
 			ReqBody:         parseBodyForJSON(reqBody),
 			LatencyMs:       latencyMs,
 			TTFTms:          ttftMs,
 			InputTokens:     inputTokens,
 			OutputTokens:    outputTokens,
+			ReasoningTokens: reasoningTokens,
+			ContentTokens:   contentTokens,
 		}
 
 		tw.enqueue(reqFilePath, requestLine)
 	}
 
 	// Build attempt line.
-	maskedRespHeaders := h.maskHeaderMap(respHeaders, credential)
+	var respHdrMap map[string][]string
+	if redact {
+		respHdrMap = h.maskHeaderMap(respHeaders, credential)
+	} else if respHeaders != nil {
+		respHdrMap = map[string][]string(cloneHeaderMap(respHeaders))
+	}
 
 	attemptLine := traceLine{
-		Type:          "attempt",
-		TS:            ts,
-		ReqID:         reqID,
-		Session:       sessionID,
-		Provenance:    provenance,
-		Source:        source,
-		Model:         model,
-		OriginalModel: originalModel,
-		Provider:      provider,
-		UpstreamURL:   upstreamURL,
-		SentAt:        ts,
-		RespStatus:    respStatus,
-		RespHeaders:   maskedRespHeaders,
-		RespBody:      parseBodyForJSON(respBody),
-		Error:         errMsg,
-		Decision:      decision,
-		LatencyMs:     latencyMs,
-		TTFTms:        ttftMs,
-		InputTokens:   inputTokens,
-		OutputTokens:  outputTokens,
-		N:             count,
-		Key:           sel.Key.ID,
-		KeyName:       sel.KeyName,
+		Type:            "attempt",
+		TS:              ts,
+		ReqID:           reqID,
+		Session:         sessionID,
+		Provenance:      provenance,
+		Source:          source,
+		Model:           model,
+		OriginalModel:   originalModel,
+		Provider:        provider,
+		ProviderID:      providerID,
+		UpstreamURL:     upstreamURL,
+		SentAt:          ts,
+		Status:          status,
+		RespStatus:      respStatus,
+		RespHeaders:     respHdrMap,
+		RespBody:        parseBodyForJSON(respBody),
+		Error:           errMsg,
+		Decision:        decision,
+		LatencyMs:       latencyMs,
+		TTFTms:          ttftMs,
+		InputTokens:     inputTokens,
+		OutputTokens:    outputTokens,
+		ReasoningTokens: reasoningTokens,
+		ContentTokens:   contentTokens,
+		N:               count,
+		Key:             keyID,
+		KeyName:         keyName,
 	}
 
 	tw.enqueue(reqFilePath, attemptLine)
@@ -283,6 +334,15 @@ func (h *Handler) clearAttemptCount(reqID string) {
 	}
 }
 
+// ClearAttemptCounters drops all tracked per-reqID attempt counters (called by
+// POST /api/traces/clear after flushing pending buffered lines).
+func (h *Handler) ClearAttemptCounters() {
+	attemptCounter.Range(func(k, _ any) bool {
+		attemptCounter.Delete(k)
+		return true
+	})
+}
+
 // TraceMgmtCall records a lightweight trace entry for a management probe
 // call (e.g. key probe, model fetch, combo speed test) that bypasses the
 // normal proxy handler stack. label is a human-readable description of the
@@ -314,11 +374,29 @@ func (h *Handler) TraceMgmtCall(label, provenance, source, model, provider, upst
 	dateStr := now.Format("20060102")
 	sessionID := reqID
 	credential := credentialFromHeaders(reqHeaders)
-	errMsg = logredact.MaskString(errMsg, credential)
-	label = logredact.MaskString(label, credential)
-	reqBody = []byte(logredact.MaskString(string(reqBody), credential))
-	respBody = []byte(logredact.MaskString(string(respBody), credential))
-	upstreamURL = redactURL(upstreamURL, credential)
+	redact := h.redactSensitive()
+	if redact {
+		errMsg = logredact.MaskString(errMsg, credential)
+		label = logredact.MaskString(label, credential)
+		reqBody = []byte(logredact.MaskString(string(reqBody), credential))
+		respBody = []byte(logredact.MaskString(string(respBody), credential))
+		upstreamURL = redactURL(upstreamURL, credential)
+	}
+	// 统一媒体净化（安全红线 4）：管理探测载荷同样过媒体净化与体积截断。
+	reqCT, respCT := "", ""
+	if reqHeaders != nil {
+		reqCT = reqHeaders.Get("Content-Type")
+	}
+	if respHeaders != nil {
+		respCT = respHeaders.Get("Content-Type")
+	}
+	reqBody = RedactBodyForTrace(reqBody, reqCT)
+	respBody = RedactBodyForTrace(respBody, respCT)
+
+	status := "success"
+	if errMsg != "" || respStatus == 0 || respStatus >= 400 {
+		status = "error"
+	}
 
 	tracesDir := h.TracesDir()
 	reqDir := filepath.Join(tracesDir, "req")
@@ -339,7 +417,7 @@ func (h *Handler) TraceMgmtCall(label, provenance, source, model, provider, upst
 		Model:           model,
 		Provider:        provider,
 		UpstreamURLBase: upstreamURL,
-		Status:          "success",
+		Status:          status,
 		HTTPStatus:      respStatus,
 		LatencyMs:       latencyMs,
 		Attempts:        1,
@@ -352,7 +430,12 @@ func (h *Handler) TraceMgmtCall(label, provenance, source, model, provider, upst
 	tw.enqueue(indexPath, indexLine)
 
 	// Request line.
-	maskedReqHeaders := h.maskHeaderMap(reqHeaders, credential)
+	var reqHdrMap map[string][]string
+	if redact {
+		reqHdrMap = h.maskHeaderMap(reqHeaders, credential)
+	} else if reqHeaders != nil {
+		reqHdrMap = map[string][]string(cloneHeaderMap(reqHeaders))
+	}
 	requestLine := traceLine{
 		Type:            "request",
 		TS:              ts,
@@ -363,14 +446,19 @@ func (h *Handler) TraceMgmtCall(label, provenance, source, model, provider, upst
 		Model:           model,
 		Provider:        provider,
 		UpstreamURLBase: upstreamURL,
-		ReqHeaders:      maskedReqHeaders,
+		ReqHeaders:      reqHdrMap,
 		ReqBody:         parseBodyForJSON(reqBody),
 		LatencyMs:       latencyMs,
 	}
 	tw.enqueue(reqFilePath, requestLine)
 
 	// Attempt line.
-	maskedRespHeaders := h.maskHeaderMap(respHeaders, credential)
+	var respHdrMap map[string][]string
+	if redact {
+		respHdrMap = h.maskHeaderMap(respHeaders, credential)
+	} else if respHeaders != nil {
+		respHdrMap = map[string][]string(cloneHeaderMap(respHeaders))
+	}
 	attemptLine := traceLine{
 		Type:        "attempt",
 		TS:          ts,
@@ -382,8 +470,9 @@ func (h *Handler) TraceMgmtCall(label, provenance, source, model, provider, upst
 		Provider:    provider,
 		UpstreamURL: upstreamURL,
 		SentAt:      ts,
+		Status:      status,
 		RespStatus:  respStatus,
-		RespHeaders: maskedRespHeaders,
+		RespHeaders: respHdrMap,
 		RespBody:    parseBodyForJSON(respBody),
 		Error:       errMsg,
 		Decision:    "management probe",

@@ -1,3 +1,8 @@
+## 2026-12-25 — Monitor/Trace/Request Info 统一审计修复与本地调试脱敏开关
+
+- `logredact` 补齐 `cookie`/`set-cookie`/`x-csrf-token`/`x-xsrf-token` 整值脱敏（避免含空格的 `Set-Cookie` 泄露首段）；`proxy.Handler` 支持 `redactSensitiveProvider`（关闭仅影响本地内存与磁盘 Trace，媒体净化与 Harness `TraceSink` 恒脱敏）。
+- 修复 Monitor 在途排序先于切片、统一 `SweepStaleEntries`（10m + Playground 隔离）、`X-TinyLab-Provenance` 自动采集、`recordNoKeyFailure` 落盘、`TraceMgmtCall` 真实状态与媒体净化、`pinnedFinalize` LocalEngine 流式/非流式指标、`streamResponsesAsChat` 去双写、`handleNetworkError` 真实耗时、SSE keepalive 不增 `seq`、`/api/traces/*` 前置 `FlushTraces` 与默认 `dedup=true` 去重。
+
 ## 2026-12-25 — QuickSlot/Combo 在途请求即时切换
 
 - 新增可选 `RouteWatcher` 接口与 `route_watch.go`，`handleProxy` 最多 `maxRouteReroutes=10` 次即时重解析，`forwardWithRetryWatch`/`handleComboWatch` 在冷却、429、TPM、排队、饱和、NIM、5xx 等待及未收到 2xx 响应头的上游调用中被 QuickSlot/Combo 变更即时打断，不冷却旧 Key、不返回 502、保留 F-01 客户端取消静默退出；补齐 QuickSlot `Disabled`/`DisabledModels` 门控。

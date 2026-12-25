@@ -840,6 +840,10 @@ function closeInfoModal() {
     document.removeEventListener('keydown', usageInfoModalEscapeHandler);
   }
   if (typeof currentInfoModalRequestId !== 'undefined') currentInfoModalRequestId = null;
+  if (typeof currentInfoModalReasoningEl !== 'undefined') currentInfoModalReasoningEl = null;
+  if (typeof currentInfoModalAssistantEl !== 'undefined') currentInfoModalAssistantEl = null;
+  if (typeof currentInfoModalUsageEl !== 'undefined') currentInfoModalUsageEl = null;
+  if (typeof currentInfoModalStreamingDone !== 'undefined') currentInfoModalStreamingDone = false;
 }
 
 function infoModalEscapeHandler(e) {

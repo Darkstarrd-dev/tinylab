@@ -34,7 +34,7 @@ function renderUsageRow(e, sessionKey, hidden) {
     <td class="' + firstCellClass + '">' + statusInner + '</td>\
     <td>' + new Date(e.timestamp).toLocaleTimeString() + '</td>\
     <td data-tooltip="' + escapeHtml(e.provider || '') + '">' + escapeHtml(provPrefix) + '</td>\
-    <td class="model-cell" data-tooltip="' + escapeHtml(displayModelName(e.model, e.originalModel)) + '">' + escapeHtml(displayModelName(e.model, e.originalModel)) + '</td>\
+    <td class="model-cell" data-tooltip="' + escapeHtml(displayModelName(e.model, e.originalModel, e.provider)) + '">' + escapeHtml(displayModelName(e.model, e.originalModel, e.provider)) + '</td>\
     <td data-tooltip="' + escapeHtml(e.keyName || '') + '">' + escapeHtml(keyShort) + '</td>\
     <td class="ttft-cell" data-tooltip="' + escapeHtml(t('ttTTFT')) + '">' + ttftDisplay + '</td>\
     <td class="gt-cell" data-tooltip="' + escapeHtml(t('ttGT')) + '">' + gtDisplay + '</td>\
@@ -253,10 +253,11 @@ function renderRecentRowsGrouped(rows) {
 // "label · N requests · first→last time · provider/model". Clicking toggles
 // the visibility of that session's rows.
 function renderSessionGroupHeader(sk, label, group, expanded) {
-  var first = group[0], last = group[group.length - 1];
-  var span = new Date(first.timestamp).toLocaleTimeString() + ' \u2192 ' + new Date(last.timestamp).toLocaleTimeString();
-  var prov = escapeHtml(first.provider || '');
-  var model = escapeHtml(displayModelName(first.model, first.originalModel));
+  // group is ordered newest-first; display chronological span oldest -> newest.
+  var newest = group[0], oldest = group[group.length - 1];
+  var span = new Date(oldest.timestamp).toLocaleTimeString() + ' \u2192 ' + new Date(newest.timestamp).toLocaleTimeString();
+  var prov = escapeHtml(newest.provider || '');
+  var model = escapeHtml(displayModelName(newest.model, newest.originalModel, newest.provider));
   var cls = expanded ? 'session-group-header expanded' : 'session-group-header collapsed';
   var arrow = expanded ? '\u25BE' : '\u25B8';
   return '<tr class="' + cls + '" data-session-group="' + escapeHtml(sk) + '" onclick="toggleSessionGroup(this, \'' + escapeForJsString(sk) + '\')">' +
@@ -307,8 +308,12 @@ function toggleSessionGroup(headerEl, sk) {
   headerEl.classList.toggle('expanded', nowExpanded);
   var tbody = document.getElementById('recent-tbody');
   if (!tbody) return;
-  var rows = tbody.querySelectorAll('tr.session-row[data-session="' + sk + '"]');
-  for (var i = 0; i < rows.length; i++) rows[i].classList.toggle('session-row-hidden', !nowExpanded);
+  var rows = tbody.querySelectorAll('tr.session-row');
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].getAttribute('data-session') === sk) {
+      rows[i].classList.toggle('session-row-hidden', !nowExpanded);
+    }
+  }
   var arrow = headerEl.querySelector('.session-group-arrow');
   if (arrow) arrow.textContent = nowExpanded ? '\u25BE' : '\u25B8';
   scheduleMonitorTableAutoFit();

@@ -1,13 +1,13 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-25，智能助手基座重建 + Playground Normal Assistant 测试台 + 旧桌面小精灵移除）：** 重建 `internal/assistant/` 与 `internal/api/assistant/` 为基于 Harness API 的可扩展智能助手系统基座（动态覆盖全部 44 个 Harness 工具 + 10 资源、混合分层暴露、分级审批门控、进程内流式 Tool-Calling、可插拔 Hook/Context/Tool/Resource/Policy/Exposure/Session 接口），并在 Playground Normal 模式 `Window Setup` 行右对齐接入 Assistant 切换开关（强制单窗 + 仅保留 Select Model + 主界面工具时间线与交互审批卡片）；同步移除旧桌面小精灵窗口（`host_webview_pet.go`、`internal/petstate/`、`sprite-pet.*`）并保留 `/api/assistant/sheet-*` 与 `assistant.actions`/`presets` 供 Demo 测试台使用。
+> **最后核对（2026-12-25，自动桥接 48 个 Harness 工具 / 14 资源 + 多步 `RequestIDs` 关联）：** `HarnessToolProvider` 自动发现新增可观测性工具（`monitor_snapshot` 归属 `monitor` 域且纳入 Hybrid `coreDirectHarnessTools`，`trace_dates`/`trace_diagnose`/`trace_session` 归属 `traces` 域且均为 `RiskRead`）；`RunSummary` 新增 `RequestIDs []string` 记录每步推理的 `X-TinyLab-Request-Id` 并在 `run_done` 事件下发供 Playground Assistant 气泡直接打开 Request Info。
 
 ## 1. 定位与设计原则
 
 `internal/assistant/` 是 TinyLab 进程内统一的**智能助手系统基座**，面向多端复用（Playground 测试台是首个消费者；未来重建版桌面小精灵、CLI、自动化编排等可直接复用同一核心引擎）：
 
 - **零第三方依赖**：纯 Go 标准库 + TinyLab 内部包（无数据库、无外部 Agent SDK）。
-- **零手工硬编码能力**：通过 `HarnessToolProvider` 动态读取 `harness.Service.Schema()`，自动映射全部 44 个 Harness 工具与 10 个 MCP 资源；未来 Harness 新增工具自动发现并按 REST 方法落入 fail-safe 风险级别。
+- **零手工硬编码能力**：通过 `HarnessToolProvider` 动态读取 `harness.Service.Schema()`，自动映射全部 48 个 Harness 工具与 14 个 MCP 资源；未来 Harness 新增工具自动发现并按 REST 方法落入 fail-safe 风险级别。
 - **继承全部 Harness 安全红线**：进程内直调 `harness.Service.CallToolContext`，无明文 API Key 泄露、FreeHub 写操作恒 403、并发限流、媒体净化与 `harness.readOnly` 守卫全部自动生效。
 - **进程内直调 Proxy 推理**：`ProxyLLMClient` 经 `proxy.Handler.ChatCompletions` + 流式 `ResponseWriter` 进程内零跳调用 TinyLab 任意已配置模型（Provider / Combo / QuickSlot / FreeHub / LocalEngine），自动复用轮转、故障转移、用量统计与 Trace。
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/usage"
 	"github.com/tinylab/tinylab/internal/util"
 )
 
@@ -31,34 +32,35 @@ type Handler struct {
 	routeWatch RouteWatcher // optional; populated from reg in New() when supported
 	// Selector-side capabilities (split from the former single selector
 	// KeyProvider field).
-	keySel                KeySelector
-	nim                   NIMProvider
-	cooldown              CooldownManager
-	quotaLock             QuotaLocker
-	rotSet                RotationSettings
-	comboRes              ComboResolver // 原 *combo.Resolver：combo 解析
-	usage                 UsageRecorder // 原 *usage.RingBuffer：Recent Requests usage 记录（不含 playground 来源）
-	pgUsage               UsageRecorder // Playground 来源请求专用 ring（始终捕获详情）
-	quotaTracker          QuotaTracker  // 原 *usage.QuotaTracker：quota 展示
-	logger                Logger        // 原 *console.Logger：日志输出
-	client                *http.Client  // 非流式：300s 超时
-	streamClient          *http.Client  // 流式：无超时，由 r.Context() 控制
-	proxyClient           *http.Client  // 经配置代理转发（非流式，300s 超时）
-	proxyStream           *http.Client  // 经配置代理转发（流式，无超时）
-	mgmtClient            *http.Client  // 管理类探测（模型导入/连通性/探测），直连，15s 超时
-	mgmtProxyClient       *http.Client  // 同上，但经配置代理转发
-	proxyURL              atomic.Value  // 当前代理 *url.URL，nil 表示不走代理
-	UsageUpdates          *Broadcaster
-	InflightUpdates       *Broadcaster
-	RequestUpdates        *Broadcaster
-	Inflight              *InflightTracker
-	EntryTracker          *EntryTracker
-	hardLimit             *HardLimiter
-	sigCache              SignatureCacheProvider
-	debugModeProvider     func() bool
-	quickSlotOnlyProvider func() bool
-	logRequestsProvider   func() bool
-	requestLogDir         atomic.Value // string; settable at runtime via SetRequestLogDir
+	keySel                  KeySelector
+	nim                     NIMProvider
+	cooldown                CooldownManager
+	quotaLock               QuotaLocker
+	rotSet                  RotationSettings
+	comboRes                ComboResolver // 原 *combo.Resolver：combo 解析
+	usage                   UsageRecorder // 原 *usage.RingBuffer：Recent Requests usage 记录（不含 playground 来源）
+	pgUsage                 UsageRecorder // Playground 来源请求专用 ring（始终捕获详情）
+	quotaTracker            QuotaTracker  // 原 *usage.QuotaTracker：quota 展示
+	logger                  Logger        // 原 *console.Logger：日志输出
+	client                  *http.Client  // 非流式：300s 超时
+	streamClient            *http.Client  // 流式：无超时，由 r.Context() 控制
+	proxyClient             *http.Client  // 经配置代理转发（非流式，300s 超时）
+	proxyStream             *http.Client  // 经配置代理转发（流式，无超时）
+	mgmtClient              *http.Client  // 管理类探测（模型导入/连通性/探测），直连，15s 超时
+	mgmtProxyClient         *http.Client  // 同上，但经配置代理转发
+	proxyURL                atomic.Value  // 当前代理 *url.URL，nil 表示不走代理
+	UsageUpdates            *Broadcaster
+	InflightUpdates         *Broadcaster
+	RequestUpdates          *Broadcaster
+	Inflight                *InflightTracker
+	EntryTracker            *EntryTracker
+	hardLimit               *HardLimiter
+	sigCache                SignatureCacheProvider
+	debugModeProvider       func() bool
+	quickSlotOnlyProvider   func() bool
+	logRequestsProvider     func() bool
+	redactSensitiveProvider func() bool
+	requestLogDir           atomic.Value // string; settable at runtime via SetRequestLogDir
 	// traceWriter batches trace JSONL lines in memory and appends them in
 	// one open/write/close per file per flush window (F-10). Lazily created
 	// via traceBuf so zero-value Handlers (test harnesses) work too.
@@ -376,20 +378,42 @@ func (h *Handler) TaskGet(w http.ResponseWriter, r *http.Request, taskID, modelS
 		writeError(w, http.StatusBadGateway, "no available keys")
 		return
 	}
+	reqID := generateRequestID()
 	path := "/v1/tasks/" + taskID
+	startTime := time.Now()
 	resp, err := h.forwardGetUpstream(r.Context(), sel, path, r.Header)
+	latencyMs := time.Since(startTime).Milliseconds()
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "upstream request failed")
+		h.recordUsage(reqID, sel.Provider.Name, upstreamModel, sel, "error", latencyMs, 0, 0, 0, err.Error(), nil, nil, nil, 0, r.Header, path, upstreamModel, "", "task poll error", "")
+		writeProxyError(w, reqID, sel, http.StatusBadGateway, "upstream request failed")
 		return
 	}
 	defer resp.Body.Close()
+	upstreamURL := path
+	if resp.Request != nil && resp.Request.URL != nil {
+		upstreamURL = resp.Request.URL.String()
+	}
+	bodyBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	for key, vals := range resp.Header {
 		for _, v := range vals {
 			w.Header().Add(key, v)
 		}
 	}
+	setUpstreamIdentityHeaders(w, sel, reqID)
 	w.WriteHeader(resp.StatusCode)
-	io.Copy(w, resp.Body)
+	if len(bodyBytes) > 0 {
+		_, _ = w.Write(bodyBytes)
+	}
+	status := "success"
+	errMsg := ""
+	if readErr != nil {
+		status = "error"
+		errMsg = readErr.Error()
+	} else if resp.StatusCode >= 400 {
+		status = "error"
+		errMsg = clipStr(string(bodyBytes), 500)
+	}
+	h.recordUsage(reqID, sel.Provider.Name, upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, nil, bodyBytes, resp.Header, resp.StatusCode, r.Header, upstreamURL, upstreamModel, "", "task poll", "")
 }
 
 // ImageTask supports async image-task polling (e.g. ModelScope) for callers
@@ -438,6 +462,41 @@ func (h *Handler) logRequests() bool {
 		return h.logRequestsProvider()
 	}
 	return false
+}
+
+// LogRequestsEnabled reports whether disk request tracing is currently enabled.
+func (h *Handler) LogRequestsEnabled() bool {
+	return h.logRequests()
+}
+
+// SetRedactSensitiveProvider wires the live local-debugging redaction switch.
+// When unset (nil), redaction defaults to true (fail-closed).
+func (h *Handler) SetRedactSensitiveProvider(fn func() bool) {
+	h.redactSensitiveProvider = fn
+}
+
+func (h *Handler) redactSensitive() bool {
+	if h.redactSensitiveProvider != nil {
+		return h.redactSensitiveProvider()
+	}
+	return true
+}
+
+// InflightEntries returns a snapshot of currently processing entries from
+// EntryTracker (used by Harness monitor_snapshot).
+func (h *Handler) InflightEntries() []usage.Entry {
+	if h.EntryTracker == nil {
+		return nil
+	}
+	return h.EntryTracker.All()
+}
+
+// LiveKeySpeeds returns live streaming speeds (tokens/sec) per "providerID/keyID".
+func (h *Handler) LiveKeySpeeds() map[string]float64 {
+	if h.Inflight == nil {
+		return nil
+	}
+	return h.Inflight.LiveSpeedForKeys()
 }
 
 func (h *Handler) SetRequestLogDir(dir string) {
@@ -516,6 +575,9 @@ func (h *Handler) SweepStaleEntries(maxAge time.Duration) int {
 	for _, e := range stale {
 		if e.KeyID != "" && h.keyState != nil && h.providers != nil {
 			for _, p := range h.providers.ListProviders() {
+				if e.ProviderID != "" && p.ID != e.ProviderID && p.Name != e.Provider {
+					continue
+				}
 				if ks := h.keyState.GetKeyState(p.ID, e.KeyID); ks != nil {
 					ks.DecInFlight()
 					break
@@ -524,12 +586,17 @@ func (h *Handler) SweepStaleEntries(maxAge time.Duration) int {
 		}
 		e.Status = "error"
 		e.Error = "timeout"
+		e.Decision = "stale processing entry swept (timeout)"
 		e.LatencyMs = time.Since(e.Timestamp).Milliseconds()
 		if e.Source == "playground" && h.pgUsage != nil {
 			h.pgUsage.Add(e)
 		} else if h.usage != nil {
 			h.usage.Add(e)
 		}
+		if h.logRequests() {
+			h.writeRequestLogNoKey(e.ID, e.ProviderID, e.Provider, e.Model, e.OriginalModel, e.Status, e.LatencyMs, e.Error, e.Decision, e.ReqHeaders, e.ReqPayload, e.UpstreamURL, e.SessionKey, e.Provenance)
+		}
+		h.notifyTraceSink(h.redactEntryForHarness(e, ""), "")
 		raw := MarshalEntryJSONLight(e)
 		if raw != nil {
 			h.RequestUpdates.Broadcast(RequestEvent{
@@ -554,7 +621,7 @@ func (h *Handler) StartEntryTrackerSweeper(ctx context.Context, interval, maxAge
 		interval = time.Minute
 	}
 	if maxAge <= 0 {
-		maxAge = 5 * time.Minute
+		maxAge = 10 * time.Minute
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

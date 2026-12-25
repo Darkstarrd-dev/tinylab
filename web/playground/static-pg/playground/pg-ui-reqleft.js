@@ -143,7 +143,6 @@ function pgRenderReqLeft(showReqLeft) {
   if (!container) return;
   if (!showReqLeft) {
     container.innerHTML = '';
-    pgStopReqLeftPolling();
     if (typeof pgRenderTaskQueue === 'function') pgRenderTaskQueue(false);
     return;
   }
@@ -165,7 +164,7 @@ function pgRenderReqLeft(showReqLeft) {
       '</div>';
   }
   pgRenderConvList();
-  pgStartReqLeftPolling();
+  pgStartReqEntrySync();
   if (typeof pgRenderTaskQueue === 'function') pgRenderTaskQueue(pgState.mode === 'image');
 }
 
@@ -198,8 +197,11 @@ function pgRenderConvList() {
   container.innerHTML = html;
 }
 
-function pgStartReqLeftPolling() {
-  pgStopReqLeftPolling();
+// pgStartReqEntrySync keeps pgReqEntryCache live across ALL Playground modes
+// (multi-window Normal, AutoChat, Search, Image, Assistant), independent of
+// whether the left conversation drawer is visible.
+function pgStartReqEntrySync() {
+  if (pgReqLeftTimer || pgReqLeftSSE) return;
   pgFetchReqLeft();
   pgReqLeftTimer = setInterval(pgFetchReqLeft, 10000);
   // SSE keeps the entry cache (bubble metrics + detail modal) live.
@@ -232,6 +234,15 @@ function pgStartReqLeftPolling() {
     // instead of waiting for the 10s REST poll.
     pgReqLeftSSE.onopen = function() { pgFetchReqLeft(); };
   } catch (e) {}
+}
+
+function pgStartReqLeftPolling() {
+  pgStopReqLeftPolling();
+  pgStartReqEntrySync();
+}
+
+function pgStopReqEntrySync() {
+  pgStopReqLeftPolling();
 }
 
 function pgStopReqLeftPolling() {
@@ -357,10 +368,19 @@ function pgShowRequestInfo(i, idx) {
   pgShowReqEntry(msg.reqId, msg);
 }
 
-// pgShowReqEntry renders the entry detail modal, preferring the full entry from
-// the server (payloads/headers) and falling back to the cached entry or the
-// local message when the entry has been evicted.
+// pgShowReqEntry opens the unified Request Info modal (shared with Monitor),
+// preferring /api/monitor/entry/{id}, then pgEntryById(id), then disk trace
+// fallback (/api/traces/req/{id}) and localMsg metadata.
 async function pgShowReqEntry(id, localMsg) {
+  var cached = id ? pgEntryById(id) : null;
+  if (typeof openRequestInfoModal === 'function') {
+    return openRequestInfoModal(id, {
+      lightweight: cached,
+      localMsg: localMsg || null,
+      preferTrace: true
+    });
+  }
+  // Standalone fallback (e.g., isolated unit test without monitor_modal.js).
   var overlay = document.getElementById('info-modal-overlay');
   if (!overlay) return;
   var titleEl = document.getElementById('info-modal-title');
@@ -371,9 +391,9 @@ async function pgShowReqEntry(id, localMsg) {
   if (id) {
     try {
       var full = await pgApiGet('/monitor/entry/' + encodeURIComponent(id));
-      if (full) e = full;
+      if (full && !full.error) e = full;
     } catch (ex) {}
-    if (!e) e = pgEntryById(id);
+    if (!e) e = cached;
   }
 
   var summaryData = {};
@@ -382,13 +402,18 @@ async function pgShowReqEntry(id, localMsg) {
     if (e.timestamp) summaryData['Timestamp'] = e.timestamp;
     if (e.provider) summaryData['Provider'] = e.provider;
     if (e.model) summaryData['Model'] = e.model;
+    if (e.originalModel) summaryData['Original Model'] = e.originalModel;
     if (e.keyName) summaryData['Key'] = e.keyName;
     if (e.status) summaryData['Status'] = e.status;
     if (e.latencyMs !== undefined && e.latencyMs !== null) summaryData['Latency'] = formatLatency(e.latencyMs);
     if (e.ttftMs) summaryData['TTFT'] = e.ttftMs + 'ms';
     if (e.inputTokens) summaryData['Input Tokens'] = e.inputTokens;
     if (e.outputTokens) summaryData['Output Tokens'] = e.outputTokens;
+    if (e.reasoningTokens) summaryData['Reasoning Tokens'] = e.reasoningTokens === -1 ? 'enc' : e.reasoningTokens;
+    if (e.contentTokens) summaryData['Content Tokens'] = e.contentTokens;
     if (e.error) summaryData['Error'] = e.error;
+    if (e.decision) summaryData['Decision'] = e.decision;
+    if (e.provenance) summaryData['Provenance'] = e.provenance;
     if (e.upstreamUrl) summaryData['Upstream URL'] = e.upstreamUrl;
     if (e.respStatus) summaryData['Response Status'] = e.respStatus;
   } else if (localMsg) {
@@ -404,34 +429,22 @@ async function pgShowReqEntry(id, localMsg) {
     ((e && e.status) || (localMsg && localMsg.status) || 'unknown') +
     ' (' + formatLatency((e && e.latencyMs) || (localMsg && localMsg.durationMs) || 0) + ')';
 
-  bodyEl.classList.remove('info-modal-monitor');
+  bodyEl.classList.add('info-modal-monitor');
   __infoModalSections = [];
   __rawFieldMap = {};
   var html = '';
-  if (Object.keys(summaryData).length > 0) {
-    html += renderInfoSection('Request Info', summaryData);
-  }
-  if (e && e.reqPayload) {
-    html += renderInfoSection('Request', e.reqPayload);
-  }
-  if (e && e.reqHeaders) {
-    html += renderInfoSection('Request Headers', e.reqHeaders);
-  }
-  if (e && e.respHeaders) {
-    html += renderInfoSection('Response Headers', e.respHeaders);
-  }
-  if (e && e.respPayload) {
-    html += renderInfoSection('Response Body', e.respPayload);
-  }
+  if (Object.keys(summaryData).length > 0) html += renderInfoSection(t('infoRequestInfo'), summaryData);
+  if (e && e.reqPayload) html += renderInfoSection(t('infoRequestBody'), e.reqPayload);
+  if (e && e.reqHeaders) html += renderInfoSection(t('infoRequestHeaders'), e.reqHeaders);
+  if (e && e.respHeaders) html += renderInfoSection(t('infoResponseHeaders'), e.respHeaders);
+  if (e && e.respPayload) html += renderInfoSection(t('infoResponseBody'), e.respPayload);
   if (!e && localMsg) {
-    var text = pgTextContent(localMsg.content);
-    if (text) html += renderInfoSection('Response Body', text);
-    if (localMsg.reasoning) html += renderInfoSection('Reasoning', localMsg.reasoning);
+    var text = typeof pgTextContent === 'function' ? pgTextContent(localMsg.content) : (localMsg.content || '');
+    if (text) html += renderInfoSection(t('infoResponseBody'), text);
+    if (localMsg.reasoning) html += renderInfoSection(t('infoReasoning'), localMsg.reasoning);
   }
-
   bodyEl.innerHTML = html || '<div class="info-section">' + t('noData') + '</div>';
   postProcessRawFields();
-
   overlay.classList.add('show');
   bodyEl.setAttribute('tabindex', '-1');
   bodyEl.focus();

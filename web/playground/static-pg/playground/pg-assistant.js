@@ -326,7 +326,12 @@ function pgAssistantHandleEvent(ev, msgIdx) {
 
     case 'run_done':
       if (d.requestId) msg.reqId = d.requestId;
+      if (Array.isArray(d.requestIds) && d.requestIds.length) {
+        msg.reqIds = d.requestIds.slice();
+        if (!msg.reqId) msg.reqId = d.requestIds[d.requestIds.length - 1];
+      }
       if (d.provider) msg.provider = d.provider;
+      if (d.keyName) msg.keyName = d.keyName;
       if (typeof d.durationMs === 'number') msg.durationMs = d.durationMs;
       if (Array.isArray(d.activeDomains)) {
         ast.activeDomains = d.activeDomains.slice();
@@ -578,8 +583,15 @@ function pgAssistantRenderMessages() {
       if (m.model) metaParts.push(m.model);
       if (m.steps && m.steps.length) metaParts.push(m.steps.length + ' ' + pgT('pgAssistantStepsUnit'));
       if (m.durationMs != null) metaParts.push(pgFormatDuration(m.durationMs));
+      var actionsHtml = '';
+      if (m.reqId || (m.reqIds && m.reqIds.length)) {
+        actionsHtml += '<button type="button" class="pg-action" data-ast-req-info="' + idx + '" data-tooltip="' + pgEscapeAttr(pgT('pgReqDetailTip')) + '">' + PG_ICON_INFO + '</button>';
+      }
+      if (m.content) {
+        actionsHtml += '<button type="button" class="pg-action" data-ast-copy="' + idx + '" data-tooltip="' + pgEscapeAttr(pgT('pgCopy')) + '">' + PG_ICON_COPY + '</button>';
+      }
       inner += '<div class="pg-msg-meta"><span>' + pgEscapeHtml(metaParts.join(' · ')) + '</span>' +
-        (m.content ? '<div class="pg-msg-actions"><button type="button" class="pg-action" data-ast-copy="' + idx + '" data-tooltip="' + pgEscapeAttr(pgT('pgCopy')) + '">' + PG_ICON_COPY + '</button></div>' : '') +
+        (actionsHtml ? '<div class="pg-msg-actions">' + actionsHtml + '</div>' : '') +
       '</div>';
     }
     html += '<div class="pg-msg ' + (isUser ? 'user' : 'assistant') + '">' +
@@ -601,6 +613,17 @@ function pgAssistantBindContainerEvents(box) {
     if (sampleBtn) {
       var prompt = sampleBtn.getAttribute('data-ast-sample') || '';
       if (prompt) pgAssistantSend(prompt);
+      return;
+    }
+    var reqInfoBtn = e.target && e.target.closest ? e.target.closest('[data-ast-req-info]') : null;
+    if (reqInfoBtn) {
+      var rIdx = parseInt(reqInfoBtn.getAttribute('data-ast-req-info'), 10);
+      var astR = pgAssistantState();
+      var rMsg = astR.messages[rIdx];
+      var rId = rMsg && (rMsg.reqId || (Array.isArray(rMsg.reqIds) && rMsg.reqIds[rMsg.reqIds.length - 1]));
+      if (rId && typeof pgShowReqEntry === 'function') {
+        pgShowReqEntry(rId, rMsg);
+      }
       return;
     }
     var copyBtn = e.target && e.target.closest ? e.target.closest('[data-ast-copy]') : null;

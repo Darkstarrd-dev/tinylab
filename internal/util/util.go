@@ -20,25 +20,43 @@ func TruncStr(s string, n int) string {
 	return s[:n] + "..."
 }
 
-// ExtractTokens parses token usage from a JSON response body.
+// ExtractTokens parses token usage from a JSON response body across OpenAI,
+// Anthropic, OpenAI Responses (nested response.usage), and Google
+// (usageMetadata) shapes.
 func ExtractTokens(body []byte) (int, int) {
 	var resp map[string]any
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return 0, 0
 	}
-	usage, ok := resp["usage"].(map[string]any)
-	if !ok {
-		return 0, 0
+	candidates := []map[string]any{resp}
+	if sub, ok := resp["response"].(map[string]any); ok {
+		candidates = append(candidates, sub)
 	}
-	in := tokenVal(usage, "prompt_tokens", "input_tokens")
-	out := tokenVal(usage, "completion_tokens", "output_tokens")
-	if in == 0 && out == 0 {
-		total, _ := usage["total_tokens"].(float64)
-		if total > 0 {
-			return int(total), 0
+	for _, c := range candidates {
+		if usage, ok := c["usage"].(map[string]any); ok {
+			in := tokenVal(usage, "prompt_tokens", "input_tokens")
+			out := tokenVal(usage, "completion_tokens", "output_tokens")
+			if in > 0 || out > 0 {
+				return int(in), int(out)
+			}
+			total, _ := usage["total_tokens"].(float64)
+			if total > 0 {
+				return int(total), 0
+			}
+		}
+		if um, ok := c["usageMetadata"].(map[string]any); ok {
+			in := tokenVal(um, "promptTokenCount", "prompt_token_count")
+			out := tokenVal(um, "candidatesTokenCount", "candidates_token_count")
+			if in > 0 || out > 0 {
+				return int(in), int(out)
+			}
+			total := tokenVal(um, "totalTokenCount", "total_token_count")
+			if total > 0 {
+				return int(total), 0
+			}
 		}
 	}
-	return int(in), int(out)
+	return 0, 0
 }
 
 // tokenVal extracts the first non-zero float64 value for the given keys.
