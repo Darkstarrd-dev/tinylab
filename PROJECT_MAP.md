@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-26，Harness Batch 4 可观测性与运维清理补齐，72→77 工具 / 15→16 资源）：** 新增 `internal/harness/batch4_observability.go`/`batch4_observability_test.go`（5 工具 + `tinylab://console/logs`），扩展 `internal/registry/state.go::ResetCooldowns`、`internal/api/{monitor,trace,console_logs}/register.go` 共享清理与日志读取方法、`internal/harness/trace_store.go::TraceCache.Clear`、`internal/api/router.go::SetObservabilityCallbacks` 生产接线与 `internal/assistant/harness_provider.go` `console` 域映射；四处自发现精确对齐 77 工具 / 16 资源 / 28 错误码，高危/动态审批项更新为 27 项。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-26，Harness Batch 4 盲审 1 P0 / 2 P1 / 4 P2 全量修复，77 工具 / 16 资源）：** 加固 `internal/harness/batch4_observability.go` 控制台日志脱敏管线（纳入 `WindowToken`/`EncryptionKey`、修正 URL 脱敏顺序与 IPv6 尾括号、补强 JSON 引号键/全方案 `Authorization`/审批令牌正则）、修正 `batch4_observability_test.go` 审批测试桩 `checkNonce=true` 并补全攻防与并发 `-race` 测试、`internal/proxy/trace_writer.go` 新增 `ioMu` 消除 `trace_clear` 写盘竞态、`ClearTraces`/`clearTracesFallback` 仅删除成功后计字节、`RingBuffer`/`Logger` 新增单锁原子 `ClearAndCount()`、`ConsoleLogsListRequest.Limit` 改为 `*int`、`monitor.ResetQuota` 补齐判空、`bareProxyCredRe` 支持裸代理含 `@` 密码。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录

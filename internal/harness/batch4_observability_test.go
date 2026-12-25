@@ -110,8 +110,16 @@ func (f *batch4Fixture) startAutoResolver(t *testing.T, approve bool, reason str
 					continue
 				}
 				reqCopy := *ev.Request
-				seen <- reqCopy
-				_, _ = f.broker.Resolve(reqCopy.ApprovalID, approve, reason, reqCopy.UIConfirmNonce, false)
+				select {
+				case seen <- reqCopy:
+				default:
+				}
+				resolved, err := f.broker.Resolve(reqCopy.ApprovalID, approve, reqCopy.UIConfirmNonce, reason, true)
+				if err != nil {
+					t.Errorf("broker.Resolve(%s) failed: %v", reqCopy.ApprovalID, err)
+				} else if resolved != nil && reqCopy.UIConfirmNonce != "" && strings.Contains(resolved.DecisionReason, reqCopy.UIConfirmNonce) {
+					t.Errorf("DecisionReason must never contain UIConfirmNonce")
+				}
 			}
 		}
 	}()
@@ -284,7 +292,22 @@ func TestBatch4_ConsoleLogsListAndResource_FilterPagingAndRedaction(t *testing.T
 		}
 	}
 
-	// 5. MCP tool console_logs_list 与 MCP Resource tinylab://console/logs 同样 100% 脱敏
+	// 5. MCP tool console_logs_list 参数校验（P2-1: limit=0 双协议一致 422）与三入口 100% 脱敏
+	for _, badArgs := range []map[string]any{{"limit": 0}, {"limit": -5}, {"level": "BOGUS"}} {
+		_, mcpBad := doHarnessRequest(t, f.env, http.MethodPost, "/mcp", map[string]any{
+			"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+			"params": map[string]any{"name": "console_logs_list", "arguments": badArgs},
+		}, harnessTok)
+		resObj := mcpBad["result"].(map[string]any)
+		if !resObj["isError"].(bool) {
+			t.Fatalf("mcp console_logs_list(%v) expected isError=true: %+v", badArgs, mcpBad)
+		}
+		scErr := resObj["structuredContent"].(map[string]any)["error"].(map[string]any)
+		if scErr["code"] != ErrCodeValidation {
+			t.Fatalf("mcp console_logs_list(%v) expected VALIDATION_ERROR, got %+v", badArgs, scErr)
+		}
+	}
+
 	wMCP, mcpResp := doHarnessRequest(t, f.env, http.MethodPost, "/mcp", map[string]any{
 		"jsonrpc": "2.0", "id": 10, "method": "tools/call",
 		"params": map[string]any{"name": "console_logs_list", "arguments": map[string]any{"level": "warn", "limit": 10}},
@@ -673,5 +696,161 @@ func TestBatch4_ConsoleLogsClear_RESTAndMCP(t *testing.T) {
 	}
 	if len(f.logger.AllLines()) != 0 {
 		t.Fatalf("logger buffer must be empty after MCP clear, got %d", len(f.logger.AllLines()))
+	}
+}
+
+// TestBatch4_ConsoleLogsRedaction_SecurityAttackVectors 针对 P0-1 的 4 类真实泄露向量做三入口攻防回归：
+//   1. JSON 引号键名（password/api_key/token/secret/Cookie/Set-Cookie）且不吞同行无害字段；
+//   2. 非 Bearer/Basic 的 Authorization/Proxy-Authorization（Token/ApiKey/Digest/裸值）及含特殊字符的 Bearer；
+//   3. 审批隔离令牌（WindowToken / EncryptionKey / uiConfirmNonce / X-UI-Approval-Token / tinylab_ui_session / tinylab_session / petToken）；
+//   4. 含未编码 '@' 密码 + ?key=/?sig=/?signature=/?auth= 的 URL 以及无端口无路径 IPv6 URL。
+func TestBatch4_ConsoleLogsRedaction_SecurityAttackVectors(t *testing.T) {
+	f := newBatch4Fixture(t, false)
+	const encKey = "Base64MasterEncryptionKeySecret123456"
+	cfg := f.env.Reg.Config()
+	cfg.Security.EncryptionKey = encKey
+	f.env.Reg.Reload(&cfg)
+
+	winToken := f.broker.WindowToken()
+	secrets := []string{
+		winToken,
+		encKey,
+		"JsonPassword999",
+		"JsonApiKey888",
+		"JsonToken777",
+		"JsonSecret666",
+		"JsonCookie555",
+		"JsonSetCookie444",
+		"rawTokenAuth111",
+		"rawApiKeyAuth222",
+		"rawBareAuth333",
+		"digestSecret444",
+		"colonSecret!555$end",
+		"jsonAuthSecret666",
+		"nonceSecret777",
+		"winTokHeader888",
+		"uiSessSecret999",
+		"sessSecret000",
+		"petSecret111",
+		"p@ssW0rdAtURL",
+		"qKeySecret222",
+		"qSigSecret333",
+		"qSignSecret444",
+		"qAuthSecret555",
+		"ipv6PassSecret666",
+	}
+
+	f.logger.Error(`upstream json {"password":"JsonPassword999","api_key":"JsonApiKey888","token":"JsonToken777","secret":"JsonSecret666","Cookie":"sid=JsonCookie555; HttpOnly","Set-Cookie":["a=JsonSetCookie444"],"status":200}`)
+	f.logger.Warn(`headers Authorization: Token rawTokenAuth111 | Authorization: ApiKey rawApiKeyAuth222 | Authorization: rawBareAuth333`)
+	f.logger.Warn(`proxy Proxy-Authorization: Digest username="u", response="digestSecret444"`)
+	f.logger.Error(`bearer Authorization: Bearer org:colonSecret!555$end json={"Authorization":"Token jsonAuthSecret666"}`)
+	f.logger.Debug(`approval windowToken=%s enc=%s uiConfirmNonce=nonceSecret777 X-UI-Approval-Token: winTokHeader888 tinylab_ui_session=uiSessSecret999 tinylab_session=sessSecret000 petToken=petSecret111`, winToken, encKey)
+	f.logger.Info(`url1=http://admin:p@ssW0rdAtURL@127.0.0.1:8080/v1?key=qKeySecret222&sig=qSigSecret333&signature=qSignSecret444&auth=qAuthSecret555 url2=http://admin:ipv6PassSecret666@[::1]`)
+
+	checkNoSecrets := func(label, body string) {
+		t.Helper()
+		for _, sec := range secrets {
+			if sec != "" && strings.Contains(body, sec) {
+				t.Fatalf("P0-1 REDLINE VIOLATION (%s): leaked secret %q in response: %s", label, sec, body)
+			}
+		}
+	}
+
+	// 1. REST GET /api/harness/console-logs
+	wREST, _ := doHarnessRequest(t, f.env, http.MethodGet, "/api/harness/console-logs", nil, "")
+	if wREST.Code != http.StatusOK {
+		t.Fatalf("REST console-logs status=%d body=%s", wREST.Code, wREST.Body.String())
+	}
+	checkNoSecrets("REST", wREST.Body.String())
+	if !strings.Contains(wREST.Body.String(), `\"status\":200`) {
+		t.Fatalf("JSON Cookie redaction should preserve harmless sibling field status:200: %s", wREST.Body.String())
+	}
+	if !strings.Contains(wREST.Body.String(), `[::1]`) {
+		t.Fatalf("IPv6 URL redaction should preserve host [::1]: %s", wREST.Body.String())
+	}
+
+	// 2. MCP tool console_logs_list
+	wMCP, mcpResp := mcpCall(t, f.env, "console_logs_list", map[string]any{})
+	if wMCP.Code != http.StatusOK || mcpResp["result"].(map[string]any)["isError"].(bool) {
+		t.Fatalf("MCP console_logs_list failed: %d %s", wMCP.Code, wMCP.Body.String())
+	}
+	checkNoSecrets("MCP tool", wMCP.Body.String())
+
+	// 3. MCP Resource tinylab://console/logs
+	wRes, _ := doHarnessRequest(t, f.env, http.MethodPost, "/mcp", map[string]any{
+		"jsonrpc": "2.0", "id": 99, "method": "resources/read",
+		"params": map[string]any{"uri": "tinylab://console/logs"},
+	}, "")
+	if wRes.Code != http.StatusOK {
+		t.Fatalf("MCP resource console/logs status=%d body=%s", wRes.Code, wRes.Body.String())
+	}
+	checkNoSecrets("MCP resource", wRes.Body.String())
+}
+
+// TestBatch4_BareProxyAtPasswordAndEmailSafety 验证 P2-4 裸代理含 '@' 密码脱敏且不误伤普通邮箱。
+func TestBatch4_BareProxyAtPasswordAndEmailSafety(t *testing.T) {
+	in := `proxy1=admin:p@ss@127.0.0.1:8080 proxy2=admin:p@ss@[::1]:8080 mail=contact:alice@example.com`
+	got := redactURLPassword(in)
+	if strings.Contains(got, "p@ss") {
+		t.Fatalf("bare proxy password with '@' leaked: %s", got)
+	}
+	if !strings.Contains(got, "admin:***@127.0.0.1:8080") || !strings.Contains(got, "admin:***@[::1]:8080") {
+		t.Fatalf("unexpected bare proxy redaction output: %s", got)
+	}
+	if !strings.Contains(got, "contact:alice@example.com") {
+		t.Fatalf("ordinary email must not be mangled: %s", got)
+	}
+}
+
+// TestBatch4_TraceClear_ConcurrentWriteAndListRace 验证 P1-2 并发高频写 Trace + 并发 trace_list / trace_clear
+// 在 -race 下零竞态，且最后一次 trace_clear 后无旧记录复活。
+func TestBatch4_TraceClear_ConcurrentWriteAndListRace(t *testing.T) {
+	f := newBatch4Fixture(t, false)
+	_, stopApprove := f.startAutoResolver(t, true, "ok")
+	defer stopApprove()
+
+	var wg sync.WaitGroup
+	// 并发高频写入磁盘与内存 Trace
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 15; i++ {
+				reqID := "tr-race-" + string(rune('a'+worker)) + "-" + string(rune('0'+(i%10)))
+				f.env.Real.TraceMgmtCall("probe", "Test Provider", "gpt-4o", "POST", "https://api.example/v1", "", nil, []byte(`{}`), 200, nil, []byte(`{"ok":true}`), "", 12)
+				f.env.Svc.Traces().OnRequestRecord(usage.Entry{
+					ID: reqID, Timestamp: time.Now(), Provider: "Test Provider", Model: "gpt-4o", Status: "success",
+				}, "")
+			}
+		}(g)
+	}
+
+	// 并发 trace_list + trace_clear
+	for g := 0; g < 2; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 5; i++ {
+				_, _ = f.env.Svc.TraceList(TraceListFilter{Source: "all", Limit: 20})
+				_, _ = doHarnessRequest(t, f.env, http.MethodPost, "/api/harness/traces/clear", nil, "")
+			}
+		}()
+	}
+	wg.Wait()
+
+	// 所有并发写入结束后执行最终一次 trace_clear，验证磁盘与内存均彻底清空且无残留复活
+	wFinal, _ := doHarnessRequest(t, f.env, http.MethodPost, "/api/harness/traces/clear", nil, "")
+	if wFinal.Code != http.StatusOK {
+		t.Fatalf("final trace_clear failed: %d %s", wFinal.Code, wFinal.Body.String())
+	}
+	if len(f.env.Svc.Traces().SnapshotAll()) != 0 {
+		t.Fatalf("memory traces not empty after final clear")
+	}
+	if entries, err := os.ReadDir(f.tracesDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() && strings.HasPrefix(e.Name(), "index-") {
+				t.Fatalf("disk index file resurrected after final clear: %s", e.Name())
+			}
+		}
 	}
 }

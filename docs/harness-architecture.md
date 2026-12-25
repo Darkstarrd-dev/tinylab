@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-26，Harness Batch 4 可观测性与运维清理补齐，72→77 工具 / 15→16 资源）：** 新增 `internal/harness/batch4_observability.go`/`batch4_observability_test.go`，补齐 Monitor/Traces/Console Logs 剩余 5 个工具（`monitor_clear_usage`、`monitor_reset_quota`、`trace_clear`、`console_logs_list`、`console_logs_clear`）与第 16 个只读 MCP Resource `tinylab://console/logs`，实现核心管理面（Batch 1~4）100% UI 对等；4 个 L2 清理工具统一经 `*Approved` 双入口审批包装、前置 `checkWrite()` 与 1 MiB 严格 JSON 精确键名解码；`console_logs_list` 与 `tinylab://console/logs` 强制经过多层敏感信息脱敏并在脱敏后执行关键字过滤；`trace_clear` 同时清理磁盘与内存 `TraceCache` 且绝不泄露宿主机 `logDir` 路径；生产回调通过 `ObservabilityCallbacks` 在 `router.go` 注入、`assistant` 补齐 `console` 域映射。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-26，Harness Batch 4 盲审 1 P0 / 2 P1 / 4 P2 全量修复，77 工具 / 16 资源）：** 闭环 Batch 4 独立盲审全部问题：加固 `console_logs` 脱敏管线（纳入 `ApprovalBroker.WindowToken()` 与 `Security.EncryptionKey`、调整 URL 脱敏顺序使含未编码 `@` 密码先脱敏再解析 `?key=`/`?sig=`/`?auth=` 且保留 IPv6 尾括号 `[::1]`、补强 JSON 引号键/全方案 `Authorization`/`Digest`/审批与会话令牌正则，P0-1）；修正审批测试桩 `broker.Resolve` 实参顺序并启用 `checkNonce=true`（P1-1）；`bufferedTraceWriter` 新增 `ioMu` 串行化磁盘落盘周期并修复 `ClearTraces`/`clearTracesFallback` 删除失败误计 `clearedBytes`（P1-2）；`ConsoleLogsListRequest.Limit` 改为 `*int` 对齐双协议 `limit=0` 422、`RingBuffer`/`Logger` 新增单锁原子 `ClearAndCount()`、`monitor.ResetQuota` 补齐判空、`bareProxyCredRe` 支持裸代理含 `@` 密码（P2-1~P2-4）。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 

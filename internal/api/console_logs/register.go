@@ -42,9 +42,7 @@ func (h *Handler) ClearLogs() int {
 	if h.d == nil || h.d.Logger == nil {
 		return 0
 	}
-	cleared := len(h.d.Logger.AllLines())
-	h.d.Logger.Clear()
-	return cleared
+	return h.d.Logger.ClearAndCount()
 }
 
 func (h *Handler) getConsoleLogs(w http.ResponseWriter, r *http.Request) {

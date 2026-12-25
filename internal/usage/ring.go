@@ -194,14 +194,22 @@ func (rb *RingBuffer) ModelStats() []ModelStatEntry {
 // Clear empties the ring buffer but preserves the cumulative accumulator
 // (process-level totals are not reset by clearing the recent-requests view).
 func (rb *RingBuffer) Clear() {
+	rb.ClearAndCount()
+}
+
+// ClearAndCount atomically empties the ring buffer under a single lock and
+// returns the number of entries cleared.
+func (rb *RingBuffer) ClearAndCount() int {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
+	cleared := rb.size
 	for i := range rb.entries {
 		rb.entries[i] = Entry{}
 	}
 	rb.head = 0
 	rb.size = 0
 	rb.byteTotal = 0
+	return cleared
 }
 
 // Resize changes the buffer capacity.

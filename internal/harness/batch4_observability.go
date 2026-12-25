@@ -81,10 +81,14 @@ func (s *Service) observabilityCallbacks() ObservabilityCallbacks {
 
 var (
 	consoleURLRe         = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"'<>]+`)
-	consoleAuthSchemeRe  = regexp.MustCompile(`(?i)\b(bearer|basic)\s+([A-Za-z0-9._~+/=-]{6,})`)
+	consoleCookieJSONRe  = regexp.MustCompile(`(?i)("(?:set-cookie|cookie)"\s*:\s*)(?:"[^"]*"|\[[^\]]*\])`)
+	consoleCookieLineRe  = regexp.MustCompile(`(?i)(^|[^"'])\b(set-cookie|cookie)\s*([:=])\s*([^\r\n]+)`)
+	consoleAuthJSONRe    = regexp.MustCompile(`(?i)("(?:proxy-authorization|authorization)"\s*:\s*)"[^"]*"`)
+	consoleDigestAuthRe  = regexp.MustCompile(`(?i)\b(digest)\s+[^\r\n{}]+`)
+	consoleAuthHeaderRe  = regexp.MustCompile(`(?i)(^|[^"'])\b(proxy-authorization|authorization)\s*([:=])\s*(?:(bearer|basic|token|apikey)\s+)?([^\s,;}"'\r\n\]]+)`)
+	consoleAuthSchemeRe  = regexp.MustCompile(`(?i)\b(bearer|basic|token|apikey)\s+([^\s,;}"'\r\n\]]+)`)
 	consoleKnownAPIKeyRe = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-proj-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|nvapi-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,})`)
-	consoleCookieLineRe  = regexp.MustCompile(`(?i)\b(set-cookie|cookie)\s*([:=])\s*([^\r\n]+)`)
-	consoleSecretKVRe    = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|x-api-key|x-csrf-token|x-xsrf-token|x-auth-token|x-goog-api-key|x-claude-api-key|anthropic-api-key|password|passwd|pwd|token|secret)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}"'\]]+)`)
+	consoleSecretKVRe    = regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|x-api-key|x-csrf-token|x-xsrf-token|x-auth-token|x-goog-api-key|x-claude-api-key|anthropic-api-key|x-ui-approval-token|ui[_-]?confirm[_-]?nonce|uiconfirmnonce|window[_-]?token|windowtoken|tinylab_ui_session|tinylab_session|pet[_-]?token|pettoken|authorization|proxy-authorization|password|passwd|pwd|token|secret)(["']?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}"'\]]+)`)
 	consoleTimestampRe   = regexp.MustCompile(`^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]\s*(.*)$`)
 )
 
@@ -93,7 +97,39 @@ func (s *Service) consoleRedactionCredentials() []string {
 	if token := s.Runtime().Token; len(token) >= minCredentialLen {
 		creds = append(creds, token)
 	}
+	if broker := s.ApprovalBroker(); broker != nil {
+		if wt := broker.WindowToken(); len(wt) >= minCredentialLen {
+			creds = append(creds, wt)
+		}
+	}
+	if s.deps.Reg != nil {
+		if ek := s.deps.Reg.Config().Security.EncryptionKey; len(ek) >= minCredentialLen {
+			creds = append(creds, ek)
+		}
+	}
 	return creds
+}
+
+// trimURLTrailingPunct 剥离嵌入式 URL 尾部的自然语言标点，同时保留配对的 IPv6 方括号（如 [::1]）。
+func trimURLTrailingPunct(rawURL string) (string, string) {
+	end := len(rawURL)
+	for end > 0 {
+		ch := rawURL[end-1]
+		switch ch {
+		case '.', ',', ';', ')', '}':
+			end--
+		case ']':
+			// 仅当 '[' 与 ']' 不配对时才剥离尾部的 ']'，防止破坏无端口 IPv6 URL。
+			if strings.Count(rawURL[:end], "[") < strings.Count(rawURL[:end], "]") {
+				end--
+			} else {
+				return rawURL[:end], rawURL[end:]
+			}
+		default:
+			return rawURL[:end], rawURL[end:]
+		}
+	}
+	return rawURL[:end], rawURL[end:]
 }
 
 // redactConsoleLogLine 对单条控制台日志执行多层强制脱敏，确保无任何明文凭据泄露。
@@ -102,27 +138,53 @@ func redactConsoleLogLine(line string, creds []string) string {
 		return ""
 	}
 	out := line
-	// 1. 替换已配置的 Provider API Key 与 Harness Token。
+	// 1. 替换已配置的 Provider API Key、Harness Token、审批窗口隔离令牌与加密密钥。
 	for _, cred := range creds {
 		out = logredact.MaskString(out, cred)
 	}
-	// 2. 嵌入式 URL 脱敏（userinfo 密码 + 敏感 query 参数）。
+	// 2. 先执行 URL/裸代理密码脱敏（将含未编码 '@' 的密码替换为 '***'），
+	//    确保后续 logredact.MaskURL 能正常解析并遮蔽 ?key=/?sig=/?auth= 等全部敏感 query 参数。
+	out = redactURLPassword(out)
+	// 3. 嵌入式 URL 脱敏（userinfo 密码 + 敏感 query 参数），不破坏 IPv6 尾括号。
 	out = consoleURLRe.ReplaceAllStringFunc(out, func(rawURL string) string {
-		// 剥离尾部常见标点，避免破坏 URL 解析。
-		trimmed := strings.TrimRight(rawURL, ".,;)]}")
-		suffix := rawURL[len(trimmed):]
+		trimmed, suffix := trimURLTrailingPunct(rawURL)
 		return logredact.MaskURL(trimmed, "") + suffix
 	})
-	// 3. 含未编码 '@' 的 URL 密码与裸 user:pass@host:port 代理凭据脱敏。
-	out = redactURLPassword(out)
-	// 4. Cookie / Set-Cookie 整段掩码（防止多段 cookie 泄露前缀）。
-	out = consoleCookieLineRe.ReplaceAllString(out, "$1$2 "+logredact.MaskedValue)
-	// 5. Bearer / Basic 认证凭据掩码。
-	out = consoleAuthSchemeRe.ReplaceAllString(out, "$1 "+logredact.MaskedValue)
+	// 4. JSON 形态与普通头部形态 Cookie / Set-Cookie 掩码（JSON 形态不误吞同行后续无害字段）。
+	out = consoleCookieJSONRe.ReplaceAllString(out, `$1"`+logredact.MaskedValue+`"`)
+	out = consoleCookieLineRe.ReplaceAllString(out, `$1$2$3 `+logredact.MaskedValue)
+	// 5. JSON 形态与普通头部形态 Authorization / Proxy-Authorization 及全认证方案掩码。
+	out = consoleAuthJSONRe.ReplaceAllString(out, `$1"`+logredact.MaskedValue+`"`)
+	out = consoleDigestAuthRe.ReplaceAllString(out, `$1 `+logredact.MaskedValue)
+	out = consoleAuthHeaderRe.ReplaceAllStringFunc(out, func(match string) string {
+		subs := consoleAuthHeaderRe.FindStringSubmatch(match)
+		if len(subs) != 6 {
+			return match
+		}
+		prefix, hdr, sep, scheme := subs[1], subs[2], subs[3], subs[4]
+		if scheme != "" {
+			return prefix + hdr + sep + " " + scheme + " " + logredact.MaskedValue
+		}
+		return prefix + hdr + sep + " " + logredact.MaskedValue
+	})
+	out = consoleAuthSchemeRe.ReplaceAllString(out, `$1 `+logredact.MaskedValue)
 	// 6. 常见明文 API Key 前缀模式掩码。
 	out = consoleKnownAPIKeyRe.ReplaceAllString(out, logredact.MaskedValue)
-	// 7. 敏感键值对（password=... / api_key=... / token=... 等）掩码。
-	out = consoleSecretKVRe.ReplaceAllString(out, "$1$2"+logredact.MaskedValue)
+	// 7. 敏感键值对（同时支持 JSON 带引号键与普通 key=val，含审批令牌/Session/Cookie/Password 等）。
+	out = consoleSecretKVRe.ReplaceAllStringFunc(out, func(match string) string {
+		subs := consoleSecretKVRe.FindStringSubmatch(match)
+		if len(subs) != 4 {
+			return match
+		}
+		key, sep, val := subs[1], subs[2], subs[3]
+		if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+			return key + sep + `"` + logredact.MaskedValue + `"`
+		}
+		if len(val) >= 2 && val[0] == '\'' && val[len(val)-1] == '\'' {
+			return key + sep + `'` + logredact.MaskedValue + `'`
+		}
+		return key + sep + logredact.MaskedValue
+	})
 	return out
 }
 
@@ -173,7 +235,7 @@ func parseConsoleLogLine(redactedLine string) ConsoleLogItem {
 type ConsoleLogsListRequest struct {
 	Level  string `json:"level,omitempty"`
 	Q      string `json:"q,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Limit  *int   `json:"limit,omitempty"`
 	Offset int    `json:"offset,omitempty"`
 }
 
@@ -188,15 +250,15 @@ func (s *Service) ConsoleLogsList(req ConsoleLogsListRequest) (map[string]any, *
 	default:
 		return nil, NewAPIError(ErrCodeValidation, fmt.Sprintf("invalid level %q (legal: ALL, ERROR, WARN, INFO, DEBUG)", req.Level))
 	}
-	if req.Limit < 0 {
-		return nil, NewAPIError(ErrCodeValidation, "limit must be >= 0")
-	}
-	limit := req.Limit
-	if limit == 0 {
-		limit = 100
-	}
-	if limit > 500 {
-		limit = 500
+	limit := 100
+	if req.Limit != nil {
+		if *req.Limit < 1 {
+			return nil, NewAPIError(ErrCodeValidation, "limit must be >= 1")
+		}
+		limit = *req.Limit
+		if limit > 500 {
+			limit = 500
+		}
 	}
 	if req.Offset < 0 {
 		return nil, NewAPIError(ErrCodeValidation, "offset must be >= 0")
@@ -277,8 +339,7 @@ func (s *Service) MonitorClearUsageApproved(ctx context.Context, rawJSON []byte,
 		if cb.ClearUsage != nil {
 			cleared = cb.ClearUsage()
 		} else if s.deps.Usage != nil {
-			cleared = len(s.deps.Usage.All())
-			s.deps.Usage.Clear()
+			cleared = s.deps.Usage.ClearAndCount()
 		}
 		return map[string]any{
 			"ok":             true,
@@ -446,11 +507,13 @@ func (s *Service) clearTracesFallback() (apitrace.ClearTracesResult, bool) {
 			if !strings.HasPrefix(name, "index-") || !strings.HasSuffix(name, ".jsonl") {
 				continue
 			}
+			var size int64
 			if info, err := e.Info(); err == nil {
-				res.ClearedBytes += info.Size()
+				size = info.Size()
 			}
 			if os.Remove(filepath.Join(tracesDir, name)) == nil {
 				res.ClearedFiles++
+				res.ClearedBytes += size
 			}
 		}
 	}
@@ -460,11 +523,13 @@ func (s *Service) clearTracesFallback() (apitrace.ClearTracesResult, bool) {
 			if e.IsDir() {
 				continue
 			}
+			var size int64
 			if info, err := e.Info(); err == nil {
-				res.ClearedBytes += info.Size()
+				size = info.Size()
 			}
 			if os.Remove(filepath.Join(reqDir, e.Name())) == nil {
 				res.ClearedFiles++
+				res.ClearedBytes += size
 			}
 		}
 	}
@@ -538,8 +603,7 @@ func (s *Service) ConsoleLogsClearApproved(ctx context.Context, rawJSON []byte, 
 		if cb.ConsoleLogsClear != nil {
 			cleared = cb.ConsoleLogsClear()
 		} else if s.deps.Logger != nil {
-			cleared = len(s.deps.Logger.AllLines())
-			s.deps.Logger.Clear()
+			cleared = s.deps.Logger.ClearAndCount()
 		}
 		return map[string]any{
 			"ok":           true,
@@ -610,7 +674,7 @@ func (s *Service) handleConsoleLogsList(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, NewAPIError(ErrCodeValidation, "limit must be >= 1"))
 			return
 		}
-		req.Limit = n
+		req.Limit = &n
 	}
 	if rawOffset := strings.TrimSpace(q.Get("offset")); rawOffset != "" {
 		n, err := strconv.Atoi(rawOffset)

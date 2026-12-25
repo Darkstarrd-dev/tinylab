@@ -145,8 +145,16 @@ func (l *Logger) Unsubscribe(ch chan string) {
 
 // Clear empties the log buffer.
 func (l *Logger) Clear() {
+	l.ClearAndCount()
+}
+
+// ClearAndCount atomically empties the log buffer under a single lock and
+// returns the number of lines cleared.
+func (l *Logger) ClearAndCount() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	cleared := l.size
 	l.head = 0
 	l.size = 0
+	return cleared
 }

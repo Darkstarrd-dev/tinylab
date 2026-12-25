@@ -267,8 +267,8 @@ func decodeHarnessJSONStrictRaw(w http.ResponseWriter, r *http.Request, allowEmp
 var schemePrefixRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
 // bareProxyCredRe 仅匹配带 IPv4 / [IPv6] / 明确 :port 主机的裸 user:pass@host 凭据，
-// 避免误伤普通文本里的邮箱（如 contact:alice@example.com）。
-var bareProxyCredRe = regexp.MustCompile(`(^|[\s,="'])([^/\s:@="']+:[^/\s@="']+)(@(?:\[[0-9a-fA-F:]+\](?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[^\s:/?#="']+:\d+))`)
+// 支持含未编码 '@' 的密码（贪婪匹配至最后一个 '@'），同时避免误伤普通邮箱（如 contact:alice@example.com）。
+var bareProxyCredRe = regexp.MustCompile(`(^|[\s,="'])([^/\s:@="']+:[^/\s="']+)(@(?:\[[0-9a-fA-F:]+\](?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[^\s:/?#="']+:\d+))`)
 
 // redactURLPassword 对任意字符串中的 URL/代理认证密码段进行脱敏：
 //   - 含 scheme:// 的 URL：按 authority 段（scheme:// 后、首个 /?# 或空白前）中

@@ -838,11 +838,13 @@ func (h *Handler) ClearTraces() (ClearTracesResult, bool) {
 			if !strings.HasPrefix(name, "index-") || !strings.HasSuffix(name, ".jsonl") {
 				continue
 			}
+			var size int64
 			if info, err := e.Info(); err == nil {
-				res.ClearedBytes += info.Size()
+				size = info.Size()
 			}
 			if os.Remove(filepath.Join(tracesDir, name)) == nil {
 				res.ClearedFiles++
+				res.ClearedBytes += size
 			}
 		}
 	}
@@ -853,11 +855,13 @@ func (h *Handler) ClearTraces() (ClearTracesResult, bool) {
 			if e.IsDir() {
 				continue
 			}
+			var size int64
 			if info, err := e.Info(); err == nil {
-				res.ClearedBytes += info.Size()
+				size = info.Size()
 			}
 			if os.Remove(filepath.Join(reqDir, e.Name())) == nil {
 				res.ClearedFiles++
+				res.ClearedBytes += size
 			}
 		}
 	}

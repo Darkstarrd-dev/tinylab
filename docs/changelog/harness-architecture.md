@@ -1,3 +1,10 @@
+## 2026-12-26 — Harness Batch 4 盲审 1 P0 / 2 P1 / 4 P2 全量修复
+
+- **P0-1 (`console_logs` 脱敏管线 4 类漏洞加固)**：`consoleRedactionCredentials()` 纳入 `ApprovalBroker.WindowToken()` 与 `Security.EncryptionKey`；调整 `redactConsoleLogLine` 执行顺序将 `redactURLPassword` 提前至 `logredact.MaskURL` 之前，确保含未编码 `@` 密码先脱敏再解析 `?key=`/`?sig=`/`?signature=`/`?auth=`，并修复 IPv6 无端口 URL 尾括号 `[::1]` 误剥离；补强 JSON 引号键名（`Cookie`/`Set-Cookie` 不误吞同行无害字段）、全方案 `Authorization`/`Proxy-Authorization`（`Bearer`/`Basic`/`Token`/`ApiKey`/`Digest`/裸值及含特殊字符 Bearer）及审批/会话凭据正则（`uiConfirmNonce`/`X-UI-Approval-Token`/`windowToken`/`tinylab_ui_session`/`tinylab_session`/`petToken`），并补充 REST/MCP tool/MCP Resource 三入口攻防回归测试。
+- **P1-1 (审批测试桩 `startAutoResolver` 实参修复)**：修正 `broker.Resolve(id, approve, nonce, reason, true)` 实参顺序并启用 `checkNonce=true` 与 `err == nil` 校验，确认 `DecisionReason` 绝不含 nonce。
+- **P1-2 (`trace_clear` 写盘竞态与 `clearedBytes` 误计数)**：`internal/proxy/trace_writer.go::bufferedTraceWriter` 新增 `ioMu sync.Mutex` 串行化磁盘落盘周期（不阻塞 `enqueue` 热路径），确保 `FlushTraces()` 返回时无在途写盘；`ClearTraces()` 与 `clearTracesFallback()` 仅在 `os.Remove == nil` 后累加 `clearedBytes`，并补充并发高频写 + `trace_list` + `trace_clear` 的 `-race` 回归测试。
+- **P2-1 ~ P2-4**：`ConsoleLogsListRequest.Limit` 改为 `*int` 对齐 REST/MCP `limit=0` 统一 422；`RingBuffer`/`Logger` 新增单锁原子 `ClearAndCount() int` 消除双锁与全量拷贝；`monitor.Handler.ResetQuota` 补齐 `h.d == nil || h.d.Reg == nil` 判空；`batch3_system.go::bareProxyCredRe` 增强支持裸代理含未编码 `@` 密码（不误伤普通邮箱）。
+
 ## 2026-12-26 — Harness Batch 4 可观测性与运维清理补齐（72→77 工具 / 15→16 资源）
 
 - 新增 `internal/harness/batch4_observability.go` 与 `batch4_observability_test.go`，补齐 Monitor/Traces/Console Logs 剩余 5 个工具与第 16 个只读 MCP Resource：`monitor_clear_usage`（`DELETE /api/harness/monitor/usage`，`L2_HIGH`）、`monitor_reset_quota`（`POST /api/harness/monitor/reset-quota`，`L2_HIGH`，支持全量/按 `provider`/按 `model` 重置与审批前存在性预检）、`trace_clear`（`POST /api/harness/traces/clear`，`L2_HIGH`，同时清理磁盘与内存 `TraceCache` 且响应零泄露宿主机 `logDir` 绝对路径）、`console_logs_list`（`GET /api/harness/console-logs`，`L0_READ`，支持 `level`/`q`/`limit`/`offset` 分页与多层强制敏感信息脱敏）+ `tinylab://console/logs`、`console_logs_clear`（`DELETE /api/harness/console-logs`，`L2_HIGH`）。

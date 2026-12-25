@@ -29,6 +29,7 @@ import (
 // tradeoff is accepted (F-10 direction: buffered batching with periodic
 // flush). App.Shutdown and the settings handler call Flush to drain.
 type bufferedTraceWriter struct {
+	ioMu     sync.Mutex // 串行化磁盘 flush 写盘与 Flush() 同步排空，不阻塞 enqueue() 热路径
 	mu       sync.Mutex
 	pending  []pendingTraceLine
 	timer    *time.Timer // nil = no flush scheduled
@@ -81,6 +82,10 @@ func (w *bufferedTraceWriter) enqueue(path string, line any) {
 // Safe for concurrent use; a timer-triggered flush and a synchronous flush
 // serialize on the mutex.
 func (w *bufferedTraceWriter) flush() {
+	// 持 ioMu 串行化磁盘落盘周期，确保同步 Flush() 返回时任何在途定时写盘已全部落盘并关闭文件句柄。
+	w.ioMu.Lock()
+	defer w.ioMu.Unlock()
+
 	w.mu.Lock()
 	// Take ownership of the queue; late arrivals enqueue after this point and
 	// schedule a fresh timer, so no line is ever stranded without a flusher.

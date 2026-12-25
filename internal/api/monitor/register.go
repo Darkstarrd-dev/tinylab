@@ -239,9 +239,7 @@ func (h *Handler) ClearUsage() int {
 	if h.d == nil || h.d.Usage == nil {
 		return 0
 	}
-	cleared := len(h.d.Usage.All())
-	h.d.Usage.Clear()
-	return cleared
+	return h.d.Usage.ClearAndCount()
 }
 
 // clearUsage wipes the in-memory usage ring. Kept alongside the other usage
@@ -784,6 +782,9 @@ type ResetQuotaResult struct {
 
 // ResetQuota 共享重置入口：支持全量、按 provider（ID 或名称）或按 model 重置冷却/配额锁并持久化状态。
 func (h *Handler) ResetQuota(provider, model string) (ResetQuotaResult, int, error) {
+	if h.d == nil || h.d.Reg == nil {
+		return ResetQuotaResult{}, http.StatusInternalServerError, fmt.Errorf("monitor handler is not initialized")
+	}
 	provider = strings.TrimSpace(provider)
 	model = strings.TrimSpace(model)
 
