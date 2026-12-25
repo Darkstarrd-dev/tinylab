@@ -492,7 +492,8 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	}
 	if rt.harnessService != nil {
 		rt.harnessService.SetSystemCallbacks(harness.SystemCallbacks{
-			SettingsGet: settingsHandler.BuildSettingsMap,
+			SettingsGet:      settingsHandler.BuildSettingsMap,
+			SettingsPrecheck: settingsHandler.PrecheckSettingsPatch,
 			SettingsUpdate: func(patch settings.SettingsPatch) (*settings.ApplyResult, int, error) {
 				return settingsHandler.ApplySettingsPatch(patch, "harness", nil)
 			},

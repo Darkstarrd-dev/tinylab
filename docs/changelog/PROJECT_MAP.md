@@ -1,3 +1,7 @@
+## 2026-12-26 — Harness Batch 3 盲审 1 P0 / 3 P1 / 4 P2 全量修复
+
+- 修复 `internal/harness/`（`batch3_system.go`/`batch3_system_test.go`/`approval_gate.go`/`service.go`/`types.go`）、`internal/api/settings/register.go`（导出 `PrecheckSettingsPatch`）与 `internal/api/router.go`（接线 `SettingsPrecheck`），并同步 `docs/harness-architecture.md` §9 与 `PROJECT_MAP.md` §13s 完整 15 资源枚举，详见 `docs/changelog/harness-architecture.md` 同日记录。
+
 ## 2026-12-25 — Harness Batch 3 系统配置、鉴权管理与进程生命周期控制（66→72 工具 / 14→15 资源）
 
 - `internal/harness/` 新增 `batch3_system.go`/`batch3_system_test.go`，扩展 `service.go`/`approval_gate.go`/`types.go`/`http_handler.go`/`mcp_handler.go`；`internal/api/settings/register.go` 与 `internal/api/auth/handler.go` 抽离复用核心逻辑；`internal/app/app.go` 与 `internal/api/router.go` 注入全部系统级回调并延后次级 harness 端口监听；`internal/assistant/harness_provider.go` 补齐 `settings`/`auth`/`system` 域映射。详见 `docs/changelog/harness-architecture.md` 同日记录。

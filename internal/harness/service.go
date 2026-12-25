@@ -129,6 +129,8 @@ type Deps struct {
 	LocalEnginesApplyFn func(config.LocalEnginesConfig)
 	// SettingsGet 返回与 GET /api/settings 同源的系统配置视图（Harness 出口前仍会二次强制脱敏）。
 	SettingsGet func() map[string]any
+	// SettingsPrecheck 在审批弹窗前复用 settings.Handler.PrecheckSettingsPatch 完成无副作用预检。
+	SettingsPrecheck func(settings.SettingsPatch) (int, error)
 	// SettingsUpdate 复用 settings.Handler.ApplySettingsPatch 完成校验、持久化与全量运行时收敛。
 	SettingsUpdate func(settings.SettingsPatch) (*settings.ApplyResult, int, error)
 	// AuthPasswordConfigure 复用 auth.Handler.ConfigurePassword 完成密码加密落盘与 Session 清理。
@@ -163,6 +165,7 @@ type Service struct {
 	lifecycleMu      sync.RWMutex
 	shutdownDelay    time.Duration
 	shutdownDelaySet bool
+	shutdownOnce     sync.Once
 
 	sem     chan struct{}
 	semMu   sync.Mutex
@@ -172,6 +175,7 @@ type Service struct {
 // SystemCallbacks 封装系统配置、鉴权与进程生命周期回调（用于路由装配期线程安全注入）。
 type SystemCallbacks struct {
 	SettingsGet           func() map[string]any
+	SettingsPrecheck      func(settings.SettingsPatch) (int, error)
 	SettingsUpdate        func(settings.SettingsPatch) (*settings.ApplyResult, int, error)
 	AuthPasswordConfigure func(action, password, currentPassword string) (warning string, status int, err error)
 	Reload                func() (status int, err error)
@@ -184,6 +188,9 @@ func (s *Service) SetSystemCallbacks(cb SystemCallbacks) {
 	defer s.lifecycleMu.Unlock()
 	if cb.SettingsGet != nil {
 		s.deps.SettingsGet = cb.SettingsGet
+	}
+	if cb.SettingsPrecheck != nil {
+		s.deps.SettingsPrecheck = cb.SettingsPrecheck
 	}
 	if cb.SettingsUpdate != nil {
 		s.deps.SettingsUpdate = cb.SettingsUpdate
@@ -204,6 +211,7 @@ func (s *Service) systemCallbacks() SystemCallbacks {
 	defer s.lifecycleMu.RUnlock()
 	return SystemCallbacks{
 		SettingsGet:           s.deps.SettingsGet,
+		SettingsPrecheck:      s.deps.SettingsPrecheck,
 		SettingsUpdate:        s.deps.SettingsUpdate,
 		AuthPasswordConfigure: s.deps.AuthPasswordConfigure,
 		Reload:                s.deps.Reload,

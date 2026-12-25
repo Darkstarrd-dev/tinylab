@@ -14,7 +14,10 @@
 //  2. 防只读自解锁：harness.readOnly == true 时，所有 4 个写/控制操作
 //     （settings_update / auth_password_configure / system_reload / system_shutdown）
 //     在进入审批弹窗前即被 checkWrite() 拦截返回 403 READ_ONLY_MODE。
-//  3. 双入口无旁路：REST 与 MCP 统一经由 *Approved 包装函数执行。
+//  3. trace.redactSensitive 对 Harness API 严格不可见且不可修改（仅限本地 Web UI）。
+//  4. 严格精确 JSON 键名匹配并拒绝重复/大小写变体键；风险分级仅以已解码结构体
+//     SettingsPatch 非 nil 字段为唯一真相源，彻底消除大小写解析器差异降级漏洞。
+//  5. 双入口无旁路：REST 与 MCP 统一经由 *Approved 包装函数执行。
 package harness
 
 import (
@@ -24,21 +27,25 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/api/settings"
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/procutil"
 )
 
 const defaultShutdownDelay = 200 * time.Millisecond
 
-// SettingsUpdateRequest / AuthPasswordConfigureRequest 定义 Batch 3 工具入参。
+const failClosedEmptyTokenWarning = "harness.token is empty; subsequent Harness requests will fail-closed until a token is configured"
+
+// AuthPasswordConfigureRequest 定义 auth_password_configure 工具入参。
 type AuthPasswordConfigureRequest struct {
 	Action          string `json:"action"`
 	Password        string `json:"password,omitempty"`
@@ -67,12 +74,15 @@ func (s *Service) shutdownDelayDuration() time.Duration {
 }
 
 // ---------------------------------------------------------------------------
-// 严格 JSON 解码（1 MiB 上限 + 拒绝未知字段 + 拒绝尾部垃圾）
+// 严格 JSON 解码（1 MiB 上限 + 精确键名匹配 + 拒绝重复/大小写变体键 + 拒绝尾部垃圾）
 // ---------------------------------------------------------------------------
 
 func decodeStrictJSONBytes(raw []byte, target any) *APIError {
 	if len(raw) > (1 << 20) {
 		return NewAPIError(ErrCodeValidation, "request body exceeds 1 MiB limit")
+	}
+	if apiErr := validateStrictJSONKeys(raw, reflect.TypeOf(target)); apiErr != nil {
+		return apiErr
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -84,6 +94,153 @@ func decodeStrictJSONBytes(raw []byte, target any) *APIError {
 		return NewAPIError(ErrCodeValidation, "invalid JSON body: unexpected trailing data")
 	}
 	return nil
+}
+
+// validateStrictJSONKeys 逐 token 遍历 JSON 并对每个对象执行：
+//  1. 拒绝精确重复键与大小写折叠重复键（如同时传 "harness" 与 "Harness"）；
+//  2. 若目标类型为 struct，强制要求键名与结构体 JSON tag 精确区分大小写匹配；
+//  3. 拦截本地专属 trace.redactSensitive 键（无论值为 bool 还是 null）。
+func validateStrictJSONKeys(raw []byte, targetType reflect.Type) *APIError {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := walkStrictJSONValue(dec, targetType, ""); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return NewAPIError(ErrCodeValidation, "invalid JSON body: unexpected trailing data")
+	}
+	return nil
+}
+
+func unwrapJSONTargetType(t reflect.Type) reflect.Type {
+	for t != nil && t.Kind() == reflect.Ptr {
+		t = t.Elem()
+	}
+	return t
+}
+
+func structJSONFields(t reflect.Type) map[string]reflect.Type {
+	fields := make(map[string]reflect.Type)
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		if f.PkgPath != "" && !f.Anonymous {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name := f.Name
+		if tag != "" {
+			parts := strings.Split(tag, ",")
+			if parts[0] != "" {
+				name = parts[0]
+			}
+		} else if f.Anonymous {
+			et := unwrapJSONTargetType(f.Type)
+			if et != nil && et.Kind() == reflect.Struct {
+				for k, v := range structJSONFields(et) {
+					fields[k] = v
+				}
+				continue
+			}
+		}
+		fields[name] = f.Type
+	}
+	return fields
+}
+
+func walkStrictJSONValue(dec *json.Decoder, targetType reflect.Type, path string) *APIError {
+	tok, err := dec.Token()
+	if err != nil {
+		return NewAPIError(ErrCodeValidation, "invalid JSON body: "+err.Error())
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	tt := unwrapJSONTargetType(targetType)
+	switch delim {
+	case '{':
+		var allowed map[string]reflect.Type
+		var mapValType reflect.Type
+		if tt != nil && tt.Kind() == reflect.Struct {
+			allowed = structJSONFields(tt)
+		} else if tt != nil && tt.Kind() == reflect.Map {
+			mapValType = tt.Elem()
+		}
+		seenExact := make(map[string]struct{})
+		seenFold := make(map[string]string)
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				return NewAPIError(ErrCodeValidation, "invalid JSON body: "+err.Error())
+			}
+			key, ok := keyTok.(string)
+			if !ok {
+				return NewAPIError(ErrCodeValidation, "invalid JSON object key")
+			}
+			if _, dup := seenExact[key]; dup {
+				return NewAPIError(ErrCodeValidation, fmt.Sprintf("duplicate JSON field %q", joinJSONPath(path, key)))
+			}
+			lowerKey := strings.ToLower(key)
+			if prev, dup := seenFold[lowerKey]; dup {
+				return NewAPIError(ErrCodeValidation, fmt.Sprintf("duplicate case-variant JSON fields %q and %q", joinJSONPath(path, prev), joinJSONPath(path, key)))
+			}
+			seenExact[key] = struct{}{}
+			seenFold[lowerKey] = key
+
+			fullPath := joinJSONPath(path, key)
+			if fullPath == "trace.redactSensitive" || strings.EqualFold(fullPath, "trace.redactSensitive") {
+				return NewAPIError(ErrCodeValidation, "trace.redactSensitive is local-only and cannot be modified via Harness API")
+			}
+
+			var childType reflect.Type
+			if allowed != nil {
+				ft, exists := allowed[key]
+				if !exists {
+					return NewAPIError(ErrCodeValidation, fmt.Sprintf("unknown or mismatched-case field %q", fullPath))
+				}
+				childType = ft
+			} else if mapValType != nil {
+				childType = mapValType
+			}
+			if apiErr := walkStrictJSONValue(dec, childType, fullPath); apiErr != nil {
+				return apiErr
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return NewAPIError(ErrCodeValidation, "invalid JSON body: "+err.Error())
+		}
+		return nil
+
+	case '[':
+		var elemType reflect.Type
+		if tt != nil && (tt.Kind() == reflect.Slice || tt.Kind() == reflect.Array) {
+			elemType = tt.Elem()
+		}
+		idx := 0
+		for dec.More() {
+			if apiErr := walkStrictJSONValue(dec, elemType, fmt.Sprintf("%s[%d]", path, idx)); apiErr != nil {
+				return apiErr
+			}
+			idx++
+		}
+		if _, err := dec.Token(); err != nil {
+			return NewAPIError(ErrCodeValidation, "invalid JSON body: "+err.Error())
+		}
+		return nil
+
+	default:
+		return NewAPIError(ErrCodeValidation, "invalid JSON delimiter")
+	}
+}
+
+func joinJSONPath(prefix, key string) string {
+	if prefix == "" {
+		return key
+	}
+	return prefix + "." + key
 }
 
 func decodeHarnessJSONStrictRaw(w http.ResponseWriter, r *http.Request, allowEmpty bool) ([]byte, *APIError) {
@@ -106,41 +263,74 @@ func decodeHarnessJSONStrictRaw(w http.ResponseWriter, r *http.Request, allowEmp
 // 深度脱敏与 URL 凭据脱敏
 // ---------------------------------------------------------------------------
 
-var urlUserInfoPassRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:)([^/\s@]+)(@)`)
-var bareUserInfoPassRe = regexp.MustCompile(`(^|[\s,])([^/\s:@]+:)([^/\s@]+)(@[^\s:/]+(?::\d+)?)`)
+// schemePrefixRe 匹配任意 URL scheme:// 起始位置。
+var schemePrefixRe = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://`)
 
-// redactURLPassword 对任意字符串中的 URL/代理认证密码段进行脱敏。
-// 例如：http://user:pass@127.0.0.1:2080 -> http://user:***@127.0.0.1:2080
+// bareProxyCredRe 仅匹配带 IPv4 / [IPv6] / 明确 :port 主机的裸 user:pass@host 凭据，
+// 避免误伤普通文本里的邮箱（如 contact:alice@example.com）。
+var bareProxyCredRe = regexp.MustCompile(`(^|[\s,="'])([^/\s:@="']+:[^/\s@="']+)(@(?:\[[0-9a-fA-F:]+\](?::\d+)?|\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?|[^\s:/?#="']+:\d+))`)
+
+// redactURLPassword 对任意字符串中的 URL/代理认证密码段进行脱敏：
+//   - 含 scheme:// 的 URL：按 authority 段（scheme:// 后、首个 /?# 或空白前）中
+//     最后一个 '@' 切分 userinfo 与 host，确保含未编码 '@' 的密码完整脱敏；
+//   - 裸 user:pass@host：支持 IPv4 / [IPv6] / host:port，不误伤普通邮箱。
 func redactURLPassword(s string) string {
 	if s == "" || !strings.Contains(s, "@") {
 		return s
 	}
-	// 先尝试标准 URL 解析（兼容含特殊字符的密码）
-	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil && u.User != nil {
-			if _, hasPass := u.User.Password(); hasPass {
-				u.User = url.UserPassword(u.User.Username(), "***")
-				// url.URL.String 会把 *** 编码，手动恢复可读掩码
-				return strings.ReplaceAll(u.String(), "%2A%2A%2A", "***")
+	out := s
+	if strings.Contains(out, "://") {
+		locs := schemePrefixRe.FindAllStringIndex(out, -1)
+		if len(locs) > 0 {
+			var b strings.Builder
+			cursor := 0
+			for _, loc := range locs {
+				if loc[0] < cursor {
+					continue
+				}
+				b.WriteString(out[cursor:loc[1]])
+				authStart := loc[1]
+				authEnd := len(out)
+				for i := authStart; i < len(out); i++ {
+					switch out[i] {
+					case '/', '?', '#', ' ', '\t', '\r', '\n', '"', '\'':
+						authEnd = i
+						i = len(out)
+					}
+				}
+				authority := out[authStart:authEnd]
+				if atIdx := strings.LastIndexByte(authority, '@'); atIdx > 0 {
+					userInfo := authority[:atIdx]
+					hostPart := authority[atIdx:]
+					if colonIdx := strings.IndexByte(userInfo, ':'); colonIdx >= 0 {
+						b.WriteString(userInfo[:colonIdx+1])
+						b.WriteString("***")
+						b.WriteString(hostPart)
+					} else {
+						b.WriteString(authority)
+					}
+				} else {
+					b.WriteString(authority)
+				}
+				cursor = authEnd
 			}
+			b.WriteString(out[cursor:])
+			out = b.String()
 		}
 	}
-	out := urlUserInfoPassRe.ReplaceAllString(s, "${1}***${3}")
-	out = bareUserInfoPassRe.ReplaceAllString(out, "${1}${2}***${4}")
+	out = bareProxyCredRe.ReplaceAllStringFunc(out, func(match string) string {
+		subs := bareProxyCredRe.FindStringSubmatch(match)
+		if len(subs) != 4 {
+			return match
+		}
+		prefix, userInfo, hostPart := subs[1], subs[2], subs[3]
+		colonIdx := strings.IndexByte(userInfo, ':')
+		if colonIdx < 0 {
+			return match
+		}
+		return prefix + userInfo[:colonIdx+1] + "***" + hostPart
+	})
 	return out
-}
-
-// isSafeMetadataField 识别明确不含明文凭据的布尔/掩码元数据字段名，
-// 避免深度脱敏误伤 hasToken / passwordEnabled / tokenMasked / tokenFingerprint。
-func isSafeMetadataField(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "hastoken", "haspassword", "hasapikey", "passwordenabled",
-		"tokenmasked", "tokenfingerprint", "harnesstokenconfigured",
-		"harnessauthmode", "harnessreadonly":
-		return true
-	default:
-		return false
-	}
 }
 
 func isStrictSensitiveKey(key string) bool {
@@ -246,7 +436,6 @@ func (s *Service) SettingsGet() (map[string]any, *APIError) {
 		raw = s.buildFallbackSettingsMap(cfg)
 	}
 
-	// JSON round-trip 归一化所有嵌套结构体，确保深度脱敏遍历无遗漏。
 	b, err := json.Marshal(raw)
 	if err != nil {
 		return nil, NewAPIError(ErrCodeInternal, "failed to serialize settings view")
@@ -261,7 +450,6 @@ func (s *Service) SettingsGet() (map[string]any, *APIError) {
 		sanitized = map[string]any{}
 	}
 
-	// 强制覆盖安全敏感段落，绝不暴露 password/passwordEncrypted/encryptionKey/hasPassword/token/apiKey/redactSensitive。
 	sanitized["security"] = map[string]any{
 		"passwordEnabled": cfg.Security.PasswordEnabled,
 	}
@@ -281,7 +469,7 @@ func (s *Service) SettingsGet() (map[string]any, *APIError) {
 		"maxResults": cfg.AnySearch.MaxResults,
 	}
 
-	// trace 段落保持与 monitor_snapshot 一致的脱敏红线，不返回 redactSensitive 开关。
+	// trace 段落保持既有红线：绝不暴露本地 redactSensitive 开关。
 	if tm, ok := sanitized["trace"].(map[string]any); ok {
 		delete(tm, "redactSensitive")
 		sanitized["trace"] = tm
@@ -293,16 +481,13 @@ func (s *Service) SettingsGet() (map[string]any, *APIError) {
 // 3.2 settings_update（动态 L1_LOW / L2_HIGH / L3_CRITICAL）
 // ---------------------------------------------------------------------------
 
-// classifySettingsUpdateRisk 计算本次 patch 触及字段的最高风险等级与摘要原因。
-func classifySettingsUpdateRisk(touched map[string]any, patch settings.SettingsPatch) (approval.RiskLevel, []string, string) {
-	keys := make([]string, 0, len(touched))
-	for k := range touched {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
+// classifySettingsUpdateRisk 严格基于已解码的 settings.SettingsPatch 非 nil 字段
+// 判定风险等级与规范 updatedFields，杜绝任何 JSON 键名大小写解析器差异降级漏洞。
+func classifySettingsUpdateRisk(patch settings.SettingsPatch) (approval.RiskLevel, []string, string) {
 	risk := approval.RiskLow
+	var updatedFields []string
 	var reasons []string
+
 	bump := func(r approval.RiskLevel, label string) {
 		reasons = append(reasons, label)
 		if r == approval.RiskCritical {
@@ -312,43 +497,167 @@ func classifySettingsUpdateRisk(touched map[string]any, patch settings.SettingsP
 		}
 	}
 
-	for _, k := range keys {
-		switch k {
-		case "port", "server", "proxy", "security", "harness", "localEngines":
-			if k == "harness" {
-				if hm, ok := touched["harness"].(map[string]any); ok {
-					var subKeys []string
-					for sk := range hm {
-						subKeys = append(subKeys, "harness."+sk)
-					}
-					sort.Strings(subKeys)
-					if len(subKeys) > 0 {
-						bump(approval.RiskCritical, strings.Join(subKeys, ", "))
-						continue
-					}
-				}
-			}
-			bump(approval.RiskCritical, k)
-
-		case "trace":
-			if patch.Trace != nil && patch.Trace.RedactSensitive != nil && !*patch.Trace.RedactSensitive {
-				bump(approval.RiskCritical, "trace.redactSensitive=false")
-			} else {
-				bump(approval.RiskHigh, "trace")
-			}
-
-		case "rotation", "download", "archive", "assistant", "pet", "anySearch", "galleryExclude",
-			"imageSaveDir", "docDir", "gamesDir", "musicDir", "storyDir":
-			bump(approval.RiskHigh, k)
-
-		case "theme", "consoleLogMaxLines", "usageRingSize", "quickSlotOnly", "debugMode", "shortcuts", "enablePlayground":
-			// 纯偏好/轻量参数保持 L1_LOW
-
-		default:
-			// Fail-closed：未知或新增未分级字段至少按 L2_HIGH 确认。
-			bump(approval.RiskHigh, k)
+	// L3_CRITICAL 顶层字段
+	if patch.Port != nil {
+		updatedFields = append(updatedFields, "port")
+		bump(approval.RiskCritical, "port")
+	}
+	if patch.Server != nil {
+		updatedFields = append(updatedFields, "server")
+		bump(approval.RiskCritical, "server")
+	}
+	if patch.Proxy != nil {
+		updatedFields = append(updatedFields, "proxy")
+		bump(approval.RiskCritical, "proxy")
+	}
+	if patch.Security != nil {
+		updatedFields = append(updatedFields, "security")
+		bump(approval.RiskCritical, "security")
+	}
+	if patch.Harness != nil {
+		updatedFields = append(updatedFields, "harness")
+		var sub []string
+		if patch.Harness.Port != nil {
+			sub = append(sub, "harness.port")
+		}
+		if patch.Harness.Token != nil {
+			sub = append(sub, "harness.token")
+		}
+		if patch.Harness.ReadOnly != nil {
+			sub = append(sub, "harness.readOnly")
+		}
+		if patch.Harness.MaxInvokeBodyMB != nil {
+			sub = append(sub, "harness.maxInvokeBodyMB")
+		}
+		if patch.Harness.MaxConcurrency != nil {
+			sub = append(sub, "harness.maxConcurrency")
+		}
+		if patch.Harness.StreamTimeoutSec != nil {
+			sub = append(sub, "harness.streamTimeoutSec")
+		}
+		if len(sub) > 0 {
+			bump(approval.RiskCritical, strings.Join(sub, ", "))
+		} else {
+			bump(approval.RiskCritical, "harness")
 		}
 	}
+	if patch.LocalEngines != nil {
+		updatedFields = append(updatedFields, "localEngines")
+		bump(approval.RiskCritical, "localEngines")
+	}
+
+	// 条件 L3_CRITICAL / L2_HIGH 模块
+	if patch.Download != nil {
+		updatedFields = append(updatedFields, "download")
+		var l3Sub []string
+		if patch.Download.YtDlpPath != nil {
+			l3Sub = append(l3Sub, "download.ytDlpPath")
+		}
+		if patch.Download.FfmpegPath != nil {
+			l3Sub = append(l3Sub, "download.ffmpegPath")
+		}
+		if patch.Download.BrowserCookies != nil {
+			l3Sub = append(l3Sub, "download.browserCookies")
+		}
+		if patch.Download.CookiesPath != nil {
+			l3Sub = append(l3Sub, "download.cookiesPath")
+		}
+		if len(l3Sub) > 0 {
+			bump(approval.RiskCritical, strings.Join(l3Sub, ", "))
+		} else {
+			bump(approval.RiskHigh, "download")
+		}
+	}
+	if patch.Archive != nil {
+		updatedFields = append(updatedFields, "archive")
+		var l3Sub []string
+		if patch.Archive.SevenZipPath != nil {
+			l3Sub = append(l3Sub, "archive.sevenZipPath")
+		}
+		if patch.Archive.RarPath != nil {
+			l3Sub = append(l3Sub, "archive.rarPath")
+		}
+		if len(l3Sub) > 0 {
+			bump(approval.RiskCritical, strings.Join(l3Sub, ", "))
+		} else {
+			bump(approval.RiskHigh, "archive")
+		}
+	}
+	if patch.Assistant != nil {
+		updatedFields = append(updatedFields, "assistant")
+		if patch.Assistant.ApprovalPolicy != nil && strings.EqualFold(strings.TrimSpace(*patch.Assistant.ApprovalPolicy), "auto") {
+			bump(approval.RiskCritical, "assistant.approvalPolicy=auto")
+		} else {
+			bump(approval.RiskHigh, "assistant")
+		}
+	}
+
+	// L2_HIGH 模块与目录字段
+	if patch.Trace != nil {
+		updatedFields = append(updatedFields, "trace")
+		bump(approval.RiskHigh, "trace")
+	}
+	if patch.Rotation != nil {
+		updatedFields = append(updatedFields, "rotation")
+		bump(approval.RiskHigh, "rotation")
+	}
+	if patch.Pet != nil {
+		updatedFields = append(updatedFields, "pet")
+		bump(approval.RiskHigh, "pet")
+	}
+	if patch.AnySearch != nil {
+		updatedFields = append(updatedFields, "anySearch")
+		bump(approval.RiskHigh, "anySearch")
+	}
+	if patch.GalleryExclude != nil {
+		updatedFields = append(updatedFields, "galleryExclude")
+		bump(approval.RiskHigh, "galleryExclude")
+	}
+	if patch.ImageSaveDir != nil {
+		updatedFields = append(updatedFields, "imageSaveDir")
+		bump(approval.RiskHigh, "imageSaveDir")
+	}
+	if patch.DocDir != nil {
+		updatedFields = append(updatedFields, "docDir")
+		bump(approval.RiskHigh, "docDir")
+	}
+	if patch.GamesDir != nil {
+		updatedFields = append(updatedFields, "gamesDir")
+		bump(approval.RiskHigh, "gamesDir")
+	}
+	if patch.MusicDir != nil {
+		updatedFields = append(updatedFields, "musicDir")
+		bump(approval.RiskHigh, "musicDir")
+	}
+	if patch.StoryDir != nil {
+		updatedFields = append(updatedFields, "storyDir")
+		bump(approval.RiskHigh, "storyDir")
+	}
+
+	// L1_LOW 纯偏好/轻量参数
+	if patch.Theme != nil {
+		updatedFields = append(updatedFields, "theme")
+	}
+	if patch.ConsoleLogMaxLines != nil {
+		updatedFields = append(updatedFields, "consoleLogMaxLines")
+	}
+	if patch.UsageRingSize != nil {
+		updatedFields = append(updatedFields, "usageRingSize")
+	}
+	if patch.QuickSlotOnly != nil {
+		updatedFields = append(updatedFields, "quickSlotOnly")
+	}
+	if patch.DebugMode != nil {
+		updatedFields = append(updatedFields, "debugMode")
+	}
+	if patch.Shortcuts != nil {
+		updatedFields = append(updatedFields, "shortcuts")
+	}
+	if patch.EnablePlayground != nil {
+		updatedFields = append(updatedFields, "enablePlayground")
+	}
+
+	sort.Strings(updatedFields)
 
 	var summary string
 	switch risk {
@@ -357,14 +666,32 @@ func classifySettingsUpdateRisk(touched map[string]any, patch settings.SettingsP
 	case approval.RiskHigh:
 		summary = fmt.Sprintf("更新系统配置（%s）", strings.Join(reasons, ", "))
 	default:
-		summary = fmt.Sprintf("更新系统偏好配置（%s）", strings.Join(keys, ", "))
+		summary = fmt.Sprintf("更新系统偏好配置（%s）", strings.Join(updatedFields, ", "))
 	}
-	return risk, keys, summary
+	return risk, updatedFields, summary
 }
 
-func (s *Service) precheckSettingsPatch(patch settings.SettingsPatch) *APIError {
-	if patch.Port != nil && (*patch.Port < 1 || *patch.Port > 65535) {
-		return NewAPIError(ErrCodeValidation, fmt.Sprintf("invalid port number: %d", *patch.Port))
+func (s *Service) precheckSettingsPatch(patch settings.SettingsPatch, cb SystemCallbacks) *APIError {
+	// P1-1 红线：trace.redactSensitive 严格限本地 Web UI，Harness 不可见且不可修改。
+	if patch.Trace != nil && patch.Trace.RedactSensitive != nil {
+		return NewAPIError(ErrCodeValidation, "trace.redactSensitive is local-only and cannot be modified via Harness API")
+	}
+	if cb.SettingsPrecheck != nil {
+		if status, err := cb.SettingsPrecheck(patch); err != nil {
+			return mapHTTPStatusToAPIError(status, redactSettingsSecrets(err.Error(), patch))
+		}
+		return nil
+	}
+	if patch.Port != nil {
+		newPort := *patch.Port
+		if newPort < 1 || newPort > 65535 {
+			return NewAPIError(ErrCodeValidation, fmt.Sprintf("invalid port number: %d", newPort))
+		}
+		if s.deps.Reg != nil && newPort != s.deps.Reg.Config().Port {
+			if err := apibase.CheckPortAvailable(newPort); err != nil {
+				return NewAPIError(ErrCodeValidation, fmt.Sprintf("port %d is not available: %v", newPort, err))
+			}
+		}
 	}
 	if patch.ConsoleLogMaxLines != nil && *patch.ConsoleLogMaxLines < 1 {
 		return NewAPIError(ErrCodeValidation, fmt.Sprintf("invalid consoleLogMaxLines: %d", *patch.ConsoleLogMaxLines))
@@ -385,6 +712,18 @@ func (s *Service) precheckSettingsPatch(patch settings.SettingsPatch) *APIError 
 		cfg := s.deps.Reg.Config()
 		if patch.Security.Password == "" && cfg.Security.PasswordEncrypted == "" {
 			return NewAPIError(ErrCodeValidation, "cannot enable password protection without setting a password")
+		}
+	}
+	if patch.Download != nil {
+		if patch.Download.YtDlpPath != nil && *patch.Download.YtDlpPath != "" {
+			if _, err := procutil.ValidateExecutable(*patch.Download.YtDlpPath); err != nil {
+				return NewAPIError(ErrCodeValidation, "invalid ytDlpPath: "+err.Error())
+			}
+		}
+		if patch.Download.FfmpegPath != nil && *patch.Download.FfmpegPath != "" {
+			if _, err := procutil.ValidateExecutable(*patch.Download.FfmpegPath); err != nil {
+				return NewAPIError(ErrCodeValidation, "invalid ffmpegPath: "+err.Error())
+			}
 		}
 	}
 	if patch.Harness != nil {
@@ -429,7 +768,7 @@ func redactSettingsSecrets(msg string, patch settings.SettingsPatch) string {
 	return out
 }
 
-// SettingsUpdateApproved 带严格未知字段解码、防只读自解锁、动态 L1/L2/L3 分级
+// SettingsUpdateApproved 带严格精确键名解码、防只读自解锁、动态 L1/L2/L3 分级
 // 与脱敏审批预览的系统配置更新入口（REST 与 MCP 共用）。
 func (s *Service) SettingsUpdateApproved(ctx context.Context, rawJSON []byte, opts ApprovalWaitOptions) (any, *APIError) {
 	// 防只读自解锁红线：必须最先检查 readOnly，绝不允许进入审批弹窗或修改 harness.readOnly=false。
@@ -447,17 +786,32 @@ func (s *Service) SettingsUpdateApproved(ctx context.Context, rawJSON []byte, op
 	if len(touched) == 0 {
 		return nil, NewAPIError(ErrCodeValidation, "at least one setting field is required")
 	}
-	if apiErr := s.precheckSettingsPatch(patch); apiErr != nil {
+	cb := s.systemCallbacks()
+	if apiErr := s.precheckSettingsPatch(patch, cb); apiErr != nil {
 		return nil, apiErr
 	}
-	cb := s.systemCallbacks()
 	if cb.SettingsUpdate == nil {
 		return nil, NewAPIError(ErrCodeInternal, "settings update callback is not wired")
 	}
 
-	risk, updatedFields, summary := classifySettingsUpdateRisk(touched, patch)
+	risk, updatedFields, summary := classifySettingsUpdateRisk(patch)
+
+	// 检查本次变更是否启用密码保护而最终 harness.token 为空，提前附带 fail-closed 警告。
+	emptyTokenWarning := ""
+	enablingPassword := patch.Security != nil &&
+		((patch.Security.PasswordEnabled != nil && *patch.Security.PasswordEnabled) || patch.Security.Password != "")
+	if enablingPassword {
+		finalToken := s.Runtime().Token
+		if patch.Harness != nil && patch.Harness.Token != nil {
+			finalToken = *patch.Harness.Token
+		}
+		if finalToken == "" {
+			emptyTokenWarning = failClosedEmptyTokenWarning
+			summary += "（警告：harness.token 为空，开启后后续 Harness 请求将 fail-closed 直至配置 token）"
+		}
+	}
+
 	preview := deepRedactSettings(touched)
-	// 显式确保关键敏感字段在 preview 中为 "***"
 	if pm, ok := preview.(map[string]any); ok {
 		if sec, ok := pm["security"].(map[string]any); ok {
 			if _, has := sec["password"]; has {
@@ -475,6 +829,9 @@ func (s *Service) SettingsUpdateApproved(ctx context.Context, rawJSON []byte, op
 					px[k] = redactURLPassword(sv)
 				}
 			}
+		}
+		if emptyTokenWarning != "" {
+			pm["warning"] = emptyTokenWarning
 		}
 	}
 
@@ -501,6 +858,9 @@ func (s *Service) SettingsUpdateApproved(ctx context.Context, rawJSON []byte, op
 			"updatedFields": updatedFields,
 			"riskLevel":     string(risk),
 			"settings":      view,
+		}
+		if emptyTokenWarning != "" {
+			out["warning"] = emptyTokenWarning
 		}
 		if res != nil && res.Restart {
 			out["restart"] = true
@@ -570,7 +930,7 @@ func (s *Service) AuthPasswordConfigureApproved(ctx context.Context, rawJSON []b
 	case "setup":
 		summary = "首次开启管理密码保护"
 		if token == "" {
-			emptyTokenWarning = "harness.token is empty; subsequent Harness requests will fail-closed until a token is configured"
+			emptyTokenWarning = failClosedEmptyTokenWarning
 			summary += "（警告：harness.token 为空，开启后后续 Harness 请求将 fail-closed 直至配置 token）"
 		}
 	case "change":
@@ -658,7 +1018,7 @@ func (s *Service) SystemReloadApproved(ctx context.Context, opts ApprovalWaitOpt
 }
 
 // SystemShutdownApproved 带 L3_CRITICAL 强确认的优雅关闭入口。
-// 审批通过后先返回成功响应，再通过受控延迟 goroutine 异步触发 Shutdown 回调。
+// 审批通过后先返回成功响应，再通过受控延迟 goroutine 与 sync.Once 异步触发 Shutdown 回调。
 func (s *Service) SystemShutdownApproved(ctx context.Context, opts ApprovalWaitOptions) (any, *APIError) {
 	if err := s.checkWrite(); err != nil {
 		return nil, err
@@ -682,7 +1042,7 @@ func (s *Service) SystemShutdownApproved(ctx context.Context, opts ApprovalWaitO
 			if delay > 0 {
 				time.Sleep(delay)
 			}
-			shutdownFn()
+			s.shutdownOnce.Do(shutdownFn)
 		}()
 		return map[string]any{
 			"ok":           true,
@@ -696,16 +1056,14 @@ func mapHTTPStatusToAPIError(status int, msg string) *APIError {
 	switch status {
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return NewAPIError(ErrCodeValidation, msg)
-	case http.StatusUnauthorized:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return NewAPIError(ErrCodeUnauthorized, msg)
-	case http.StatusForbidden:
-		return NewAPIError(ErrCodeApprovalDenied, msg)
 	case http.StatusNotFound:
 		return NewAPIError(ErrCodeNotFound, msg)
 	case http.StatusConflict:
 		return NewAPIError(ErrCodeConflict, msg)
 	case http.StatusServiceUnavailable:
-		return NewAPIError(ErrCodeFreeHubNotReady, msg)
+		return NewAPIError(ErrCodeInternal, msg).WithDetails(map[string]any{"status": http.StatusServiceUnavailable})
 	default:
 		return NewAPIError(ErrCodeInternal, msg)
 	}

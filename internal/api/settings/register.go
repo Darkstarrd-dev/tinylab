@@ -186,6 +186,94 @@ type ApplyResult struct {
 	NewCSRFToken string
 }
 
+// PrecheckSettingsPatch runs side-effect-free validation before approval
+// dialogs or persistence (port range/availability, musicDir/storyDir PathGuard,
+// download executables, proxy, security, harness, galleryExclude).
+func (h *Handler) PrecheckSettingsPatch(updates SettingsPatch) (int, error) {
+	cfg := h.d.Reg.Config()
+	if updates.Port != nil {
+		newPort := *updates.Port
+		if newPort < 1 || newPort > 65535 {
+			return http.StatusBadRequest, fmt.Errorf("invalid port number: %d", newPort)
+		}
+		if newPort != cfg.Port {
+			if err := apibase.CheckPortAvailable(newPort); err != nil {
+				return http.StatusBadRequest, fmt.Errorf("port %d is not available: %v", newPort, err)
+			}
+		}
+	}
+	if updates.ConsoleLogMaxLines != nil && *updates.ConsoleLogMaxLines < 1 {
+		return http.StatusBadRequest, fmt.Errorf("invalid consoleLogMaxLines: %d (must be >= 1)", *updates.ConsoleLogMaxLines)
+	}
+	if updates.UsageRingSize != nil && *updates.UsageRingSize < 1 {
+		return http.StatusBadRequest, fmt.Errorf("invalid usageRingSize: %d (must be >= 1)", *updates.UsageRingSize)
+	}
+	if updates.MusicDir != nil && *updates.MusicDir != "" {
+		configDir := filepath.Dir(h.d.ConfigPath)
+		resolved := config.ResolveMusicDir(*updates.MusicDir, configDir)
+		allowedRoot, err := filepath.Abs(configDir)
+		if err != nil {
+			return http.StatusInternalServerError, fmt.Errorf("resolve config dir failed")
+		}
+		if _, err := fsutil.PathGuard(allowedRoot, resolved); err != nil {
+			return http.StatusBadRequest, fmt.Errorf("musicDir must be inside config directory: %v", err)
+		}
+	}
+	if updates.StoryDir != nil && *updates.StoryDir != "" {
+		configDir := filepath.Dir(h.d.ConfigPath)
+		resolved := config.ResolveStoryDir(*updates.StoryDir, configDir)
+		allowedRoot, err := filepath.Abs(configDir)
+		if err != nil {
+			return http.StatusInternalServerError, fmt.Errorf("resolve config dir failed")
+		}
+		if _, err := fsutil.PathGuard(allowedRoot, resolved); err != nil {
+			return http.StatusBadRequest, fmt.Errorf("storyDir must be inside config directory: %v", err)
+		}
+	}
+	if updates.Security != nil && updates.Security.PasswordEnabled != nil && *updates.Security.PasswordEnabled {
+		if updates.Security.Password == "" && cfg.Security.PasswordEncrypted == "" {
+			return http.StatusBadRequest, fmt.Errorf("cannot enable password protection without setting a password")
+		}
+	}
+	if updates.Proxy != nil {
+		if err := validateProxyConfig(*updates.Proxy); err != nil {
+			return http.StatusBadRequest, err
+		}
+	}
+	if updates.Download != nil {
+		if updates.Download.YtDlpPath != nil && *updates.Download.YtDlpPath != "" {
+			if _, err := procutil.ValidateExecutable(*updates.Download.YtDlpPath); err != nil {
+				return http.StatusBadRequest, fmt.Errorf("invalid ytDlpPath: %s", err.Error())
+			}
+		}
+		if updates.Download.FfmpegPath != nil && *updates.Download.FfmpegPath != "" {
+			if _, err := procutil.ValidateExecutable(*updates.Download.FfmpegPath); err != nil {
+				return http.StatusBadRequest, fmt.Errorf("invalid ffmpegPath: %s", err.Error())
+			}
+		}
+	}
+	if updates.GalleryExclude != nil {
+		if err := validateGalleryExcludePatch(updates.GalleryExclude); err != nil {
+			return http.StatusBadRequest, err
+		}
+	}
+	if updates.Harness != nil {
+		if updates.Harness.Port != nil && (*updates.Harness.Port < 0 || *updates.Harness.Port > 65535) {
+			return http.StatusBadRequest, fmt.Errorf("invalid harness port: %d", *updates.Harness.Port)
+		}
+		if updates.Harness.MaxInvokeBodyMB != nil && (*updates.Harness.MaxInvokeBodyMB < 1 || *updates.Harness.MaxInvokeBodyMB > 64) {
+			return http.StatusBadRequest, fmt.Errorf("invalid harness.maxInvokeBodyMB: %d (1-64)", *updates.Harness.MaxInvokeBodyMB)
+		}
+		if updates.Harness.MaxConcurrency != nil && (*updates.Harness.MaxConcurrency < 1 || *updates.Harness.MaxConcurrency > 64) {
+			return http.StatusBadRequest, fmt.Errorf("invalid harness.maxConcurrency: %d (1-64)", *updates.Harness.MaxConcurrency)
+		}
+		if updates.Harness.StreamTimeoutSec != nil && (*updates.Harness.StreamTimeoutSec < 1 || *updates.Harness.StreamTimeoutSec > 300) {
+			return http.StatusBadRequest, fmt.Errorf("invalid harness.streamTimeoutSec: %d (1-300)", *updates.Harness.StreamTimeoutSec)
+		}
+	}
+	return http.StatusOK, nil
+}
+
 // ApplySettingsPatch validates, persists, and hot-applies a partial settings
 // update. When w is non-nil and password protection is enabled/changed, a fresh
 // Web UI session cookie and bound CSRF token are issued for the caller; when w

@@ -1,3 +1,11 @@
+## 2026-12-26 — Harness Batch 3 盲审 1 P0 / 3 P1 / 4 P2 全量修复
+
+- **P0-1 (`settings_update` JSON 大小写降级绕过)**：新增递归 `validateStrictJSONKeys`，拒绝所有与结构体 JSON tag 大小写不精确匹配的键名（如 `Harness`/`Security`/`Proxy`/`Port`/`Server`/`LocalEngines`）及大小写重复键（返回 `422 VALIDATION_ERROR`）；`classifySettingsUpdateRisk` 改为直接以已解码 `settings.SettingsPatch` 非 nil 指针作为唯一风险分级真相源并输出规范 `updatedFields`。
+- **P1-1 (`trace.redactSensitive` 架构红线)**：在 `validateStrictJSONKeys`（含 `null` 值）与 `precheckSettingsPatch`（审批弹窗前）直接 `422` 拒绝修改 `trace.redactSensitive`；清理 `types.go` 及文档中关于 L3 可修改该开关的文案。
+- **P1-2 (外部二进制路径与 `approvalPolicy=auto`)**：`download.{ytDlpPath,ffmpegPath,browserCookies,cookiesPath}`、`archive.{sevenZipPath,rarPath}` 与 `assistant.approvalPolicy="auto"` 升级为 `L3_CRITICAL`，其余子字段维持 `L2_HIGH`。
+- **P1-3 (跨层脱敏统一)**：将 `isSafeMetadataField` 下沉共享给 `approval_gate.go::isSensitiveFieldName`，保留 L3 弹窗预览中 `security.passwordEnabled` 的真实布尔值，并修正 `download.browserCookies`/`cookiesPath` 空串或路径被误脱敏为 `"***"` 的问题。
+- **P2-1 ~ P2-4**：修复 `redactURLPassword` 含未编码 `@` 密码、IPv6 裸代理与邮箱防误伤边界；`system_shutdown` 增加 `sync.Once` 防并发重入；`settings` 导出并接线 `PrecheckSettingsPatch`（端口可用性/`musicDir`/`storyDir`/`ytDlpPath`/`ffmpegPath` 前置预检），`settings_update` 开启密码且空 token 时补充 `fail-closed` 警告，优化 `mapHTTPStatusToAPIError` 对 403/503 的语义映射；同步 `docs/harness-architecture.md` §9 与 `PROJECT_MAP.md` §13s 的完整 15 资源枚举。
+
 ## 2026-12-25 — Harness Batch 3 系统配置、鉴权管理与进程生命周期控制（66→72 工具 / 14→15 资源）
 
 - 新增 `internal/harness/batch3_system.go` 与 `batch3_system_test.go`，补齐 6 个工具与 1 个只读资源：`settings_get`（`GET /api/harness/settings` + `tinylab://settings`）、`settings_update`（`PATCH /api/harness/settings`，动态 L1/L2/L3 + 严格拒绝未知字段 + 防只读自解锁）、`auth_status`（`GET /api/harness/auth/status`）、`auth_password_configure`（`POST /api/harness/auth/password`，`L3_CRITICAL`）、`system_reload`（`POST /api/harness/system/reload`，`L2_HIGH`）、`system_shutdown`（`POST /api/harness/system/shutdown`，`L3_CRITICAL` 先返成功再延迟异步退出）。

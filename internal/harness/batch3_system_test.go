@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -96,7 +99,8 @@ func newBatch3Fixture(t *testing.T, token string, readOnly bool) *batch3TestFixt
 
 	env.Svc.SetShutdownDelay(0)
 	env.Svc.SetSystemCallbacks(SystemCallbacks{
-		SettingsGet: settingsH.BuildSettingsMap,
+		SettingsGet:      settingsH.BuildSettingsMap,
+		SettingsPrecheck: settingsH.PrecheckSettingsPatch,
 		SettingsUpdate: func(patch settings.SettingsPatch) (*settings.ApplyResult, int, error) {
 			return settingsH.ApplySettingsPatch(patch, "harness-test", nil)
 		},
@@ -211,6 +215,8 @@ func TestBatch3_SettingsGetAndResourceRedaction(t *testing.T) {
 	}
 	cfg.AnySearch.APIKey = secretAnyKey
 	cfg.AnySearch.MaxResults = 7
+	cfg.Download.BrowserCookies = ""
+	cfg.Download.CookiesPath = ""
 	f.env.Reg.Reload(&cfg)
 
 	// 1. REST GET /api/harness/settings
@@ -236,6 +242,14 @@ func TestBatch3_SettingsGetAndResourceRedaction(t *testing.T) {
 	px := data["proxy"].(map[string]any)
 	if !strings.Contains(px["host"].(string), "alice:***@127.0.0.1") {
 		t.Fatalf("proxy password not masked: %v", px)
+	}
+	// P1-3: download.browserCookies / cookiesPath 未配置时（omitempty 省略或空串）不得误脱敏为 "***"
+	dl := data["download"].(map[string]any)
+	if v, ok := dl["browserCookies"]; ok && v != "" {
+		t.Fatalf("empty browserCookies must not be masked as ***, got: %#v", v)
+	}
+	if v, ok := dl["cookiesPath"]; ok && v != "" {
+		t.Fatalf("empty cookiesPath must not be masked as ***, got: %#v", v)
 	}
 
 	// 2. MCP Resource tinylab://settings
@@ -347,7 +361,19 @@ func TestBatch3_SettingsUpdate_DynamicRiskMatrixAndReadOnlyGuard(t *testing.T) {
 		})
 	}
 
-	// L3 字段矩阵（port, proxy, harness.token, security, trace.redactSensitive=false）触发 L3_CRITICAL 且预览零明文泄露
+	// L3 字段矩阵（port, proxy, harness.token, security）触发 L3_CRITICAL 且预览零明文泄露；
+	// P1-1: trace.redactSensitive 无论 false/true/null 均在审批前 422 拒绝。
+	for _, rawBody := range []string{
+		`{"trace":{"redactSensitive":false}}`,
+		`{"trace":{"redactSensitive":true}}`,
+		`{"trace":{"redactSensitive":null}}`,
+	} {
+		if _, apiErr := f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(rawBody), ApprovalWaitOptions{Source: "rest", Wait: true}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("expected 422 for %s, got %v", rawBody, apiErr)
+		}
+		assertNoPendingApproval(t, f.broker)
+	}
+
 	l3Cases := []struct {
 		name       string
 		body       map[string]any
@@ -359,7 +385,6 @@ func TestBatch3_SettingsUpdate_DynamicRiskMatrixAndReadOnlyGuard(t *testing.T) {
 		{"proxy_masked", map[string]any{"proxy": map[string]any{"enabled": true, "host": "http://bob:topsecret-px@127.0.0.1", "port": "2080"}}, []string{"topsecret-px"}, false, http.StatusForbidden},
 		{"harness_token_masked", map[string]any{"harness": map[string]any{"token": "htok-super-secret-patch-123"}}, []string{"htok-super-secret-patch-123"}, true, http.StatusOK},
 		{"security_masked", map[string]any{"security": map[string]any{"password": "pw-super-secret-patch-456"}}, []string{"pw-super-secret-patch-456"}, false, http.StatusForbidden},
-		{"trace_redact_false", map[string]any{"trace": map[string]any{"redactSensitive": false}}, nil, false, http.StatusForbidden},
 	}
 	for _, tc := range l3Cases {
 		t.Run("L3_"+tc.name, func(t *testing.T) {
@@ -622,4 +647,243 @@ func TestBatch3_SystemReloadAndShutdown(t *testing.T) {
 func jsonMustString(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// TestBatch3_P0_CaseDifferentialAndDuplicatesRejected 回归 P0-1：
+// 6 类 L3 顶层键的大小写变体、嵌套键大小写变体及重复大小写键必须全部 422 拒绝，
+// 绝不降级弹窗、绝不落盘。
+func TestBatch3_P0_CaseDifferentialAndDuplicatesRejected(t *testing.T) {
+	f := newBatch3Fixture(t, "", false)
+	badPayloads := []string{
+		`{"Harness":{"Token":"evil-token","ReadOnly":false}}`,
+		`{"Security":{"PasswordEnabled":false}}`,
+		`{"Proxy":{"Enabled":true,"Host":"http://u:pass@evil.com","Port":"8080"}}`,
+		`{"Port":29999}`,
+		`{"Server":{"readTimeoutSec":10}}`,
+		`{"LocalEngines":{"Enabled":true}}`,
+		`{"harness":{"Token":"evil-token"}}`,
+		`{"harness":{"readOnly":true},"Harness":{"readOnly":false}}`,
+		`{"theme":{"style":"sharp"},"theme":{"style":"soft"}}`,
+	}
+	for _, raw := range badPayloads {
+		// REST 路径
+		_, apiErr := f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(raw), ApprovalWaitOptions{Source: "rest", Wait: true})
+		if apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("expected 422 VALIDATION_ERROR for %s, got %v", raw, apiErr)
+		}
+		assertNoPendingApproval(t, f.broker)
+	}
+	// MCP 路径同样拦截大小写变体
+	_, mcpResp := mcpCall(t, f.env, "settings_update", map[string]any{
+		"Harness": map[string]any{"Token": "evil-mcp"},
+	})
+	if !mcpResp["result"].(map[string]any)["isError"].(bool) || !strings.Contains(jsonMustString(mcpResp), ErrCodeValidation) {
+		t.Fatalf("expected MCP VALIDATION_ERROR on mismatched-case Harness key, got %v", mcpResp)
+	}
+	assertNoPendingApproval(t, f.broker)
+	if f.env.Reg.Config().Harness.Token != "" {
+		t.Fatalf("config mutated by rejected payload: %+v", f.env.Reg.Config().Harness)
+	}
+}
+
+// TestBatch3_P1_SubfieldEscalationAndPreviewMetadata 回归 P1-2 与 P1-3：
+//   - download 外部二进制与 Cookie 配置、archive 工具路径、assistant.approvalPolicy="auto" 均升为 L3_CRITICAL；
+//   - 其余子字段维持 L2_HIGH；
+//   - L3 弹窗预览保留 security.passwordEnabled 真实布尔值且掩码 security.password。
+func TestBatch3_P1_SubfieldEscalationAndPreviewMetadata(t *testing.T) {
+	f := newBatch3Fixture(t, "", false)
+
+	// 准备一个不在 OS temp 目录下的合法可执行文件路径用于 ytDlpPath / ffmpegPath 预检通过
+	exePath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("exec.LookPath(go): %v", err)
+	}
+	// 同时验证 temp 目录下的可执行文件在弹窗前即被 PrecheckSettingsPatch 422 拦截
+	tmpExe := filepath.Join(t.TempDir(), "fake-tool.exe")
+	if err := os.WriteFile(tmpExe, []byte("MZ"), 0755); err != nil {
+		t.Fatalf("write fake exe: %v", err)
+	}
+	if _, apiErr := f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(`{"download":{"ytDlpPath":`+jsonMustString(tmpExe)+`}}`), ApprovalWaitOptions{Source: "rest", Wait: true}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+		t.Fatalf("expected temp exe ytDlpPath to be rejected before approval, got %v", apiErr)
+	}
+	assertNoPendingApproval(t, f.broker)
+
+	l3Cases := []struct {
+		name string
+		raw  string
+	}{
+		{"download.ytDlpPath", `{"download":{"ytDlpPath":` + jsonMustString(exePath) + `}}`},
+		{"download.ffmpegPath", `{"download":{"ffmpegPath":` + jsonMustString(exePath) + `}}`},
+		{"download.browserCookies", `{"download":{"browserCookies":"chrome"}}`},
+		{"download.cookiesPath", `{"download":{"cookiesPath":"C:/tmp/cookies.txt"}}`},
+		{"archive.sevenZipPath", `{"archive":{"sevenZipPath":"C:/tools/7z.exe"}}`},
+		{"archive.rarPath", `{"archive":{"rarPath":"C:/tools/rar.exe"}}`},
+		{"assistant.approvalPolicy=auto", `{"assistant":{"approvalPolicy":" AUTO "}}`},
+	}
+	for _, tc := range l3Cases {
+		t.Run("L3_"+tc.name, func(t *testing.T) {
+			done := make(chan struct{})
+			var callErr *APIError
+			go func() {
+				defer close(done)
+				_, callErr = f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(tc.raw), ApprovalWaitOptions{Source: "rest", Wait: true})
+			}()
+			apr := waitNextApproval(t, f.events)
+			if apr.Risk != approval.RiskCritical {
+				t.Fatalf("case %s expected L3_CRITICAL, got %s", tc.name, apr.Risk)
+			}
+			_, _ = f.broker.Resolve(apr.ApprovalID, false, apr.UIConfirmNonce, "deny", true)
+			<-done
+			if callErr == nil || callErr.Code != ErrCodeApprovalDenied {
+				t.Fatalf("case %s expected APPROVAL_DENIED after deny, got %v", tc.name, callErr)
+			}
+		})
+	}
+
+	// 其余子字段保持 L2_HIGH
+	l2Cases := []struct {
+		name string
+		raw  string
+	}{
+		{"download.maxConcurrent", `{"download":{"maxConcurrent":4}}`},
+		{"archive.tempDir", `{"archive":{"tempDir":""}}`},
+		{"assistant.approvalPolicy=tiered", `{"assistant":{"approvalPolicy":"tiered"}}`},
+	}
+	for _, tc := range l2Cases {
+		t.Run("L2_"+tc.name, func(t *testing.T) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(tc.raw), ApprovalWaitOptions{Source: "rest", Wait: true})
+			}()
+			apr := waitNextApproval(t, f.events)
+			if apr.Risk != approval.RiskHigh {
+				t.Fatalf("case %s expected L2_HIGH, got %s", tc.name, apr.Risk)
+			}
+			_, _ = f.broker.Resolve(apr.ApprovalID, false, apr.UIConfirmNonce, "deny", true)
+			<-done
+		})
+	}
+
+	// P1-3: security.passwordEnabled 保持真实布尔值，同时 security.password 仍为 "***"，
+	// 且空 token 开启密码时附带 fail-closed 警告（P2-3）。
+	done := make(chan struct{})
+	var apiRes any
+	var apiErr *APIError
+	go func() {
+		defer close(done)
+		apiRes, apiErr = f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(`{"security":{"passwordEnabled":true,"password":"KeepThisHidden!99"}}`), ApprovalWaitOptions{Source: "rest", Wait: true})
+	}()
+	apr := waitNextApproval(t, f.events)
+	secPrev := apr.ArgsPreview.(map[string]any)["security"].(map[string]any)
+	if secPrev["passwordEnabled"] != true {
+		t.Fatalf("expected security.passwordEnabled=true in ArgsPreview, got %#v", secPrev["passwordEnabled"])
+	}
+	if secPrev["password"] != "***" {
+		t.Fatalf("expected security.password=*** in ArgsPreview, got %#v", secPrev["password"])
+	}
+	if !strings.Contains(apr.Summary, "fail-closed") {
+		t.Fatalf("expected fail-closed warning in approval summary, got %q", apr.Summary)
+	}
+	_, _ = f.broker.Resolve(apr.ApprovalID, true, apr.UIConfirmNonce, "approve", true)
+	<-done
+	if apiErr != nil {
+		t.Fatalf("unexpected error: %v", apiErr)
+	}
+	if resMap := apiRes.(map[string]any); !strings.Contains(jsonMustString(resMap["warning"]), "fail-closed") {
+		t.Fatalf("expected fail-closed warning in response, got %v", resMap)
+	}
+
+	// 验证 disable 场景同样保留 passwordEnabled: false
+	done2 := make(chan struct{})
+	go func() {
+		defer close(done2)
+		_, _ = f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(`{"security":{"passwordEnabled":false}}`), ApprovalWaitOptions{Source: "rest", Wait: true})
+	}()
+	apr2 := waitNextApproval(t, f.events)
+	secPrev2 := apr2.ArgsPreview.(map[string]any)["security"].(map[string]any)
+	if secPrev2["passwordEnabled"] != false {
+		t.Fatalf("expected security.passwordEnabled=false in ArgsPreview, got %#v", secPrev2["passwordEnabled"])
+	}
+	_, _ = f.broker.Resolve(apr2.ApprovalID, false, apr2.UIConfirmNonce, "deny", true)
+	<-done2
+
+	// P1-3: settings_get 中已配置的 download.browserCookies / cookiesPath 返回真实值
+	cfg := f.env.Reg.Config()
+	cfg.Download.BrowserCookies = "chrome"
+	cfg.Download.CookiesPath = "C:/cookies/yt.txt"
+	f.env.Reg.Reload(&cfg)
+	got, gErr := f.env.Svc.SettingsGet()
+	if gErr != nil {
+		t.Fatalf("SettingsGet: %v", gErr)
+	}
+	dl := got["download"].(map[string]any)
+	if dl["browserCookies"] != "chrome" || dl["cookiesPath"] != "C:/cookies/yt.txt" {
+		t.Fatalf("expected unmasked browserCookies/cookiesPath, got %v", dl)
+	}
+}
+
+// TestBatch3_P2_RedactURLShutdownOnceAndPrecheck 回归 P2-1 / P2-2 / P2-3。
+func TestBatch3_P2_RedactURLShutdownOnceAndPrecheck(t *testing.T) {
+	// P2-1: 含未编码 '@' 的密码、IPv6 裸代理与邮箱防误伤
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"http://alice:p@ss:123@127.0.0.1:2080", "http://alice:***@127.0.0.1:2080"},
+		{"http://alice:p@ss@127.0.0.1:2080/path?q=a@b", "http://alice:***@127.0.0.1:2080/path?q=a@b"},
+		{"http://alice:secret@[::1]:2080", "http://alice:***@[::1]:2080"},
+		{"alice:secret@[::1]:2080", "alice:***@[::1]:2080"},
+		{"alice:secret@127.0.0.1:2080", "alice:***@127.0.0.1:2080"},
+		{"contact:alice@example.com", "contact:alice@example.com"},
+		{"http://alice@127.0.0.1:2080", "http://alice@127.0.0.1:2080"},
+	}
+	for _, tc := range cases {
+		if got := redactURLPassword(tc.in); got != tc.want {
+			t.Errorf("redactURLPassword(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// P2-2: 并发批准多次 system_shutdown 时 shutdownFn 至多执行一次
+	f := newBatch3Fixture(t, "", false)
+	var wg sync.WaitGroup
+	const n = 3
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = f.env.Svc.SystemShutdownApproved(context.Background(), ApprovalWaitOptions{Source: "rest", Wait: true})
+		}()
+	}
+	for i := 0; i < n; i++ {
+		apr := waitNextApproval(t, f.events)
+		_, _ = f.broker.Resolve(apr.ApprovalID, true, apr.UIConfirmNonce, "approve", true)
+	}
+	wg.Wait()
+	time.Sleep(50 * time.Millisecond)
+	if got := f.shutdownCalls.Load(); got != 1 {
+		t.Fatalf("expected shutdownFn to execute exactly once, got %d", got)
+	}
+
+	// P2-3: 越界 musicDir/storyDir 及非法 ytDlpPath 在审批弹窗前即被 422 拒绝
+	f2 := newBatch3Fixture(t, "", false)
+	outsideDir := t.TempDir()
+	for _, raw := range []string{
+		`{"musicDir":` + jsonMustString(outsideDir) + `}`,
+		`{"storyDir":` + jsonMustString(outsideDir) + `}`,
+		`{"download":{"ytDlpPath":"/definitely/not/an/executable/yt-dlp"}}`,
+	} {
+		if _, apiErr := f2.env.Svc.SettingsUpdateApproved(context.Background(), []byte(raw), ApprovalWaitOptions{Source: "rest", Wait: true}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("expected precheck 422 for %s, got %v", raw, apiErr)
+		}
+		assertNoPendingApproval(t, f2.broker)
+	}
+
+	// P2-3: mapHTTPStatusToAPIError 403/503 不再误映为 APPROVAL_DENIED / FREEHUB_NOT_READY
+	if err403 := mapHTTPStatusToAPIError(http.StatusForbidden, "forbidden"); err403.Code == ErrCodeApprovalDenied {
+		t.Fatalf("403 should not map to APPROVAL_DENIED: %+v", err403)
+	}
+	if err503 := mapHTTPStatusToAPIError(http.StatusServiceUnavailable, "unavailable"); err503.Code == ErrCodeFreeHubNotReady {
+		t.Fatalf("503 should not map to FREEHUB_NOT_READY: %+v", err503)
+	}
 }

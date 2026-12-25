@@ -188,7 +188,27 @@ func sanitizeNormalized(v any) any {
 	}
 }
 
+// isSafeMetadataField 识别明确不含明文凭据的布尔/掩码元数据或路径配置字段名，
+// 避免审批预览与 settings 脱敏误伤 hasToken / passwordEnabled / tokenMasked /
+// tokenFingerprint / download.browserCookies / download.cookiesPath。
+func isSafeMetadataField(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	compact := strings.NewReplacer("_", "", "-", "", ".", "").Replace(k)
+	switch compact {
+	case "hastoken", "haspassword", "hasapikey", "passwordenabled",
+		"tokenmasked", "tokenfingerprint", "harnesstokenconfigured",
+		"harnessauthmode", "harnessreadonly",
+		"browsercookies", "cookiespath":
+		return true
+	default:
+		return false
+	}
+}
+
 func isSensitiveFieldName(key string) bool {
+	if isSafeMetadataField(key) {
+		return false
+	}
 	k := strings.ToLower(strings.TrimSpace(key))
 	compact := strings.NewReplacer("_", "", "-", "", ".", "").Replace(k)
 	switch compact {
