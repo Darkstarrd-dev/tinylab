@@ -56,10 +56,11 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 		"quickSlotOnly":      cfg.QuickSlotOnly,
 		"debugMode":          h.d.DebugMode.Load(),
 		"trace": map[string]any{
-			"enabled":    h.d.LogRequests.Load(),
-			"retainDays": cfg.Trace.RetainDays,
-			"maxDiskMB":  cfg.Trace.MaxDiskMB,
-			"logDir":     cfg.Trace.LogDir,
+			"enabled":         h.d.LogRequests.Load(),
+			"retainDays":      cfg.Trace.RetainDays,
+			"maxDiskMB":       cfg.Trace.MaxDiskMB,
+			"logDir":          cfg.Trace.LogDir,
+			"redactSensitive": h.redactSensitiveEnabled(cfg),
 		},
 		"proxy":        cfg.Proxy,
 		"server":       cfg.Server,
@@ -112,10 +113,11 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		QuickSlotOnly      *bool          `json:"quickSlotOnly"`
 		DebugMode          *bool          `json:"debugMode"`
 		Trace              *struct {
-			Enabled    *bool   `json:"enabled"`
-			RetainDays *int    `json:"retainDays"`
-			MaxDiskMB  *int    `json:"maxDiskMB"`
-			LogDir     *string `json:"logDir"`
+			Enabled         *bool   `json:"enabled"`
+			RetainDays      *int    `json:"retainDays"`
+			MaxDiskMB       *int    `json:"maxDiskMB"`
+			LogDir          *string `json:"logDir"`
+			RedactSensitive *bool   `json:"redactSensitive"`
 		} `json:"trace"`
 		Proxy    *config.ProxyConfig  `json:"proxy"`
 		Server   *config.ServerConfig `json:"server"`
@@ -242,6 +244,10 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if updates.Trace.LogDir != nil {
 			cfg.Trace.LogDir = *updates.Trace.LogDir
+		}
+		if updates.Trace.RedactSensitive != nil {
+			v := *updates.Trace.RedactSensitive
+			cfg.Trace.RedactSensitive = &v
 		}
 	}
 	if updates.Security != nil {
@@ -627,9 +633,19 @@ func (h *Handler) pushDownloadSettings(cfg config.Config) {
 // response all agree. It is the single convergence point shared by the
 // settings PATCH handler and POST /api/reload — a config change must never
 // reach only one of them (E-1: reload full propagation).
+func (h *Handler) redactSensitiveEnabled(cfg config.Config) bool {
+	if h.d.RedactSensitive != nil {
+		return h.d.RedactSensitive.Load()
+	}
+	return cfg.Trace.ShouldRedactSensitive()
+}
+
 func (h *Handler) convergeRuntime(cfg config.Config) {
 	h.d.QuickSlotOnly.Store(cfg.QuickSlotOnly)
 	h.d.LogRequests.Store(cfg.Trace.Enabled)
+	if h.d.RedactSensitive != nil {
+		h.d.RedactSensitive.Store(cfg.Trace.ShouldRedactSensitive())
+	}
 	if h.d.ProxyHandler != nil {
 		h.d.ProxyHandler.SetRequestLogDir(config.ResolveTraceDir(cfg.Trace.LogDir, filepath.Dir(h.d.ConfigPath)))
 	}

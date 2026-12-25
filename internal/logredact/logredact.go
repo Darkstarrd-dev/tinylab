@@ -14,6 +14,10 @@ const MaskedValue = "******"
 var keyHeaders = map[string]struct{}{
 	"authorization":        {},
 	"proxy-authorization":  {},
+	"cookie":               {},
+	"set-cookie":           {},
+	"x-csrf-token":         {},
+	"x-xsrf-token":         {},
 	"x-api-key":            {},
 	"api-key":              {},
 	"x-auth-token":         {},
@@ -63,19 +67,21 @@ func MaskString(value, credential string) string {
 	return masked
 }
 
-// maskHeaderValue masks a key-bearing header while preserving an auth scheme.
+// maskHeaderValue masks a key-bearing header. Only Authorization and
+// Proxy-Authorization preserve their leading auth scheme (e.g. "Bearer ");
+// Cookie, Set-Cookie, CSRF, and API-key headers are masked in full so
+// multi-token values like "sid=secret; HttpOnly" can never leak their prefix.
 func maskHeaderValue(name, value, key string) string {
-	masked := MaskString(value, key)
-	if masked != value {
-		return masked
+	if IsKeyHeader(name) {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "authorization" || lower == "proxy-authorization" {
+			if idx := strings.IndexAny(value, " \t"); idx > 0 {
+				return value[:idx+1] + MaskedValue
+			}
+		}
+		return MaskedValue
 	}
-	if !IsKeyHeader(name) {
-		return value
-	}
-	if idx := strings.IndexAny(value, " \t"); idx > 0 {
-		return value[:idx+1] + MaskedValue
-	}
-	return MaskedValue
+	return MaskString(value, key)
 }
 
 // MaskHeaderMap returns a copy of headers with credential values masked.

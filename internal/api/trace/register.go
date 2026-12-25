@@ -112,7 +112,17 @@ func stringField(record map[string]any, key string) string {
 	return value
 }
 
-func (h *Handler) normalizeTraceRecord(record map[string]any) map[string]any {
+func (h *Handler) redactSensitive() bool {
+	if h.d == nil || h.d.RedactSensitive == nil {
+		return true
+	}
+	return h.d.RedactSensitive.Load()
+}
+
+func (h *Handler) normalizeTraceRecord(record map[string]any, credentials []string, redact bool) map[string]any {
+	if !redact {
+		return record
+	}
 	// Structural fields carry meaning by their exact bytes: the frontend parses
 	// ts into a Date, uses reqID for detail lookups, and switches on type.
 	// Stash them and restore after masking so a credential that happens to be a
@@ -123,7 +133,6 @@ func (h *Handler) normalizeTraceRecord(record map[string]any) map[string]any {
 			structural[field] = value
 		}
 	}
-	credentials := h.traceCredentials()
 	if masked, ok := maskTraceValue(record, credentials).(map[string]any); ok {
 		record = masked
 	}
@@ -221,6 +230,9 @@ func newTraceScanner(f *os.File) *bufio.Scanner {
 }
 
 func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
+	if h.d.ProxyHandler != nil {
+		h.d.ProxyHandler.FlushTraces()
+	}
 	tracesDir := h.d.ProxyHandler.TracesDir()
 	w.Header().Set("Content-Type", "application/json")
 
@@ -252,6 +264,7 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 	type dateInfo struct {
 		Date      string `json:"date"`
 		Count     int    `json:"count"`
+		LineCount int    `json:"lineCount"`
 		SizeBytes int64  `json:"sizeBytes"`
 	}
 
@@ -273,8 +286,10 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		// Count lines by streaming the file; never load it into memory.
-		count := 0
+		// Count unique reqIDs (plus raw line count) by streaming the file.
+		lineCount := 0
+		uniqueReqs := make(map[string]struct{})
+		anonCount := 0
 		f, err := os.Open(filepath.Join(tracesDir, name))
 		if err != nil {
 			continue
@@ -285,13 +300,26 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 				f.Close()
 				return
 			}
-			count++
+			line := scanner.Text()
+			if line == "" {
+				continue
+			}
+			lineCount++
+			var meta struct {
+				ReqID string `json:"reqID"`
+			}
+			if err := json.Unmarshal([]byte(line), &meta); err == nil && meta.ReqID != "" {
+				uniqueReqs[meta.ReqID] = struct{}{}
+			} else {
+				anonCount++
+			}
 		}
 		f.Close()
 
 		dates = append(dates, dateInfo{
 			Date:      formatted,
-			Count:     count,
+			Count:     len(uniqueReqs) + anonCount,
+			LineCount: lineCount,
 			SizeBytes: info.Size(),
 		})
 	}
@@ -308,6 +336,9 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
+	if h.d.ProxyHandler != nil {
+		h.d.ProxyHandler.FlushTraces()
+	}
 	tracesDir := h.d.ProxyHandler.TracesDir()
 	w.Header().Set("Content-Type", "application/json")
 
@@ -347,6 +378,11 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	dedup := true
+	if d := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("dedup"))); d == "false" || d == "0" {
+		dedup = false
+	}
+
 	statusFilter := r.URL.Query().Get("status")
 	qFilter := r.URL.Query().Get("q")
 	if len(qFilter) > maxQFilterLen {
@@ -367,8 +403,48 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
-	// Pass 1: count filtered lines by streaming the file. The whole file is
-	// never held in memory; only the count survives.
+	redact := h.redactSensitive()
+	var creds []string
+	if redact {
+		creds = h.traceCredentials()
+	}
+
+	if dedup {
+		matchingLineNos, err := h.collectDedupIndexLineNos(r.Context(), f, statusFilter, qLower)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to read index file")
+			return
+		}
+		total := len(matchingLineNos)
+		if offset >= total {
+			writeIndexEnvelope(w, nil, total, false)
+			return
+		}
+		loIdx := total - offset - limit
+		if loIdx < 0 {
+			loIdx = 0
+		}
+		hiIdx := total - offset
+		wantedSlice := matchingLineNos[loIdx:hiIdx]
+		page, truncated, err := h.collectIndexByLineNos(r.Context(), f, wantedSlice, creds, redact)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to read index file")
+			return
+		}
+		for i, j := 0, len(page)-1; i < j; i, j = i+1, j-1 {
+			page[i], page[j] = page[j], page[i]
+		}
+		writeIndexEnvelope(w, page, total, truncated)
+		return
+	}
+
+	// Pass 1 (dedup=false): count filtered lines by streaming the file.
 	total, err := h.countIndexMatches(r.Context(), f, statusFilter, qLower)
 	if err != nil {
 		// On cancellation the client is gone: drop the handle (deferred) and
@@ -389,14 +465,12 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 
 	// Pass 2: rewind and stream again, keeping only the filtered lines whose
 	// 1-based match position m falls in (total-offset-limit, total-offset].
-	// Those are exactly the lines at reversed positions [offset, offset+limit),
-	// i.e. the requested newest-first page. Early-stop once m passes the window.
 	lo := total - offset - limit + 1
 	hi := total - offset
 	if lo < 1 {
 		lo = 1
 	}
-	page, truncated, err := h.collectIndexPage(r.Context(), f, statusFilter, qLower, lo, hi)
+	page, truncated, err := h.collectIndexPage(r.Context(), f, statusFilter, qLower, lo, hi, creds, redact)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -412,6 +486,114 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeIndexEnvelope(w, page, total, truncated)
+}
+
+// collectDedupIndexLineNos streams the index file once, retaining only the
+// latest (last-written) line per reqID, and returns the sorted 1-based line
+// numbers whose final record matches statusFilter and qLower.
+func (h *Handler) collectDedupIndexLineNos(ctx context.Context, f *os.File, statusFilter, qLower string) ([]int, error) {
+	type lineRec struct {
+		lineNo  int
+		matched bool
+	}
+	latestByReq := make(map[string]lineRec)
+	var anonMatched []int
+	lineNo := 0
+	scanner := newTraceScanner(f)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lineNo++
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			h.d.Logger.Warn("trace index: skipping malformed line: %v", err)
+			continue
+		}
+		matched := matchIndexFilters(record, statusFilter, qLower)
+		reqID := stringField(record, "reqID")
+		if reqID == "" {
+			if matched {
+				anonMatched = append(anonMatched, lineNo)
+			}
+			continue
+		}
+		latestByReq[reqID] = lineRec{lineNo: lineNo, matched: matched}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	matchedLines := make([]int, 0, len(latestByReq)+len(anonMatched))
+	for _, rec := range latestByReq {
+		if rec.matched {
+			matchedLines = append(matchedLines, rec.lineNo)
+		}
+	}
+	matchedLines = append(matchedLines, anonMatched...)
+	sort.Ints(matchedLines)
+	return matchedLines, nil
+}
+
+// collectIndexByLineNos rewinds f and reads only the 1-based line numbers in
+// wanted (which must be sorted ascending), returning normalized JSON records.
+func (h *Handler) collectIndexByLineNos(ctx context.Context, f *os.File, wanted []int, creds []string, redact bool) ([][]byte, bool, error) {
+	if len(wanted) == 0 {
+		return nil, false, nil
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, false, err
+	}
+	wantSet := make(map[int]struct{}, len(wanted))
+	maxLine := 0
+	for _, n := range wanted {
+		wantSet[n] = struct{}{}
+		if n > maxLine {
+			maxLine = n
+		}
+	}
+	var page [][]byte
+	var totalBytes int
+	truncated := false
+	lineNo := 0
+	scanner := newTraceScanner(f)
+	for scanner.Scan() {
+		if ctx.Err() != nil {
+			return nil, false, ctx.Err()
+		}
+		lineNo++
+		if lineNo > maxLine {
+			break
+		}
+		if _, ok := wantSet[lineNo]; !ok {
+			continue
+		}
+		line := scanner.Text()
+		if line == "" {
+			continue
+		}
+		var record map[string]any
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			continue
+		}
+		b, err := json.Marshal(h.normalizeTraceRecord(record, creds, redact))
+		if err != nil {
+			continue
+		}
+		if totalBytes+len(b) > maxTraceResponseBytes {
+			truncated = true
+			break
+		}
+		page = append(page, b)
+		totalBytes += len(b)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, false, err
+	}
+	return page, truncated, nil
 }
 
 // countIndexMatches streams the index file once, returning the number of
@@ -447,7 +629,7 @@ func (h *Handler) countIndexMatches(ctx context.Context, f *os.File, statusFilte
 // complete trace records whose 1-based match position falls in [lo, hi], stopping
 // early once the window is passed or a response cap is hit. The returned
 // pages are in file order (oldest first).
-func (h *Handler) collectIndexPage(ctx context.Context, f *os.File, statusFilter, qLower string, lo, hi int) ([][]byte, bool, error) {
+func (h *Handler) collectIndexPage(ctx context.Context, f *os.File, statusFilter, qLower string, lo, hi int, creds []string, redact bool) ([][]byte, bool, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, false, err
 	}
@@ -479,7 +661,7 @@ func (h *Handler) collectIndexPage(ctx context.Context, f *os.File, statusFilter
 		if m < lo {
 			continue
 		}
-		b, err := json.Marshal(h.normalizeTraceRecord(record))
+		b, err := json.Marshal(h.normalizeTraceRecord(record, creds, redact))
 		if err != nil {
 			h.d.Logger.Warn("trace index: skipping unmarshalable line: %v", err)
 			continue
@@ -517,6 +699,9 @@ func writeIndexEnvelope(w http.ResponseWriter, page [][]byte, total int, truncat
 }
 
 func (h *Handler) getReq(w http.ResponseWriter, r *http.Request) {
+	if h.d.ProxyHandler != nil {
+		h.d.ProxyHandler.FlushTraces()
+	}
 	tracesDir := h.d.ProxyHandler.TracesDir()
 	w.Header().Set("Content-Type", "application/json")
 
@@ -543,10 +728,16 @@ func (h *Handler) getReq(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	redact := h.redactSensitive()
+	var creds []string
+	if redact {
+		creds = h.traceCredentials()
+	}
+
 	// Stream the file once, keeping at most maxReqDetailLines lines and
 	// maxTraceResponseBytes of DTO payload. Chronological order is preserved
 	// (request line first, then attempts).
-	page, truncated, err := h.collectDetailPage(r.Context(), reqID, f)
+	page, truncated, err := h.collectDetailPage(r.Context(), reqID, f, creds, redact)
 	if err != nil {
 		// On cancellation the client is gone: drop the handle (deferred) and
 		// return without writing anything.
@@ -563,7 +754,7 @@ func (h *Handler) getReq(w http.ResponseWriter, r *http.Request) {
 // collectDetailPage streams a per-request trace file, returning complete
 // records in file order. Collection stops early on request cancellation, on the line
 // cap, or on the response byte budget (setting truncated).
-func (h *Handler) collectDetailPage(ctx context.Context, reqID string, f *os.File) ([][]byte, bool, error) {
+func (h *Handler) collectDetailPage(ctx context.Context, reqID string, f *os.File, creds []string, redact bool) ([][]byte, bool, error) {
 	var page [][]byte
 	var totalBytes int
 	truncated := false
@@ -581,7 +772,7 @@ func (h *Handler) collectDetailPage(ctx context.Context, reqID string, f *os.Fil
 			h.d.Logger.Warn("trace req %s: skipping malformed line: %v", reqID, err)
 			continue
 		}
-		b, err := json.Marshal(h.normalizeTraceRecord(record))
+		b, err := json.Marshal(h.normalizeTraceRecord(record, creds, redact))
 		if err != nil {
 			h.d.Logger.Warn("trace req %s: skipping unmarshalable line: %v", reqID, err)
 			continue
@@ -624,6 +815,10 @@ func writeReqEnvelope(w http.ResponseWriter, reqID string, page [][]byte, trunca
 // allowed to race-best-effort with new writes. Returns the count of removed
 // files and their total size in bytes.
 func (h *Handler) clearTraces(w http.ResponseWriter, r *http.Request) {
+	if h.d.ProxyHandler != nil {
+		h.d.ProxyHandler.FlushTraces()
+		h.d.ProxyHandler.ClearAttemptCounters()
+	}
 	tracesDir := h.d.ProxyHandler.TracesDir()
 	w.Header().Set("Content-Type", "application/json")
 	if tracesDir == "" {

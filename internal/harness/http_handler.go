@@ -88,7 +88,11 @@ func (s *Service) mount(r chi.Router) {
 			r.Delete("/providers/{providerId}/models/{modelId}", s.handleModelDelete)
 			r.Post("/probe", s.handleProbe)
 			r.Post("/invoke", s.handleInvoke)
+			r.Get("/monitor/snapshot", s.handleMonitorSnapshot)
 			r.Get("/traces", s.handleTraceList)
+			r.Get("/traces/dates", s.handleTraceDates)
+			r.Get("/traces/diagnose", s.handleTraceDiagnose)
+			r.Get("/traces/sessions/{sessionKey}", s.handleTraceSession)
 			r.Get("/traces/{id}", s.handleTraceGet)
 			r.Get("/combos", s.handleComboList)
 			r.Post("/combos", s.handleComboCreate)
@@ -459,8 +463,79 @@ func (s *Service) handleInvoke(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// F. Trace
+// F. Monitor & Trace
 // ---------------------------------------------------------------------------
+
+func (s *Service) handleMonitorSnapshot(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := MonitorSnapshotRequest{
+		IncludePlayground: boolQuery(q.Get("includePlayground")),
+	}
+	if v := q.Get("recentErrorLimit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			req.RecentErrorLimit = n
+		}
+	}
+	data, apiErr := s.MonitorSnapshot(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleTraceDates(w http.ResponseWriter, r *http.Request) {
+	data, apiErr := s.TraceDates()
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleTraceDiagnose(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := TraceDiagnoseRequest{
+		Date:     q.Get("date"),
+		Provider: q.Get("provider"),
+		Model:    q.Get("model"),
+	}
+	if v := q.Get("windowMinutes"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			req.WindowMinutes = n
+		}
+	}
+	if v := q.Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			req.Limit = n
+		}
+	}
+	data, apiErr := s.TraceDiagnose(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
+
+func (s *Service) handleTraceSession(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	req := TraceSessionRequest{
+		SessionKey: chi.URLParam(r, "sessionKey"),
+		Date:       q.Get("date"),
+	}
+	if v := q.Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			req.Limit = n
+		}
+	}
+	data, apiErr := s.TraceSession(req)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, data)
+}
 
 func (s *Service) handleTraceList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -470,12 +545,33 @@ func (s *Service) handleTraceList(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
+	offset := 0
+	if v := q.Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	var dedupPtr *bool
+	if v := strings.ToLower(strings.TrimSpace(q.Get("dedup"))); v != "" {
+		b := v != "false" && v != "0" && v != "no"
+		dedupPtr = &b
+	}
 	f := TraceListFilter{
-		Limit:    limit,
-		Provider: q.Get("provider"),
-		Model:    q.Get("model"),
-		Status:   q.Get("status"),
-		Q:        q.Get("q"),
+		Source:          q.Get("source"),
+		Date:            q.Get("date"),
+		Origin:          q.Get("origin"),
+		Provider:        q.Get("provider"),
+		Model:           q.Get("model"),
+		KeyID:           q.Get("keyId"),
+		SessionKey:      q.Get("sessionKey"),
+		Provenance:      q.Get("provenance"),
+		Status:          q.Get("status"),
+		OnlyErrors:      boolQuery(q.Get("onlyErrors")),
+		IncludeInflight: boolQuery(q.Get("includeInflight")),
+		Dedup:           dedupPtr,
+		Limit:           limit,
+		Offset:          offset,
+		Q:               q.Get("q"),
 	}
 	data, apiErr := s.TraceList(f)
 	if apiErr != nil {
@@ -486,7 +582,27 @@ func (s *Service) handleTraceList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleTraceGet(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.TraceGet(chi.URLParam(r, "id"), r.URL.Query().Get("format"))
+	q := r.URL.Query()
+	opts := TraceGetOptions{
+		Format:         q.Get("format"),
+		IncludeHeaders: boolQuery(q.Get("includeHeaders")),
+		BodyView:       q.Get("bodyView"),
+	}
+	if v := strings.ToLower(strings.TrimSpace(q.Get("includeBodies"))); v != "" {
+		b := v != "false" && v != "0" && v != "no"
+		opts.IncludeBodies = &b
+	}
+	if v := q.Get("maxBodyBytes"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			opts.MaxBodyBytes = n
+		}
+	}
+	if v := q.Get("attempt"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			opts.Attempt = n
+		}
+	}
+	data, apiErr := s.TraceGetWithOptions(chi.URLParam(r, "id"), opts)
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -675,18 +791,18 @@ func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
 	token, passwordEnabled := s.AuthConfig()
 	authRequired := token != "" || passwordEnabled
 	doc := map[string]any{
-		"name":            "TinyLab Harness",
-		"version":         Version,
-		"buildCommit":     buildCommitID(),
-		"description":     "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、本地引擎控制、探测、全模态调用、Trace）。",
-		"mcpEndpoint":     "/mcp",
-		"mcpTransport":    "streamable-http",
-		"mcpMethods":      "POST /mcp（JSON-RPC 2.0：initialize、ping、tools/list、tools/call、resources/list、resources/read；GET /mcp 为 SSE 通道，DELETE /mcp 关闭会话）",
-		"protocolVersion": "2025-03-26",
+		"name":                 "TinyLab Harness",
+		"version":              Version,
+		"buildCommit":          buildCommitID(),
+		"description":          "TinyLab AI 友好可用性管理端口：MCP Streamable HTTP + Harness REST API（Provider/Key/Model 管理、本地引擎控制、探测、全模态调用、Trace）。",
+		"mcpEndpoint":          "/mcp",
+		"mcpTransport":         "streamable-http",
+		"mcpMethods":           "POST /mcp（JSON-RPC 2.0：initialize、ping、tools/list、tools/call、resources/list、resources/read；GET /mcp 为 SSE 通道，DELETE /mcp 关闭会话）",
+		"protocolVersion":      "2025-03-26",
 		"schemaEndpoint":       "/api/harness/schema",
 		"rootEndpoint":         "/api/harness",
 		"enginesGuideEndpoint": "/api/harness/engines/guide",
-		"authRequired":    authRequired,
+		"authRequired":         authRequired,
 		"auth": map[string]any{
 			"type": "bearer",
 			"note": "authRequired=true 时请求需携带 Authorization: Bearer <harness.token>；Host/Origin 必须为本机回环（127.0.0.1/localhost/[::1]）",

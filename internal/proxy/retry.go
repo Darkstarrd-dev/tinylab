@@ -153,7 +153,7 @@ func (h *Handler) logRequest(sel *rotation.SelectedKey, logLabel, providerName, 
 	state.requestLogged = true
 }
 
-func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, model string, err error, state *retryState, reqID string, reqBody []byte, reqHeaders http.Header, upstreamURL string, originalModel, sessionKey string) {
+func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, model string, err error, state *retryState, reqID string, reqBody []byte, reqHeaders http.Header, upstreamURL string, originalModel, sessionKey string, startTime time.Time) {
 	if state.pinned {
 		// 钉选探测：网络错误不写冷却/排除状态（pinnedFinalize 已接管终态，
 		// 此处为纵深防御）。
@@ -164,7 +164,11 @@ func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, mode
 	h.logger.Warn("[%s] %s: 网络错误（%v）→ 退避后切换", tag, sel.Key.Name, err)
 	h.keySel.OnKeyFailure(providerID, sel.Key.ID, model, 0, err.Error())
 	state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
-	h.recordUsage(reqID, providerID, model, sel, "error", 0, 0, 0, 0, err.Error(), reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "network error → backoff, switch key", "")
+	latencyMs := int64(0)
+	if !startTime.IsZero() {
+		latencyMs = time.Since(startTime).Milliseconds()
+	}
+	h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, err.Error(), reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "network error → backoff, switch key", "")
 	state.temp429Retries = 0
 	state.tpmWaitRetries = 0
 }

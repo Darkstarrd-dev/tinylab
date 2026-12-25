@@ -112,6 +112,7 @@ type Deps struct {
 	ComboRes     *combo.Resolver
 	Proxy        ProxySurface
 	Usage        *usage.RingBuffer
+	PgUsage      *usage.RingBuffer
 	QuotaTracker *usage.QuotaTracker
 	Logger       *console.Logger
 	// SaveConfig 持久化 config.yaml（apibase.Deps.SaveConfig 语义）。
@@ -3590,30 +3591,8 @@ func newSolidNRGBA(w, h int) *image.NRGBA {
 }
 
 // ---------------------------------------------------------------------------
-// F. Trace 查询与导出
+// F. Trace 辅助（主体实现在 observability.go）
 // ---------------------------------------------------------------------------
-
-// TraceListResult 是 trace_list 的响应。
-type TraceListResult struct {
-	Traces []TraceListItem `json:"traces"`
-	Total  int             `json:"total"`
-	Source string          `json:"source"` // "memory" | "disk"
-}
-
-// TraceList 实现工具 trace_list（内存优先）。
-func (s *Service) TraceList(f TraceListFilter) (*TraceListResult, *APIError) {
-	items := s.traces.List(f)
-	// 字段映射补齐（黑盒补强第 2 项）：providerId 回查 + token 从
-	// respPayload 回填（记录字段为 0 而 usage 对象存在时）。
-	if len(items) > 0 {
-		byName, byPrefix := s.providerLookups()
-		for i := range items {
-			s.enrichTraceListItem(&items[i], byName, byPrefix)
-		}
-	}
-	out := &TraceListResult{Traces: items, Total: len(items), Source: "memory"}
-	return out, nil
-}
 
 // providerLookups 构造 Provider 名称/前缀 → 真实 ID 的索引（Trace 字段
 // 补齐用，一次构建多处查询）。
@@ -3732,55 +3711,6 @@ func (s *Service) enrichTraceRecord(rec *TraceRecord, byName, byPrefix map[strin
 			rec.InputTokens, rec.OutputTokens = inTok, outTok
 		}
 	}
-}
-
-// TraceGetResult 是 trace_get 的响应。
-type TraceGetResult struct {
-	Format string `json:"format"`
-	Source string `json:"source"` // "memory" | "disk"
-	Data   any    `json:"data"`
-	Raw    string `json:"raw,omitempty"` // raw-jsonl 格式的原文
-}
-
-// TraceGet 实现工具 trace_get：内存 TraceCache 0ms 优先 + 磁盘
-// FlushTraces 兜底；format ∈ structured | raw-jsonl | otlp-lite。
-func (s *Service) TraceGet(id, format string) (*TraceGetResult, *APIError) {
-	if format == "" {
-		format = "structured"
-	}
-	switch format {
-	case "structured", "raw-jsonl", "otlp-lite":
-	default:
-		return nil, NewAPIError(ErrCodeValidation, "unknown format "+format+" (legal: structured, raw-jsonl, otlp-lite)")
-	}
-	if !validTraceID(id) {
-		return nil, NewAPIError(ErrCodeValidation, "invalid trace id")
-	}
-	rec, ok := s.traces.Get(id)
-	source := "memory"
-	var diskLines []string
-	if !ok {
-		var found bool
-		rec, diskLines, found = s.traces.GetFromDisk(id)
-		if !found {
-			return nil, NewAPIError(ErrCodeNotFound, "trace "+id+" not found (memory cache and trace files)")
-		}
-		source = "disk"
-	}
-	// 字段映射补齐（黑盒补强第 2 项）：providerId 为空时按 Provider
-	// 名称/前缀回查；token 为 0 而 respPayload 存在 usage 时回填。
-	byName, byPrefix := s.providerLookups()
-	s.enrichTraceRecord(&rec, byName, byPrefix)
-	out := &TraceGetResult{Format: format, Source: source}
-	switch format {
-	case "structured":
-		out.Data = RenderStructured(rec)
-	case "raw-jsonl":
-		out.Raw = RenderRawJSONL(rec, diskLines)
-	case "otlp-lite":
-		out.Data = RenderOTLPLite(rec)
-	}
-	return out, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -3945,6 +3875,26 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		// MCP 通道不支持 SSE：强制非流式，返回完整结果。
 		req.Stream = false
 		return s.Invoke(&req)
+	case "monitor_snapshot":
+		var req MonitorSnapshotRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.MonitorSnapshot(req)
+	case "trace_dates":
+		return s.TraceDates()
+	case "trace_diagnose":
+		var req TraceDiagnoseRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.TraceDiagnose(req)
+	case "trace_session":
+		var req TraceSessionRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.TraceSession(req)
 	case "trace_list":
 		var f TraceListFilter
 		if err := rebind(&f); err != nil {
@@ -3956,7 +3906,11 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if id == "" {
 			return nil, NewAPIError(ErrCodeValidation, "id is required")
 		}
-		return s.TraceGet(id, strArg("format"))
+		var opts TraceGetOptions
+		if err := rebind(&opts); err != nil {
+			return nil, err
+		}
+		return s.TraceGetWithOptions(id, opts)
 	case "combo_list":
 		return s.ComboList()
 	case "combo_get":

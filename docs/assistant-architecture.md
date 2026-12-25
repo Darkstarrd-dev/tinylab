@@ -1,13 +1,13 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-25，新版桌面宠物视觉伴侣模块）：** 在智能助手系统基座之上新增桌面宠物视觉伴侣：`internal/assistant/engine.go` 提供 `AddEventObserver` 被动生命周期观察者；新增 `internal/pet/`（纯函数优先级归约 `waiting>running>failed>review>waving>idle`、`{configDir}/pets/` 单图与 `.codex-pet` 精灵包安全存储、纯 Go WebP/PNG 尺寸解析、多屏脚底锚点夹紧）与 `internal/api/pet/`（`/api/pet/*` 状态/SSE/受限资产路由+SVG sandbox CSP/配置/导入/删除）；新增 Windows 独立透明 WebView2 窗 `host_pet_window.go`（`tray && webview && windows`，与主控制台 `webviews` 解耦）及非 Windows/非 webview 降级桩 `host_pet_stub.go`；前端新增纯 vanilla JS 双模式与 L1/L2/L3 三级渲染管线（`web/static/pet/*` + `pet-window.html` + `settings/settings_pet.js`）。
+> **最后核对（2026-12-25，新版桌面宠物视觉伴侣 + 自动桥接 48 个 Harness 工具 / 14 资源 + 多步 `RequestIDs` 关联）：** 在智能助手系统基座之上新增桌面宠物视觉伴侣：`internal/assistant/engine.go` 提供 `AddEventObserver` 被动生命周期观察者，新增 `internal/pet/`、`internal/api/pet/`、`host_pet_window.go`/`host_pet_stub.go` 及前端 `web/static/pet/*` + `pet-window.html` + `settings/settings_pet.js`；同步 `HarnessToolProvider` 自动发现 4 个新可观测性工具（`monitor_snapshot` 归属 `monitor` 域且纳入 Hybrid `coreDirectHarnessTools`，`trace_dates`/`trace_diagnose`/`trace_session` 归属 `traces` 域且均为 `RiskRead`，总计 48 工具 / 14 资源），`RunSummary` 新增 `RequestIDs []string` 并在 `run_done` 下发供 Playground Assistant 气泡直接打开 Request Info。
 
 ## 1. 定位与设计原则
 
 `internal/assistant/` 是 TinyLab 进程内统一的**智能助手系统基座**，面向多端复用（Playground 测试台是首个消费者；未来重建版桌面小精灵、CLI、自动化编排等可直接复用同一核心引擎）：
 
 - **零第三方依赖**：纯 Go 标准库 + TinyLab 内部包（无数据库、无外部 Agent SDK）。
-- **零手工硬编码能力**：通过 `HarnessToolProvider` 动态读取 `harness.Service.Schema()`，自动映射全部 44 个 Harness 工具与 10 个 MCP 资源；未来 Harness 新增工具自动发现并按 REST 方法落入 fail-safe 风险级别。
+- **零手工硬编码能力**：通过 `HarnessToolProvider` 动态读取 `harness.Service.Schema()`，自动映射全部 48 个 Harness 工具与 14 个 MCP 资源；未来 Harness 新增工具自动发现并按 REST 方法落入 fail-safe 风险级别。
 - **继承全部 Harness 安全红线**：进程内直调 `harness.Service.CallToolContext`，无明文 API Key 泄露、FreeHub 写操作恒 403、并发限流、媒体净化与 `harness.readOnly` 守卫全部自动生效。
 - **进程内直调 Proxy 推理**：`ProxyLLMClient` 经 `proxy.Handler.ChatCompletions` + 流式 `ResponseWriter` 进程内零跳调用 TinyLab 任意已配置模型（Provider / Combo / QuickSlot / FreeHub / LocalEngine），自动复用轮转、故障转移、用量统计与 Trace。
 

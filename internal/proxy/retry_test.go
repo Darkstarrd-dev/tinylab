@@ -271,7 +271,7 @@ func TestHandleNetworkError(t *testing.T) {
 	sel := newSelectedKey()
 
 	state := &retryState{maxRetries: 5}
-	h.handleNetworkError(sel, "test", "gpt-4", io.ErrUnexpectedEOF, state, "test-id", nil, nil, "", "", "")
+	h.handleNetworkError(sel, "test", "gpt-4", io.ErrUnexpectedEOF, state, "test-id", nil, nil, "", "", "", time.Now())
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {

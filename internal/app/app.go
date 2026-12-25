@@ -377,6 +377,7 @@ func (a *App) buildComponents() error {
 		ComboRes:     a.comboRes,
 		Proxy:        a.proxyHandler,
 		Usage:        a.usageBuf,
+		PgUsage:      a.pgUsageBuf,
 		QuotaTracker: a.quotaTracker,
 		Logger:       a.logger,
 		SaveConfig: func(c *config.Config) error {
@@ -416,6 +417,7 @@ func (a *App) buildComponents() error {
 	}
 	a.proxyHandler.SetDebugModeProvider(a.apiRouter.DebugMode)
 	a.proxyHandler.SetLogRequestsProvider(a.apiRouter.LogRequests)
+	a.proxyHandler.SetRedactSensitiveProvider(a.apiRouter.RedactSensitive)
 	a.proxyHandler.SetRequestLogDir(config.ResolveTraceDir(cfg.Trace.LogDir, a.configDir))
 	a.proxyHandler.SetQuickSlotOnlyProvider(a.apiRouter.QuickSlotOnly)
 
@@ -432,7 +434,7 @@ func (a *App) buildComponents() error {
 	// The goroutine stops when the app shutdown context is cancelled.
 	go a.proxyHandler.SweepTraces(a.shutdownCtx, cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)
 	// Start the background in-flight processing entry sweeper.
-	go a.proxyHandler.StartEntryTrackerSweeper(a.shutdownCtx, time.Minute, 5*time.Minute)
+	go a.proxyHandler.StartEntryTrackerSweeper(a.shutdownCtx, time.Minute, 10*time.Minute)
 
 	// HTTP server (not started until Run).
 	a.sm = NewServerManager(a.apiRouter.Routes(a.proxyHandler), a.addr, a.logger, cfg.Server)

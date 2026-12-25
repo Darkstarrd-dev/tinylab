@@ -372,6 +372,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 
 		if resp.RequestID != "" {
 			summary.RequestID = resp.RequestID
+			summary.RequestIDs = append(summary.RequestIDs, resp.RequestID)
 		}
 		if resp.Provider != "" {
 			summary.Provider = resp.Provider
@@ -841,6 +842,7 @@ func summaryToMap(s *RunSummary) map[string]any {
 		"toolCalls":     s.ToolCalls,
 		"activeDomains": s.ActiveDomains,
 		"requestId":     s.RequestID,
+		"requestIds":    s.RequestIDs,
 		"provider":      s.Provider,
 		"keyName":       s.KeyName,
 		"durationMs":    s.DurationMs,

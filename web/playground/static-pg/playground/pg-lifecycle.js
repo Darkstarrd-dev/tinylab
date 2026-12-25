@@ -37,6 +37,7 @@ function renderPlayground(container) {
   pgRenderSidebar();
   pgRenderPanes();
   pgRenderInputBar();
+  if (typeof pgStartReqEntrySync === 'function') pgStartReqEntrySync();
 
   // If search is still streaming, re-render messages after DOM is built
   if (hadActiveSearch && pgState.mode === 'search') {
@@ -79,10 +80,12 @@ function cleanupPlayground() {
   // Batch SSE is a page subscription, not the backend task. Closing it here
   // preserves projectId/snapshot so a later render can recover snapshot-first.
   if (typeof pgImageBatchCleanup === 'function') pgImageBatchCleanup();
-  // In search mode: let requests continue in background. Only persist state.
+  // In search mode: let requests continue in background. Only persist state
+  // and tear down page-level entry-sync subscriptions.
   if (pgState.mode === 'search') {
     if (typeof pgSaveSearchHistory === 'function') pgSaveSearchHistory();
     if (typeof pgSaveMode === 'function') pgSaveMode();
+    if (typeof pgStopReqLeftPolling === 'function') pgStopReqLeftPolling();
     return;
   }
 

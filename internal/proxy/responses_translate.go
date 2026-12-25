@@ -384,7 +384,11 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 				}
 				lastPush = time.Now()
 				lastIn, lastOut, lastRes = it, int64(eff), int64(effRes)
-				h.EntryTracker.UpdateTokensSplit(reqID, -1, eff, effRes, effCt)
+				inForTracker := -1
+				if it > 0 {
+					inForTracker = int(it)
+				}
+				h.EntryTracker.UpdateTokensSplit(reqID, inForTracker, eff, effRes, effCt)
 				h.broadcastTokensSplit(reqID, int(it), eff, effRes, effCt, firstContentMs.Load())
 			}
 		}
@@ -404,7 +408,9 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			_, _ = sseBuf.Write(buf[:n])
+			// NOTE: writeChunk already appends translated chat SSE frames to sseBuf;
+			// do not write raw Responses bytes here or sseBuf becomes corrupted with
+			// interleaved raw+translated lines.
 			lines, ferr := sb.Feed(buf[:n])
 			if ferr != nil {
 				h.logger.Error("SSE stream aborted: %v", ferr)
@@ -544,14 +550,21 @@ func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.R
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		writeError(w, http.StatusBadGateway, "failed to read upstream response")
+		if sel != nil {
+			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, "failed to read upstream response: "+err.Error(), reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat read error", "")
+		}
+		writeProxyError(w, reqID, sel, http.StatusBadGateway, "failed to read upstream response")
 		return
 	}
 	var j map[string]any
 	if err := json.Unmarshal(body, &j); err != nil {
 		w.Header().Set("Content-Type", "application/json")
+		setUpstreamIdentityHeaders(w, sel, reqID)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
+		if sel != nil {
+			h.recordUsage(reqID, sel.Provider.Name, model, sel, "success", latencyMs, 0, 0, 0, "", reqBody, body, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat raw passthrough", "")
+		}
 		return
 	}
 	// Responses non-stream shape:

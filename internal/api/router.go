@@ -96,7 +96,9 @@ type deps struct {
 	quickSlotOnly atomic.Bool
 	// logRequests reflects the live trace toggle from settings.
 	logRequests atomic.Bool
-	restartFn   func(string)
+	// redactSensitive reflects the live local-debugging redaction toggle.
+	redactSensitive atomic.Bool
+	restartFn       func(string)
 
 	// archiveRunner is the shared archive capability (ZIP/7z/RAR) wired by the
 	// app after construction; nil disables the /api/archive endpoints with a
@@ -174,6 +176,7 @@ func New(reg *registry.Registry, cfg *config.Config, configPath string, usageBuf
 		},
 	}
 	rt.deps.logRequests.Store(cfg.Trace.Enabled)
+	rt.deps.redactSensitive.Store(cfg.Trace.ShouldRedactSensitive())
 	return rt
 }
 
@@ -273,6 +276,14 @@ func (rt *Router) SetLogRequests(on bool) {
 	rt.deps.logRequests.Store(on)
 }
 
+func (rt *Router) RedactSensitive() bool {
+	return rt.deps.redactSensitive.Load()
+}
+
+func (rt *Router) SetRedactSensitive(on bool) {
+	rt.deps.redactSensitive.Store(on)
+}
+
 // Cleanup stops the download manager and closes stores.
 // This should be called during graceful shutdown.
 func (rt *Router) Cleanup() {
@@ -335,21 +346,22 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 
 	// Build the shared Deps for sub-packages.
 	apiDeps := &apibase.Deps{
-		Reg:           rt.reg,
-		ConfigPath:    rt.configPath,
-		Usage:         rt.usage,
-		PgUsage:       rt.pgUsage,
-		QuotaTracker:  rt.quotaTracker,
-		Logger:        rt.logger,
-		ProxyHandler:  rt.proxyHandler,
-		Selector:      rt.selector,
-		ComboRes:      rt.comboRes,
-		DownloadMgr:   rt.downloadMgr,
-		Shutdown:      rt.shutdown,
-		TestClient:    rt.testClient,
-		DebugMode:     &rt.debugMode,
-		QuickSlotOnly: &rt.quickSlotOnly,
-		LogRequests:   &rt.logRequests,
+		Reg:             rt.reg,
+		ConfigPath:      rt.configPath,
+		Usage:           rt.usage,
+		PgUsage:         rt.pgUsage,
+		QuotaTracker:    rt.quotaTracker,
+		Logger:          rt.logger,
+		ProxyHandler:    rt.proxyHandler,
+		Selector:        rt.selector,
+		ComboRes:        rt.comboRes,
+		DownloadMgr:     rt.downloadMgr,
+		Shutdown:        rt.shutdown,
+		TestClient:      rt.testClient,
+		DebugMode:       &rt.debugMode,
+		QuickSlotOnly:   &rt.quickSlotOnly,
+		LogRequests:     &rt.logRequests,
+		RedactSensitive: &rt.redactSensitive,
 		// 运行时回调经调用期闭包读取：app 在 Routes() 之后（Run 阶段）才
 		// SetRestartFunc/SetServerConfigFunc/...，值捕获会把它们冻成 nil。
 		RestartFn: func(addr string) {

@@ -38,8 +38,28 @@ var currentInfoModalAssistantEl = null;
 var currentInfoModalUsageEl = null;
 
 function formatBody(body) {
+  if (typeof formatBodyWithEnvelope === 'function') {
+    return formatBodyWithEnvelope(body);
+  }
   if (body == null) return '';
   if (typeof body === 'object') {
+    if (body.truncated === true && typeof body.raw === 'string') {
+      var shown = body.truncatedBytes || body.raw.length;
+      var total = body.totalBytes || shown;
+      var inner = body.raw;
+      if (inner.indexOf('data:') === 0 || inner.indexOf('\ndata:') >= 0) {
+        inner = inner.split(/\r?\n/).map(function(line) {
+          if (line.indexOf('data: ') === 0) {
+            var payload = line.slice(6);
+            if (payload === '[DONE]') return 'data: [DONE]';
+            try { return 'data: ' + JSON.stringify(JSON.parse(payload), null, 2); }
+            catch (e) { return line; }
+          }
+          return line;
+        }).join('\n');
+      }
+      return '[Truncated: showing ' + shown + ' / ' + total + ' bytes]\n\n' + inner;
+    }
     try { return JSON.stringify(body, null, 2); } catch (e) { return String(body); }
   }
   var s = String(body);
@@ -59,26 +79,30 @@ function formatBody(body) {
 var currentInfoModalStreamingDone = false;
 var modelIdToAlias = {};
 
-// buildModelIdToAlias builds a reverse lookup map from model ID to alias
-// across all providers in providersCache.
+// buildModelIdToAlias builds a reverse lookup map from (provider/model -> alias
+// and fallback model -> alias) across all providers in providersCache.
 function buildModelIdToAlias() {
   modelIdToAlias = {};
   for (var i = 0; i < (providersCache || []).length; i++) {
     var p = providersCache[i];
+    var pName = p.name || p.Name || '';
+    var pId = p.id || p.ID || '';
     for (var j = 0; j < (p.models || []).length; j++) {
       var m = p.models[j];
       if (m.alias) {
-        modelIdToAlias[m.id] = m.alias;
+        if (pName) modelIdToAlias[pName + '/' + m.id] = m.alias;
+        if (pId) modelIdToAlias[pId + '/' + m.id] = m.alias;
+        if (!modelIdToAlias[m.id]) modelIdToAlias[m.id] = m.alias;
       }
     }
   }
 }
 
-// displayModelName returns the best display name for a model: prefer alias
-// from the resolved model ID, falling back to originalModel (what the client
-// sent), then the raw model ID.
-function displayModelName(model, originalModel) {
-  var alias = modelIdToAlias[model];
+// displayModelName returns the best display name for a model: prefer
+// provider-scoped alias, then global alias, falling back to originalModel,
+// then the raw model ID.
+function displayModelName(model, originalModel, provider) {
+  var alias = (provider && modelIdToAlias[provider + '/' + model]) || modelIdToAlias[model];
   if (alias) return alias;
   if (originalModel && originalModel !== model) return originalModel;
   return model;
@@ -293,11 +317,20 @@ function shouldShowUsageEntry(e) {
   var query = recentSearchQuery.trim().toLowerCase();
   if (!query) return true;
   var provider = String(e.provider || '').toLowerCase();
+  var provPrefix = String(findProviderPrefix(e) || '').toLowerCase();
   var model = String(e.model || '').toLowerCase();
   var originalModel = String(e.originalModel || '').toLowerCase();
-  var displayModel = String(displayModelName(e.model, e.originalModel) || '').toLowerCase();
-  return provider.indexOf(query) >= 0 || model.indexOf(query) >= 0 ||
-    originalModel.indexOf(query) >= 0 || displayModel.indexOf(query) >= 0;
+  var displayModel = String(displayModelName(e.model, e.originalModel, e.provider) || '').toLowerCase();
+  var keyName = String(e.keyName || '').toLowerCase();
+  var id = String(e.id || '').toLowerCase();
+  var sessionKey = String(e.sessionKey || '').toLowerCase();
+  var err = String(e.error || '').toLowerCase();
+  var decision = String(e.decision || '').toLowerCase();
+  return provider.indexOf(query) >= 0 || provPrefix.indexOf(query) >= 0 ||
+    model.indexOf(query) >= 0 || originalModel.indexOf(query) >= 0 ||
+    displayModel.indexOf(query) >= 0 || keyName.indexOf(query) >= 0 ||
+    id.indexOf(query) >= 0 || sessionKey.indexOf(query) >= 0 ||
+    err.indexOf(query) >= 0 || decision.indexOf(query) >= 0;
 }
 
 function scheduleMonitorTableAutoFit() {

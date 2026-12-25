@@ -436,11 +436,24 @@ type TraceConfig struct {
 	Enabled    bool `yaml:"enabled" json:"enabled"`
 	RetainDays int  `yaml:"retainDays" json:"retainDays"`
 	MaxDiskMB  int  `yaml:"maxDiskMB" json:"maxDiskMB"`
+	// RedactSensitive controls whether sensitive credentials (API keys,
+	// Cookie/Set-Cookie, CSRF tokens) are masked in local diagnostic surfaces
+	// (memory rings, EntryTracker, /api/monitor/entry/{id}, disk traces, and
+	// Log Reader). Nil / omitted defaults to true (strict redaction).
+	// Disabling it is strictly for local debugging and is invisible to and
+	// unmodifiable by the Harness API (Harness outputs always redact).
+	RedactSensitive *bool `yaml:"redactSensitive,omitempty" json:"redactSensitive,omitempty"`
 	// LogDir overrides the default trace log directory ({configDir}/traces
 	// when empty). A relative path is resolved against the config directory;
 	// an absolute path is used verbatim. Changing it at runtime via the
 	// settings API re-points the trace writer and reader immediately.
 	LogDir string `yaml:"logDir,omitempty" json:"logDir,omitempty"`
+}
+
+// ShouldRedactSensitive reports whether local sensitive-credential redaction is
+// enabled (defaults to true when unset).
+func (t TraceConfig) ShouldRedactSensitive() bool {
+	return t.RedactSensitive == nil || *t.RedactSensitive
 }
 
 // HarnessConfig 控制 AI 友好可用性管理端口（MCP Streamable HTTP +

@@ -48,8 +48,28 @@ function logsFormatBytes(n) {
 }
 
 function logsFormatBody(body) {
+  if (typeof window !== 'undefined' && typeof window.formatBodyWithEnvelope === 'function') {
+    return window.formatBodyWithEnvelope(body);
+  }
   if (body == null) return '';
   if (typeof body === 'object') {
+    if (body.truncated === true && typeof body.raw === 'string') {
+      var shown = body.truncatedBytes || body.raw.length;
+      var total = body.totalBytes || shown;
+      var inner = body.raw;
+      if (inner.indexOf('data:') === 0 || inner.indexOf('\ndata:') >= 0) {
+        inner = inner.split(/\r?\n/).map(function(line) {
+          if (line.indexOf('data: ') === 0) {
+            var payload = line.slice(6);
+            if (payload === '[DONE]') return 'data: [DONE]';
+            try { return 'data: ' + JSON.stringify(JSON.parse(payload), null, 2); }
+            catch (e) { return line; }
+          }
+          return line;
+        }).join('\n');
+      }
+      return '[Truncated: showing ' + shown + ' / ' + total + ' bytes]\n\n' + inner;
+    }
     try { return JSON.stringify(body, null, 2); } catch (e) { return String(body); }
   }
   var s = String(body);
@@ -305,9 +325,10 @@ function logsRestoreView(leftList, midList, loadMoreBtn, statusSelect, searchInp
 
   var selectedID = logsSelectedReq && logsSelectedReq.reqID;
   if (!selectedID) return;
+  // logsAllLines is newest-first; the first match for selectedID is the latest attempt.
   var selectedIndex = null;
   for (var si = 0; si < logsAllLines.length; si++) {
-    if (logsAllLines[si].reqID === selectedID) selectedIndex = logsAllLines[si];
+    if (logsAllLines[si].reqID === selectedID) { selectedIndex = logsAllLines[si]; break; }
   }
   var rows = midList ? midList.querySelectorAll('.log-index-row') : [];
   for (var ri = 0; ri < rows.length; ri++) {
@@ -487,10 +508,10 @@ function logsSelectRequest(reqID, listEl) {
       rows[i].classList.toggle('log-row-selected', rows[i].dataset.reqId === reqID);
     }
   }
-  // Look up the index line (last-write-wins) for the header summary fields.
+  // logsAllLines is newest-first; the first match for reqID is the latest attempt.
   var indexLine = null;
   for (var i = 0; i < logsAllLines.length; i++) {
-    if (logsAllLines[i].reqID === reqID) indexLine = logsAllLines[i];
+    if (logsAllLines[i].reqID === reqID) { indexLine = logsAllLines[i]; break; }
   }
   logsAbortFetch();
   logsAbort = new AbortController();

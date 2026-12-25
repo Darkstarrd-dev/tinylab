@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-12-25，QuickSlot/Combo 在途请求即时切换）：** 新增可选接口 `RouteWatcher`（`*registry.Registry` 实现）与 `route_watch.go`（`routeWatch`/`waitRetryDelay`/`forwardOutcome`/`resolveQuickSlotModel`）；`handleProxy` 外层支持最多 `maxRouteReroutes=10` 次即时重解析，`forwardWithRetryWatch`/`handleComboWatch` 在重试循环、冷却/429/TPM/排队/饱和/NIM/5xx 等待与未返回 2xx 的挂起上游调用中实时响应 QuickSlot/Combo 变更并立即切换新目标（不冷却旧 Key、不写 502、不破坏 F-01 客户端取消静默退出），同时执行 QuickSlot `Disabled`/`DisabledModels` 门控。直连 `provider/model` 行为不变。
+> **最后核对（2026-12-25，Monitor/Trace/Request Info 统一修复与本地调试脱敏开关）：** 补齐 `logredact` 的 Cookie/Set-Cookie/CSRF 整值脱敏；`proxy.Handler` 接入 `redactSensitiveProvider`（默认 true；关闭时仅本地内存/磁盘跳过 Key/Cookie 脱敏，媒体净化与发往 Harness `TraceSink` 仍强制脱敏）；修复 `SweepStaleEntries` 统一隔离（10m）、`recordUsage` 自动读 `X-TinyLab-Provenance` 与去双重媒体净化、`recordNoKeyFailure` 落盘、`TraceMgmtCall` 真实状态与媒体净化、`pinnedFinalize` LocalEngine 流式/非流式完整指标、`streamResponsesAsChat` 去双写、`handleNetworkError` 真实耗时与 Provider 名、`/api/monitor*` 在途排序先于切片、SSE keepalive 不自增 `seq`、`/api/traces/*` 前置 `FlushTraces()` 与 `getIndex` 默认按 `reqID` 去重；前端统一 `openRequestInfoModal` 404 兜底、多尝试渲染与截断信封 SSE 美化。历史变更见 docs/changelog/proxy-architecture.md。
 
 ## 1. 范围与结论
 

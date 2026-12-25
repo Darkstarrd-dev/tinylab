@@ -267,22 +267,23 @@ type RunRequest struct {
 
 // RunSummary summarizes a completed (or stopped/failed) assistant run.
 type RunSummary struct {
-	RunID         string        `json:"runId"`
-	SessionID     string        `json:"sessionId"`
-	Model         string        `json:"model"`
-	Strategy      string        `json:"strategy"`
-	Policy        string        `json:"policy"`
-	Status        string        `json:"status"` // completed | max_steps | canceled | error
-	Steps         int           `json:"steps"`
-	ToolCalls     int           `json:"toolCalls"`
-	FinalContent  string        `json:"finalContent,omitempty"`
-	FinalReason   string        `json:"finalReasoning,omitempty"`
-	ActiveDomains []string      `json:"activeDomains,omitempty"`
-	RequestID     string        `json:"requestId,omitempty"`
-	Provider      string        `json:"provider,omitempty"`
-	KeyName       string        `json:"keyName,omitempty"`
-	DurationMs    int64         `json:"durationMs"`
-	StartedAt     time.Time     `json:"startedAt"`
-	EndedAt       time.Time     `json:"endedAt"`
-	Error         string        `json:"error,omitempty"`
+	RunID         string    `json:"runId"`
+	SessionID     string    `json:"sessionId"`
+	Model         string    `json:"model"`
+	Strategy      string    `json:"strategy"`
+	Policy        string    `json:"policy"`
+	Status        string    `json:"status"` // completed | max_steps | canceled | error
+	Steps         int       `json:"steps"`
+	ToolCalls     int       `json:"toolCalls"`
+	FinalContent  string    `json:"finalContent,omitempty"`
+	FinalReason   string    `json:"finalReasoning,omitempty"`
+	ActiveDomains []string  `json:"activeDomains,omitempty"`
+	RequestID     string    `json:"requestId,omitempty"`
+	RequestIDs    []string  `json:"requestIds,omitempty"`
+	Provider      string    `json:"provider,omitempty"`
+	KeyName       string    `json:"keyName,omitempty"`
+	DurationMs    int64     `json:"durationMs"`
+	StartedAt     time.Time `json:"startedAt"`
+	EndedAt       time.Time `json:"endedAt"`
+	Error         string    `json:"error,omitempty"`
 }

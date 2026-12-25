@@ -200,7 +200,7 @@ function pgDirectorOnAgentReply(winIdx) {
 
   fetch('/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-TinyLab-Source': 'playground' },
     body: JSON.stringify(body),
     signal: pgDirEvalAbort.signal,
   }).then(function(resp) {
@@ -285,7 +285,7 @@ function pgDirectorRunNarrator(direction) {
 
   fetch('/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-TinyLab-Source': 'playground' },
     body: JSON.stringify(body),
     signal: pgDirNarrAbort.signal,
   }).then(function(resp) {
@@ -377,7 +377,7 @@ function pgDirectorOnBeforeFinish() {
 
   fetch('/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-TinyLab-Source': 'playground' },
     body: JSON.stringify(body),
     signal: pgDirEvalAbort.signal,
   }).then(function(resp) {

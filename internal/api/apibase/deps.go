@@ -54,6 +54,10 @@ type Deps struct {
 	QuickSlotOnly *atomic.Bool
 	// LogRequests reflects the live log-requests toggle from settings.
 	LogRequests *atomic.Bool
+	// RedactSensitive reflects the live local-debugging redaction toggle from
+	// settings (true = redact keys/cookies/CSRF; false = preserve raw values
+	// for local debugging only — never exposed to or honored by Harness).
+	RedactSensitive *atomic.Bool
 
 	// The following callbacks are configured after construction via setters.
 	RestartFn         func(string)

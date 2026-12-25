@@ -126,7 +126,9 @@ func (h *Handler) streamUsageEvents(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			seq++
+			// SSE comments (: keepalive) are ignored by browser EventSource and
+			// never reach onmessage, so seq MUST NOT advance here; advancing seq
+			// made every subsequent real event look like a dropped frame.
 			if _, err := fmt.Fprintf(w, ": keepalive\n\n"); err != nil {
 				return
 			}

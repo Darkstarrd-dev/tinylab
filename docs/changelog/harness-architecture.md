@@ -1,3 +1,9 @@
+## 2026-12-25 — Harness 可观测性扩展（44→48 工具 / 10→14 资源）与强制脱敏红线
+
+- 新增 `internal/harness/observability.go`：`monitor_snapshot`（`GET /api/harness/monitor/snapshot`）、`trace_dates`（`GET /api/harness/traces/dates`）、`trace_diagnose`（`GET /api/harness/traces/diagnose`）、`trace_session`（`GET /api/harness/traces/sessions/{sessionKey}`），并新增 `tinylab://monitor/snapshot|inflight` 与 `tinylab://traces/dates|errors` 4 个 MCP 资源。
+- 升级 `trace_list`（支持 `source=memory|disk|all`、多维过滤与在途合并）和 `trace_get`（`attempts[]` 多尝试时间线、`bodyView=preview` SSE 折叠摘要、8KiB/64KiB 上限、磁盘完整字段还原）。
+- 强制隔离本地 `trace.redactSensitive` 开关（对 Harness 不可见不可改）且所有 Harness 返回均强制执行 API Key/Cookie/Set-Cookie/CSRF/URL/媒体脱敏（见 `observability_test.go`）。
+
 ## 2026-12-25 — Combo/QuickSlot 修改等价触发在途即时切换
 
 - 确认 Harness REST/MCP 的 `combo_*`/`quickslot_*` 写操作全部通过 `Registry` 变更，共享 `route_watch.go` 版本广播与 `combo.Resolver` 游标重置；新增 `internal/harness/combos_quickslots_reroute_test.go` 端到端验证 `PATCH /api/harness/quickslots/{id}` 与 MCP `combo_update` 即时打断在途 429 退避并切换新目标。

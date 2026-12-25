@@ -11,7 +11,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/config"
-	"github.com/tinylab/tinylab/internal/proxy"
 	internalusage "github.com/tinylab/tinylab/internal/usage"
 )
 
@@ -69,33 +68,11 @@ func (h *Handler) getUsage(w http.ResponseWriter, r *http.Request) {
 	limit := apibase.GetIntQuery(r, "limit", 500)
 	offset := apibase.GetIntQuery(r, "offset", 0)
 
-	// 兜底清理：将超过 10 分钟仍未完成的 processing 条目标记为 error
-	if h.d.ProxyHandler != nil && h.d.ProxyHandler.EntryTracker != nil {
-		staleEntries := h.d.ProxyHandler.EntryTracker.SweepStale(10 * time.Minute)
-		for _, e := range staleEntries {
-			// The normal completion path DecInFlights when a request finishes;
-			// a swept entry never completed, so release its key's in-flight
-			// slot here. Idempotent with the normal path: the entry has been
-			// removed from the tracker, so both paths cannot fire for the same
-			// request, and DecInFlight clamps at 0.
-			if e.KeyID != "" {
-				h.decInFlightForKey(e.KeyID, e.ProviderID)
-			}
-			e.Status = "error"
-			e.Error = "timeout"
-			e.LatencyMs = time.Since(e.Timestamp).Milliseconds()
-			h.d.Usage.Add(e)
-			raw := proxy.MarshalEntryJSONLight(e)
-			if raw != nil {
-				h.d.ProxyHandler.RequestUpdates.Broadcast(proxy.RequestEvent{
-					Type:   "request-done",
-					ID:     e.ID,
-					Status: "error",
-					Entry:  raw,
-				})
-			}
-			h.d.ProxyHandler.UsageUpdates.Signal()
-		}
+	// 兜底清理：将超过 10 分钟仍未完成的 processing 条目标记为 error，
+	// 统一委托 ProxyHandler.SweepStaleEntries，保证按 Source 分流（playground
+	// 不污染主 Ring）、按 ProviderID 释放 in-flight、同步通知 TraceSink 与落盘。
+	if h.d.ProxyHandler != nil {
+		h.d.ProxyHandler.SweepStaleEntries(10 * time.Minute)
 	}
 
 	ringEntries := h.d.Usage.All()
@@ -103,7 +80,7 @@ func (h *Handler) getUsage(w http.ResponseWriter, r *http.Request) {
 	// Merge inflight (processing) entries from the entry tracker so the REST
 	// response shows both completed and currently processing requests in a
 	// single time-sorted list. The frontend uses each entry's ID for dedup.
-	// 排除 playground 来源：那些归 /usage/playground，避免串入 Recent Requests。
+	// 排除 playground 来源：那些归 /monitor/playground，避免串入 Recent Requests。
 	var inflightEntries []internalusage.Entry
 	if h.d.ProxyHandler != nil && h.d.ProxyHandler.EntryTracker != nil {
 		for _, e := range h.d.ProxyHandler.EntryTracker.All() {
@@ -122,9 +99,15 @@ func (h *Handler) getUsage(w http.ResponseWriter, r *http.Request) {
 		end = total
 	}
 
+	// Sort merged entries by Timestamp DESC before slicing [offset:end] so
+	// active in-flight entries are never truncated off the tail when the ring
+	// is at capacity.
 	combined := make([]internalusage.Entry, 0, total)
-	combined = append(combined, ringEntries...)
 	combined = append(combined, inflightEntries...)
+	combined = append(combined, ringEntries...)
+	sort.SliceStable(combined, func(i, j int) bool {
+		return combined[i].Timestamp.After(combined[j].Timestamp)
+	})
 
 	// Strip heavy payload fields for the list response to prevent OOM
 	// in the browser. Individual entries can be fetched via
@@ -176,8 +159,11 @@ func (h *Handler) getPlaygroundUsage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	combined := make([]internalusage.Entry, 0, total)
-	combined = append(combined, ringEntries...)
 	combined = append(combined, inflightEntries...)
+	combined = append(combined, ringEntries...)
+	sort.SliceStable(combined, func(i, j int) bool {
+		return combined[i].Timestamp.After(combined[j].Timestamp)
+	})
 
 	// Strip heavy payload fields for the list response to prevent OOM.
 	stripped := make([]internalusage.Entry, len(combined[offset:end]))

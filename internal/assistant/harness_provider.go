@@ -47,6 +47,7 @@ func (p *HarnessToolProvider) IsReadOnly() bool {
 // exposed directly in Hybrid mode so common questions answer in a single step.
 var coreDirectHarnessTools = map[string]bool{
 	"availability_overview": true,
+	"monitor_snapshot":      true,
 	"model_list":            true,
 	"provider_list":         true,
 	"combo_list":            true,
@@ -168,6 +169,8 @@ func classifyHarnessDomain(name string) string {
 	switch {
 	case strings.HasPrefix(name, "availability_"):
 		return "availability"
+	case strings.HasPrefix(name, "monitor_"):
+		return "monitor"
 	case strings.HasPrefix(name, "freehub_"):
 		return "freehub"
 	case strings.HasPrefix(name, "provider_"):

@@ -1,3 +1,7 @@
+## 2026-12-25 — `TraceConfig.RedactSensitive` 本地调试脱敏开关
+
+- `TraceConfig` 新增 `RedactSensitive *bool`（`redactSensitive,omitempty`，未设置/nil 时 `ShouldRedactSensitive()` 返回 `true` 保持向后兼容），`PATCH /api/settings` 按指针 presence-aware 合并，修改其他 `trace.*` 字段不重置该开关；Settings Request Tracing 弹窗新增切换与告警提示；该字段对 Harness 严格不可见不可改。
+
 ## 2026-12-25 — 桌面宠物配置 `Config.Pet` 与 `{configDir}/pets/`
 
 - `internal/config/` 新增 `PetConfig`（`yaml/json:"pet,omitempty"`，向后兼容旧 `config.yaml`）、`DefaultPetConfig`/`FinalizePetConfig` 与 `ResolvePetsDir`，配套 `pet_config_test.go`。

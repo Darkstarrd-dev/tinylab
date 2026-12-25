@@ -130,6 +130,7 @@ function connectUsageSSE() {
     usageEventSource = null;
   }
   if (typeof EventSource === 'undefined') return;
+  lastSseVersion = 0;
   var es = new EventSource('/api/monitor/events');
   usageEventSource = es;
   es._trWrapped = true;
