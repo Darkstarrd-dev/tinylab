@@ -16,8 +16,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/customheaders"
 	"github.com/tinylab/tinylab/internal/outbound"
+	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/sse"
 	"github.com/tinylab/tinylab/internal/urlutil"
 	"github.com/tinylab/tinylab/internal/util"
@@ -46,9 +48,9 @@ type comboSpeedTestInput struct {
 	key      *config.Key
 }
 
-// comboSpeedTestResult is the measurement result for one model, streamed to the
-// frontend as a JSON-serialized SSE event payload.
-type comboSpeedTestResult struct {
+// ComboSpeedTestResult is the measurement result for one model, streamed to the
+// frontend as a JSON-serialized SSE event payload and returned by Harness API.
+type ComboSpeedTestResult struct {
 	FullId       string  `json:"fullId"`
 	ProviderId   string  `json:"providerId"`
 	Ok           bool    `json:"ok"`
@@ -60,6 +62,221 @@ type comboSpeedTestResult struct {
 	Score        float64 `json:"score"`
 	Status       int     `json:"status"`
 	Error        string  `json:"error,omitempty"`
+}
+
+// ComboSpeedTestSummary aggregates the completed combo speed test results and
+// the persisted model ordering.
+type ComboSpeedTestSummary struct {
+	OK          int                    `json:"ok"`
+	Fail        int                    `json:"fail"`
+	Total       int                    `json:"total"`
+	Results     []ComboSpeedTestResult `json:"results"`
+	NewOrder    []string               `json:"newOrder"`
+	NewModels   []string               `json:"newModels"`
+	NewDisabled []string               `json:"newDisabled"`
+	Warning     string                 `json:"warning,omitempty"`
+}
+
+// SpeedTestDeps supplies the minimal dependencies needed to run a combo speed test
+// from either the Web UI handler or the Harness Service.
+type SpeedTestDeps struct {
+	Reg                 *registry.Registry
+	Logger              *console.Logger
+	SaveConfigAndReload func(*config.Config) error
+	ManagementClient    func(config.Provider) *http.Client
+	TraceMgmtCall       func(traceID, source, reqType, model, provider, url string, reqHeaders http.Header, reqBody []byte, status int, respHeaders http.Header, respBody []byte, errMsg string, latencyMs int64)
+}
+
+type comboSpeedTestResult = ComboSpeedTestResult
+
+// GetComboSpeedResults returns a copy of the latest cached speed-test results
+// for the given combo ID.
+func GetComboSpeedResults(comboID string) []ComboSpeedTestResult {
+	comboSpeedCache.mu.RLock()
+	results, ok := comboSpeedCache.results[comboID]
+	comboSpeedCache.mu.RUnlock()
+	if !ok || len(results) == 0 {
+		return nil
+	}
+	out := make([]ComboSpeedTestResult, len(results))
+	copy(out, results)
+	return out
+}
+
+// RunComboSpeedTest probes all models in a combo concurrently under a bounded
+// timeout, reorders and persists the combo, caches the results, and waits for
+// all probe goroutines to finish before returning.
+func RunComboSpeedTest(ctx context.Context, deps SpeedTestDeps, comboID string, onMeta func(total int), onResult func(ComboSpeedTestResult)) (*ComboSpeedTestSummary, int, error) {
+	combo, ok := deps.Reg.GetComboByID(comboID)
+	if !ok {
+		return nil, http.StatusNotFound, fmt.Errorf("combo not found")
+	}
+
+	// Collect all models to probe — including disabled models.
+	allModels := make([]string, 0, len(combo.Models)+len(combo.DisabledModels))
+	allModels = append(allModels, combo.Models...)
+	allModels = append(allModels, combo.DisabledModels...)
+	if len(allModels) == 0 {
+		return nil, http.StatusBadRequest, fmt.Errorf("combo has no models to test")
+	}
+	if len(allModels) > speedTestMaxModels {
+		return nil, http.StatusBadRequest, fmt.Errorf("combo has too many models to speed-test (max %d)", speedTestMaxModels)
+	}
+
+	// Resolve each model string to a probe input.
+	inputs := make([]comboSpeedTestInput, 0, len(allModels))
+	providers := deps.Reg.ListProviders()
+
+	for _, m := range allModels {
+		prefix, modelId, found := strings.Cut(m, "/")
+		if !found {
+			inputs = append(inputs, comboSpeedTestInput{fullId: m, modelId: m})
+			continue
+		}
+		var provider *config.Provider
+		for i := range providers {
+			if providers[i].Prefix == prefix {
+				provider = &providers[i]
+				break
+			}
+		}
+		if provider == nil {
+			inputs = append(inputs, comboSpeedTestInput{fullId: m, modelId: modelId})
+			continue
+		}
+		realModelId := modelId
+		for _, md := range provider.Models {
+			if md.ID == modelId || md.Alias == modelId {
+				realModelId = md.ID
+				break
+			}
+		}
+		key := apibase.FirstActiveKey(provider)
+		if key == nil {
+			inputs = append(inputs, comboSpeedTestInput{fullId: m, provider: provider, modelId: realModelId})
+			continue
+		}
+		inputs = append(inputs, comboSpeedTestInput{fullId: m, provider: provider, modelId: realModelId, key: key})
+	}
+
+	if onMeta != nil {
+		onMeta(len(inputs))
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, speedTestTotalMaxSec*time.Second)
+	defer cancel()
+
+	type resultWithIndex struct {
+		idx    int
+		result ComboSpeedTestResult
+	}
+	ch := make(chan resultWithIndex, len(inputs))
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, speedTestMaxConcurrent)
+	for i, in := range inputs {
+		if in.provider == nil || in.key == nil {
+			ch <- resultWithIndex{idx: i, result: ComboSpeedTestResult{
+				FullId: in.fullId,
+				Ok:     false,
+				Error:  "no provider or no active key",
+			}}
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, input comboSpeedTestInput) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			chatURL := urlutil.BuildUpstreamURL(input.provider.BaseURL, "/v1/chat/completions")
+			res := probeComboModelWithDeps(probeCtx, deps, input, chatURL)
+			ch <- resultWithIndex{idx: idx, result: res}
+		}(i, in)
+	}
+
+	go func() {
+		wg.Wait()
+		close(ch)
+	}()
+
+	results := make([]ComboSpeedTestResult, len(inputs))
+	for rwi := range ch {
+		results[rwi.idx] = rwi.result
+		if onResult != nil {
+			onResult(rwi.result)
+		}
+	}
+
+	okCount, failCount := 0, 0
+	for _, res := range results {
+		if res.Ok {
+			okCount++
+		} else {
+			failCount++
+		}
+	}
+
+	sort.SliceStable(results, func(i, j int) bool {
+		ri, rj := results[i], results[j]
+		if ri.Ok != rj.Ok {
+			return ri.Ok
+		}
+		if !ri.Ok {
+			return false
+		}
+		if ri.Score != rj.Score {
+			return ri.Score > rj.Score
+		}
+		if ri.TokensPerSec != rj.TokensPerSec {
+			return ri.TokensPerSec > rj.TokensPerSec
+		}
+		return ri.LatencyMs < rj.LatencyMs
+	})
+
+	comboSpeedCache.mu.Lock()
+	comboSpeedCache.results[comboID] = append([]ComboSpeedTestResult{}, results...)
+	comboSpeedCache.mu.Unlock()
+
+	newModels := make([]string, 0, len(combo.Models))
+	newDisabledModels := make([]string, 0, len(combo.DisabledModels))
+	for _, res := range results {
+		if !res.Ok {
+			newDisabledModels = append(newDisabledModels, res.FullId)
+		} else {
+			newModels = append(newModels, res.FullId)
+		}
+	}
+
+	deps.Reg.UpdateCombo(comboID, config.Combo{
+		Name:           combo.Name,
+		Strategy:       combo.Strategy,
+		Models:         newModels,
+		Disabled:       combo.Disabled,
+		DisabledModels: newDisabledModels,
+	})
+	summary := &ComboSpeedTestSummary{
+		OK:          okCount,
+		Fail:        failCount,
+		Total:       len(results),
+		Results:     results,
+		NewOrder:    fullSortedOrder(results),
+		NewModels:   newModels,
+		NewDisabled: newDisabledModels,
+	}
+	if deps.SaveConfigAndReload != nil {
+		cfg := deps.Reg.Config()
+		if err := deps.SaveConfigAndReload(&cfg); err != nil {
+			summary.Warning = fmt.Sprintf("speed test completed but failed to persist: %v", err)
+			if deps.Logger != nil {
+				deps.Logger.Error("SPEED-TEST %s | %s", combo.Name, summary.Warning)
+			}
+			return summary, http.StatusOK, nil
+		}
+	}
+	if deps.Logger != nil {
+		deps.Logger.Info("SPEED-TEST %s | ok=%d fail=%d total=%d | saved %d models", combo.Name, okCount, failCount, len(results), len(newModels))
+	}
+	return summary, http.StatusOK, nil
 }
 
 // Handler implements HTTP handlers for the combos API.
@@ -168,249 +385,69 @@ func (h *Handler) cleanupCombos(w http.ResponseWriter, r *http.Request) {
 // (failures at the end), and persists the new order to config.yaml.
 func (h *Handler) speedTestCombo(w http.ResponseWriter, r *http.Request) {
 	comboID := chi.URLParam(r, "id")
-	combo, ok := h.d.Reg.GetComboByID(comboID)
-	if !ok {
+	if _, ok := h.d.Reg.GetComboByID(comboID); !ok {
 		apibase.WriteAPIError(w, http.StatusNotFound, "combo not found")
 		return
 	}
 
-	// Collect all models to probe — including disabled models.
-	allModels := make([]string, 0, len(combo.Models)+len(combo.DisabledModels))
-	allModels = append(allModels, combo.Models...)
-	allModels = append(allModels, combo.DisabledModels...)
-	if len(allModels) == 0 {
-		apibase.WriteAPIError(w, http.StatusBadRequest, "combo has no models to test")
-		return
-	}
-	if len(allModels) > speedTestMaxModels {
-		apibase.WriteAPIError(w, http.StatusBadRequest,
-			fmt.Sprintf("combo has too many models to speed-test (max %d)", speedTestMaxModels))
-		return
-	}
-
-	// Resolve each model string to a probe input.
-	inputs := make([]comboSpeedTestInput, 0, len(allModels))
-	providers := h.d.Reg.ListProviders()
-
-	for _, m := range allModels {
-		prefix, modelId, found := strings.Cut(m, "/")
-		if !found {
-			// Malformed model string — no "/" separator.
-			inputs = append(inputs, comboSpeedTestInput{
-				fullId:  m,
-				modelId: m,
-			})
-			continue
-		}
-
-		// Find the provider by prefix.
-		var provider *config.Provider
-		for i := range providers {
-			if providers[i].Prefix == prefix {
-				provider = &providers[i]
-				break
-			}
-		}
-		if provider == nil {
-			inputs = append(inputs, comboSpeedTestInput{
-				fullId:  m,
-				modelId: modelId,
-			})
-			continue
-		}
-
-		// Resolve alias: if the modelId matches a ModelDef.Alias, use the real ID.
-		realModelId := modelId
-		for _, md := range provider.Models {
-			if md.ID == modelId || md.Alias == modelId {
-				realModelId = md.ID
-				break
-			}
-		}
-
-		// Pick the first active key.
-		key := apibase.FirstActiveKey(provider)
-		if key == nil {
-			inputs = append(inputs, comboSpeedTestInput{
-				fullId:   m,
-				provider: provider,
-				modelId:  realModelId,
-			})
-			continue
-		}
-
-		inputs = append(inputs, comboSpeedTestInput{
-			fullId:   m,
-			provider: provider,
-			modelId:  realModelId,
-			key:      key,
-		})
-	}
-
-	// --- SSE stream setup ---
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, "streaming not supported")
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	// meta event
-	if metaJSON, err := json.Marshal(map[string]int{"total": len(inputs)}); err == nil {
-		fmt.Fprintf(w, "event: meta\ndata: %s\n\n", metaJSON)
-		flusher.Flush()
-	}
-
-	// All models are probed concurrently, bounded by speedTestMaxConcurrent.
-	// A timeout context guarantees no single slow model (or slow network)
-	// can hold the stream open beyond the overall speedTestTotalMaxSec budget.
-	ctx, cancel := context.WithTimeout(r.Context(), speedTestTotalMaxSec*time.Second)
-	defer cancel()
-
-	type resultWithIndex struct {
-		idx    int
-		result comboSpeedTestResult
-	}
-	ch := make(chan resultWithIndex, len(inputs))
-
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, speedTestMaxConcurrent)
-	for i, in := range inputs {
-		if in.provider == nil || in.key == nil {
-			// No provider or no key — immediate failure.
-			res := comboSpeedTestResult{
-				FullId:     in.fullId,
-				ProviderId: "",
-				Ok:         false,
-				Error:      "no provider or no active key",
-			}
-			ch <- resultWithIndex{idx: i, result: res}
-			continue
+	started := false
+	startSSE := func(total int) {
+		if started {
+			return
 		}
-		wg.Add(1)
-		go func(idx int, input comboSpeedTestInput) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			chatURL := urlutil.BuildUpstreamURL(input.provider.BaseURL, "/v1/chat/completions")
-			res := probeComboModel(ctx, h, input, chatURL)
-			ch <- resultWithIndex{idx: idx, result: res}
-		}(i, in)
+		started = true
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Connection", "keep-alive")
+		w.WriteHeader(http.StatusOK)
+		if metaJSON, err := json.Marshal(map[string]int{"total": total}); err == nil {
+			fmt.Fprintf(w, "event: meta\ndata: %s\n\n", metaJSON)
+			flusher.Flush()
+		}
 	}
 
-	// Close the channel when all goroutines finish.
-	go func() {
-		wg.Wait()
-		close(ch)
-	}()
+	deps := SpeedTestDeps{
+		Reg:                 h.d.Reg,
+		Logger:              h.d.Logger,
+		SaveConfigAndReload: h.d.SaveConfigAndReload,
+		ManagementClient:    h.d.ManagementClient,
+	}
+	if h.d.ProxyHandler != nil {
+		deps.TraceMgmtCall = h.d.ProxyHandler.TraceMgmtCall
+	}
 
-	// Collect results in order.
-	results := make([]comboSpeedTestResult, len(inputs))
-	okCount, failCount := 0, 0
-	for rwi := range ch {
-		results[rwi.idx] = rwi.result
-		// Push a model event as soon as each result arrives.
-		if b, err := json.Marshal(rwi.result); err == nil {
+	summary, status, err := RunComboSpeedTest(r.Context(), deps, comboID, startSSE, func(res ComboSpeedTestResult) {
+		if b, jErr := json.Marshal(res); jErr == nil {
 			fmt.Fprintf(w, "event: model\ndata: %s\n\n", b)
 			flusher.Flush()
 		}
-	}
-
-	// Count ok/fail after all results are collected.
-	for _, res := range results {
-		if res.Ok {
-			okCount++
-		} else {
-			failCount++
-		}
-	}
-
-	// Sort: ok models by composite Score desc, then TokensPerSec desc, then LatencyMs asc; failures at the end.
-	sort.SliceStable(results, func(i, j int) bool {
-		ri, rj := results[i], results[j]
-		if ri.Ok != rj.Ok {
-			return ri.Ok
-		}
-		if !ri.Ok {
-			return false
-		}
-		if ri.Score != rj.Score {
-			return ri.Score > rj.Score
-		}
-		if ri.TokensPerSec != rj.TokensPerSec {
-			return ri.TokensPerSec > rj.TokensPerSec
-		}
-		return ri.LatencyMs < rj.LatencyMs
 	})
-
-	// Cache the full sorted results for the GET endpoint.
-	comboSpeedCache.mu.Lock()
-	comboSpeedCache.results[comboID] = append([]comboSpeedTestResult{}, results...)
-	comboSpeedCache.mu.Unlock()
-
-	// Split sorted results into enabled/disabled, preserving each model's original
-	// disabled flag. Both groups are sorted by measured speed (failures at the end
-	// within each group), so the relative order of enabled vs disabled is preserved
-	// while each group is reordered by speed.
-	disabledSet := make(map[string]bool, len(combo.DisabledModels))
-	for _, m := range combo.DisabledModels {
-		disabledSet[m] = true
-	}
-	newModels := make([]string, 0, len(combo.Models))
-	newDisabledModels := make([]string, 0, len(combo.DisabledModels))
-	for _, res := range results {
-		if !res.Ok {
-			newDisabledModels = append(newDisabledModels, res.FullId)
-		} else {
-			newModels = append(newModels, res.FullId)
-		}
-	}
-
-	// Persist: update combo and save config.
-	h.d.Reg.UpdateCombo(comboID, config.Combo{
-		Name:           combo.Name,
-		Strategy:       combo.Strategy,
-		Models:         newModels,
-		Disabled:       combo.Disabled,
-		DisabledModels: newDisabledModels,
-	})
-	cfg := h.d.Reg.Config()
-	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
-		saveErr := fmt.Sprintf("speed test completed but failed to persist: %v", err)
-		h.d.Logger.Error("SPEED-TEST %s | %s", combo.Name, saveErr)
-		// Push a partial error event so the frontend knows the order was not saved.
-		if doneJSON, jErr := json.Marshal(map[string]any{
-			"ok":          okCount,
-			"fail":        failCount,
-			"total":       len(results),
-			"results":     results,
-			"newOrder":    fullSortedOrder(results),
-			"newModels":   newModels,
-			"newDisabled": newDisabledModels,
-			"warning":     saveErr,
-		}); jErr == nil {
-			fmt.Fprintf(w, "event: done\ndata: %s\n\n", doneJSON)
-			flusher.Flush()
+	if err != nil {
+		if !started {
+			apibase.WriteAPIError(w, status, err.Error())
 		}
 		return
 	}
 
-	h.d.Logger.Info("SPEED-TEST %s | ok=%d fail=%d total=%d | saved %d models", combo.Name, okCount, failCount, len(results), len(newModels))
-
-	// done event
-	if doneJSON, err := json.Marshal(map[string]any{
-		"ok":          okCount,
-		"fail":        failCount,
-		"total":       len(results),
-		"results":     results,
-		"newOrder":    fullSortedOrder(results),
-		"newModels":   newModels,
-		"newDisabled": newDisabledModels,
-	}); err == nil {
+	donePayload := map[string]any{
+		"ok":          summary.OK,
+		"fail":        summary.Fail,
+		"total":       summary.Total,
+		"results":     summary.Results,
+		"newOrder":    summary.NewOrder,
+		"newModels":   summary.NewModels,
+		"newDisabled": summary.NewDisabled,
+	}
+	if summary.Warning != "" {
+		donePayload["warning"] = summary.Warning
+	}
+	if doneJSON, jErr := json.Marshal(donePayload); jErr == nil {
 		fmt.Fprintf(w, "event: done\ndata: %s\n\n", doneJSON)
 		flusher.Flush()
 	}
@@ -418,14 +455,7 @@ func (h *Handler) speedTestCombo(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getComboSpeedResults(w http.ResponseWriter, r *http.Request) {
 	comboID := chi.URLParam(r, "id")
-	comboSpeedCache.mu.RLock()
-	results, ok := comboSpeedCache.results[comboID]
-	comboSpeedCache.mu.RUnlock()
-	if !ok || len(results) == 0 {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"results": nil})
-		return
-	}
+	results := GetComboSpeedResults(comboID)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"results": results})
 }
@@ -440,12 +470,10 @@ func fullSortedOrder(results []comboSpeedTestResult) []string {
 	return out
 }
 
-// probeComboModel performs a single streaming probe against one model, measuring
-// its output speed. It follows the same SSE-streaming pattern as probeSingleKey
-// (internal/api/probe_keys.go:254-383) but uses different early-stop thresholds
-// and does not parse quota headers.
-func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput, chatURL string) comboSpeedTestResult {
-	res := comboSpeedTestResult{
+// probeComboModelWithDeps performs a single streaming probe against one model,
+// measuring its output speed. Used by both Web UI SSE and Harness API.
+func probeComboModelWithDeps(ctx context.Context, deps SpeedTestDeps, input comboSpeedTestInput, chatURL string) ComboSpeedTestResult {
+	res := ComboSpeedTestResult{
 		FullId:     input.fullId,
 		ProviderId: input.provider.ID,
 	}
@@ -479,17 +507,31 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 	httpReq.Header.Set("Accept", "text/event-stream")
 	customheaders.Apply(httpReq.Header, input.provider.UseCustomHeaders, input.provider.CustomHeaders)
 
-	h.d.Logger.Debug("SPEED-TEST SEND %s/%s | url=%s", input.provider.Name, input.modelId, chatURL)
+	if deps.Logger != nil {
+		deps.Logger.Debug("SPEED-TEST SEND %s/%s | url=%s", input.provider.Name, input.modelId, chatURL)
+	}
+
+	client := &http.Client{Timeout: speedTestTotalMaxSec * time.Second}
+	if deps.ManagementClient != nil {
+		if c := deps.ManagementClient(*input.provider); c != nil {
+			client = c
+		}
+	}
+	traceID := "probe:combo:provider=" + input.provider.ID + ":model=" + input.modelId + ":key=" + input.key.ID
 
 	t0 := time.Now()
-	resp, err := h.d.ManagementClient(*input.provider).Do(httpReq)
+	resp, err := client.Do(httpReq)
 	if err != nil {
-		h.d.Logger.Error("SPEED-TEST ERR %s/%s | %v", input.provider.Name, input.modelId, err)
+		if deps.Logger != nil {
+			deps.Logger.Error("SPEED-TEST ERR %s/%s | %v", input.provider.Name, input.modelId, err)
+		}
+		if deps.TraceMgmtCall != nil {
+			deps.TraceMgmtCall(traceID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, 0, nil, nil, err.Error(), time.Since(t0).Milliseconds())
+		}
 		res.Error = err.Error()
 		res.LatencyMs = time.Since(t0).Milliseconds()
 		return res
 	}
-	h.d.ProxyHandler.TraceMgmtCall("probe:combo:provider="+input.provider.ID+":model="+input.modelId+":key="+input.key.ID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, 0, nil, nil, err.Error(), time.Since(t0).Milliseconds())
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(resp.Body)
@@ -498,13 +540,17 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 		if len(errMsg) > 500 {
 			errMsg = errMsg[:500]
 		}
-		h.d.Logger.Warn("SPEED-TEST %d %s/%s | body=%s", resp.StatusCode, input.provider.Name, input.modelId, util.TruncStr(errMsg, 200))
+		if deps.Logger != nil {
+			deps.Logger.Warn("SPEED-TEST %d %s/%s | body=%s", resp.StatusCode, input.provider.Name, input.modelId, util.TruncStr(errMsg, 200))
+		}
+		if deps.TraceMgmtCall != nil {
+			deps.TraceMgmtCall(traceID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, resp.StatusCode, resp.Header, nil, errMsg, time.Since(t0).Milliseconds())
+		}
 		res.Status = resp.StatusCode
 		res.Error = errMsg
 		res.LatencyMs = time.Since(t0).Milliseconds()
 		return res
 	}
-	h.d.ProxyHandler.TraceMgmtCall("probe:combo:provider="+input.provider.ID+":model="+input.modelId+":key="+input.key.ID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, resp.StatusCode, resp.Header, nil, "", time.Since(t0).Milliseconds())
 
 	var ttftMs int64
 	inputTokens := 0
@@ -519,7 +565,9 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 		if n > 0 {
 			if ttftMs == 0 {
 				ttftMs = time.Since(t0).Milliseconds()
-				h.d.Logger.Debug("SPEED-TEST STREAM %s/%s | TTFT=%dms", input.provider.Name, input.modelId, ttftMs)
+				if deps.Logger != nil {
+					deps.Logger.Debug("SPEED-TEST STREAM %s/%s | TTFT=%dms", input.provider.Name, input.modelId, ttftMs)
+				}
 			}
 			lines, ferr := sb.Feed(buf[:n])
 			if ferr != nil {
@@ -528,7 +576,9 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 				res.Error = "upstream SSE exceeded line buffer budget: " + ferr.Error()
 				res.LatencyMs = time.Since(t0).Milliseconds()
 				resp.Body.Close()
-				h.d.ProxyHandler.TraceMgmtCall("probe:combo:provider="+input.provider.ID+":model="+input.modelId+":key="+input.key.ID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, resp.StatusCode, resp.Header, nil, res.Error, time.Since(t0).Milliseconds())
+				if deps.TraceMgmtCall != nil {
+					deps.TraceMgmtCall(traceID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, resp.StatusCode, resp.Header, nil, res.Error, time.Since(t0).Milliseconds())
+				}
 				return res
 			}
 			for _, payload := range sse.SSEDataPayloads(lines) {
@@ -577,7 +627,12 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 		tokensPerSec = float64(outputTokens) / outputPhaseSec
 	}
 
-	h.d.Logger.Info("SPEED-TEST %s/%s | OK | ttft=%dms out=%d | %.1f tok/s", input.provider.Name, input.modelId, ttftMs, outputTokens, tokensPerSec)
+	if deps.Logger != nil {
+		deps.Logger.Info("SPEED-TEST %s/%s | OK | ttft=%dms out=%d | %.1f tok/s", input.provider.Name, input.modelId, ttftMs, outputTokens, tokensPerSec)
+	}
+	if deps.TraceMgmtCall != nil {
+		deps.TraceMgmtCall(traceID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, resp.StatusCode, resp.Header, nil, "", totalMs)
+	}
 
 	res.Ok = true
 	res.Status = 200
@@ -586,7 +641,6 @@ func probeComboModel(ctx context.Context, h *Handler, input comboSpeedTestInput,
 	res.InputTokens = inputTokens
 	res.OutputTokens = outputTokens
 	res.TokensPerSec = tokensPerSec
-	h.d.ProxyHandler.TraceMgmtCall("probe:combo:provider="+input.provider.ID+":model="+input.modelId+":key="+input.key.ID, "probe", "probe", input.modelId, input.provider.Name, chatURL, httpReq.Header, bodyBytes, resp.StatusCode, resp.Header, nil, "", time.Since(t0).Milliseconds())
 	res.Score = tokensPerSec / (1 + float64(ttftMs)/1500.0)
 	return res
 }

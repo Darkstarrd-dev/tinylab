@@ -1,3 +1,7 @@
+## 2026-12-25 — Harness Batch 2 核心网关路由与资源管理补齐（52→66 工具）
+
+- `internal/harness/` 新增 `batch2_core.go`/`batch2_core_test.go`（52→66 工具），扩展 `types.go`/`approval_gate.go`/`approval_wrappers.go`/`http_handler.go`/`service.go`，完成 Providers/Keys/Combos/QuickSlots 14 项核心路由补齐与 5 项 L2 双入口审批包装；`internal/api/combos/register.go` 导出 `RunComboSpeedTest`/`GetComboSpeedResults` 供复用并修复 `err.Error()` 空指针 bug。
+
 ## 2026-12-25 — Harness Batch 1 高危操作 UI 审批底座与盲审 P0/P1/P2 全量修复
 
 - 新增跨模块共享审批内核 `internal/approval/{types,broker,broker_test}.go` 与 Web UI 审批端点 `internal/api/approvals/{handler,handler_test}.go`、`internal/api/approvals_session_test.go`；`internal/harness/` 新增 `approval_gate.go`/`approval_wrappers.go`/`approval_gate_test.go`（工具 48→52，错误码 28 个 100% 精确一致，封堵 `provider_create`/`engine_upsert` 审批旁路与 struct/嵌套脱敏，补齐前置预检与 MCP `tools/list` 风险元数据）。

@@ -1,7 +1,7 @@
 // Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
 // Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
 // SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
-// Service。52 个工具/端点一一映射，另提供 GET /api/harness/schema
+// Service。66 个工具/端点一一映射，另提供 GET /api/harness/schema
 // 自发现与 MCP Resources。
 //
 // 安全红线（违反即返工）：
@@ -453,7 +453,7 @@ func number(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-// HarnessTools 是 39 个核心工具的元数据表（顺序即文档顺序）。
+// HarnessTools 是 66 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
 	{
 		Name:        "availability_overview",
@@ -533,6 +533,36 @@ var HarnessTools = []ToolMeta{
 		REST:        ToolREST{Method: "DELETE", Path: "/api/harness/providers/{id}"},
 	},
 	{
+		Name:        "provider_reorder",
+		Description: "按目标显示索引（1-based）重排普通 Provider 并持久化，返回脱敏后的 ProviderDTO 列表（local-engine Provider 固定排在前面不可重排）。",
+		InputSchema: obj(map[string]any{
+			"id":    str("Provider ID"),
+			"index": integer("目标显示位置索引（1-based）"),
+		}, "id", "index"),
+		REST: ToolREST{Method: "PUT", Path: "/api/harness/providers/{id}/reorder"},
+	},
+	{
+		Name:        "provider_validate",
+		Description: "校验未落盘的 Provider 配置连通性（只探活不写入配置；临时 apiKey 绝不在响应、错误详情或 Trace 中回显；遵守 allowPrivate 与 SSRF 策略）。",
+		InputSchema: obj(map[string]any{
+			"baseUrl":      str("上游 Base URL"),
+			"apiKey":       str("临时 API Key（仅用于探测，永不落盘或回显）"),
+			"modelId":      str("可选：/v1/models 失败时回退探测 /v1/chat/completions 的模型 ID"),
+			"useProxy":     boolean("是否走全局代理"),
+			"allowPrivate": boolean("是否允许探测私网/回环地址（默认 false）"),
+		}, "baseUrl", "apiKey"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/providers/validate"},
+	},
+	{
+		Name:        "provider_bind_local_engine",
+		Description: "将 local-engine Provider 绑定到指定本地引擎（不启停引擎，需要重启或重载 Manager 生效；L2 高危审批操作）。",
+		InputSchema: obj(map[string]any{
+			"id":       str("local-engine Provider ID"),
+			"engineId": str("目标本地引擎 ID"),
+		}, "id", "engineId"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/providers/{id}/local-engine/bind"},
+	},
+	{
 		Name:        "key_list",
 		Description: "列出 Provider 的 Key 元数据（掩码 + 指纹 + 健康状态，绝不含明文）。",
 		InputSchema: obj(map[string]any{"providerId": str("Provider ID")}, "providerId"),
@@ -569,6 +599,24 @@ var HarnessTools = []ToolMeta{
 			"keyIds":     arr(str("Key ID")),
 		}, "providerId"),
 		REST: ToolREST{Method: "DELETE", Path: "/api/harness/providers/{providerId}/keys/{keyId}"},
+	},
+	{
+		Name:        "key_state",
+		Description: "查询单 Key 的冷却状态、失败次数、在途计数与模型锁运行态（绝不返回明文 Key，仅掩码与指纹）。",
+		InputSchema: obj(map[string]any{
+			"providerId": str("Provider ID"),
+			"keyId":      str("Key ID"),
+		}, "providerId", "keyId"),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/providers/{providerId}/keys/{keyId}/state"},
+	},
+	{
+		Name:        "key_activate",
+		Description: "手动重置单 Key 的冷却状态并钉选为当前活跃 Key（受 harness.readOnly 与 FREEHUB_READ_ONLY 拦截）。",
+		InputSchema: obj(map[string]any{
+			"providerId": str("Provider ID"),
+			"keyId":      str("Key ID"),
+		}, "providerId", "keyId"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/providers/{providerId}/keys/{keyId}/activate"},
 	},
 	{
 		Name:        "model_list",
@@ -771,6 +819,24 @@ var HarnessTools = []ToolMeta{
 		REST: ToolREST{Method: "POST", Path: "/api/harness/combos/reorder"},
 	},
 	{
+		Name:        "combo_cleanup",
+		Description: "清理所有 Combo 中失效的 Provider/Model 引用并持久化（L2 高危审批操作）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/combos/cleanup"},
+	},
+	{
+		Name:        "combo_speed_test",
+		Description: "并发对指定 Combo 的所有模型进行流式测速，按得分重排并持久化（受总超时与并发名额控制）。",
+		InputSchema: obj(map[string]any{"id": str("Combo ID")}, "id"),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/combos/{id}/speed-test"},
+	},
+	{
+		Name:        "combo_speed_results",
+		Description: "查询指定 Combo 最近一次测速结果。",
+		InputSchema: obj(map[string]any{"id": str("Combo ID")}, "id"),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/combos/{id}/speed-results"},
+	},
+	{
 		Name:        "quickslot_list",
 		Description: "列出全部 QuickSlot（按 order 升序，含模型列表、开关状态、单模型禁用清单、order 与当前选中模型）。",
 		InputSchema: obj(map[string]any{}),
@@ -825,6 +891,53 @@ var HarnessTools = []ToolMeta{
 			"ids": arr(str("按目标顺序排列的 QuickSlot ID 列表")),
 		}, "ids"),
 		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots/reorder"},
+	},
+	{
+		Name:        "quickslot_select",
+		Description: "原子切换 QuickSlot 当前选中槽位索引并触发即时重路由。",
+		InputSchema: obj(map[string]any{
+			"id":            str("QuickSlot ID"),
+			"selectedIndex": integer("目标选中索引（0-based，越界自动钳制）"),
+		}, "id", "selectedIndex"),
+		REST: ToolREST{Method: "PATCH", Path: "/api/harness/quickslots/{id}/selected-index"},
+	},
+	{
+		Name:        "quickslot_cleanup",
+		Description: "清理所有 QuickSlot 中失效的 Provider/Model/Combo 引用并持久化（L2 高危审批操作）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/quickslots/cleanup"},
+	},
+	{
+		Name:        "quickslot_preset_list",
+		Description: "列出全部已保存的 QuickSlot 预设。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/quickslots/presets"},
+	},
+	{
+		Name:        "quickslot_preset_save",
+		Description: "将当前 QuickSlot 配置快照保存为命名预设（同名覆盖）。",
+		InputSchema: obj(map[string]any{
+			"name": str("预设名称（必填）"),
+		}, "name"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots/presets"},
+	},
+	{
+		Name:        "quickslot_preset_apply",
+		Description: "应用指定 QuickSlot 预设，覆盖当前槽位模型路由并触发即时重路由（L2 高危审批操作）。",
+		InputSchema: obj(map[string]any{
+			"id":   str("预设名称（与 name 等价）"),
+			"name": str("预设名称（与 id 等价）"),
+		}),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/quickslots/presets/{id}/apply"},
+	},
+	{
+		Name:        "quickslot_preset_delete",
+		Description: "删除指定的 QuickSlot 预设（L2 高危审批操作）。",
+		InputSchema: obj(map[string]any{
+			"id":   str("预设名称（与 name 等价）"),
+			"name": str("预设名称（与 id 等价）"),
+		}),
+		REST: ToolREST{Method: "DELETE", Path: "/api/harness/quickslots/presets/{id}"},
 	},
 	{
 		Name:        "engine_guide",

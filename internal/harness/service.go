@@ -3803,6 +3803,24 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, NewAPIError(ErrCodeValidation, "id is required")
 		}
 		return s.ProviderDeleteApproved(ctx, id, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "provider_reorder":
+		var req ProviderReorderRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ProviderReorder(req.ID, req.Index)
+	case "provider_validate":
+		var req ProviderValidateRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ProviderValidate(ctx, req)
+	case "provider_bind_local_engine":
+		var req ProviderBindLocalEngineRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ProviderBindLocalEngineApproved(ctx, req.ID, req.EngineID, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "key_list":
 		pid := strArg("providerId")
 		if pid == "" {
@@ -3846,6 +3864,10 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			}
 		}
 		return s.KeyDeleteApproved(ctx, pid, ids, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "key_state":
+		return s.KeyState(strArg("providerId"), strArg("keyId"))
+	case "key_activate":
+		return s.KeyActivate(strArg("providerId"), strArg("keyId"))
 	case "model_list":
 		var f ModelListFilter
 		if err := rebind(&f); err != nil {
@@ -3954,6 +3976,12 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, err
 		}
 		return s.ComboReorder(req.IDs)
+	case "combo_cleanup":
+		return s.ComboCleanupApproved(ctx, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "combo_speed_test":
+		return s.ComboSpeedTest(ctx, strArg("id"))
+	case "combo_speed_results":
+		return s.ComboSpeedResults(strArg("id"))
 	case "quickslot_list":
 		return s.QuickSlotList()
 	case "quickslot_get":
@@ -3990,6 +4018,49 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, err
 		}
 		return s.QuickSlotReorder(req.IDs)
+	case "quickslot_select":
+		var req QuickSlotSelectRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		if req.SelectedIndex == nil {
+			return nil, NewAPIError(ErrCodeValidation, "selectedIndex is required")
+		}
+		return s.QuickSlotSelect(req.ID, *req.SelectedIndex)
+	case "quickslot_cleanup":
+		return s.QuickSlotCleanupApproved(ctx, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "quickslot_preset_list":
+		return s.QuickSlotPresetList()
+	case "quickslot_preset_save":
+		var req QuickSlotPresetNameRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		name := req.Name
+		if strings.TrimSpace(name) == "" {
+			name = req.ID
+		}
+		return s.QuickSlotPresetSave(name)
+	case "quickslot_preset_apply":
+		var req QuickSlotPresetNameRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		name := req.Name
+		if strings.TrimSpace(name) == "" {
+			name = req.ID
+		}
+		return s.QuickSlotPresetApplyApproved(ctx, name, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "quickslot_preset_delete":
+		var req QuickSlotPresetNameRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		name := req.Name
+		if strings.TrimSpace(name) == "" {
+			name = req.ID
+		}
+		return s.QuickSlotPresetDeleteApproved(ctx, name, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_guide":
 		var req EngineGuideRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {

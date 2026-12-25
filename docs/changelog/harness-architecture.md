@@ -1,3 +1,10 @@
+## 2026-12-25 — Harness Batch 2 核心网关路由与资源管理补齐（52→66 工具）
+
+- 新增 `internal/harness/batch2_core.go` 与 `batch2_core_test.go`，补齐 4 大模块 14 个工具：Providers（`provider_reorder`/`provider_validate`/`provider_bind_local_engine`）、API Keys（`key_state`/`key_activate`）、Combos（`combo_cleanup`/`combo_speed_test`/`combo_speed_results`）、QuickSlots（`quickslot_select`/`quickslot_cleanup`/`quickslot_preset_list`/`quickslot_preset_save`/`quickslot_preset_apply`/`quickslot_preset_delete`）。
+- 5 个新增 L2 高危工具（`provider_bind_local_engine`/`combo_cleanup`/`quickslot_cleanup`/`quickslot_preset_apply`/`quickslot_preset_delete`）在 `approval_wrappers.go` 中提供统一 `*Approved` 包装，REST 与 MCP 双入口共用且均完成审批前存在性/FreeHub 预检。
+- 复用 `internal/api/combos` 导出 `RunComboSpeedTest`/`GetComboSpeedResults` 测速引擎与结果缓存，顺带修复原 `probeComboModel` 成功路径上误调 `err.Error()` 的空指针 panic 缺陷；`provider_validate`/`key_state`/`provider_reorder` 全链路严守明文零泄露脱敏红线。
+- 核查确认 Local Engine（含 `engine_set_enabled`）与 `internal/assistant/harness_provider.go` 风险/域映射均已 100% 自动对齐。
+
 ## 2026-12-25 — Harness Batch 1 高危操作 UI 审批底座与盲审 P0/P1/P2 全量修复
 
 - 新增跨模块共享审批内核 `internal/approval/`（L0~L3 风险分级、128-bit `uiConfirmNonce`、256-bit 原生 `WindowToken`、内存 `uiSessions`、`SetWakeUI` 唤起回调、异步受控 goroutine 执行与 `doneCh`+锁同步彻底消除竞态与提前返回空结果、防 `uiWaiters` 泄露与 `crypto/rand` 错误显式处理）。

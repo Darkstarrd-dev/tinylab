@@ -552,3 +552,133 @@ func (s *Service) EngineStopAllApproved(ctx context.Context, opts ApprovalWaitOp
 		return res, nil
 	})
 }
+
+// ---------------------------------------------------------------------------
+// Batch 2 新增 L2_HIGH 审批包装函数（REST 与 MCP 双入口共用）
+// ---------------------------------------------------------------------------
+
+// ProviderBindLocalEngineApproved 带 L2_HIGH 审批门控的 ProviderBindLocalEngine。
+func (s *Service) ProviderBindLocalEngineApproved(ctx context.Context, providerID, engineID string, opts ApprovalWaitOptions) (any, *APIError) {
+	providerID = strings.TrimSpace(providerID)
+	engineID = strings.TrimSpace(engineID)
+	if _, _, apiErr := s.precheckLocalEngineBinding(providerID, engineID); apiErr != nil {
+		return nil, apiErr
+	}
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "provider_bind_local_engine",
+		Domain:      "providers",
+		Risk:        approval.RiskHigh,
+		Summary:     fmt.Sprintf("将 Provider %s 绑定到本地引擎 %s", providerID, engineID),
+		Target:      providerID,
+		ArgsPreview: map[string]any{"providerId": providerID, "engineId": engineID},
+		WaitOpts:    opts,
+	}, func(context.Context) (any, error) {
+		res, apiErr := s.ProviderBindLocalEngine(providerID, engineID)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
+}
+
+// ComboCleanupApproved 带 L2_HIGH 审批门控的 ComboCleanup。
+func (s *Service) ComboCleanupApproved(ctx context.Context, opts ApprovalWaitOptions) (any, *APIError) {
+	if err := s.checkWritable(); err != nil {
+		return nil, err
+	}
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "combo_cleanup",
+		Domain:      "combos",
+		Risk:        approval.RiskHigh,
+		Summary:     "清理所有 Combo 中失效的 Provider/Model 引用",
+		Target:      "combos",
+		ArgsPreview: map[string]any{},
+		WaitOpts:    opts,
+	}, func(context.Context) (any, error) {
+		res, apiErr := s.ComboCleanup()
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
+}
+
+// QuickSlotCleanupApproved 带 L2_HIGH 审批门控的 QuickSlotCleanup。
+func (s *Service) QuickSlotCleanupApproved(ctx context.Context, opts ApprovalWaitOptions) (any, *APIError) {
+	if err := s.checkWritable(); err != nil {
+		return nil, err
+	}
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "quickslot_cleanup",
+		Domain:      "quickslots",
+		Risk:        approval.RiskHigh,
+		Summary:     "清理所有 QuickSlot 中失效的模型与 Combo 引用",
+		Target:      "quickslots",
+		ArgsPreview: map[string]any{},
+		WaitOpts:    opts,
+	}, func(context.Context) (any, error) {
+		res, apiErr := s.QuickSlotCleanup()
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
+}
+
+// QuickSlotPresetApplyApproved 带 L2_HIGH 审批门控的 QuickSlotPresetApply。
+func (s *Service) QuickSlotPresetApplyApproved(ctx context.Context, name string, opts ApprovalWaitOptions) (any, *APIError) {
+	if err := s.checkWritable(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, NewAPIError(ErrCodeValidation, "preset name is required")
+	}
+	if s.deps.Reg != nil && !s.hasQuickSlotPreset(name) {
+		return nil, NewAPIError(ErrCodeNotFound, "preset "+name+" not found")
+	}
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "quickslot_preset_apply",
+		Domain:      "quickslots",
+		Risk:        approval.RiskHigh,
+		Summary:     fmt.Sprintf("应用 QuickSlot 预设 %s（覆盖当前槽位路由并触发重路由）", name),
+		Target:      name,
+		ArgsPreview: map[string]any{"name": name},
+		WaitOpts:    opts,
+	}, func(context.Context) (any, error) {
+		res, apiErr := s.QuickSlotPresetApply(name)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
+}
+
+// QuickSlotPresetDeleteApproved 带 L2_HIGH 审批门控的 QuickSlotPresetDelete。
+func (s *Service) QuickSlotPresetDeleteApproved(ctx context.Context, name string, opts ApprovalWaitOptions) (any, *APIError) {
+	if err := s.checkWritable(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, NewAPIError(ErrCodeValidation, "preset name is required")
+	}
+	if s.deps.Reg != nil && !s.hasQuickSlotPreset(name) {
+		return nil, NewAPIError(ErrCodeNotFound, "preset "+name+" not found")
+	}
+	return s.runWithApproval(ctx, ApprovalSpec{
+		ToolName:    "quickslot_preset_delete",
+		Domain:      "quickslots",
+		Risk:        approval.RiskHigh,
+		Summary:     fmt.Sprintf("删除 QuickSlot 预设 %s", name),
+		Target:      name,
+		ArgsPreview: map[string]any{"name": name},
+		WaitOpts:    opts,
+	}, func(context.Context) (any, error) {
+		res, apiErr := s.QuickSlotPresetDelete(name)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return res, nil
+	})
+}
