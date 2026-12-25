@@ -1,3 +1,7 @@
+## 2026-12-25 — Combo/QuickSlot 修改等价触发在途即时切换
+
+- 确认 Harness REST/MCP 的 `combo_*`/`quickslot_*` 写操作全部通过 `Registry` 变更，共享 `route_watch.go` 版本广播与 `combo.Resolver` 游标重置；新增 `internal/harness/combos_quickslots_reroute_test.go` 端到端验证 `PATCH /api/harness/quickslots/{id}` 与 MCP `combo_update` 即时打断在途 429 退避并切换新目标。
+
 ## 2026-12-23 — Local Engine 统一 `localengine/<id>`、单引擎开关与命名规范
 
 - 新增 `engine_set_enabled` 工具与 `PUT /api/harness/engines/{id}/enabled`（工具总数 43→44）及 `ENGINE_DISABLED`（403）错误码，支持开关单个已注册本地引擎并立即同步网关模型列表。

@@ -139,6 +139,16 @@ type ComboLister interface {
 	ListCombos() []config.Combo
 }
 
+// RouteWatcher is an optional capability implemented by *registry.Registry
+// that lets the proxy detect live QuickSlot/Combo modifications and interrupt
+// in-flight retries on the old target to immediately re-resolve.
+type RouteWatcher interface {
+	WatchQuickSlot(name string) (version uint64, changed <-chan struct{})
+	WatchCombo(name string) (version uint64, changed <-chan struct{})
+	QuickSlotVersion(name string) uint64
+	ComboVersion(name string) uint64
+}
+
 // ModelResolver is the full provider/quickslot/key-state/alias surface the
 // Handler needs; it composes the narrow capabilities above. *registry.Registry
 // satisfies it structurally.

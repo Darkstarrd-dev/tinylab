@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-23，Local Engine 统一 `localengine/<id>`、单引擎开关与命名规范）：** 新增 `engine_set_enabled` 工具与 `PUT /api/harness/engines/{id}/enabled`（工具总数 43→44）及 `ErrCodeEngineDisabled`（403）；更新 `engine_guide` 与 `engine_upsert` 文档，明确统一调用格式 `localengine/<engineId>`（按需自动启动）与命名规范 `enginename-modelname-ctx`（如 `llama-qwen35-256`）。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-25，Combo/QuickSlot Harness 变更等价即时切换）：** Harness REST/MCP 的 `combo_*`/`quickslot_*` 写操作全部经由 `Registry`，与 Web API 共享 `internal/registry/route_watch.go` 版本广播与 `combo.Resolver` 游标重置，修改后可即时打断在途重试并切换新目标（见 `internal/harness/combos_quickslots_reroute_test.go`）。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 

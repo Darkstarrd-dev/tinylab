@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/combo"
@@ -36,6 +37,9 @@ const (
 	// outcomeAbort: the client is gone (context canceled) — exit silently;
 	// the caller must not write anything.
 	outcomeAbort
+	// outcomeReroute: watched QuickSlot/Combo changed mid-flight — stop
+	// retrying this target immediately and let handleProxy re-resolve.
+	outcomeReroute
 )
 
 // attemptResult is the three-state contract of one retry-loop attempt (F-04).
@@ -87,6 +91,32 @@ type attemptContext struct {
 	// localEngineBaseURL carries the per-engine loopback BaseURL resolved by
 	// LocalEngineTargetResolver for unified "localengine/<engineId>" routing.
 	localEngineBaseURL string
+	// routeWatch signals mid-flight QuickSlot/Combo edits (nil for direct model calls).
+	routeWatch *routeWatch
+}
+
+func (at *attemptContext) upstreamContext(parent context.Context) (context.Context, func(), context.CancelFunc) {
+	if !at.routeWatch.active() {
+		return parent, func() {}, func() {}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	stop := make(chan struct{})
+	var once sync.Once
+	stopWatch := func() { once.Do(func() { close(stop) }) }
+	go func() {
+		select {
+		case <-stop:
+		case <-ctx.Done():
+		case <-at.routeWatch.qsCh:
+			cancel()
+		case <-at.routeWatch.comboCh:
+			cancel()
+		}
+	}()
+	return ctx, stopWatch, func() {
+		stopWatch()
+		cancel()
+	}
 }
 
 // errPinnedKeyNotFound 是钉选 Key ID 在 Provider 配置中不存在时的终态错误。
@@ -103,7 +133,12 @@ var errPinnedKeyNotFound = errors.New("pinned key not found")
 //   - (false, reqID): all keys were exhausted (the loop already recorded the
 //     visible no-key failure); the caller writes the final 502.
 func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, providerID, upstreamModel, path string, bodyBytes []byte, parsed map[string]any, isStream bool, msgCount int, logLabel, providerName string, entryFormat combo.EntryFormat, originalModel string, sessionKey string) (bool, string) {
-	state := &retryState{maxRetries: h.maxRetries()}
+	outcome, reqID := h.forwardWithRetryWatch(w, r, providerID, upstreamModel, path, bodyBytes, parsed, isStream, msgCount, logLabel, providerName, entryFormat, originalModel, sessionKey, nil)
+	return outcome == forwardWritten, reqID
+}
+
+func (h *Handler) forwardWithRetryWatch(w http.ResponseWriter, r *http.Request, providerID, upstreamModel, path string, bodyBytes []byte, parsed map[string]any, isStream bool, msgCount int, logLabel, providerName string, entryFormat combo.EntryFormat, originalModel string, sessionKey string, rw *routeWatch) (forwardOutcome, string) {
+	state := &retryState{maxRetries: h.maxRetries(), routeWatch: rw}
 
 	// Per-target working copy: combo fallback passes the SAME parsed map to
 	// every target's forwardWithRetry, and the loop below rewrites it
@@ -155,6 +190,7 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		dispName:      dispName,
 		cfgProvider:   cfgProvider,
 		state:         state,
+		routeWatch:    rw,
 	}
 
 	// 进程内钉选（Harness pinnedKeyID）：从请求 context 读取目标 Key ID。
@@ -186,12 +222,15 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		if ensurer := h.getLocalEngineEnsurer(); ensurer != nil {
 			if err := ensurer.EnsureReady(ensureCtx, providerID, upstreamModel); err != nil {
 				if r.Context().Err() != nil {
-					return false, ""
+					return forwardAborted, ""
+				}
+				if rw != nil && rw.stale() {
+					return forwardRerouted, ""
 				}
 				msg := "local engine not ready: " + err.Error()
 				h.recordNoKeyFailure(reqID, providerID, dispName, upstreamModel, msg, r.Header, sessionKey)
 				writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
-				return true, reqID
+				return forwardWritten, reqID
 			}
 			if resolver, ok := ensurer.(LocalEngineTargetResolver); ok {
 				if baseURL, resolvedModel, ok := resolver.ResolveLocalEngineTarget(providerID, upstreamModel); ok {
@@ -227,7 +266,11 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 		// counter and the entry tracker slot via defer on every exit path.
 		if r.Context().Err() != nil {
 			h.logger.Debug("[%s] client canceled, stop retry loop", logTag)
-			return false, ""
+			return forwardAborted, ""
+		}
+		if rw != nil && rw.stale() {
+			h.logger.Info("[%s] route config changed, rerouting immediately", logTag)
+			return forwardRerouted, ""
 		}
 		res := h.forwardAttempt(at, w, r)
 		switch res.next {
@@ -238,31 +281,34 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 				if !res.written {
 					writeProxyError(w, reqID, nil, http.StatusBadGateway, "pinned probe attempt ended without a response")
 				}
-				return true, reqID
+				return forwardWritten, reqID
 			}
 			continue
+		case outcomeReroute:
+			h.logger.Info("[%s] route config changed, rerouting immediately", logTag)
+			return forwardRerouted, ""
 		case outcomeAbort:
-			return false, ""
+			return forwardAborted, ""
 		case outcomeStop:
 			if res.written {
 				// Response already on the wire (2xx, pass-through 4xx, or the
 				// loop's own terminal 500/503) — report success so callers
 				// (combo fallback, handleProxy) neither retry the next target
 				// nor stack a 502 on the committed response.
-				return true, reqID
+				return forwardWritten, reqID
 			}
 			if errors.Is(res.terminal, errNoKeysAvailable) {
-				return false, reqID
+				return forwardExhausted, reqID
 			}
 			if errors.Is(res.terminal, errPinnedKeyNotFound) {
 				writeProxyError(w, reqID, nil, http.StatusBadRequest, "pinned key not found")
 				// 响应已写出（400）：按"已提交"契约返回，调用方不得再写。
-				return true, reqID
+				return forwardWritten, reqID
 			}
 			// Unreachable by construction; fail loudly rather than hang.
 			h.logger.Error("[%s] attempt stopped without a response: %v", logTag, res.terminal)
 			writeProxyError(w, reqID, nil, http.StatusBadGateway, "internal retry state error")
-			return false, reqID
+			return forwardExhausted, reqID
 		}
 	}
 }
@@ -306,6 +352,9 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 	if err == nil {
 		return sel, attemptResult{next: outcomeRetry}
 	}
+	if at.routeWatch != nil && at.routeWatch.stale() {
+		return nil, attemptResult{next: outcomeReroute}
+	}
 	// All available keys are momentarily unavailable. Before returning an
 	// instant 502 (which bursts for every concurrent request during the
 	// cooldown window), check whether the unavailable keys are only
@@ -323,16 +372,19 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 		}
 		if wait > 0 {
 			at.h.logger.Warn("[%s] %s/%s: 所有可用 key 冷却中（Key %s 原因: %s，%s 后到期）→ 等待恢复后重试", at.logTag, at.dispName, at.upstreamModel, info.KeyName, reason, wait.Round(time.Second))
-			select {
-			case <-r.Context().Done():
+			if aborted, rerouted := waitRetryDelay(r.Context(), at.routeWatch, wait); aborted {
 				at.h.logger.Debug("[%s] client canceled during cooldown wait", at.logTag)
 				return nil, attemptResult{next: outcomeAbort}
-			case <-time.After(wait):
+			} else if rerouted {
+				return nil, attemptResult{next: outcomeReroute}
 			}
 		}
 		sel, err = at.h.keySel.SelectKey(at.providerID, at.upstreamModel, at.state.excludeKeyIDs)
 	}
 	if err != nil {
+		if at.routeWatch != nil && at.routeWatch.stale() {
+			return nil, attemptResult{next: outcomeReroute}
+		}
 		if at.callerTag != "" {
 			at.h.logger.Error("[%s] %s: no available keys for %s/%s（所有 key 已耗尽，返回 502）| %s", at.logTag, at.callerTag, at.dispName, at.upstreamModel, at.callerTag)
 		} else {
@@ -391,10 +443,20 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		}
 		if rpm > 0 || tpm > 0 {
 			est := len(at.bodyBytes) / 4 // same rough estimate as processingEntry.InputTokens
-			if !at.h.hardLimit.WaitAndReserve(r.Context(), at.providerID, at.reqID, rpm, tpm, est) {
-				at.h.logger.Debug("[%s] client canceled during hard-limit wait", at.logTag)
-				// Entry not yet registered at this point (registered after
-				// hardLimit/NIM) — the defer only releases the key counter.
+			waitCtx, stopHLWatch, cancelHL := at.upstreamContext(r.Context())
+			ok := at.h.hardLimit.WaitAndReserve(waitCtx, at.providerID, at.reqID, rpm, tpm, est)
+			stopHLWatch()
+			cancelHL()
+			if !ok {
+				if r.Context().Err() != nil {
+					at.h.logger.Debug("[%s] client canceled during hard-limit wait", at.logTag)
+					// Entry not yet registered at this point (registered after
+					// hardLimit/NIM) — the defer only releases the key counter.
+					return attemptResult{next: outcomeAbort}
+				}
+				if at.routeWatch != nil && at.routeWatch.stale() {
+					return attemptResult{next: outcomeReroute}
+				}
 				return attemptResult{next: outcomeAbort}
 			}
 		}
@@ -405,11 +467,11 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	if at.cfgProvider != nil && at.pinnedKeyID == "" && at.h.nim.IsNIMEnabled(at.providerID, at.upstreamModel) {
 		if wait := at.h.nim.WaitNIMInterval(at.providerID, sel.Key.ID, at.upstreamModel); wait > 0 {
 			at.h.logger.Debug("NIM min_interval wait %v for key %s", wait, sel.Key.Name)
-			select {
-			case <-r.Context().Done():
+			if aborted, rerouted := waitRetryDelay(r.Context(), at.routeWatch, wait); aborted {
 				at.h.logger.Debug("client canceled during NIM wait")
 				return attemptResult{next: outcomeAbort}
-			case <-time.After(wait):
+			} else if rerouted {
+				return attemptResult{next: outcomeReroute}
 			}
 		}
 	}
@@ -504,8 +566,13 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	// Carry the original client request through the context so the bridged
 	// provider augmenter (APIType=="jethub") can read client headers inside
 	// forwardUpstream without changing its signature.
-	fwdCtx := WithClientRequest(r.Context(), r)
+	fwdBaseCtx, stopWatch, cancelFwd := at.upstreamContext(r.Context())
+	defer cancelFwd()
+	fwdCtx := WithClientRequest(fwdBaseCtx, r)
 	resp, err := at.h.forwardUpstream(fwdCtx, sel, upstreamBody, r.Header, at.isStream, effectivePath, effectiveFormat, at.upstreamModel)
+	// Stop watching once upstream headers arrive: a 2xx response stream must
+	// not be aborted mid-output, and error branches check stale() explicitly.
+	stopWatch()
 	// Bridged providers may override the outbound URL (Manager.Customize —
 	// WASM-computed encrypted endpoints, provider-private inference paths).
 	// net/http records the request that produced the response, so use it
@@ -542,6 +609,9 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		if r.Context().Err() != nil {
 			at.h.logger.Debug("[%s] client canceled, upstream request aborted", at.logTag)
 			return attemptResult{next: outcomeAbort}
+		}
+		if at.routeWatch != nil && at.routeWatch.stale() {
+			return attemptResult{next: outcomeReroute}
 		}
 		// Server-specified queue delay (e.g. Qoder 10605): wait and resend
 		// with the SAME key. Not a key failure — no cooldown, no
@@ -594,11 +664,11 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 				}
 			}
 			at.h.logger.Warn("[%s] %s/%s: 排队中（服务端要求等 %s，第 %d 次）→ 等待后重试同一 Key", at.logTag, at.dispName, at.upstreamModel, wait, at.state.queueAttempts)
-			select {
-			case <-r.Context().Done():
+			if aborted, rerouted := waitRetryDelay(r.Context(), at.routeWatch, wait); aborted {
 				at.h.logger.Debug("[%s] client canceled during queue wait", at.logTag)
 				return attemptResult{next: outcomeAbort}
-			case <-time.After(wait):
+			} else if rerouted {
+				return attemptResult{next: outcomeReroute}
 			}
 			return attemptResult{next: outcomeRetry}
 		}
@@ -647,11 +717,11 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 			}
 			at.h.logger.Warn("[%s] %s/%s: 模型饱和（等待 %s 后重试同一 Key，第 %d/%d 次）",
 				at.logTag, at.dispName, at.upstreamModel, wait, at.state.saturationRetries, maxSaturationRetries)
-			select {
-			case <-r.Context().Done():
+			if aborted, rerouted := waitRetryDelay(r.Context(), at.routeWatch, wait); aborted {
 				at.h.logger.Debug("[%s] client canceled during model-saturation wait", at.logTag)
 				return attemptResult{next: outcomeAbort}
-			case <-time.After(wait):
+			} else if rerouted {
+				return attemptResult{next: outcomeReroute}
 			}
 			return attemptResult{next: outcomeRetry}
 		}
@@ -674,11 +744,24 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	}
 
 	if resp.StatusCode == 429 {
-		at.h.handle429(resp, sel, at.providerID, at.upstreamModel, startTime, at.state, r, at.reqID, upstreamBody, upstreamURL, at.originalModel, at.sessionKey)
+		if at.routeWatch != nil && at.routeWatch.stale() {
+			resp.Body.Close()
+			return attemptResult{next: outcomeReroute}
+		}
+		if at.h.handle429(resp, sel, at.providerID, at.upstreamModel, startTime, at.state, r, at.reqID, upstreamBody, upstreamURL, at.originalModel, at.sessionKey) {
+			return attemptResult{next: outcomeReroute}
+		}
+		if at.routeWatch != nil && at.routeWatch.stale() {
+			return attemptResult{next: outcomeReroute}
+		}
 		return attemptResult{next: outcomeRetry}
 	}
 
 	if resp.StatusCode >= 400 {
+		if at.routeWatch != nil && at.routeWatch.stale() {
+			resp.Body.Close()
+			return attemptResult{next: outcomeReroute}
+		}
 		// Fallback: some upstreams (older OpenAI-compat gateways) reject an
 		// injected stream_options.include_usage with 400/422. When we injected
 		// it and the upstream rejects the request format, strip the field and
@@ -696,6 +779,9 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 			// client as-is. Stop retrying; the key is healthy — do not lock
 			// or exclude it.
 			return attemptResult{next: outcomeStop, written: true}
+		}
+		if at.routeWatch != nil && at.routeWatch.stale() {
+			return attemptResult{next: outcomeReroute}
 		}
 		return attemptResult{next: outcomeRetry}
 	}

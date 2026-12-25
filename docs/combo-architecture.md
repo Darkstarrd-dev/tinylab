@@ -2,8 +2,7 @@
 
 > **文档定位：** `internal/combo/` 包实现的 canonical 架构事实基线。后续设计、排障和代码评审应先读取本文，再按“源码锚点”核对本次变更涉及的局部代码。
 >
-> **最后核对（2026-09-07，DeleteCombo 补 quickslot sweep）：** `registry/combos.go::DeleteCombo` 成功路径补 `sweepStaleQuickSlotModelsLocked()`——删 combo 按名清 quickslot 引用（combo 名是 `sweep.go::isRefAliveLocked` 的 quickslot 存活口径之一），与 `DeleteProvider`/`DeleteModel` 的 `sweepStaleRefsLocked()` 对齐；此前删 combo 后 quickslot 下拉与 header 残留已删 combo 名。测试见 `registry/sweep_test.go::TestDeleteComboSweepsQuickSlots`。
-> **最后核对：** 2026-07-25，仓库工作区（`main`）。本文描述的是当时源码的实际行为，不把规划或历史设计稿当作现状。**本轮修复：** combo warning 输出从 `log.Printf` 改为 `fmt.Fprintf(os.Stderr, …)`（resolver.go:91），符合「log 仅限 main.go」规则。
+> **最后核对（2026-12-25，Combo 变更即时重置 `round-robin` 游标）：** `comboState` 新增 `version uint64`，`rotateTargets` 对照 `r.reg.ComboVersion(comboName)` 在 Combo 路由配置变更时立即重置 `index=0, consecCount=0`（`RestoreComboState` 同步初始化 `version`），避免修改后仍粘性停留在旧模型；配合代理侧 `RouteWatcher` 实现在途请求即时切换。
 
 ## 1. 范围与结论
 

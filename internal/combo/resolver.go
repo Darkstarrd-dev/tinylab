@@ -65,6 +65,7 @@ func (r *Resolver) SetLogger(l Logger) { r.logger = l }
 type comboState struct {
 	index       int
 	consecCount int
+	version     uint64
 }
 
 // New creates a Resolver.
@@ -150,13 +151,22 @@ func (r *Resolver) Resolve(comboName string, entryFormat EntryFormat) (*ComboPla
 
 // rotateTargets rotates the target list based on internal state.
 func (r *Resolver) rotateTargets(comboName string, targets []ModelTarget) []ModelTarget {
+	curVer := r.reg.ComboVersion(comboName)
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	st, ok := r.state[comboName]
 	if !ok {
-		st = &comboState{index: 0, consecCount: 0}
+		st = &comboState{index: 0, consecCount: 0, version: curVer}
 		r.state[comboName] = st
+	} else if st.version != curVer {
+		// Combo routing config changed (models/strategy/disabledModels): restart
+		// round-robin from index 0 so edits take effect immediately instead of
+		// sticking on the previous index for up to StickyLimit requests.
+		st.index = 0
+		st.consecCount = 0
+		st.version = curVer
 	}
 
 	st.consecCount++
@@ -230,6 +240,7 @@ func (r *Resolver) RestoreComboState(id string, s state.ComboSnapshot) error {
 	if _, ok := r.reg.GetComboByName(id); !ok {
 		return fmt.Errorf("combo not found: %s", id)
 	}
+	curVer := r.reg.ComboVersion(id)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -240,6 +251,7 @@ func (r *Resolver) RestoreComboState(id string, s state.ComboSnapshot) error {
 	}
 	st.index = s.Index
 	st.consecCount = s.ConsecCount
+	st.version = curVer
 	return nil
 }
 

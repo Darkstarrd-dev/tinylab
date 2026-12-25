@@ -1,6 +1,6 @@
 # TinyLab Proxy 代理核心架构
 
-> **最后核对（2026-12-23，local engine 模型发现）：** 保留阶段 7 的 EnsureReady/deadline 契约；新增仅对 managed Local Engine 的 2xx 响应调用 `LocalEngineModelRecorder`，记录解析后的上游 model ID，失败与普通 Provider 不记录。
+> **最后核对（2026-12-25，QuickSlot/Combo 在途请求即时切换）：** 新增可选接口 `RouteWatcher`（`*registry.Registry` 实现）与 `route_watch.go`（`routeWatch`/`waitRetryDelay`/`forwardOutcome`/`resolveQuickSlotModel`）；`handleProxy` 外层支持最多 `maxRouteReroutes=10` 次即时重解析，`forwardWithRetryWatch`/`handleComboWatch` 在重试循环、冷却/429/TPM/排队/饱和/NIM/5xx 等待与未返回 2xx 的挂起上游调用中实时响应 QuickSlot/Combo 变更并立即切换新目标（不冷却旧 Key、不写 502、不破坏 F-01 客户端取消静默退出），同时执行 QuickSlot `Disabled`/`DisabledModels` 门控。直连 `provider/model` 行为不变。
 
 ## 1. 范围与结论
 

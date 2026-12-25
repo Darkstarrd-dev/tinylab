@@ -75,6 +75,7 @@ func (r *Registry) AddQuickSlot(qs config.QuickSlot) {
 	qs.Models = sanitizeQuickSlotModels(qs.Models)
 	qs.DisabledModels = sanitizeQuickSlotModels(qs.DisabledModels)
 	r.config.QuickSlots = append(r.config.QuickSlots, qs)
+	r.route.notifyQuickSlot(qs.Name)
 }
 
 func (r *Registry) UpdateQuickSlot(id string, updates config.QuickSlot) bool {
@@ -82,12 +83,23 @@ func (r *Registry) UpdateQuickSlot(id string, updates config.QuickSlot) bool {
 	defer r.cfgMu.Unlock()
 	for i := range r.config.QuickSlots {
 		if r.config.QuickSlots[i].ID == id {
+			prev := r.config.QuickSlots[i]
+			updates.Models = sanitizeQuickSlotModels(updates.Models)
+			updates.DisabledModels = sanitizeQuickSlotModels(updates.DisabledModels)
+			changed := !quickSlotRoutingEqual(prev, updates)
 			r.config.QuickSlots[i].Name = updates.Name
-			r.config.QuickSlots[i].Models = sanitizeQuickSlotModels(updates.Models)
+			r.config.QuickSlots[i].Models = updates.Models
 			r.config.QuickSlots[i].Disabled = updates.Disabled
-			r.config.QuickSlots[i].DisabledModels = sanitizeQuickSlotModels(updates.DisabledModels)
+			r.config.QuickSlots[i].DisabledModels = updates.DisabledModels
 			r.config.QuickSlots[i].Order = updates.Order
 			r.config.QuickSlots[i].SelectedIndex = updates.SelectedIndex
+			if changed {
+				if prev.Name != updates.Name {
+					r.route.notifyQuickSlot(prev.Name, updates.Name)
+				} else {
+					r.route.notifyQuickSlot(updates.Name)
+				}
+			}
 			return true
 		}
 	}
@@ -104,6 +116,7 @@ func (r *Registry) SetQuickSlotSelectedIndex(id string, idx int) (config.QuickSl
 	defer r.cfgMu.Unlock()
 	for i := range r.config.QuickSlots {
 		if r.config.QuickSlots[i].ID == id {
+			prevIdx := r.config.QuickSlots[i].SelectedIndex
 			models := r.config.QuickSlots[i].Models
 			if len(models) == 0 {
 				r.config.QuickSlots[i].SelectedIndex = 0
@@ -113,6 +126,9 @@ func (r *Registry) SetQuickSlotSelectedIndex(id string, idx int) (config.QuickSl
 				r.config.QuickSlots[i].SelectedIndex = len(models) - 1
 			} else {
 				r.config.QuickSlots[i].SelectedIndex = idx
+			}
+			if r.config.QuickSlots[i].SelectedIndex != prevIdx {
+				r.route.notifyQuickSlot(r.config.QuickSlots[i].Name)
 			}
 			return r.config.QuickSlots[i], true
 		}
@@ -125,7 +141,9 @@ func (r *Registry) DeleteQuickSlot(id string) bool {
 	defer r.cfgMu.Unlock()
 	for i, qs := range r.config.QuickSlots {
 		if qs.ID == id {
+			deletedName := qs.Name
 			r.config.QuickSlots = append(r.config.QuickSlots[:i], r.config.QuickSlots[i+1:]...)
+			r.route.notifyQuickSlot(deletedName)
 			return true
 		}
 	}
@@ -253,11 +271,13 @@ func (r *Registry) ApplyQuickSlotPreset(name string) bool {
 	for i := range preset.Slots {
 		slotMap[preset.Slots[i].QsID] = &preset.Slots[i]
 	}
+	var changedNames []string
 	for i := range r.config.QuickSlots {
 		s, ok := slotMap[r.config.QuickSlots[i].ID]
 		if !ok {
 			continue
 		}
+		prev := r.config.QuickSlots[i]
 		models := make([]string, len(s.Models))
 		copy(models, s.Models)
 		r.config.QuickSlots[i].Models = models
@@ -268,6 +288,12 @@ func (r *Registry) ApplyQuickSlotPreset(name string) bool {
 			idx = len(models) - 1
 		}
 		r.config.QuickSlots[i].SelectedIndex = idx
+		if !quickSlotRoutingEqual(prev, r.config.QuickSlots[i]) {
+			changedNames = append(changedNames, r.config.QuickSlots[i].Name)
+		}
+	}
+	if len(changedNames) > 0 {
+		r.route.notifyQuickSlot(changedNames...)
 	}
 	return true
 }

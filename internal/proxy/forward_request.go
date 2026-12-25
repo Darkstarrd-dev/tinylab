@@ -65,94 +65,145 @@ func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request, path strin
 	}
 
 	// multipart 不参与 Combo/QuickSlot 路由（图像编辑是单目标调用）。
-	if !isMultipart && h.comboRes.IsComboName(modelStr) {
-		h.handleCombo(w, r, modelStr, bodyBytes, parsed, isStream, msgCount, path, entryFormat, sessionKey)
-		return
-	}
-
-	if qs, ok := h.quickSlots.GetQuickSlotByName(modelStr); ok && !isMultipart {
-		models := qs.Models
-		idx := qs.SelectedIndex
-		if idx < 0 || idx >= len(models) {
-			idx = 0
+	origModelStr := modelStr
+	for reroute := 0; ; reroute++ {
+		var rw *routeWatch
+		if !isMultipart && h.routeWatch != nil && reroute < maxRouteReroutes {
+			rw = &routeWatch{}
 		}
-		if idx < len(models) {
-			modelStr = models[idx]
-		} else {
-			writeError(w, http.StatusBadRequest, fmt.Sprintf("quickslot %s has no models", modelStr))
+		modelStr = origModelStr
+
+		if !isMultipart {
+			if rw != nil {
+				rw.watchCombo(h.routeWatch, modelStr)
+			}
+			if h.comboRes.IsComboName(modelStr) {
+				if h.handleComboWatch(w, r, modelStr, bodyBytes, parsed, isStream, msgCount, path, entryFormat, sessionKey, rw) {
+					r.Header.Del(RetryDropHeaderMarker)
+					continue
+				}
+				return
+			}
+			// Not a combo name yet; clear combo watch before checking quickslot.
+			if rw != nil {
+				rw.comboName, rw.comboVer, rw.comboCh = "", 0, nil
+			}
+		}
+
+		if !isMultipart {
+			if rw != nil {
+				rw.watchQuickSlot(h.routeWatch, modelStr)
+			}
+			if qs, ok := h.quickSlots.GetQuickSlotByName(modelStr); ok {
+				if rw != nil && rw.stale() {
+					r.Header.Del(RetryDropHeaderMarker)
+					continue
+				}
+				resolved, qerr := resolveQuickSlotModel(qs)
+				if qerr != nil {
+					writeError(w, http.StatusBadRequest, qerr.Error())
+					return
+				}
+				modelStr = resolved
+			} else if rw != nil {
+				// Not a quickslot name; clear quickslot watch.
+				rw.qsName, rw.qsVer, rw.qsCh = "", 0, nil
+			}
+		}
+
+		if !isMultipart {
+			if rw != nil {
+				rw.watchCombo(h.routeWatch, modelStr)
+			}
+			if h.comboRes.IsComboName(modelStr) {
+				if h.handleComboWatch(w, r, modelStr, bodyBytes, parsed, isStream, msgCount, path, entryFormat, sessionKey, rw) {
+					r.Header.Del(RetryDropHeaderMarker)
+					continue
+				}
+				return
+			}
+			if rw != nil {
+				rw.comboName, rw.comboVer, rw.comboCh = "", 0, nil
+			}
+		}
+
+		providerID, upstreamModel := util.SplitModel(modelStr)
+		if providerID == "" {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid model format: %s (expected provider/model)", modelStr))
 			return
 		}
-	}
 
-	if !isMultipart && h.comboRes.IsComboName(modelStr) {
-		h.handleCombo(w, r, modelStr, bodyBytes, parsed, isStream, msgCount, path, entryFormat, sessionKey)
-		return
-	}
-
-	providerID, upstreamModel := util.SplitModel(modelStr)
-	if providerID == "" {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid model format: %s (expected provider/model)", modelStr))
-		return
-	}
-
-	// Resolve prefix to actual provider ID
-	provider, ok := h.providers.GetProviderByPrefix(providerID)
-	if !ok {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown provider prefix: %s", providerID))
-		return
-	}
-	providerID = provider.ID
-
-	// Clean up potential duplicate provider prefix/ID in upstreamModel
-	for {
-		trimmed := false
-		if provider.Prefix != "" && strings.HasPrefix(upstreamModel, provider.Prefix+"/") {
-			upstreamModel = strings.TrimPrefix(upstreamModel, provider.Prefix+"/")
-			trimmed = true
-		}
-		if provider.ID != "" && strings.HasPrefix(upstreamModel, provider.ID+"/") {
-			upstreamModel = strings.TrimPrefix(upstreamModel, provider.ID+"/")
-			trimmed = true
-		}
-		if !trimmed {
-			break
-		}
-	}
-
-	// NOTE: entry-format ↔ provider protocol matching was removed. TinyLab
-	// fronts aggregating proxies (e.g. newapi / 2api) that serve multiple
-	// protocols from the same provider, and capabilities are per-model rather
-	// than per-provider. Whatever protocol the client requests, the proxy
-	// forwards it upstream; rejection (if any) is the upstream's call, not ours.
-	// The anthropic vs OpenAI upstream construction is still chosen by
-	// entryFormat (see forwardUpstream), so proto routing continues to work.
-
-	// Resolve alias to real model ID: if the user specified an alias, find
-	// the actual model ID before forwarding to the upstream.
-	originalModel := upstreamModel
-	if realID, found := h.aliases.ResolveModelAlias(provider.Prefix, upstreamModel); found {
-		upstreamModel = realID
-	}
-
-	// multipart：把请求体中的 model 字段重写为解析后的上游模型（与 JSON
-	// 路径的 parsed["model"] 重写语义一致）。
-	if isMultipart {
-		nb, rerr := rewriteMultipartModelField(bodyBytes, r.Header.Get("Content-Type"), upstreamModel)
-		if rerr != nil {
-			writeError(w, http.StatusBadRequest, "failed to rewrite multipart model field: "+rerr.Error())
+		// Resolve prefix to actual provider ID
+		provider, ok := h.providers.GetProviderByPrefix(providerID)
+		if !ok {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown provider prefix: %s", providerID))
 			return
 		}
-		bodyBytes = nb
-	}
+		providerID = provider.ID
 
-	// NIM providers must not participate in Combo routing: the model name
-	// carries a nv/* prefix and never matches a combo name, so no combo
-	// resolution is attempted for them — fall through to the forward path.
-	if ok, reqID := h.forwardWithRetry(w, r, providerID, upstreamModel, path, bodyBytes, parsed, isStream, msgCount, "", provider.Name, entryFormat, originalModel, sessionKey); !ok {
-		if r.Context().Err() != nil {
-			// Client is gone (F-01 silent exit); the 502 would never arrive.
+		// Clean up potential duplicate provider prefix/ID in upstreamModel
+		for {
+			trimmed := false
+			if provider.Prefix != "" && strings.HasPrefix(upstreamModel, provider.Prefix+"/") {
+				upstreamModel = strings.TrimPrefix(upstreamModel, provider.Prefix+"/")
+				trimmed = true
+			}
+			if provider.ID != "" && strings.HasPrefix(upstreamModel, provider.ID+"/") {
+				upstreamModel = strings.TrimPrefix(upstreamModel, provider.ID+"/")
+				trimmed = true
+			}
+			if !trimmed {
+				break
+			}
+		}
+
+		// NOTE: entry-format ↔ provider protocol matching was removed. TinyLab
+		// fronts aggregating proxies (e.g. newapi / 2api) that serve multiple
+		// protocols from the same provider, and capabilities are per-model rather
+		// than per-provider. Whatever protocol the client requests, the proxy
+		// forwards it upstream; rejection (if any) is the upstream's call, not ours.
+		// The anthropic vs OpenAI upstream construction is still chosen by
+		// entryFormat (see forwardUpstream), so proto routing continues to work.
+
+		// Resolve alias to real model ID: if the user specified an alias, find
+		// the actual model ID before forwarding to the upstream.
+		originalModel := upstreamModel
+		if realID, found := h.aliases.ResolveModelAlias(provider.Prefix, upstreamModel); found {
+			upstreamModel = realID
+		}
+
+		// multipart：把请求体中的 model 字段重写为解析后的上游模型（与 JSON
+		// 路径的 parsed["model"] 重写语义一致）。
+		if isMultipart {
+			nb, rerr := rewriteMultipartModelField(bodyBytes, r.Header.Get("Content-Type"), upstreamModel)
+			if rerr != nil {
+				writeError(w, http.StatusBadRequest, "failed to rewrite multipart model field: "+rerr.Error())
+				return
+			}
+			bodyBytes = nb
+		}
+
+		// NIM providers must not participate in Combo routing: the model name
+		// carries a nv/* prefix and never matches a combo name, so no combo
+		// resolution is attempted for them — fall through to the forward path.
+		outcome, reqID := h.forwardWithRetryWatch(w, r, providerID, upstreamModel, path, bodyBytes, parsed, isStream, msgCount, "", provider.Name, entryFormat, originalModel, sessionKey, rw)
+		switch outcome {
+		case forwardRerouted:
+			r.Header.Del(RetryDropHeaderMarker)
+			continue
+		case forwardWritten, forwardAborted:
+			return
+		default:
+			if r.Context().Err() != nil {
+				// Client is gone (F-01 silent exit); the 502 would never arrive.
+				return
+			}
+			if rw != nil && rw.stale() {
+				r.Header.Del(RetryDropHeaderMarker)
+				continue
+			}
+			writeProxyError(w, reqID, nil, http.StatusBadGateway, "all keys exhausted")
 			return
 		}
-		writeProxyError(w, reqID, nil, http.StatusBadGateway, "all keys exhausted")
 	}
 }

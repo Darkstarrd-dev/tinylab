@@ -1,3 +1,8 @@
+## 2026-12-25 — QuickSlot/Combo 在途请求即时切换与 Web 弹窗修复
+
+- 新增 `internal/registry/route_watch.go`（+ 测试）与 `internal/proxy/route_watch.go`（+ `route_reroute_test.go`），在 QuickSlot/Combo 被修改时立即打断在途重试/退避/挂起上游调用并重解析切换；`internal/combo/resolver.go` 按 `ComboVersion` 重置 `round-robin` 游标；`proxy` 补齐 QuickSlot `Disabled`/`DisabledModels` 门控。
+- `internal/harness/combos_quickslots_reroute_test.go` 验证 Harness REST/MCP 修改 Combo/QuickSlot 等价触发在途即时切换；`web/static/quickslots.js` 修复未定义 `isCombo` 与 `saveEditQuickSlot` 旧 `selectedIndex` 残留。
+
 ## 2026-12-23 — 统一 `localengine` 网关闭环、单引擎开关与模型列表即时刷新
 
 - `syncLocalEngineProvider` 将已启用的本地引擎统一同步为虚拟 Provider `localengine`（模型 `localengine/<id>`），过滤旧版 `prov1/*`；`proxy.LocalEngineTargetResolver` 实现多端口按引擎路由与未启动自动拉起。

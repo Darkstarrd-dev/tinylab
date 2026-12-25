@@ -1,3 +1,7 @@
+## 2026-12-25 — QuickSlot/Combo 在途请求即时切换
+
+- 新增可选 `RouteWatcher` 接口与 `route_watch.go`，`handleProxy` 最多 `maxRouteReroutes=10` 次即时重解析，`forwardWithRetryWatch`/`handleComboWatch` 在冷却、429、TPM、排队、饱和、NIM、5xx 等待及未收到 2xx 响应头的上游调用中被 QuickSlot/Combo 变更即时打断，不冷却旧 Key、不返回 502、保留 F-01 客户端取消静默退出；补齐 QuickSlot `Disabled`/`DisabledModels` 门控。
+
 ## 2026-12-23 — Local Engine 模型发现回调
 
 - 仅 managed Local Engine 的 2xx 上游响应触发 recorder，记录解析后的 model ID；失败响应和普通 Provider 保持不变。

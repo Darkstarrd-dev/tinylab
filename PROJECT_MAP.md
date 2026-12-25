@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-23，统一 `localengine` 网关路由、单引擎开关与即时模型列表刷新）：** 所有 Local Engine 统一归口至虚拟 Provider `localengine`（`localengine/<id>` 按引擎端口动态路由+按需自启），新增 `EngineSpec.Enabled`/`UpstreamModel`、`proxy.LocalEngineTargetResolver`、Harness `engine_set_enabled`（`PUT /api/harness/engines/{id}/enabled`，工具 43→44）与命名规范（`enginename-modelname-ctx`），`pgOpenModelPicker` 实时拉取 `/api/models` 确保人工与 Agent 变更即时可见。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-25，QuickSlot/Combo 在途请求即时切换与 Web 弹窗修复）：** `internal/registry/route_watch.go` 新增按名版本计数与广播通道（覆盖 CRUD/Preset/Sweep/`Reload` diff），`internal/combo/resolver.go` 在 combo 版本变更时立即重置 `round-robin` 游标，`internal/proxy/route_watch.go` 与 `forward_request.go`/`forward_combo.go`/`forward_retry.go`/`retry.go` 实现 `RouteWatcher` 可选接口、在途重试/退避/上游挂起等待即时打断并重解析（保留 F-01 客户端取消语义）以及 QuickSlot `Disabled`/`DisabledModels` 路由门控；Web UI `web/static/quickslots.js` 修复未定义 `isCombo` 与 `saveEditQuickSlot` 保留旧 `selectedIndex` 问题。Harness API/MCP 全部经由 `Registry` 变更，等价生效。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录
@@ -131,6 +131,7 @@
 | `combos.go` | Combo CRUD；`GetComboByID`(id) 供 combo 测速排序 handler 用；`DeleteCombo` 成功路径内联 `sweepStaleQuickSlotModelsLocked()`，按名清理 quickslot 引用；`ReorderCombos(ids)` 按指定顺序重排并保留未列出项 |
 | `quickslots.go` | QuickSlot（预设模型切换槽）CRUD（含 `sanitizeQuickSlotModels` 自动化简 `prefix/prefix/model` 条目）；`SetQuickSlotSelectedIndex(id, idx)` 原子设 `SelectedIndex`（越界钳制，quickslots.go:102）；`ReorderQuickSlots(ids)` 重排并重赋连续 1..N `Order`；Preset 增删查用 `ListQuickSlotPresets`/`AddQuickSlotPreset`（快照当前全部 QuickSlot 配置，覆盖同名）/`DeleteQuickSlotPreset`/`ApplyQuickSlotPreset`（按 qsId 批量恢复 models+selectedIndex） |
 | `sweep.go` + `sweep_test.go` | 无效引用清理：`SweepStaleComboModels`/`SweepStaleQuickSlotModels`/`SweepStaleModelRefs`（cfgMu 写锁；存活判定=provider 前缀+模型 ID/别名命中，或 quickslot 侧 combo 名存活；quickslot `SelectedIndex` 跟随存活模型/钳制）；`DeleteProvider`/`DeleteModel` 成功路径内联调用（`DeleteCombo` 仅 sweep quickslot 侧），handler 层 `SaveConfigAndReload` 持久化；含 `TestDeleteComboSweepsQuickSlots` |
+| `route_watch.go` + `route_watch_test.go` | 按名路由配置版本与广播通道（`WatchCombo`/`WatchQuickSlot`/`ComboVersion`/`QuickSlotVersion`）：独立叶锁 `routeMu`，覆盖 CRUD/Preset/Sweep/`Reload` diff（无关 reload 不误触发）；供 `proxy.RouteWatcher` 与 `combo.Resolver` 实时感知 QuickSlot/Combo 变更 |
 | `state.go` | per-key 运行时状态**访问**：`GetKeyState`（返回 `*keystate.KeyRuntimeState`）、`SnapshotKeyStates`/`snapshotKeyState`/`RestoreKeyState`/`ResetAllCooldowns`、probe records（`UpdateProbeRecord`/`GetProbeRecord`/`SnapshotProbeRecords`/`RestoreProbeRecord`）。**类型定义已迁出**至 `internal/keystate`。`KeySnapshot` 的 `ExhaustedModelLimits map[string]int`（持久化 `ModelQuotas` 中 `ModelRemaining==0` 的 model→limit 子集），`snapshotKeyState`/`RestoreKeyState` 同步此字段。`SnapshotKeyStates` 用结构化 `ProviderID`/`KeyID` 字段 + `state.EncodeSnapshotKey` 长度前缀编码（不经 `convertKey` 的 `providerID::keyID` 拼接），`probeRecordKey` 同迁；`cfgMu → stateMu` 锁顺序显式化 |
 | `crud_test.go` / `reload_merge_test.go` / `state_test.go` / `sweep_test.go` | 测试（sweep 覆盖 combo/quickslot 清理、别名存活、删模型/删 provider 自动清理；`TestQuickSlotPresets` 覆盖 Preset 增删改查与应用） |
 | `models_protocols_test.go` / `probe_records_test.go` | ModelDef.Protocols CRUD 与 probeRecords 运行时状态测试 |
@@ -170,7 +171,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `resolver.go` | `Resolver` + `ComboPlan`/`ModelTarget`：按策略将 combo 解析为有序 provider+model 目标列表（greedy-squirrel 按配额层级排序）；轮转 sticky 上限用 `effectiveStickyLimit()`（读 `registry.RotationSettings()` 配置值，≤0 回退 3） |
+| `resolver.go` | `Resolver` + `ComboPlan`/`ModelTarget`：按策略将 combo 解析为有序 provider+model 目标列表（greedy-squirrel 按配额层级排序）；轮转 sticky 上限用 `effectiveStickyLimit()`（读 `registry.RotationSettings()` 配置值，≤0 回退 3）；`comboState.version` 对照 `reg.ComboVersion(name)` 在配置变更时立即重置 `round-robin` 游标 |
 | `resolver_test.go` | 测试 |
 
 策略：`fallback`（顺序尝试）/ `round-robin`（轮转）/ `greedy-squirrel`（按配额层级排序后 fallback）。
@@ -214,6 +215,7 @@ OpenAI 兼容透传 + SSE 流式转发 + 重试/故障转移 + 用量记录。�
 | `pinned_key.go` | 进程内钉选契约（2026-12-20 新增）：`WithPinnedKey(ctx, keyID)`/`PinnedKeyFromContext`——Harness 按 keyId 精准探活：绕过轮转/冷却/排除，单次尝试不 failover，`retryState.pinned` 守卫 `handleNetworkError`/`handle429`/`handleUpstreamError` 不写生产冷却态 |
 | `multipart.go` | multipart/form-data 支持（2026-12-20 新增）：`multipartModelField`/`rewriteMultipartModelField` 字节级提取与重写 `name="model"` 字段值（`/v1/images/edits` 图像编辑：`handleProxy` 对 multipart 跳过 JSON 解析、不参与 Combo/QuickSlot、`parsed=nil` 原样转发）；`upstream.go` 默认分支透传客户端 multipart Content-Type（含 boundary） |
 | `trace_sink.go` | 内存 Trace 消费面（2026-12-20 新增）：`TraceSink` 接口 + `SetTraceSink`/`notifyTraceSink`（recover 兜底）——`recordUsage`/`recordNoKeyFailure` 净化完成后把整条 usage.Entry 投递给 `internal/harness.TraceCache`；`TraceCallHeader`（`X-TinyLab-Trace-Call`）承载 Harness 调用关联 ID |
+| `route_watch.go` + `route_reroute_test.go` | QuickSlot/Combo 在途变更即时切换：`routeWatch`（双通道快照防竞态）、`waitRetryDelay`（打断 429/TPM/冷却/排队/饱和/NIM/5xx 等待）、`forwardOutcome`（`forwardRerouted`）、`resolveQuickSlotModel`（执行 `Disabled` 与 `DisabledModels` 门控并顺延到下一启用项）；`upstreamContext` 仅在收到 2xx 响应头前监听取消（不中断活跃流、不污染冷却态、保留 F-01 客户端取消静默退出）；直连 `provider/model` 零开销 |
 | `*_test.go` | 测试（handler/retry/stream/e2e/signature 多套）；`responses_test.go`（OpenAI Responses 路由）、`anthropic_test.go`（Anthropic 入口）、`anthropic_usage_test.go`（parseAnthropicSSEUsage）、`hardlimit_test.go`（HardLimiter 单测）；`stream_usage_test.go`（无 usage 网关终态 fallback / 条件赋值反向坑 / 时间驱动节流静默期仍推送）；`capture_body_test.go`（F-06：captureBody 欠额/超额/掩码序/信封幂等、流式端到端全量透传+尾部 usage 提取+截断信封、大请求体截断） |
 
 > Gemini `thought_signature` 自动回填：流式中提取签名并缓存，非流式响应自动补全，对 OpenAI 兼容端点透明（见 commit `c2f89c6`）。

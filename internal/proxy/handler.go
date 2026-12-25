@@ -28,6 +28,7 @@ type Handler struct {
 	keyState   KeyStateAccessor
 	aliases    AliasResolver
 	comboList  ComboLister
+	routeWatch RouteWatcher // optional; populated from reg in New() when supported
 	// Selector-side capabilities (split from the former single selector
 	// KeyProvider field).
 	keySel                KeySelector
@@ -128,6 +129,9 @@ func New(reg ModelResolver, selector KeyProvider, comboRes ComboResolver, usageB
 		hardLimit:       NewHardLimiter(),
 		sigCache:        NewSignatureCache(),
 		traceWriter:     newBufferedTraceWriter(logger),
+	}
+	if rw, ok := reg.(RouteWatcher); ok {
+		h.routeWatch = rw
 	}
 	h.upstreamTimeoutSec.Store(int64(upstreamTimeoutSec))
 	h.proxyURL.Store((*url.URL)(nil))

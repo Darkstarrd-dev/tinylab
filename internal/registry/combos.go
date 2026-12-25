@@ -40,6 +40,7 @@ func (r *Registry) AddCombo(c config.Combo) {
 	r.cfgMu.Lock()
 	defer r.cfgMu.Unlock()
 	r.config.Combos = append(r.config.Combos, c)
+	r.route.notifyCombo(c.Name)
 }
 
 func (r *Registry) UpdateCombo(id string, updates config.Combo) bool {
@@ -47,11 +48,20 @@ func (r *Registry) UpdateCombo(id string, updates config.Combo) bool {
 	defer r.cfgMu.Unlock()
 	for i := range r.config.Combos {
 		if r.config.Combos[i].ID == id {
+			prev := r.config.Combos[i]
+			changed := !comboRoutingEqual(prev, updates)
 			r.config.Combos[i].Name = updates.Name
 			r.config.Combos[i].Strategy = updates.Strategy
 			r.config.Combos[i].Models = updates.Models
 			r.config.Combos[i].Disabled = updates.Disabled
 			r.config.Combos[i].DisabledModels = updates.DisabledModels
+			if changed {
+				if prev.Name != updates.Name {
+					r.route.notifyCombo(prev.Name, updates.Name)
+				} else {
+					r.route.notifyCombo(updates.Name)
+				}
+			}
 			return true
 		}
 	}
@@ -63,10 +73,12 @@ func (r *Registry) DeleteCombo(id string) bool {
 	defer r.cfgMu.Unlock()
 	for i, c := range r.config.Combos {
 		if c.ID == id {
+			deletedName := c.Name
 			r.config.Combos = append(r.config.Combos[:i], r.config.Combos[i+1:]...)
 			// QuickSlots may reference combos by name: drop dangling refs so
 			// the header button and dropdown never show a deleted combo.
 			r.sweepStaleQuickSlotModelsLocked()
+			r.route.notifyCombo(deletedName)
 			return true
 		}
 	}

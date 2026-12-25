@@ -163,13 +163,28 @@ async function saveEditQuickSlot(id) {
   if (!existing) existing = {};
   var order = parseInt(document.getElementById('qs-order').value, 10);
   if (isNaN(order)) order = 1;
+  var prevModels = Array.isArray(existing.models) ? existing.models : [];
+  var prevIdx = existing.selectedIndex || 0;
+  var prevModel = (prevIdx >= 0 && prevIdx < prevModels.length) ? prevModels[prevIdx] : '';
+  var nextModels = qsEditingModels.slice();
+  var nextSelectedIdx = 0;
+  if (nextModels.length > 0) {
+    var followedIdx = prevModel ? nextModels.indexOf(prevModel) : -1;
+    if (followedIdx >= 0) {
+      nextSelectedIdx = followedIdx;
+    } else if (prevIdx >= 0 && prevIdx < nextModels.length) {
+      nextSelectedIdx = prevIdx;
+    } else {
+      nextSelectedIdx = nextModels.length - 1;
+    }
+  }
   var c = {
     name: document.getElementById('qs-name').value,
     order: order,
-    models: qsEditingModels.slice(),
+    models: nextModels,
     disabledModels: qsEditingDisabledModels.slice(),
     disabled: !!existing.disabled,
-    selectedIndex: existing.selectedIndex || 0
+    selectedIndex: nextSelectedIdx
   };
   try {
     await apiPut('/quickslots/' + id, c);
@@ -690,6 +705,7 @@ function renderQuickSlotModelsList() {
     var modelIdEsc = escapeHtml(modelId);
     var pidEsc = escapeHtml(pid);
     var isDisabled = qsEditingDisabledModels.indexOf(fullId) >= 0;
+    var isCombo = fullId.indexOf('/') < 0;
     var note = provider ? findModelNote(provider, modelId) : '';
     var noteAttr = note ? ' data-model-note="' + escapeHtml(note) + '"' : '';
     var hasNoteCls = note ? ' has-model-note' : '';

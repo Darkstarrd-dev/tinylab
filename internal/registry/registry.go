@@ -20,6 +20,7 @@ type Registry struct {
 	// probeRecords holds the latest lightweight probe detail per (provider, model).
 	// Key format is "providerID::modelID". Guarded by stateMu.
 	probeRecords map[string]*state.ProbeRecord
+	route        routeWatchState
 }
 
 // New creates a Registry from the given config.
@@ -110,8 +111,20 @@ func (r *Registry) Reload(cfg *config.Config) {
 	if r.reloadHook != nil {
 		r.reloadHook(cfg)
 	}
+	var changedCombos []string
+	var changedQuickSlots []string
+	if r.config != nil && cfg != nil {
+		changedCombos = diffComboNames(r.config.Combos, cfg.Combos)
+		changedQuickSlots = diffQuickSlotNames(r.config.QuickSlots, cfg.QuickSlots)
+	}
 	r.config = cfg
 	r.reloadStatesLocked()
+	if len(changedCombos) > 0 {
+		r.route.notifyCombo(changedCombos...)
+	}
+	if len(changedQuickSlots) > 0 {
+		r.route.notifyQuickSlot(changedQuickSlots...)
+	}
 }
 
 // SetReloadHook installs a composition-root overlay applied to every freshly

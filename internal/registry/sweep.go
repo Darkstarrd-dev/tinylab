@@ -48,12 +48,19 @@ func (r *Registry) sweepStaleComboModelsLocked() int {
 		comboNames[r.config.Combos[i].Name] = true
 	}
 	removed := 0
+	var changedNames []string
 	for i := range r.config.Combos {
 		kept, n := filterAliveRefs(r.config.Combos[i].Models, r, comboNames)
 		r.config.Combos[i].Models = kept
 		keptD, nD := filterAliveRefs(r.config.Combos[i].DisabledModels, r, comboNames)
 		r.config.Combos[i].DisabledModels = keptD
+		if n+nD > 0 {
+			changedNames = append(changedNames, r.config.Combos[i].Name)
+		}
 		removed += n + nD
+	}
+	if len(changedNames) > 0 {
+		r.route.notifyCombo(changedNames...)
 	}
 	return removed
 }
@@ -64,8 +71,10 @@ func (r *Registry) sweepStaleQuickSlotModelsLocked() int {
 		comboNames[r.config.Combos[i].Name] = true
 	}
 	removed := 0
+	var changedNames []string
 	for i := range r.config.QuickSlots {
 		qs := &r.config.QuickSlots[i]
+		prevIdx := qs.SelectedIndex
 		selModel := ""
 		if qs.SelectedIndex >= 0 && qs.SelectedIndex < len(qs.Models) {
 			selModel = qs.Models[qs.SelectedIndex]
@@ -87,6 +96,12 @@ func (r *Registry) sweepStaleQuickSlotModelsLocked() int {
 		case qs.SelectedIndex >= len(kept):
 			qs.SelectedIndex = len(kept) - 1
 		}
+		if n+nD > 0 || qs.SelectedIndex != prevIdx {
+			changedNames = append(changedNames, qs.Name)
+		}
+	}
+	if len(changedNames) > 0 {
+		r.route.notifyQuickSlot(changedNames...)
 	}
 	return removed
 }
