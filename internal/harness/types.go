@@ -1,7 +1,7 @@
 // Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
 // Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
 // SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
-// Service。72 个工具/端点一一映射，另提供 GET /api/harness/schema
+// Service。77 个工具/端点一一映射，另提供 GET /api/harness/schema
 // 自发现与 MCP Resources。
 //
 // 安全红线（违反即返工）：
@@ -453,7 +453,7 @@ func number(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-// HarnessTools 是 72 个核心工具的元数据表（顺序即文档顺序）。
+// HarnessTools 是 77 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
 	{
 		Name:        "availability_overview",
@@ -703,6 +703,21 @@ var HarnessTools = []ToolMeta{
 		REST: ToolREST{Method: "GET", Path: "/api/harness/monitor/snapshot"},
 	},
 	{
+		Name:        "monitor_clear_usage",
+		Description: "清空 Monitor 内存用量统计环形缓冲（L2 高危审批操作，不可逆）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "DELETE", Path: "/api/harness/monitor/usage"},
+	},
+	{
+		Name:        "monitor_reset_quota",
+		Description: "重置 Key 冷却与配额锁并持久化状态（L2 高危审批操作；provider 与 model 均省略时全量重置）。",
+		InputSchema: obj(map[string]any{
+			"provider": str("可选：仅重置指定 Provider（ID 或名称）"),
+			"model":    str("可选：仅重置指定模型 ID 的冷却锁"),
+		}),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/monitor/reset-quota"},
+	},
+	{
 		Name:        "trace_dates",
 		Description: "列出磁盘 Request Trace 已落盘的日期列表（每日去重请求数、原始行数与文件大小）及保留策略（不含宿主机路径或本地脱敏开关）。",
 		InputSchema: obj(map[string]any{}),
@@ -765,6 +780,29 @@ var HarnessTools = []ToolMeta{
 			"attempt":        integer("仅展开指定第 N 次尝试（0=全部）"),
 		}, "id"),
 		REST: ToolREST{Method: "GET", Path: "/api/harness/traces/{id}"},
+	},
+	{
+		Name:        "trace_clear",
+		Description: "清空全部请求追踪记录（磁盘 Trace 文件与内存 TraceCache，L2 高危审批操作，不可逆；响应绝不暴露宿主机路径）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/traces/clear"},
+	},
+	{
+		Name:        "console_logs_list",
+		Description: "分页读取服务端控制台日志（最新优先；支持 level/q/limit/offset 过滤；强制脱敏所有明文凭据、Bearer/API Key、带密码 URL 与 Cookie）。",
+		InputSchema: obj(map[string]any{
+			"level":  str("日志等级过滤：ALL（默认）| ERROR | WARN | INFO | DEBUG（大小写宽容）"),
+			"q":      str("大小写不敏感关键字过滤（在脱敏后的文本上匹配）"),
+			"limit":  integer("返回条数上限（默认 100，最小 1，最大 500）"),
+			"offset": integer("非负分页偏移（默认 0）"),
+		}),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/console-logs"},
+	},
+	{
+		Name:        "console_logs_clear",
+		Description: "清空服务端控制台日志缓冲（L2 高危审批操作，不可逆）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "DELETE", Path: "/api/harness/console-logs"},
 	},
 	{
 		Name:        "combo_list",
@@ -1158,6 +1196,7 @@ var MCPResources = []ResourceMeta{
 	{URI: "tinylab://traces/recent", Name: "traces-recent", Description: "最近 Trace 列表（JSON，含在途）", MimeType: "application/json"},
 	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON，含 attempts 与 SSE 折叠摘要）", MimeType: "application/json"},
 	{URI: "tinylab://settings", Name: "settings", Description: "系统配置脱敏视图（JSON，不含任何明文凭据）", MimeType: "application/json"},
+	{URI: "tinylab://console/logs", Name: "console-logs", Description: "服务端控制台最近 100 条日志（JSON，强制敏感信息脱敏）", MimeType: "application/json"},
 }
 
 // HarnessSchema 是 GET /api/harness/schema 自发现文档。

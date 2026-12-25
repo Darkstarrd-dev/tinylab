@@ -186,6 +186,8 @@ func classifyHarnessDomain(name string) string {
 		return "models"
 	case strings.HasPrefix(name, "trace_"):
 		return "traces"
+	case strings.HasPrefix(name, "console_"):
+		return "console"
 	case strings.HasPrefix(name, "combo_"):
 		return "combos"
 	case strings.HasPrefix(name, "quickslot_"):

@@ -1,3 +1,9 @@
+## 2026-12-26 — Harness Batch 4 可观测性与运维清理补齐（72→77 工具 / 15→16 资源）
+
+- 新增 `internal/harness/batch4_observability.go` 与 `batch4_observability_test.go`，补齐 Monitor/Traces/Console Logs 剩余 5 个工具与第 16 个只读 MCP Resource：`monitor_clear_usage`（`DELETE /api/harness/monitor/usage`，`L2_HIGH`）、`monitor_reset_quota`（`POST /api/harness/monitor/reset-quota`，`L2_HIGH`，支持全量/按 `provider`/按 `model` 重置与审批前存在性预检）、`trace_clear`（`POST /api/harness/traces/clear`，`L2_HIGH`，同时清理磁盘与内存 `TraceCache` 且响应零泄露宿主机 `logDir` 绝对路径）、`console_logs_list`（`GET /api/harness/console-logs`，`L0_READ`，支持 `level`/`q`/`limit`/`offset` 分页与多层强制敏感信息脱敏）+ `tinylab://console/logs`、`console_logs_clear`（`DELETE /api/harness/console-logs`，`L2_HIGH`）。
+- 抽离复用底层共享清理方法：`internal/registry/state.go::ResetCooldowns`（支持全量/provider/model 细粒度重置）、`internal/api/monitor/register.go::{ClearUsage,ResetQuota}`、`internal/api/trace/register.go::ClearTraces`、`internal/api/console_logs/register.go::{GetLines,ClearLogs}` 与 `internal/harness/trace_store.go::TraceCache.Clear`；在 `internal/api/router.go` 通过 `SetObservabilityCallbacks` 完成全部生产接线（零 nil 回调，位于 `harness.port > 0` 启动之前）。
+- 补齐 `internal/assistant/harness_provider.go` 的 `console` 域映射与单测，同步四处自发现（77 工具 / 16 资源 / 28 错误码）与高危审批总数（27 项）。
+
 ## 2026-12-26 — Harness Batch 3 盲审 1 P0 / 3 P1 / 4 P2 全量修复
 
 - **P0-1 (`settings_update` JSON 大小写降级绕过)**：新增递归 `validateStrictJSONKeys`，拒绝所有与结构体 JSON tag 大小写不精确匹配的键名（如 `Harness`/`Security`/`Proxy`/`Port`/`Server`/`LocalEngines`）及大小写重复键（返回 `422 VALIDATION_ERROR`）；`classifySettingsUpdateRisk` 改为直接以已解码 `settings.SettingsPatch` 非 nil 指针作为唯一风险分级真相源并输出规范 `updatedFields`。

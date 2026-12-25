@@ -398,8 +398,8 @@ func TestApprovalGate_ToolsCountAndMetadataConsistency(t *testing.T) {
 	if err := json.NewDecoder(wSchema.Body).Decode(&schemaEnv); err != nil {
 		t.Fatalf("decode schema failed: %v", err)
 	}
-	if len(schemaEnv.Data.Tools) != 72 {
-		t.Fatalf("expected 72 tools in schema, got %d", len(schemaEnv.Data.Tools))
+	if len(schemaEnv.Data.Tools) != 77 {
+		t.Fatalf("expected 77 tools in schema, got %d", len(schemaEnv.Data.Tools))
 	}
 	if len(schemaEnv.Data.ErrorCodes) != len(ErrCodeStatus) {
 		t.Fatalf("expected %d errorCodes in schema, got %d", len(ErrCodeStatus), len(schemaEnv.Data.ErrorCodes))
@@ -431,8 +431,8 @@ func TestApprovalGate_ToolsCountAndMetadataConsistency(t *testing.T) {
 	if err := json.NewDecoder(wMCP.Body).Decode(&mcpResp); err != nil {
 		t.Fatalf("decode mcp tools/list failed: %v", err)
 	}
-	if len(mcpResp.Result.Tools) != 72 {
-		t.Fatalf("expected 72 tools in mcp tools/list, got %d", len(mcpResp.Result.Tools))
+	if len(mcpResp.Result.Tools) != 77 {
+		t.Fatalf("expected 77 tools in mcp tools/list, got %d", len(mcpResp.Result.Tools))
 	}
 	for _, mt := range mcpResp.Result.Tools {
 		want := ToolRiskProfile(mt.Name)

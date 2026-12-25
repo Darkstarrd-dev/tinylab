@@ -182,16 +182,66 @@ func (r *Registry) RestoreKeyState(providerID, keyID string, s state.KeySnapshot
 // keys immediately available for selection. Does not affect rotation strategy
 // state (LastUsedAt, ConsecCount, RotatedAt) or NIM request counts.
 func (r *Registry) ResetAllCooldowns() {
+	r.ResetCooldowns("", "")
+}
+
+// ResetCooldowns clears cooldown/lock timers scoped by optional providerID and
+// model. Empty providerID and model resets every key; non-empty providerID
+// scopes to that provider's keys; non-empty model scopes to that model lock.
+// Returns the number of key states reset. Lock order: cfgMu.RLock -> stateMu.RLock.
+func (r *Registry) ResetCooldowns(providerID, model string) int {
+	resetKey := func(ks *keystate.KeyRuntimeState) bool {
+		if ks == nil {
+			return false
+		}
+		ks.Lock()
+		defer ks.Unlock()
+		if model == "" {
+			ks.ModelLocks = make(map[string]time.Time)
+			ks.ModelStatus = make(map[string]string)
+			ks.ModelErrors = make(map[string]string)
+			ks.BackoffLevel = 0
+			ks.NIMCooldownLevel = 0
+			ks.NIMLast429Time = time.Time{}
+			return true
+		}
+		delete(ks.ModelLocks, model)
+		delete(ks.ModelStatus, model)
+		delete(ks.ModelErrors, model)
+		if len(ks.ModelLocks) == 0 {
+			ks.BackoffLevel = 0
+			ks.NIMCooldownLevel = 0
+			ks.NIMLast429Time = time.Time{}
+		}
+		return true
+	}
+
+	count := 0
+	if providerID != "" {
+		r.cfgMu.RLock()
+		defer r.cfgMu.RUnlock()
+		r.stateMu.RLock()
+		defer r.stateMu.RUnlock()
+		for _, p := range r.config.Providers {
+			if p.ID != providerID {
+				continue
+			}
+			for _, k := range p.Keys {
+				if resetKey(r.states[stateKey(p.ID, k.ID)]) {
+					count++
+				}
+			}
+			break
+		}
+		return count
+	}
+
 	r.stateMu.RLock()
 	defer r.stateMu.RUnlock()
 	for _, ks := range r.states {
-		ks.Lock()
-		ks.ModelLocks = make(map[string]time.Time)
-		ks.ModelStatus = make(map[string]string)
-		ks.ModelErrors = make(map[string]string)
-		ks.BackoffLevel = 0
-		ks.NIMCooldownLevel = 0
-		ks.NIMLast429Time = time.Time{}
-		ks.Unlock()
+		if resetKey(ks) {
+			count++
+		}
 	}
+	return count
 }

@@ -501,6 +501,13 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			Reload:                settingsHandler.ReloadConfig,
 			Shutdown:              rt.shutdown,
 		})
+		rt.harnessService.SetObservabilityCallbacks(harness.ObservabilityCallbacks{
+			ClearUsage:       monitorHandler.ClearUsage,
+			ResetQuota:       monitorHandler.ResetQuota,
+			ClearTraces:      traceHandler.ClearTraces,
+			ConsoleLogsList:  consoleLogsHandler.GetLines,
+			ConsoleLogsClear: consoleLogsHandler.ClearLogs,
+		})
 	}
 	approvalsHandler := approvals.NewHandler(rt.approvalBroker)
 	petHandler := petapi.NewHandler(apiDeps, rt.petService)

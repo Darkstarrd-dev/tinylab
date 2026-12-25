@@ -29,8 +29,26 @@ func (h *Handler) Register(r chi.Router) {
 	r.Delete("/console-logs", h.clearConsoleLogs)
 }
 
+// GetLines 返回服务端控制台日志环形缓冲的全部行（按时间顺序）。
+func (h *Handler) GetLines() []string {
+	if h.d == nil || h.d.Logger == nil {
+		return nil
+	}
+	return h.d.Logger.AllLines()
+}
+
+// ClearLogs 清空服务端控制台日志缓冲并返回清理前的行数，供 Web UI 与 Harness 共享复用。
+func (h *Handler) ClearLogs() int {
+	if h.d == nil || h.d.Logger == nil {
+		return 0
+	}
+	cleared := len(h.d.Logger.AllLines())
+	h.d.Logger.Clear()
+	return cleared
+}
+
 func (h *Handler) getConsoleLogs(w http.ResponseWriter, r *http.Request) {
-	lines := h.d.Logger.AllLines()
+	lines := h.GetLines()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{
 		"lines": lines,
@@ -95,7 +113,7 @@ func (h *Handler) streamConsoleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) clearConsoleLogs(w http.ResponseWriter, r *http.Request) {
-	h.d.Logger.Clear()
+	h.ClearLogs()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }

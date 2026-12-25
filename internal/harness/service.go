@@ -1,4 +1,4 @@
-// service.go — Harness 单核 Service：72 个工具/REST 端点的共享实现。
+// service.go — Harness 单核 Service：77 个工具/REST 端点的共享实现。
 //
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
@@ -33,7 +33,9 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
+	apimonitor "github.com/tinylab/tinylab/internal/api/monitor"
 	"github.com/tinylab/tinylab/internal/api/settings"
+	apitrace "github.com/tinylab/tinylab/internal/api/trace"
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
@@ -139,6 +141,16 @@ type Deps struct {
 	Reload func() (status int, err error)
 	// Shutdown 触发应用优雅关闭（测试中必须注入 mock 回调，严禁终止真实进程）。
 	Shutdown func()
+	// ClearUsage 清空 Monitor 内存用量环形缓冲（Batch 4）。
+	ClearUsage func() int
+	// ResetQuota 重置冷却与配额锁（Batch 4，支持全量/provider/model）。
+	ResetQuota func(provider, model string) (apimonitor.ResetQuotaResult, int, error)
+	// ClearTraces 清空磁盘 Trace 文件（Batch 4，绝不暴露宿主机路径）。
+	ClearTraces func() (apitrace.ClearTracesResult, bool)
+	// ConsoleLogsList 读取服务端控制台日志行（Batch 4）。
+	ConsoleLogsList func() []string
+	// ConsoleLogsClear 清空服务端控制台日志缓冲（Batch 4）。
+	ConsoleLogsClear func() int
 	// TraceCacheMax 内存 Trace 缓存上限（<=0 用默认）。
 	TraceCacheMax int
 }
@@ -3976,6 +3988,18 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, err
 		}
 		return s.MonitorSnapshot(req)
+	case "monitor_clear_usage":
+		raw, apiErr := marshalMCPArgsStrict(arguments)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return s.MonitorClearUsageApproved(ctx, raw, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "monitor_reset_quota":
+		raw, apiErr := marshalMCPArgsStrict(arguments)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return s.MonitorResetQuotaApproved(ctx, raw, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "trace_dates":
 		return s.TraceDates()
 	case "trace_diagnose":
@@ -4006,6 +4030,28 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, err
 		}
 		return s.TraceGetWithOptions(id, opts)
+	case "trace_clear":
+		raw, apiErr := marshalMCPArgsStrict(arguments)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return s.TraceClearApproved(ctx, raw, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "console_logs_list":
+		raw, apiErr := marshalMCPArgsStrict(arguments)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		var req ConsoleLogsListRequest
+		if apiErr := decodeStrictJSONBytes(raw, &req); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.ConsoleLogsList(req)
+	case "console_logs_clear":
+		raw, apiErr := marshalMCPArgsStrict(arguments)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		return s.ConsoleLogsClearApproved(ctx, raw, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "combo_list":
 		return s.ComboList()
 	case "combo_get":

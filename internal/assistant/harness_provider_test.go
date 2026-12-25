@@ -141,6 +141,22 @@ func TestHarnessProviderCoversAllHarnessTools(t *testing.T) {
 		}
 	}
 
+	// 验证 Batch 4：monitor / traces / console 域与风险分级
+	if sp, ok := byName["console_logs_list"]; !ok || sp.Domain != "console" || sp.Risk != RiskRead || !sp.ReadOnly {
+		t.Fatalf("console_logs_list spec unexpected (want domain=console, risk=read, readOnly=true): %+v", sp)
+	}
+	batch4Destructive := map[string]string{
+		"monitor_clear_usage": "monitor",
+		"monitor_reset_quota": "monitor",
+		"trace_clear":         "traces",
+		"console_logs_clear":  "console",
+	}
+	for tn, wantDomain := range batch4Destructive {
+		if sp, ok := byName[tn]; !ok || sp.Domain != wantDomain || sp.Risk != RiskDestructive || sp.ReadOnly {
+			t.Fatalf("%s spec unexpected (want domain=%s, risk=destructive, readOnly=false): %+v", tn, wantDomain, sp)
+		}
+	}
+
 	resources := p.Resources(context.Background())
 	if len(resources) != len(harness.MCPResources) {
 		t.Fatalf("exposed %d resources, want %d", len(resources), len(harness.MCPResources))

@@ -207,6 +207,16 @@ func NewTraceCache(max int, disk DiskTracer) *TraceCache {
 	}
 }
 
+// Clear 线程安全地清空内存 Trace 缓存，返回被清理的记录条数（不影响活跃 waiters）。
+func (c *TraceCache) Clear() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cleared := len(c.records)
+	c.order = nil
+	c.records = make(map[string]*TraceRecord)
+	return cleared
+}
+
 // OnRequestRecord 实现 proxy.TraceSink：记录入库 + 同 ID 多尝试累积 + callID 等待器投递。
 // 本方法运行在请求路径上，必须无阻塞：channel 全部非阻塞发送。
 func (c *TraceCache) OnRequestRecord(entry usage.Entry, callID string) {

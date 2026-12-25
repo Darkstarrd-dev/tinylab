@@ -95,11 +95,16 @@ func (s *Service) mount(r chi.Router) {
 			r.Post("/probe", s.handleProbe)
 			r.Post("/invoke", s.handleInvoke)
 			r.Get("/monitor/snapshot", s.handleMonitorSnapshot)
+			r.Delete("/monitor/usage", s.handleMonitorClearUsage)
+			r.Post("/monitor/reset-quota", s.handleMonitorResetQuota)
 			r.Get("/traces", s.handleTraceList)
 			r.Get("/traces/dates", s.handleTraceDates)
 			r.Get("/traces/diagnose", s.handleTraceDiagnose)
 			r.Get("/traces/sessions/{sessionKey}", s.handleTraceSession)
+			r.Post("/traces/clear", s.handleTraceClear)
 			r.Get("/traces/{id}", s.handleTraceGet)
+			r.Get("/console-logs", s.handleConsoleLogsList)
+			r.Delete("/console-logs", s.handleConsoleLogsClear)
 			r.Get("/combos", s.handleComboList)
 			r.Post("/combos", s.handleComboCreate)
 			r.Post("/combos/reorder", s.handleComboReorder)
@@ -863,6 +868,9 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"settings":     "GET/PATCH /api/harness/settings（系统配置脱敏读取与动态分级更新）",
 			"auth":         "GET /api/harness/auth/status；POST /api/harness/auth/password（鉴权状态与管理密码配置）",
 			"system":       "POST /api/harness/system/reload|shutdown（配置热重载与优雅关闭）",
+			"monitor":      "GET /api/harness/monitor/snapshot；DELETE /api/harness/monitor/usage；POST /api/harness/monitor/reset-quota（监控快照、用量清空与配额锁重置）",
+			"traces":       "GET /api/harness/traces|dates|diagnose|sessions/{sessionKey}|{id}；POST /api/harness/traces/clear（请求追踪查询、诊断与清空）",
+			"consoleLogs":  "GET/DELETE /api/harness/console-logs（控制台脱敏日志读取与清空）",
 			"invoke":       "POST /api/harness/invoke",
 			"probe":        "POST /api/harness/probe",
 		},

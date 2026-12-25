@@ -4,8 +4,10 @@ package monitor
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -232,10 +234,20 @@ func (h *Handler) getUsageSummary(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(summary)
 }
 
+// ClearUsage 清空内存用量环形缓冲并返回清理前的记录条数，供 Web UI 与 Harness 共享复用。
+func (h *Handler) ClearUsage() int {
+	if h.d == nil || h.d.Usage == nil {
+		return 0
+	}
+	cleared := len(h.d.Usage.All())
+	h.d.Usage.Clear()
+	return cleared
+}
+
 // clearUsage wipes the in-memory usage ring. Kept alongside the other usage
 // endpoints rather than in a separate file because it shares the usage domain.
 func (h *Handler) clearUsage(w http.ResponseWriter, r *http.Request) {
-	h.d.Usage.Clear()
+	h.ClearUsage()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	json.NewEncoder(w).Encode(map[string]any{"ok": true})
@@ -761,14 +773,68 @@ func (h *Handler) getModelKeys(w http.ResponseWriter, r *http.Request) {
 
 // --- Reset Quota ---
 
-func (h *Handler) resetQuota(w http.ResponseWriter, r *http.Request) {
-	h.d.Reg.ResetAllCooldowns()
+// ResetQuotaResult 描述配额与冷却重置的范围和影响统计。
+type ResetQuotaResult struct {
+	Scope      string `json:"scope"`
+	ProviderID string `json:"providerId,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Model      string `json:"model,omitempty"`
+	ResetKeys  int    `json:"resetKeys"`
+}
+
+// ResetQuota 共享重置入口：支持全量、按 provider（ID 或名称）或按 model 重置冷却/配额锁并持久化状态。
+func (h *Handler) ResetQuota(provider, model string) (ResetQuotaResult, int, error) {
+	provider = strings.TrimSpace(provider)
+	model = strings.TrimSpace(model)
+
+	var resolvedID, resolvedName string
+	if provider != "" {
+		found := false
+		for _, p := range h.d.Reg.ListProviders() {
+			if p.ID == provider || p.Name == provider {
+				resolvedID = p.ID
+				resolvedName = p.Name
+				found = true
+				break
+			}
+		}
+		if !found {
+			return ResetQuotaResult{}, http.StatusNotFound, fmt.Errorf("provider %q not found", provider)
+		}
+	}
+
+	resetKeys := h.d.Reg.ResetCooldowns(resolvedID, model)
 	if h.d.StateSaveFn != nil {
 		h.d.StateSaveFn()
 	}
-	if h.d.Logger != nil {
-		h.d.Logger.Info("all cooldowns and quota locks reset via API")
+
+	scope := "all"
+	switch {
+	case resolvedID != "" && model != "":
+		scope = "provider+model"
+	case resolvedID != "":
+		scope = "provider"
+	case model != "":
+		scope = "model"
 	}
+	if h.d.Logger != nil {
+		if scope == "all" {
+			h.d.Logger.Info("all cooldowns and quota locks reset via API")
+		} else {
+			h.d.Logger.Info("cooldowns and quota locks reset via API (scope=%s, provider=%s, model=%s, keys=%d)", scope, resolvedID, model, resetKeys)
+		}
+	}
+	return ResetQuotaResult{
+		Scope:      scope,
+		ProviderID: resolvedID,
+		Provider:   resolvedName,
+		Model:      model,
+		ResetKeys:  resetKeys,
+	}, http.StatusOK, nil
+}
+
+func (h *Handler) resetQuota(w http.ResponseWriter, r *http.Request) {
+	_, _, _ = h.ResetQuota("", "")
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }

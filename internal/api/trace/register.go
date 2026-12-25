@@ -809,24 +809,25 @@ func writeReqEnvelope(w http.ResponseWriter, reqID string, page [][]byte, trunca
 	io.WriteString(w, "}")
 }
 
-// clearTraces wipes all trace data (index-*.jsonl files and every file under
-// req/) from the traces directory. It keeps the directory structure so
-// in-flight and future writes continue to work. Tracing must be stopped or
-// allowed to race-best-effort with new writes. Returns the count of removed
-// files and their total size in bytes.
-func (h *Handler) clearTraces(w http.ResponseWriter, r *http.Request) {
-	if h.d.ProxyHandler != nil {
-		h.d.ProxyHandler.FlushTraces()
-		h.d.ProxyHandler.ClearAttemptCounters()
+// ClearTracesResult 描述磁盘 Trace 清理统计（绝不含宿主机目录路径）。
+type ClearTracesResult struct {
+	ClearedFiles int   `json:"clearedFiles"`
+	ClearedBytes int64 `json:"clearedBytes"`
+}
+
+// ClearTraces 清空全部磁盘 Trace 文件（index-*.jsonl 与 req/*）并刷新内存缓冲，
+// 保留目录结构供后续写入。返回清理统计与磁盘目录是否已配置标志（绝不返回宿主机路径）。
+func (h *Handler) ClearTraces() (ClearTracesResult, bool) {
+	if h.d == nil || h.d.ProxyHandler == nil {
+		return ClearTracesResult{}, false
 	}
+	h.d.ProxyHandler.FlushTraces()
+	h.d.ProxyHandler.ClearAttemptCounters()
 	tracesDir := h.d.ProxyHandler.TracesDir()
-	w.Header().Set("Content-Type", "application/json")
 	if tracesDir == "" {
-		apibase.WriteAPIError(w, http.StatusNotFound, "tracing not configured")
-		return
+		return ClearTracesResult{}, false
 	}
-	var clearedFiles int
-	var clearedBytes int64
+	var res ClearTracesResult
 	// Remove top-level index-*.jsonl files.
 	if entries, err := os.ReadDir(tracesDir); err == nil {
 		for _, e := range entries {
@@ -838,10 +839,10 @@ func (h *Handler) clearTraces(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if info, err := e.Info(); err == nil {
-				clearedBytes += info.Size()
+				res.ClearedBytes += info.Size()
 			}
 			if os.Remove(filepath.Join(tracesDir, name)) == nil {
-				clearedFiles++
+				res.ClearedFiles++
 			}
 		}
 	}
@@ -853,15 +854,30 @@ func (h *Handler) clearTraces(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if info, err := e.Info(); err == nil {
-				clearedBytes += info.Size()
+				res.ClearedBytes += info.Size()
 			}
 			if os.Remove(filepath.Join(reqDir, e.Name())) == nil {
-				clearedFiles++
+				res.ClearedFiles++
 			}
 		}
 	}
+	return res, true
+}
+
+// clearTraces wipes all trace data (index-*.jsonl files and every file under
+// req/) from the traces directory. It keeps the directory structure so
+// in-flight and future writes continue to work. Tracing must be stopped or
+// allowed to race-best-effort with new writes. Returns the count of removed
+// files and their total size in bytes.
+func (h *Handler) clearTraces(w http.ResponseWriter, r *http.Request) {
+	res, configured := h.ClearTraces()
+	w.Header().Set("Content-Type", "application/json")
+	if !configured {
+		apibase.WriteAPIError(w, http.StatusNotFound, "tracing not configured")
+		return
+	}
 	json.NewEncoder(w).Encode(map[string]any{
-		"clearedFiles": clearedFiles,
-		"clearedBytes": clearedBytes,
+		"clearedFiles": res.ClearedFiles,
+		"clearedBytes": res.ClearedBytes,
 	})
 }

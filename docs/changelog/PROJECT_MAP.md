@@ -1,3 +1,7 @@
+## 2026-12-26 — Harness Batch 4 可观测性与运维清理补齐（72→77 工具 / 15→16 资源）
+
+- 新增 `internal/harness/batch4_observability.go`/`batch4_observability_test.go`，扩展 `internal/registry/state.go::ResetCooldowns`、`internal/api/{monitor,trace,console_logs}/register.go` 共享方法、`internal/harness/trace_store.go::TraceCache.Clear`、`internal/api/router.go::SetObservabilityCallbacks` 与 `internal/assistant/harness_provider.go`（`console` 域映射），并同步 `docs/harness-architecture.md` 与 `PROJECT_MAP.md` §13s（77 工具 / 16 资源 / 28 错误码 / 27 项审批）。详见 `docs/changelog/harness-architecture.md` 同日记录。
+
 ## 2026-12-26 — Harness Batch 3 盲审 1 P0 / 3 P1 / 4 P2 全量修复
 
 - 修复 `internal/harness/`（`batch3_system.go`/`batch3_system_test.go`/`approval_gate.go`/`service.go`/`types.go`）、`internal/api/settings/register.go`（导出 `PrecheckSettingsPatch`）与 `internal/api/router.go`（接线 `SettingsPrecheck`），并同步 `docs/harness-architecture.md` §9 与 `PROJECT_MAP.md` §13s 完整 15 资源枚举，详见 `docs/changelog/harness-architecture.md` 同日记录。
