@@ -490,6 +490,17 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	if rt.harnessService != nil && rt.harnessService.ApprovalBroker() == nil {
 		rt.harnessService.SetApprovalBroker(rt.approvalBroker)
 	}
+	if rt.harnessService != nil {
+		rt.harnessService.SetSystemCallbacks(harness.SystemCallbacks{
+			SettingsGet: settingsHandler.BuildSettingsMap,
+			SettingsUpdate: func(patch settings.SettingsPatch) (*settings.ApplyResult, int, error) {
+				return settingsHandler.ApplySettingsPatch(patch, "harness", nil)
+			},
+			AuthPasswordConfigure: authHandler.ConfigurePassword,
+			Reload:                settingsHandler.ReloadConfig,
+			Shutdown:              rt.shutdown,
+		})
+	}
 	approvalsHandler := approvals.NewHandler(rt.approvalBroker)
 	petHandler := petapi.NewHandler(apiDeps, rt.petService)
 

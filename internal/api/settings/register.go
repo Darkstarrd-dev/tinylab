@@ -43,10 +43,12 @@ func (h *Handler) Register(r chi.Router) {
 
 // --- Settings / Lifecycle ---
 
-func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
+// BuildSettingsMap constructs the full Web UI settings payload from the live
+// registry and runtime atomics. Harness wraps this same source with stricter
+// redaction so both surfaces never drift.
+func (h *Handler) BuildSettingsMap() map[string]any {
 	cfg := h.d.Reg.Config()
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{
+	return map[string]any{
 		"configDir":          filepath.Dir(h.d.ConfigPath),
 		"port":               cfg.Port,
 		"consoleLogMaxLines": cfg.ConsoleLogMaxLines,
@@ -100,83 +102,123 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 		"localEngines": map[string]any{
 			"enabled": cfg.LocalEngines.Enabled,
 		},
-	})
+	}
 }
 
-func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
-	var updates struct {
-		Port               *int           `json:"port"`
-		ConsoleLogMaxLines *int           `json:"consoleLogMaxLines"`
-		UsageRingSize      *int           `json:"usageRingSize"`
-		Rotation           *rotationPatch `json:"rotation"`
-		EnablePlayground   *bool          `json:"enablePlayground"`
-		QuickSlotOnly      *bool          `json:"quickSlotOnly"`
-		DebugMode          *bool          `json:"debugMode"`
-		Trace              *struct {
-			Enabled         *bool   `json:"enabled"`
-			RetainDays      *int    `json:"retainDays"`
-			MaxDiskMB       *int    `json:"maxDiskMB"`
-			LogDir          *string `json:"logDir"`
-			RedactSensitive *bool   `json:"redactSensitive"`
-		} `json:"trace"`
-		Proxy    *config.ProxyConfig  `json:"proxy"`
-		Server   *config.ServerConfig `json:"server"`
-		Download *struct {
-			YtDlpPath           *string `json:"ytDlpPath"`
-			FfmpegPath          *string `json:"ffmpegPath"`
-			DefaultDir          *string `json:"defaultDir"`
-			UseProxy            *bool   `json:"useProxy"`
-			BrowserCookies      *string `json:"browserCookies"`
-			CookiesPath         *string `json:"cookiesPath"`
-			ConcurrentFragments *int    `json:"concurrentFragments"`
-			MaxConcurrent       *int    `json:"maxConcurrent"`
-		} `json:"download"`
-		Shortcuts *config.ShortcutsConfig `json:"shortcuts"`
-		Security  *struct {
-			PasswordEnabled *bool  `json:"passwordEnabled"`
-			Password        string `json:"password"`
-		} `json:"security"`
-		AnySearch *struct {
-			APIKey     *string `json:"apiKey"`
-			MaxResults *int    `json:"maxResults"`
-		} `json:"anySearch"`
-		Theme          *config.ThemeConfig  `json:"theme"`
-		ImageSaveDir   *string              `json:"imageSaveDir"`
-		DocDir         *string              `json:"docDir"`
-		GamesDir       *string              `json:"gamesDir"`
-		MusicDir       *string              `json:"musicDir"`
-		StoryDir       *string              `json:"storyDir"`
-		Archive        *archivePatch        `json:"archive"`
-		Assistant      *assistantPatch      `json:"assistant"`
-		Pet            *petPatch            `json:"pet"`
-		GalleryExclude *galleryExcludePatch `json:"galleryExclude"`
-		Harness        *harnessPatch        `json:"harness"`
-		LocalEngines   *struct {
-			Enabled *bool `json:"enabled"`
-		} `json:"localEngines"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
-		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
+func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(h.BuildSettingsMap())
+}
 
+// SettingsPatch is the presence-aware partial update payload shared by
+// PATCH /api/settings and the Harness settings_update tool.
+type SettingsPatch struct {
+	Port               *int                 `json:"port"`
+	ConsoleLogMaxLines *int                 `json:"consoleLogMaxLines"`
+	UsageRingSize      *int                 `json:"usageRingSize"`
+	Rotation           *RotationPatch       `json:"rotation"`
+	EnablePlayground   *bool                `json:"enablePlayground"`
+	QuickSlotOnly      *bool                `json:"quickSlotOnly"`
+	DebugMode          *bool                `json:"debugMode"`
+	Trace              *TracePatch          `json:"trace"`
+	Proxy              *config.ProxyConfig  `json:"proxy"`
+	Server             *config.ServerConfig `json:"server"`
+	Download           *DownloadPatch       `json:"download"`
+	Shortcuts          *config.ShortcutsConfig `json:"shortcuts"`
+	Security           *SecurityPatch       `json:"security"`
+	AnySearch          *AnySearchPatch      `json:"anySearch"`
+	Theme              *config.ThemeConfig  `json:"theme"`
+	ImageSaveDir       *string              `json:"imageSaveDir"`
+	DocDir             *string              `json:"docDir"`
+	GamesDir           *string              `json:"gamesDir"`
+	MusicDir           *string              `json:"musicDir"`
+	StoryDir           *string              `json:"storyDir"`
+	Archive            *ArchivePatch        `json:"archive"`
+	Assistant          *AssistantPatch      `json:"assistant"`
+	Pet                *PetPatch            `json:"pet"`
+	GalleryExclude     *GalleryExcludePatch `json:"galleryExclude"`
+	Harness            *HarnessPatch        `json:"harness"`
+	LocalEngines       *LocalEnginesPatch   `json:"localEngines"`
+}
+
+// TracePatch carries presence-aware trace fields.
+type TracePatch struct {
+	Enabled         *bool   `json:"enabled"`
+	RetainDays      *int    `json:"retainDays"`
+	MaxDiskMB       *int    `json:"maxDiskMB"`
+	LogDir          *string `json:"logDir"`
+	RedactSensitive *bool   `json:"redactSensitive"`
+}
+
+// DownloadPatch carries presence-aware download fields.
+type DownloadPatch struct {
+	YtDlpPath           *string `json:"ytDlpPath"`
+	FfmpegPath          *string `json:"ffmpegPath"`
+	DefaultDir          *string `json:"defaultDir"`
+	UseProxy            *bool   `json:"useProxy"`
+	BrowserCookies      *string `json:"browserCookies"`
+	CookiesPath         *string `json:"cookiesPath"`
+	ConcurrentFragments *int    `json:"concurrentFragments"`
+	MaxConcurrent       *int    `json:"maxConcurrent"`
+}
+
+// SecurityPatch carries presence-aware security fields.
+type SecurityPatch struct {
+	PasswordEnabled *bool  `json:"passwordEnabled"`
+	Password        string `json:"password"`
+}
+
+// AnySearchPatch carries presence-aware AnySearch fields.
+type AnySearchPatch struct {
+	APIKey     *string `json:"apiKey"`
+	MaxResults *int    `json:"maxResults"`
+}
+
+// LocalEnginesPatch carries presence-aware localEngines fields.
+type LocalEnginesPatch struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// ApplyResult summarizes side effects produced by ApplySettingsPatch.
+type ApplyResult struct {
+	Restart      bool
+	Port         int
+	NewCSRFToken string
+}
+
+// ApplySettingsPatch validates, persists, and hot-applies a partial settings
+// update. When w is non-nil and password protection is enabled/changed, a fresh
+// Web UI session cookie and bound CSRF token are issued for the caller; when w
+// is nil (e.g. Harness), existing Web UI sessions are cleared without issuing a
+// cookie.
+func (h *Handler) ApplySettingsPatch(updates SettingsPatch, remoteAddr string, w http.ResponseWriter) (*ApplyResult, int, error) {
 	cfg := h.d.Reg.Config()
 	portChanged := false
 	serverChanged := false
 	if updates.Port != nil {
 		newPort := *updates.Port
 		if newPort < 1 || newPort > 65535 {
-			apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid port number: %d", newPort))
-			return
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid port number: %d", newPort)
 		}
 		if newPort != cfg.Port {
 			if err := apibase.CheckPortAvailable(newPort); err != nil {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("port %d is not available: %v", newPort, err))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("port %d is not available: %v", newPort, err)
 			}
 			portChanged = true
 		}
 		cfg.Port = newPort
+	}
+	if updates.ConsoleLogMaxLines != nil {
+		if *updates.ConsoleLogMaxLines < 1 {
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid consoleLogMaxLines: %d (must be >= 1)", *updates.ConsoleLogMaxLines)
+		}
+		cfg.ConsoleLogMaxLines = *updates.ConsoleLogMaxLines
+	}
+	if updates.UsageRingSize != nil {
+		if *updates.UsageRingSize < 1 {
+			return nil, http.StatusBadRequest, fmt.Errorf("invalid usageRingSize: %d (must be >= 1)", *updates.UsageRingSize)
+		}
+		cfg.UsageRingSize = *updates.UsageRingSize
 	}
 
 	if updates.ImageSaveDir != nil {
@@ -193,12 +235,10 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 			// Must stay within configDir (or its Musics default) to prevent write-to-root.
 			allowedRoot, err := filepath.Abs(configDir)
 			if err != nil {
-				apibase.WriteAPIError(w, http.StatusInternalServerError, "resolve config dir failed")
-				return
+				return nil, http.StatusInternalServerError, fmt.Errorf("resolve config dir failed")
 			}
 			if _, err := fsutil.PathGuard(allowedRoot, resolved); err != nil {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("musicDir must be inside config directory: %v", err))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("musicDir must be inside config directory: %v", err)
 			}
 		}
 		cfg.MusicDir = proposed
@@ -210,12 +250,10 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 			resolved := config.ResolveStoryDir(proposed, configDir)
 			allowedRoot, err := filepath.Abs(configDir)
 			if err != nil {
-				apibase.WriteAPIError(w, http.StatusInternalServerError, "resolve config dir failed")
-				return
+				return nil, http.StatusInternalServerError, fmt.Errorf("resolve config dir failed")
 			}
 			if _, err := fsutil.PathGuard(allowedRoot, resolved); err != nil {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("storyDir must be inside config directory: %v", err))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("storyDir must be inside config directory: %v", err)
 			}
 		}
 		cfg.StoryDir = proposed
@@ -253,8 +291,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if updates.Security != nil {
 		if updates.Security.PasswordEnabled != nil && *updates.Security.PasswordEnabled {
 			if updates.Security.Password == "" && cfg.Security.PasswordEncrypted == "" {
-				apibase.WriteAPIError(w, http.StatusBadRequest, "cannot enable password protection without setting a password")
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("cannot enable password protection without setting a password")
 			}
 			cfg.Security.PasswordEnabled = true
 		} else if updates.Security.PasswordEnabled != nil && !*updates.Security.PasswordEnabled {
@@ -265,13 +302,11 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Security.Password != "" {
 			key, err := config.GenerateKey()
 			if err != nil {
-				apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to generate encryption key")
-				return
+				return nil, http.StatusInternalServerError, fmt.Errorf("failed to generate encryption key")
 			}
 			encrypted, err := config.Encrypt(key, updates.Security.Password)
 			if err != nil {
-				apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to encrypt password")
-				return
+				return nil, http.StatusInternalServerError, fmt.Errorf("failed to encrypt password")
 			}
 			cfg.Security.EncryptionKey = key
 			cfg.Security.PasswordEncrypted = encrypted
@@ -280,8 +315,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if updates.Proxy != nil {
 		if err := validateProxyConfig(*updates.Proxy); err != nil {
-			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
-			return
+			return nil, http.StatusBadRequest, err
 		}
 		// P1-06b: proxy PATCH is partial-merge (per-key) so unrelated proxy fields aren't wiped
 		merged := cfg.Proxy
@@ -311,8 +345,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Download.YtDlpPath != nil {
 			if *updates.Download.YtDlpPath != "" {
 				if _, err := procutil.ValidateExecutable(*updates.Download.YtDlpPath); err != nil {
-					apibase.WriteAPIError(w, http.StatusBadRequest, "invalid ytDlpPath: "+err.Error())
-					return
+					return nil, http.StatusBadRequest, fmt.Errorf("invalid ytDlpPath: %s", err.Error())
 				}
 			}
 			cfg.Download.YtDlpPath = *updates.Download.YtDlpPath
@@ -320,8 +353,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Download.FfmpegPath != nil {
 			if *updates.Download.FfmpegPath != "" {
 				if _, err := procutil.ValidateExecutable(*updates.Download.FfmpegPath); err != nil {
-					apibase.WriteAPIError(w, http.StatusBadRequest, "invalid ffmpegPath: "+err.Error())
-					return
+					return nil, http.StatusBadRequest, fmt.Errorf("invalid ffmpegPath: %s", err.Error())
 				}
 			}
 			cfg.Download.FfmpegPath = *updates.Download.FfmpegPath
@@ -381,16 +413,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if updates.GalleryExclude != nil {
 		if err := validateGalleryExcludePatch(updates.GalleryExclude); err != nil {
-			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
-			return
+			return nil, http.StatusBadRequest, err
 		}
 		applyGalleryExcludeUpdates(&cfg, updates.GalleryExclude)
-	}
-	if updates.ImageSaveDir != nil {
-		cfg.ImageSaveDir = *updates.ImageSaveDir
-	}
-	if updates.DocDir != nil {
-		cfg.DocDir = *updates.DocDir
 	}
 	if updates.GamesDir != nil {
 		oldResolved := config.ResolveGamesDir(cfg.GamesDir, filepath.Dir(h.d.ConfigPath))
@@ -441,8 +466,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Harness.Port != nil {
 			p := *updates.Harness.Port
 			if p < 0 || p > 65535 {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness port: %d", p))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("invalid harness port: %d", p)
 			}
 			cfg.Harness.Port = p
 			harnessChanged = true
@@ -458,8 +482,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Harness.MaxInvokeBodyMB != nil {
 			v := *updates.Harness.MaxInvokeBodyMB
 			if v < 1 || v > 64 {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness.maxInvokeBodyMB: %d (1-64)", v))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("invalid harness.maxInvokeBodyMB: %d (1-64)", v)
 			}
 			cfg.Harness.MaxInvokeBodyMB = v
 			harnessChanged = true
@@ -467,8 +490,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Harness.MaxConcurrency != nil {
 			v := *updates.Harness.MaxConcurrency
 			if v < 1 || v > 64 {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness.maxConcurrency: %d (1-64)", v))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("invalid harness.maxConcurrency: %d (1-64)", v)
 			}
 			cfg.Harness.MaxConcurrency = v
 			harnessChanged = true
@@ -476,8 +498,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		if updates.Harness.StreamTimeoutSec != nil {
 			v := *updates.Harness.StreamTimeoutSec
 			if v < 1 || v > 300 {
-				apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("invalid harness.streamTimeoutSec: %d (1-300)", v))
-				return
+				return nil, http.StatusBadRequest, fmt.Errorf("invalid harness.streamTimeoutSec: %d (1-300)", v)
 			}
 			cfg.Harness.StreamTimeoutSec = v
 			harnessChanged = true
@@ -491,8 +512,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
-		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
-		return
+		return nil, http.StatusInternalServerError, fmt.Errorf("failed to save config")
 	}
 	h.convergeRuntime(cfg)
 	// 把合并后的 harness 配置推给运行中的 Harness Service（token/readOnly/
@@ -517,55 +537,63 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		passwordChanged := justEnabled || passwordSet
 		if passwordChanged {
 			auth.SessionStore.ClearAll()
-			if token, csrf, err := auth.SessionStore.NewSession(r.RemoteAddr); err == nil {
-				newCSRFToken = csrf
-				auth.SetSessionCookie(w, token)
+			if w != nil {
+				if token, csrf, err := auth.SessionStore.NewSession(remoteAddr); err == nil {
+					newCSRFToken = csrf
+					auth.SetSessionCookie(w, token)
+				}
 			}
+		} else if updates.Security.PasswordEnabled != nil && !*updates.Security.PasswordEnabled {
+			auth.SessionStore.ClearAll()
 		}
 	}
 
-	if portChanged && h.d.RestartFn != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"ok":        true,
-			"restart":   true,
-			"port":      cfg.Port,
-			"csrfToken": newCSRFToken,
-		})
+	res := &ApplyResult{
+		Restart:      (portChanged || serverChanged) && h.d.RestartFn != nil,
+		Port:         cfg.Port,
+		NewCSRFToken: newCSRFToken,
+	}
+	if res.Restart {
 		newAddr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
 		go func() {
 			time.Sleep(300 * time.Millisecond)
 			h.d.RestartFn(newAddr)
 		}()
-		return
 	}
-
-	if serverChanged && !portChanged && h.d.RestartFn != nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
-			"ok":        true,
-			"restart":   true,
-			"port":      cfg.Port,
-			"csrfToken": newCSRFToken,
-		})
-		newAddr := fmt.Sprintf("127.0.0.1:%d", cfg.Port)
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			h.d.RestartFn(newAddr)
-		}()
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"ok": true, "csrfToken": newCSRFToken})
+	return res, http.StatusOK, nil
 }
 
-// rotationPatch carries the presence-aware rotation fields accepted by the
+func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
+	var updates SettingsPatch
+	if err := json.NewDecoder(r.Body).Decode(&updates); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	res, status, err := h.ApplySettingsPatch(updates, r.RemoteAddr, w)
+	if err != nil {
+		apibase.WriteAPIError(w, status, err.Error())
+		return
+	}
+	if res.Restart {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"ok":        true,
+			"restart":   true,
+			"port":      res.Port,
+			"csrfToken": res.NewCSRFToken,
+		})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{"ok": true, "csrfToken": res.NewCSRFToken})
+}
+
+// RotationPatch carries the presence-aware rotation fields accepted by the
 // settings PATCH endpoint. Pointer fields distinguish "field not sent" from
 // "zero value", so a partial update can never wipe RotationConfig fields the
 // frontend does not manage (StatePersist / StatePath are runtime-managed by
 // the app and must survive any rotation PATCH).
-type rotationPatch struct {
+type RotationPatch struct {
 	Strategy      *string `json:"strategy"`
 	StickyLimit   *int    `json:"stickyLimit"`
 	MaxRetries    *int    `json:"maxRetries"`
@@ -573,10 +601,12 @@ type rotationPatch struct {
 	BackoffMaxSec *int    `json:"backoffMaxSec"`
 }
 
-// harnessPatch carries the presence-aware harness fields accepted by the
+type rotationPatch = RotationPatch
+
+// HarnessPatch carries the presence-aware harness fields accepted by the
 // settings PATCH endpoint. Pointer fields distinguish "field not sent" from
 // "zero value". Token 为空字符串 = 清除；写入后 GET 仅回显 hasToken 布尔。
-type harnessPatch struct {
+type HarnessPatch struct {
 	Port             *int    `json:"port"`
 	Token            *string `json:"token"`
 	ReadOnly         *bool   `json:"readOnly"`
@@ -584,6 +614,8 @@ type harnessPatch struct {
 	MaxConcurrency   *int    `json:"maxConcurrency"`
 	StreamTimeoutSec *int    `json:"streamTimeoutSec"`
 }
+
+type harnessPatch = HarnessPatch
 
 // applyRotationUpdates merges the presence-aware patch into cfg.Rotation.
 // Fields absent from the patch (nil pointer) are left untouched.
@@ -700,18 +732,20 @@ func applyThemeUpdates(cfg *config.Config, patch *config.ThemeConfig) {
 	}
 }
 
-// archivePatch carries the presence-aware archive fields accepted by the
+// ArchivePatch carries the presence-aware archive fields accepted by the
 // settings PATCH endpoint. Pointer fields distinguish "field not sent" from
 // "explicitly cleared", so a partial update can never wipe fields the
 // frontend does not manage, while an empty string is honored as an explicit
 // clear back to environment/PATH tool resolution.
-type archivePatch struct {
+type ArchivePatch struct {
 	SevenZipPath *string `json:"sevenZipPath"`
 	RarPath      *string `json:"rarPath"`
 	TempDir      *string `json:"tempDir"`
 }
 
-func applyArchiveUpdates(cfg *config.Config, patch *archivePatch) {
+type archivePatch = ArchivePatch
+
+func applyArchiveUpdates(cfg *config.Config, patch *ArchivePatch) {
 	if patch == nil {
 		return
 	}
@@ -726,15 +760,17 @@ func applyArchiveUpdates(cfg *config.Config, patch *archivePatch) {
 	}
 }
 
-// galleryExcludePatch carries the presence-aware Gallery exclude settings
+// GalleryExcludePatch carries the presence-aware Gallery exclude settings
 // accepted by PATCH /api/settings so toggling enabled never wipes scope/count.
-type galleryExcludePatch struct {
+type GalleryExcludePatch struct {
 	Enabled *bool   `json:"enabled"`
 	Scope   *string `json:"scope"`
 	Count   *int    `json:"count"`
 }
 
-func validateGalleryExcludePatch(patch *galleryExcludePatch) error {
+type galleryExcludePatch = GalleryExcludePatch
+
+func validateGalleryExcludePatch(patch *GalleryExcludePatch) error {
 	if patch == nil {
 		return nil
 	}
@@ -754,7 +790,7 @@ func validateGalleryExcludePatch(patch *galleryExcludePatch) error {
 	return nil
 }
 
-func applyGalleryExcludeUpdates(cfg *config.Config, patch *galleryExcludePatch) {
+func applyGalleryExcludeUpdates(cfg *config.Config, patch *GalleryExcludePatch) {
 	if patch == nil {
 		return
 	}
@@ -770,8 +806,8 @@ func applyGalleryExcludeUpdates(cfg *config.Config, patch *galleryExcludePatch) 
 	config.FinalizeGalleryExcludeConfig(&cfg.GalleryExclude)
 }
 
-// assistantPatch is a presence-aware partial update for AssistantConfig.
-type assistantPatch struct {
+// AssistantPatch is a presence-aware partial update for AssistantConfig.
+type AssistantPatch struct {
 	ExposureStrategy *string                   `json:"exposureStrategy"`
 	ApprovalPolicy   *string                   `json:"approvalPolicy"`
 	MaxSteps         *int                      `json:"maxSteps"`
@@ -779,7 +815,9 @@ type assistantPatch struct {
 	Presets          *[]config.AssistantPreset `json:"presets"`
 }
 
-func applyAssistantUpdates(cfg *config.Config, patch *assistantPatch) {
+type assistantPatch = AssistantPatch
+
+func applyAssistantUpdates(cfg *config.Config, patch *AssistantPatch) {
 	if patch == nil {
 		return
 	}
@@ -800,9 +838,9 @@ func applyAssistantUpdates(cfg *config.Config, patch *assistantPatch) {
 	}
 }
 
-// petPatch is a presence-aware partial update for PetConfig so partial PATCHes
+// PetPatch is a presence-aware partial update for PetConfig so partial PATCHes
 // never wipe CustomPets or unrelated fields.
-type petPatch struct {
+type PetPatch struct {
 	Enabled       *bool             `json:"enabled"`
 	Visible       *bool             `json:"visible"`
 	OutsideWindow *bool             `json:"outsideWindow"`
@@ -812,7 +850,9 @@ type petPatch struct {
 	ClearAnchor   *bool             `json:"clearAnchor"`
 }
 
-func applyPetUpdates(cfg *config.Config, patch *petPatch) {
+type petPatch = PetPatch
+
+func applyPetUpdates(cfg *config.Config, patch *PetPatch) {
 	if patch == nil {
 		return
 	}
@@ -893,23 +933,38 @@ func copyGameDirFallback(src, dst string) error {
 	return nil
 }
 
-func (h *Handler) reload(w http.ResponseWriter, r *http.Request) {
+// ReloadConfig loads config.yaml from disk, validates it, reloads the
+// Registry, and converges every runtime component (including Harness and
+// LocalEngines hooks when wired).
+func (h *Handler) ReloadConfig() (int, error) {
 	cfg, err := config.Load(h.d.ConfigPath)
 	if err != nil {
-		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to reload config")
-		return
+		return http.StatusInternalServerError, fmt.Errorf("failed to reload config")
 	}
 	// Validate the parts that can be refused before applying anything, so a
 	// bad file cannot leave the registry reloaded but the runtime divergent.
 	if err := validateProxyConfig(cfg.Proxy); err != nil {
-		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid proxy config in file: "+err.Error())
-		return
+		return http.StatusBadRequest, fmt.Errorf("invalid proxy config in file: %s", err.Error())
 	}
 	h.d.Reg.Reload(cfg)
 	// Same convergence function as the settings PATCH: proxy, trace dir and
 	// logging flag, server timeouts, rotation settings, download manager and
 	// archive runner all follow the reloaded config (E-1).
 	h.convergeRuntime(*cfg)
+	if h.d.HarnessFn != nil {
+		h.d.HarnessFn(cfg.Harness)
+	}
+	if h.d.LocalEnginesFn != nil {
+		h.d.LocalEnginesFn(cfg.LocalEngines)
+	}
+	return http.StatusOK, nil
+}
+
+func (h *Handler) reload(w http.ResponseWriter, r *http.Request) {
+	if status, err := h.ReloadConfig(); err != nil {
+		apibase.WriteAPIError(w, status, err.Error())
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }

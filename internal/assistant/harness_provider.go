@@ -194,6 +194,12 @@ func classifyHarnessDomain(name string) string {
 		return "engines"
 	case strings.HasPrefix(name, "approval_"):
 		return "approvals"
+	case strings.HasPrefix(name, "settings_"):
+		return "settings"
+	case strings.HasPrefix(name, "auth_"):
+		return "auth"
+	case strings.HasPrefix(name, "system_"):
+		return "system"
 	default:
 		return "general"
 	}

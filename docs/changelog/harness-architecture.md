@@ -1,3 +1,10 @@
+## 2026-12-25 — Harness Batch 3 系统配置、鉴权管理与进程生命周期控制（66→72 工具 / 14→15 资源）
+
+- 新增 `internal/harness/batch3_system.go` 与 `batch3_system_test.go`，补齐 6 个工具与 1 个只读资源：`settings_get`（`GET /api/harness/settings` + `tinylab://settings`）、`settings_update`（`PATCH /api/harness/settings`，动态 L1/L2/L3 + 严格拒绝未知字段 + 防只读自解锁）、`auth_status`（`GET /api/harness/auth/status`）、`auth_password_configure`（`POST /api/harness/auth/password`，`L3_CRITICAL`）、`system_reload`（`POST /api/harness/system/reload`，`L2_HIGH`）、`system_shutdown`（`POST /api/harness/system/shutdown`，`L3_CRITICAL` 先返成功再延迟异步退出）。
+- 严格脱敏与防旁路：`settings_get`/`tinylab://settings` 与 `ArgsPreview` 绝不回显密码、密文/哈希、`encryptionKey`、`harness.token`（仅返回 `hasToken`/`tokenMasked`/`tokenFingerprint`）、代理 URL 密码或嵌套敏感键，并保持 `trace.redactSensitive` 对 Harness 读面与 `/api/harness/schema` 不可见；`approval_gate.go::SanitizeArgsPreview` 同步集成 URL 密码脱敏；所有 4 个写/控制操作在进入审批弹窗前均经 `checkWrite()` 拦截返回 `403 READ_ONLY_MODE`。
+- 抽离复用 `internal/api/settings`（`BuildSettingsMap`/`ApplySettingsPatch`/`ReloadConfig` 并补全 `consoleLogMaxLines`/`usageRingSize` 赋值与 `reload` 收敛 `HarnessFn`/`LocalEnginesFn`）与 `internal/api/auth`（`ConfigurePassword`）；在 `internal/app/app.go` 与 `internal/api/router.go` 完成全部生产依赖注入并将次级 harness 监听延后至 `Routes()` 完成之后。
+- 更新 `internal/assistant/harness_provider.go` 域映射（`settings`/`auth`/`system`）与 `harness_provider_test.go` 风险分类守卫；修正上轮 §5 J 高危审批总数文案偏差（Batch 2 实际 19 项 → Batch 3 精确 **23 项**）。
+
 ## 2026-12-25 — Harness Batch 2 盲审 P0/P1/P2 全量修复
 
 - **P0-1 (`provider_validate`)**：`toolRiskTable` 调整为 `L1_LOW` + `DynamicRisk: true`（同步从 `internal/assistant` 脱离 `RiskRead`）；新增 `ProviderValidateApproved` 统一包裹 REST 与 MCP 双入口，`allowPrivate: true` 或 `useProxy: true` 时先走 `checkWritable()` 拦截 `readOnly` 再升为 `L2_HIGH` 审批确认，并在 `ArgsPreview` 显式写入 `apiKey: "***"`；直连路径强制改用 `outbound.Policy.Client()`（IP 钉选 + 逐跳 `CheckRedirect` 封堵 302/DNS Rebinding）；`useProxy: true && !allowPrivate` 仍执行 `CheckHost` 并挂载 `CheckRedirect`；入口接入 `acquireSlot()` 并发限流。

@@ -1,7 +1,7 @@
 // Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
 // Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
 // SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
-// Service。66 个工具/端点一一映射，另提供 GET /api/harness/schema
+// Service。72 个工具/端点一一映射，另提供 GET /api/harness/schema
 // 自发现与 MCP Resources。
 //
 // 安全红线（违反即返工）：
@@ -453,7 +453,7 @@ func number(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-// HarnessTools 是 66 个核心工具的元数据表（顺序即文档顺序）。
+// HarnessTools 是 72 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
 	{
 		Name:        "availability_overview",
@@ -1064,6 +1064,73 @@ var HarnessTools = []ToolMeta{
 		}, "id"),
 		REST: ToolREST{Method: "POST", Path: "/api/harness/approvals/{id}/cancel"},
 	},
+	{
+		Name:        "settings_get",
+		Description: "读取系统配置脱敏视图（绝不返回密码/密文/哈希、harness.token、proxy URL 密码或嵌套敏感凭据；harness.token 仅返回 hasToken/tokenMasked/tokenFingerprint）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/settings"},
+	},
+	{
+		Name:        "settings_update",
+		Description: "部分更新系统配置（拒绝未知字段；恒受 harness.readOnly 拦截）。动态分级：port/server/proxy/security/harness/localEngines 等高危字段为 L3_CRITICAL 红框强确认；trace/rotation/download/archive/assistant/pet/anySearch 及目录字段为 L2_HIGH；theme/consoleLogMaxLines/usageRingSize/quickSlotOnly/debugMode/shortcuts/enablePlayground 为 L1_LOW。所有敏感入参与响应均强制脱敏。",
+		InputSchema: obj(map[string]any{
+			"port":               integer("主服务监听端口（L3_CRITICAL）"),
+			"consoleLogMaxLines": integer("控制台日志保留行数（L1_LOW）"),
+			"usageRingSize":      integer("内存用量 RingBuffer 大小（L1_LOW）"),
+			"rotation":           map[string]any{"type": "object", "description": "Key 轮询配置（L2_HIGH）"},
+			"enablePlayground":   boolean("是否启用 Playground（L1_LOW）"),
+			"quickSlotOnly":      boolean("/v1/models 是否仅返回 QuickSlot 模型（L1_LOW）"),
+			"debugMode":          boolean("调试模式开关（L1_LOW）"),
+			"trace":              map[string]any{"type": "object", "description": "Request Tracing 配置（L2_HIGH；关闭敏感保护为 L3_CRITICAL）"},
+			"proxy":              map[string]any{"type": "object", "description": "全局代理配置（L3_CRITICAL）"},
+			"server":             map[string]any{"type": "object", "description": "HTTP 服务超时配置（L3_CRITICAL）"},
+			"download":           map[string]any{"type": "object", "description": "下载器配置（L2_HIGH）"},
+			"shortcuts":          map[string]any{"type": "object", "description": "快捷键覆盖映射（L1_LOW）"},
+			"security":           map[string]any{"type": "object", "description": "管理密码保护配置（L3_CRITICAL；密码仅写入永不回显）"},
+			"anySearch":          map[string]any{"type": "object", "description": "AnySearch 搜索配置（L2_HIGH）"},
+			"theme":              map[string]any{"type": "object", "description": "主题偏好配置（L1_LOW）"},
+			"imageSaveDir":       str("图片保存目录（L2_HIGH）"),
+			"docDir":             str("文档目录（L2_HIGH）"),
+			"gamesDir":           str("Demo 游戏目录（L2_HIGH）"),
+			"musicDir":           str("音乐目录，须位于 configDir 内（L2_HIGH）"),
+			"storyDir":           str("故事目录，须位于 configDir 内（L2_HIGH）"),
+			"archive":            map[string]any{"type": "object", "description": "归档工具配置（L2_HIGH）"},
+			"assistant":          map[string]any{"type": "object", "description": "智能助手配置（L2_HIGH）"},
+			"pet":                map[string]any{"type": "object", "description": "桌面宠物配置（L2_HIGH）"},
+			"galleryExclude":     map[string]any{"type": "object", "description": "Gallery 排除过滤配置（L2_HIGH）"},
+			"harness":            map[string]any{"type": "object", "description": "Harness 自身配置（L3_CRITICAL；token 仅写入永不回显）"},
+			"localEngines":       map[string]any{"type": "object", "description": "本地引擎总开关配置（L3_CRITICAL）"},
+		}),
+		REST: ToolREST{Method: "PATCH", Path: "/api/harness/settings"},
+	},
+	{
+		Name:        "auth_status",
+		Description: "查询管理密码保护与 Harness 鉴权模式状态（绝不返回任何密钥或密码哈希）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/auth/status"},
+	},
+	{
+		Name:        "auth_password_configure",
+		Description: "配置管理 UI 密码保护（setup / change / disable）。强制 L3_CRITICAL 红框强确认并受 harness.readOnly 拦截；密码参数在弹窗、日志与 Trace 中强制掩码为 ***。",
+		InputSchema: obj(map[string]any{
+			"action":          str("setup | change | disable（必填）"),
+			"password":        str("新密码（setup / change 必填，永不回显）"),
+			"currentPassword": str("当前密码（可选；传入时执行常量时间校验，永不回显）"),
+		}, "action"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/auth/password"},
+	},
+	{
+		Name:        "system_reload",
+		Description: "从磁盘 config.yaml 热重载配置并刷新注册表与运行时组件（L2_HIGH 审批确认，受 harness.readOnly 拦截）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/system/reload"},
+	},
+	{
+		Name:        "system_shutdown",
+		Description: "优雅关闭 TinyLab 进程（强制 L3_CRITICAL 红框强确认，受 harness.readOnly 拦截；先返回成功响应再异步执行关闭）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "POST", Path: "/api/harness/system/shutdown"},
+	},
 }
 
 func init() {
@@ -1090,6 +1157,7 @@ var MCPResources = []ResourceMeta{
 	{URI: "tinylab://traces/errors", Name: "traces-errors", Description: "最近错误 Trace 列表（JSON，强制脱敏）", MimeType: "application/json"},
 	{URI: "tinylab://traces/recent", Name: "traces-recent", Description: "最近 Trace 列表（JSON，含在途）", MimeType: "application/json"},
 	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON，含 attempts 与 SSE 折叠摘要）", MimeType: "application/json"},
+	{URI: "tinylab://settings", Name: "settings", Description: "系统配置脱敏视图（JSON，不含任何明文凭据）", MimeType: "application/json"},
 }
 
 // HarnessSchema 是 GET /api/harness/schema 自发现文档。

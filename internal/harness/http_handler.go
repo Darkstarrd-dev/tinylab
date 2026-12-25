@@ -125,6 +125,12 @@ func (s *Service) mount(r chi.Router) {
 			r.Get("/approvals/{id}", s.handleApprovalStatus)
 			r.Post("/approvals/{id}/wait", s.handleApprovalWait)
 			r.Post("/approvals/{id}/cancel", s.handleApprovalCancel)
+			r.Get("/settings", s.handleSettingsGet)
+			r.Patch("/settings", s.handleSettingsUpdate)
+			r.Get("/auth/status", s.handleAuthStatus)
+			r.Post("/auth/password", s.handleAuthPasswordConfigure)
+			r.Post("/system/reload", s.handleSystemReload)
+			r.Post("/system/shutdown", s.handleSystemShutdown)
 		})
 	})
 }
@@ -854,6 +860,9 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"combos":       "GET /api/harness/combos",
 			"quickslots":   "GET /api/harness/quickslots",
 			"approvals":    "GET /api/harness/approvals；GET /api/harness/approvals/{id}；POST /api/harness/approvals/{id}/wait|cancel（高危操作审批查询、等待与撤销）",
+			"settings":     "GET/PATCH /api/harness/settings（系统配置脱敏读取与动态分级更新）",
+			"auth":         "GET /api/harness/auth/status；POST /api/harness/auth/password（鉴权状态与管理密码配置）",
+			"system":       "POST /api/harness/system/reload|shutdown（配置热重载与优雅关闭）",
 			"invoke":       "POST /api/harness/invoke",
 			"probe":        "POST /api/harness/probe",
 		},

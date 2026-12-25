@@ -121,6 +121,26 @@ func TestHarnessProviderCoversAllHarnessTools(t *testing.T) {
 		}
 	}
 
+	// 验证 Batch 3：settings / auth / system 域与风险分级
+	if sp, ok := byName["settings_get"]; !ok || sp.Domain != "settings" || sp.Risk != RiskRead || !sp.ReadOnly {
+		t.Fatalf("settings_get spec unexpected: %+v", sp)
+	}
+	if sp, ok := byName["settings_update"]; !ok || sp.Domain != "settings" || sp.Risk != RiskWrite || sp.ReadOnly {
+		t.Fatalf("settings_update must be domain=settings, risk=write, readOnly=false, got: %+v", sp)
+	}
+	if sp, ok := byName["auth_status"]; !ok || sp.Domain != "auth" || sp.Risk != RiskRead || !sp.ReadOnly {
+		t.Fatalf("auth_status spec unexpected: %+v", sp)
+	}
+	for _, tn := range []string{"auth_password_configure", "system_reload", "system_shutdown"} {
+		wantDomain := "system"
+		if tn == "auth_password_configure" {
+			wantDomain = "auth"
+		}
+		if sp, ok := byName[tn]; !ok || sp.Domain != wantDomain || sp.Risk != RiskDestructive || sp.ReadOnly {
+			t.Fatalf("%s spec unexpected (want domain=%s, risk=destructive, readOnly=false): %+v", tn, wantDomain, sp)
+		}
+	}
+
 	resources := p.Resources(context.Background())
 	if len(resources) != len(harness.MCPResources) {
 		t.Fatalf("exposed %d resources, want %d", len(resources), len(harness.MCPResources))

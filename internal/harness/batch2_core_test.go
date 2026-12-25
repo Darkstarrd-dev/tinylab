@@ -64,8 +64,8 @@ func mcpCall(t *testing.T, env *testEnv, name string, args map[string]any) (*htt
 func TestBatch2_DiscoveryAndEngineAlignment(t *testing.T) {
 	env := newTestEnv(t, testEnvOpts{})
 	wantCount := len(HarnessTools)
-	if wantCount != 66 {
-		t.Fatalf("expected 66 harness tools after Batch 2, got %d", wantCount)
+	if wantCount != 72 {
+		t.Fatalf("expected 72 harness tools after Batch 3, got %d", wantCount)
 	}
 
 	// /.well-known/ai.json

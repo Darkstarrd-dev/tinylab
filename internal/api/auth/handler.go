@@ -443,6 +443,113 @@ func (h *Handler) SetupHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]any{"success": true, "csrfToken": csrf})
 }
 
+// ConfigurePassword 执行管理密码保护的 setup / change / disable 变更，复用
+// AES-256-GCM 静态加密存储与全局 Session 清理逻辑。错误消息绝不回显任何密码。
+// 当 action=="setup" 且当前 harness.token 为空时返回 warning 提示 fail-closed 行为。
+func (h *Handler) ConfigurePassword(action, password, currentPassword string) (warning string, status int, err error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	cfg := h.d.Reg.Config()
+
+	verifyCurrent := func() (int, error) {
+		if currentPassword == "" {
+			return 0, nil
+		}
+		if cfg.Security.PasswordEncrypted == "" || cfg.Security.EncryptionKey == "" {
+			return http.StatusInternalServerError, errDecryptFailed("password protection is enabled but no password is configured")
+		}
+		plaintext, decErr := config.Decrypt(cfg.Security.EncryptionKey, cfg.Security.PasswordEncrypted)
+		if decErr != nil {
+			return http.StatusInternalServerError, errDecryptFailed("failed to decrypt current password")
+		}
+		if subtle.ConstantTimeCompare([]byte(currentPassword), []byte(plaintext)) != 1 {
+			return http.StatusUnauthorized, errDecryptFailed("current password is incorrect")
+		}
+		return 0, nil
+	}
+
+	switch action {
+	case "setup":
+		if cfg.Security.PasswordEnabled {
+			return "", http.StatusConflict, errDecryptFailed("password protection is already configured; use change")
+		}
+		if strings.TrimSpace(password) == "" {
+			return "", http.StatusBadRequest, errDecryptFailed("password is required")
+		}
+		key, err := config.GenerateKey()
+		if err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to generate encryption key")
+		}
+		encrypted, err := config.Encrypt(key, password)
+		if err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to encrypt password")
+		}
+		cfg.Security.EncryptionKey = key
+		cfg.Security.PasswordEncrypted = encrypted
+		cfg.Security.PasswordEnabled = true
+		if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to save config")
+		}
+		SessionStore.ClearAll()
+		if cfg.Harness.Token == "" {
+			warning = "harness.token is empty; subsequent Harness requests will fail-closed until a token is configured"
+		}
+		return warning, http.StatusOK, nil
+
+	case "change":
+		if !cfg.Security.PasswordEnabled {
+			return "", http.StatusConflict, errDecryptFailed("password protection is disabled; use setup")
+		}
+		if strings.TrimSpace(password) == "" {
+			return "", http.StatusBadRequest, errDecryptFailed("password is required")
+		}
+		if st, vErr := verifyCurrent(); vErr != nil {
+			return "", st, vErr
+		}
+		key, err := config.GenerateKey()
+		if err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to generate encryption key")
+		}
+		encrypted, err := config.Encrypt(key, password)
+		if err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to encrypt password")
+		}
+		cfg.Security.EncryptionKey = key
+		cfg.Security.PasswordEncrypted = encrypted
+		cfg.Security.PasswordEnabled = true
+		if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to save config")
+		}
+		SessionStore.ClearAll()
+		return "", http.StatusOK, nil
+
+	case "disable":
+		if !cfg.Security.PasswordEnabled {
+			SessionStore.ClearAll()
+			return "", http.StatusOK, nil
+		}
+		if st, vErr := verifyCurrent(); vErr != nil {
+			return "", st, vErr
+		}
+		cfg.Security.PasswordEnabled = false
+		cfg.Security.PasswordEncrypted = ""
+		cfg.Security.EncryptionKey = ""
+		if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+			return "", http.StatusInternalServerError, errDecryptFailed("failed to save config")
+		}
+		SessionStore.ClearAll()
+		return "", http.StatusOK, nil
+
+	default:
+		return "", http.StatusBadRequest, errDecryptFailed("invalid action (must be setup, change, or disable)")
+	}
+}
+
+type authMsgError string
+
+func (e authMsgError) Error() string { return string(e) }
+
+func errDecryptFailed(msg string) error { return authMsgError(msg) }
+
 // LogoutHandler clears the session cookie.
 func (h *Handler) LogoutHandler(w http.ResponseWriter, r *http.Request) {
 	cookie, err := r.Cookie(sessionCookieName)

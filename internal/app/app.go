@@ -397,6 +397,7 @@ func (a *App) buildComponents() error {
 		FreeHub:             newFreeHubView(a.jethubManager),
 		LocalEngine:         localEngineView,
 		LocalEnginesApplyFn: a.applyLocalEnginesConfig,
+		Shutdown:            a.triggerShutdown,
 	})
 	a.harnessService.SetRuntimeConfig(harness.RuntimeConfig{
 		Token:            cfg.Harness.Token,
@@ -426,13 +427,6 @@ func (a *App) buildComponents() error {
 	a.apiRouter.SetHarness(a.harnessService)
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
 	a.apiRouter.SetLocalEnginesApplyFn(a.applyLocalEnginesConfig)
-	// 次级 harness 监听端口（harness.port > 0）：独立 127.0.0.1 轻量
-	// HTTP server，仅挂载 /mcp + /api/harness/*（含端口冲突检测）。
-	// 注意：harnessPortCur 只在 startHarnessServer 监听成功后写入——
-	// 预赋值会在监听失败时造成状态失同步（无法热重试）。
-	if cfg.Harness.Port > 0 {
-		a.startHarnessServer(cfg.Harness.Port)
-	}
 	// Wire the embedded games FS so POST /api/games/seed can materialize
 	// the staged example units on demand. The embed is read once at startup
 	// and never overwritten on disk (SeedGames skips existing dirs).
@@ -465,6 +459,12 @@ func (a *App) buildComponents() error {
 	// HTTP server (not started until Run).
 	a.sm = NewServerManager(a.apiRouter.Routes(a.proxyHandler), a.addr, a.logger, cfg.Server)
 	a.sm.SetConfigDir(a.configDir)
+
+	// 次级 harness 监听端口（harness.port > 0）：置于 Routes() 完成后再监听，
+	// 确保 settings/auth/reload/shutdown 全部生产回调已完整注入，零竞态窗。
+	if cfg.Harness.Port > 0 {
+		a.startHarnessServer(cfg.Harness.Port)
+	}
 
 	return nil
 }

@@ -1,4 +1,4 @@
-// service.go — Harness 单核 Service：66 个工具/REST 端点的共享实现。
+// service.go — Harness 单核 Service：72 个工具/REST 端点的共享实现。
 //
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
+	"github.com/tinylab/tinylab/internal/api/settings"
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
@@ -126,6 +127,16 @@ type Deps struct {
 	LocalEngine LocalEngineView
 	// LocalEnginesApplyFn 在通过 Harness 修改 localEngines 配置后热更新运行中的 Manager。
 	LocalEnginesApplyFn func(config.LocalEnginesConfig)
+	// SettingsGet 返回与 GET /api/settings 同源的系统配置视图（Harness 出口前仍会二次强制脱敏）。
+	SettingsGet func() map[string]any
+	// SettingsUpdate 复用 settings.Handler.ApplySettingsPatch 完成校验、持久化与全量运行时收敛。
+	SettingsUpdate func(settings.SettingsPatch) (*settings.ApplyResult, int, error)
+	// AuthPasswordConfigure 复用 auth.Handler.ConfigurePassword 完成密码加密落盘与 Session 清理。
+	AuthPasswordConfigure func(action, password, currentPassword string) (warning string, status int, err error)
+	// Reload 复用 settings.Handler.ReloadConfig 从磁盘 config.yaml 重载并收敛运行时组件。
+	Reload func() (status int, err error)
+	// Shutdown 触发应用优雅关闭（测试中必须注入 mock 回调，严禁终止真实进程）。
+	Shutdown func()
 	// TraceCacheMax 内存 Trace 缓存上限（<=0 用默认）。
 	TraceCacheMax int
 }
@@ -146,13 +157,58 @@ type Service struct {
 	traces *TraceCache
 	rt     atomic.Pointer[RuntimeConfig]
 
-	localEngineMu  sync.RWMutex
-	approvalMu     sync.RWMutex
-	approvalBroker *approval.Broker
+	localEngineMu    sync.RWMutex
+	approvalMu       sync.RWMutex
+	approvalBroker   *approval.Broker
+	lifecycleMu      sync.RWMutex
+	shutdownDelay    time.Duration
+	shutdownDelaySet bool
 
 	sem     chan struct{}
 	semMu   sync.Mutex
 	callSeq atomic.Uint64
+}
+
+// SystemCallbacks 封装系统配置、鉴权与进程生命周期回调（用于路由装配期线程安全注入）。
+type SystemCallbacks struct {
+	SettingsGet           func() map[string]any
+	SettingsUpdate        func(settings.SettingsPatch) (*settings.ApplyResult, int, error)
+	AuthPasswordConfigure func(action, password, currentPassword string) (warning string, status int, err error)
+	Reload                func() (status int, err error)
+	Shutdown              func()
+}
+
+// SetSystemCallbacks 线程安全地注入/替换 Batch 3 系统级回调（非 nil 字段覆盖原有回调）。
+func (s *Service) SetSystemCallbacks(cb SystemCallbacks) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+	if cb.SettingsGet != nil {
+		s.deps.SettingsGet = cb.SettingsGet
+	}
+	if cb.SettingsUpdate != nil {
+		s.deps.SettingsUpdate = cb.SettingsUpdate
+	}
+	if cb.AuthPasswordConfigure != nil {
+		s.deps.AuthPasswordConfigure = cb.AuthPasswordConfigure
+	}
+	if cb.Reload != nil {
+		s.deps.Reload = cb.Reload
+	}
+	if cb.Shutdown != nil {
+		s.deps.Shutdown = cb.Shutdown
+	}
+}
+
+func (s *Service) systemCallbacks() SystemCallbacks {
+	s.lifecycleMu.RLock()
+	defer s.lifecycleMu.RUnlock()
+	return SystemCallbacks{
+		SettingsGet:           s.deps.SettingsGet,
+		SettingsUpdate:        s.deps.SettingsUpdate,
+		AuthPasswordConfigure: s.deps.AuthPasswordConfigure,
+		Reload:                s.deps.Reload,
+		Shutdown:              s.deps.Shutdown,
+	}
 }
 
 // SetLocalEngine 热更新运行中的本地引擎控制视图（开启/关闭 localEngines.enabled 时调用）。
@@ -4157,6 +4213,42 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, err
 		}
 		return s.ApprovalCancel(req.ID, req.Reason)
+	case "settings_get":
+		return s.SettingsGet()
+	case "settings_update":
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			return nil, NewAPIError(ErrCodeValidation, "invalid arguments")
+		}
+		return s.SettingsUpdateApproved(ctx, raw, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "auth_status":
+		return s.AuthStatus()
+	case "auth_password_configure":
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			return nil, NewAPIError(ErrCodeValidation, "invalid arguments")
+		}
+		return s.AuthPasswordConfigureApproved(ctx, raw, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "system_reload":
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			return nil, NewAPIError(ErrCodeValidation, "invalid arguments")
+		}
+		var empty struct{}
+		if apiErr := decodeStrictJSONBytes(raw, &empty); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.SystemReloadApproved(ctx, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "system_shutdown":
+		raw, err := json.Marshal(arguments)
+		if err != nil {
+			return nil, NewAPIError(ErrCodeValidation, "invalid arguments")
+		}
+		var empty struct{}
+		if apiErr := decodeStrictJSONBytes(raw, &empty); apiErr != nil {
+			return nil, apiErr
+		}
+		return s.SystemShutdownApproved(ctx, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	default:
 		return nil, NewAPIError(ErrCodeNotFound, "unknown tool "+name)
 	}

@@ -49,11 +49,13 @@ type ToolRiskInfo struct {
 	DynamicRisk bool
 }
 
-// toolRiskTable 显式声明全部 66 个 Harness 工具的风险分级，
+// toolRiskTable 显式声明全部 72 个 Harness 工具的风险分级，
 // 由单测 TestToolRiskTableMatchesHarnessToolsExact 强制保证与 HarnessTools 100% 精确相等。
 var toolRiskTable = map[string]ToolRiskInfo{
 	// L3_CRITICAL（新建或改执行/命令/安全配置为 L3，改 Enabled/Host/Port 为 L2，仅改元信息为 L1）
-	"engine_upsert": {RiskLevel: string(approval.RiskCritical), DynamicRisk: true},
+	"engine_upsert":           {RiskLevel: string(approval.RiskCritical), DynamicRisk: true},
+	"auth_password_configure": {RiskLevel: string(approval.RiskCritical)},
+	"system_shutdown":         {RiskLevel: string(approval.RiskCritical)},
 
 	// L2_HIGH
 	"provider_delete":            {RiskLevel: string(approval.RiskHigh)},
@@ -71,12 +73,15 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	"engine_start":               {RiskLevel: string(approval.RiskHigh)},
 	"engine_stop":                {RiskLevel: string(approval.RiskHigh)},
 	"engine_stop_all":            {RiskLevel: string(approval.RiskHigh)},
+	"system_reload":              {RiskLevel: string(approval.RiskHigh)},
 
 	// L1_LOW（动态风险：开启 allowPrivateNetwork 升级为 L2_HIGH）
 	"provider_create": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
 	"provider_update": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
 	// L1_LOW（动态风险：allowPrivate 或 useProxy 为 true 时受 readOnly 拦截并升级为 L2_HIGH）
 	"provider_validate": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
+	// L1_LOW（动态风险：按字段分为 L1_LOW / L2_HIGH / L3_CRITICAL，恒受 readOnly 拦截）
+	"settings_update": {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
 
 	// L1_LOW（普通写/显式动作）
 	"freehub_claim":         {RiskLevel: string(approval.RiskLow)},
@@ -128,6 +133,8 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	"approval_list":         {RiskLevel: string(approval.RiskReadOnly)},
 	"approval_status":       {RiskLevel: string(approval.RiskReadOnly)},
 	"approval_wait":         {RiskLevel: string(approval.RiskReadOnly)},
+	"settings_get":          {RiskLevel: string(approval.RiskReadOnly)},
+	"auth_status":           {RiskLevel: string(approval.RiskReadOnly)},
 }
 
 // ToolRiskProfile 返回工具的风险分级元数据；未显式列出的写操作默认为 L1_LOW。
@@ -174,6 +181,8 @@ func sanitizeNormalized(v any) any {
 			out[i] = sanitizeNormalized(item)
 		}
 		return out
+	case string:
+		return redactURLPassword(val)
 	default:
 		return v
 	}
