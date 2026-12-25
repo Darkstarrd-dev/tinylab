@@ -1,0 +1,312 @@
+package harness
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/approval"
+)
+
+// ApprovalWaitOptions 控制同步/异步审批等待行为（REST 与 MCP 共用）。
+type ApprovalWaitOptions struct {
+	Source  string        // "mcp" | "rest"
+	Wait    bool          // false 时立即返回 202 pending
+	WaitDur time.Duration // 同步等待窗口
+}
+
+// ApprovalSpec 描述一次高危操作的审批元数据。
+type ApprovalSpec struct {
+	ToolName    string
+	Domain      string
+	Risk        approval.RiskLevel
+	Summary     string
+	Target      string
+	ArgsPreview any
+	WaitOpts    ApprovalWaitOptions
+}
+
+// SetApprovalBroker 注入或替换共享审批 Broker（线程安全）。
+func (s *Service) SetApprovalBroker(b *approval.Broker) {
+	s.approvalMu.Lock()
+	s.approvalBroker = b
+	s.approvalMu.Unlock()
+}
+
+// ApprovalBroker 返回当前注入的共享审批 Broker。
+func (s *Service) ApprovalBroker() *approval.Broker {
+	s.approvalMu.RLock()
+	b := s.approvalBroker
+	s.approvalMu.RUnlock()
+	return b
+}
+
+// ToolRiskInfo 描述工具的静态/动态风险等级。
+type ToolRiskInfo struct {
+	RiskLevel   string
+	DynamicRisk bool
+}
+
+var toolRiskTable = map[string]ToolRiskInfo{
+	// L3_CRITICAL
+	"engine_upsert": {RiskLevel: string(approval.RiskCritical), DynamicRisk: true},
+
+	// L2_HIGH
+	"provider_delete":  {RiskLevel: string(approval.RiskHigh)},
+	"key_delete":       {RiskLevel: string(approval.RiskHigh)},
+	"model_delete":     {RiskLevel: string(approval.RiskHigh)},
+	"combo_delete":     {RiskLevel: string(approval.RiskHigh)},
+	"quickslot_delete": {RiskLevel: string(approval.RiskHigh)},
+	"engine_delete":    {RiskLevel: string(approval.RiskHigh)},
+	"engine_start":     {RiskLevel: string(approval.RiskHigh)},
+	"engine_stop":      {RiskLevel: string(approval.RiskHigh)},
+	"engine_stop_all":  {RiskLevel: string(approval.RiskHigh)},
+	"provider_update":  {RiskLevel: string(approval.RiskLow), DynamicRisk: true},
+
+	// L0_READ
+	"availability_overview": {RiskLevel: string(approval.RiskReadOnly)},
+	"freehub_list":          {RiskLevel: string(approval.RiskReadOnly)},
+	"freehub_balance":       {RiskLevel: string(approval.RiskReadOnly)},
+	"provider_list":         {RiskLevel: string(approval.RiskReadOnly)},
+	"provider_get":          {RiskLevel: string(approval.RiskReadOnly)},
+	"key_list":              {RiskLevel: string(approval.RiskReadOnly)},
+	"model_list":            {RiskLevel: string(approval.RiskReadOnly)},
+	"combo_list":            {RiskLevel: string(approval.RiskReadOnly)},
+	"quickslot_list":        {RiskLevel: string(approval.RiskReadOnly)},
+	"settings_get":          {RiskLevel: string(approval.RiskReadOnly)},
+	"trace_list":            {RiskLevel: string(approval.RiskReadOnly)},
+	"trace_get":             {RiskLevel: string(approval.RiskReadOnly)},
+	"engine_list":           {RiskLevel: string(approval.RiskReadOnly)},
+	"engine_get":            {RiskLevel: string(approval.RiskReadOnly)},
+	"engine_status":         {RiskLevel: string(approval.RiskReadOnly)},
+	"engine_logs":           {RiskLevel: string(approval.RiskReadOnly)},
+	"approval_list":         {RiskLevel: string(approval.RiskReadOnly)},
+	"approval_status":       {RiskLevel: string(approval.RiskReadOnly)},
+	"approval_wait":         {RiskLevel: string(approval.RiskReadOnly)},
+}
+
+// ToolRiskProfile 返回工具的风险分级元数据；未显式列出的写操作默认为 L1_LOW。
+func ToolRiskProfile(name string) ToolRiskInfo {
+	if info, ok := toolRiskTable[name]; ok {
+		return info
+	}
+	return ToolRiskInfo{RiskLevel: string(approval.RiskLow)}
+}
+
+// SanitizeArgsPreview 对审批弹窗预览参数做脱敏，严禁泄露任何明文 Key/Token/密码。
+func SanitizeArgsPreview(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			if isSensitiveFieldName(k) {
+				out[k] = "***"
+				continue
+			}
+			out[k] = SanitizeArgsPreview(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = SanitizeArgsPreview(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func isSensitiveFieldName(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	switch k {
+	case "apikey", "api_key", "key", "password", "token", "secret", "authorization", "uiconfirmnonce", "ui_confirm_nonce", "harness_token":
+		return true
+	}
+	return strings.Contains(k, "secret") || strings.Contains(k, "password") || strings.Contains(k, "token") || strings.Contains(k, "apikey")
+}
+
+// runWithApproval 在必要时将 L2/L3 高危操作提交到共享 ApprovalBroker 等待用户 UI 确认。
+func (s *Service) runWithApproval(ctx context.Context, spec ApprovalSpec, execFn func(context.Context) (any, error)) (any, *APIError) {
+	broker := s.ApprovalBroker()
+	if broker == nil || approval.ShouldBypassApproval(ctx) || (spec.Risk != approval.RiskHigh && spec.Risk != approval.RiskCritical) {
+		res, err := execFn(ctx)
+		if err != nil {
+			var apiErr *APIError
+			if errors.As(err, &apiErr) {
+				return nil, apiErr
+			}
+			return nil, NewAPIError(ErrCodeInternal, err.Error())
+		}
+		return res, nil
+	}
+
+	source := spec.WaitOpts.Source
+	if source == "" {
+		source = "rest"
+	}
+	preview := SanitizeArgsPreview(spec.ArgsPreview)
+	req := approval.Request{
+		Source:            source,
+		ToolName:          spec.ToolName,
+		Domain:            spec.Domain,
+		Risk:              spec.Risk,
+		Summary:           spec.Summary,
+		Target:            spec.Target,
+		ArgsPreview:       preview,
+		CanonicalArgsHash: approval.HashCanonicalArgs(spec.ArgsPreview),
+	}
+
+	submitted, err := broker.Submit(ctx, req, execFn)
+	if err != nil {
+		if errors.Is(err, approval.ErrNoUIClient) {
+			return nil, NewAPIError(ErrCodeApprovalNoUIClient, "no active Web UI client available to confirm high-risk operation").
+				WithDetails(map[string]any{"tool": spec.ToolName, "risk": spec.Risk})
+		}
+		return nil, NewAPIError(ErrCodeInternal, err.Error())
+	}
+
+	if !spec.WaitOpts.Wait {
+		return nil, NewAPIError(ErrCodeApprovalPending, "operation requires user confirmation in Web UI").
+			WithDetails(map[string]any{
+				"status":     submitted.Status,
+				"approvalId": submitted.ApprovalID,
+				"expiresAt":  submitted.ExpiresAt,
+				"risk":       submitted.Risk,
+				"summary":    submitted.Summary,
+			})
+	}
+
+	waitDur := spec.WaitOpts.WaitDur
+	if waitDur <= 0 {
+		if source == "mcp" {
+			waitDur = 45 * time.Second
+		} else {
+			waitDur = 60 * time.Second
+		}
+	}
+
+	resolved, execRes, waitErr := broker.Wait(ctx, submitted.ApprovalID, waitDur)
+	if waitErr != nil {
+		return nil, NewAPIError(ErrCodeApprovalPending, "approval wait interrupted").
+			WithDetails(map[string]any{"approvalId": submitted.ApprovalID})
+	}
+
+	switch resolved.Status {
+	case approval.StatusApproved:
+		if execRes != nil && execRes.Err != nil {
+			var apiErr *APIError
+			if errors.As(execRes.Err, &apiErr) {
+				return nil, apiErr
+			}
+			return nil, NewAPIError(ErrCodeInternal, execRes.Err.Error())
+		}
+		if execRes != nil {
+			return execRes.Result, nil
+		}
+		return map[string]any{"approved": true, "approvalId": resolved.ApprovalID}, nil
+	case approval.StatusDenied, approval.StatusCanceled:
+		return nil, NewAPIError(ErrCodeApprovalDenied, "operation denied by user").
+			WithDetails(map[string]any{"approvalId": resolved.ApprovalID, "reason": resolved.DecisionReason})
+	case approval.StatusTimeout:
+		return nil, NewAPIError(ErrCodeApprovalTimeout, "approval timed out").
+			WithDetails(map[string]any{"approvalId": resolved.ApprovalID})
+	default:
+		return nil, NewAPIError(ErrCodeApprovalPending, "operation is still pending user confirmation; call approval_wait to continue").
+			WithDetails(map[string]any{
+				"status":     resolved.Status,
+				"approvalId": resolved.ApprovalID,
+				"expiresAt":  resolved.ExpiresAt,
+				"risk":       resolved.Risk,
+				"summary":    resolved.Summary,
+			})
+	}
+}
+
+// ApprovalList 返回待批与近期已决审批单列表（绝不含 uiConfirmNonce）。
+func (s *Service) ApprovalList(limit int) (map[string]any, *APIError) {
+	broker := s.ApprovalBroker()
+	if broker == nil {
+		return map[string]any{"approvals": []approval.Request{}, "count": 0}, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	items := broker.List(limit)
+	return map[string]any{"approvals": items, "count": len(items)}, nil
+}
+
+// ApprovalStatus 查询单条审批单状态与执行结果（绝不含 uiConfirmNonce）。
+func (s *Service) ApprovalStatus(id string) (map[string]any, *APIError) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, NewAPIError(ErrCodeValidation, "approval id is required")
+	}
+	broker := s.ApprovalBroker()
+	if broker == nil {
+		return nil, NewAPIError(ErrCodeNotFound, "approval broker not initialized")
+	}
+	req, execRes, ok := broker.Get(id)
+	if !ok {
+		return nil, NewAPIError(ErrCodeNotFound, "approval not found")
+	}
+	out := map[string]any{"approval": req}
+	if execRes != nil {
+		out["execution"] = execRes
+	}
+	return out, nil
+}
+
+// ApprovalWait 阻塞等待审批单进入终态或达到 waitSec（默认 45s，上限 120s）。
+func (s *Service) ApprovalWait(ctx context.Context, id string, waitSec int) (map[string]any, *APIError) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, NewAPIError(ErrCodeValidation, "approval id is required")
+	}
+	broker := s.ApprovalBroker()
+	if broker == nil {
+		return nil, NewAPIError(ErrCodeNotFound, "approval broker not initialized")
+	}
+	if waitSec <= 0 {
+		waitSec = 45
+	}
+	if waitSec > 120 {
+		waitSec = 120
+	}
+	req, execRes, err := broker.Wait(ctx, id, time.Duration(waitSec)*time.Second)
+	if err != nil {
+		if errors.Is(err, approval.ErrNotFound) {
+			return nil, NewAPIError(ErrCodeNotFound, "approval not found")
+		}
+		return nil, NewAPIError(ErrCodeInternal, err.Error())
+	}
+	out := map[string]any{"approval": req}
+	if execRes != nil {
+		out["execution"] = execRes
+	}
+	return out, nil
+}
+
+// ApprovalCancel 由调用方撤销尚未决议的待批请求。
+func (s *Service) ApprovalCancel(id string, reason string) (map[string]any, *APIError) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, NewAPIError(ErrCodeValidation, "approval id is required")
+	}
+	broker := s.ApprovalBroker()
+	if broker == nil {
+		return nil, NewAPIError(ErrCodeNotFound, "approval broker not initialized")
+	}
+	req, err := broker.Cancel(id, reason)
+	if err != nil {
+		if errors.Is(err, approval.ErrNotFound) {
+			return nil, NewAPIError(ErrCodeNotFound, "approval not found")
+		}
+		if errors.Is(err, approval.ErrAlreadyResolved) {
+			return nil, NewAPIError(ErrCodeConflict, "approval already resolved")
+		}
+		return nil, NewAPIError(ErrCodeInternal, err.Error())
+	}
+	return map[string]any{"approval": req}, nil
+}

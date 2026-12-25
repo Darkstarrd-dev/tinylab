@@ -745,7 +745,7 @@ func (s *Service) handleEngineUpsert(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, apiErr)
 		return
 	}
-	data, apiErr := s.EngineUpsert(id, spec)
+	data, apiErr := s.EngineUpsertApproved(r.Context(), id, spec, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -754,7 +754,7 @@ func (s *Service) handleEngineUpsert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleEngineDelete(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.EngineDelete(chi.URLParam(r, "id"))
+	data, apiErr := s.EngineDeleteApproved(r.Context(), chi.URLParam(r, "id"), approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -777,7 +777,7 @@ func (s *Service) handleEngineSetEnabled(w http.ResponseWriter, r *http.Request)
 		writeErr(w, apiErr)
 		return
 	}
-	data, apiErr := s.EngineSetEnabled(id, *req.Enabled)
+	data, apiErr := s.EngineSetEnabledApproved(r.Context(), id, *req.Enabled, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -806,7 +806,7 @@ func (s *Service) handleEngineStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.EngineID = id
-	data, apiErr := s.EngineStart(r.Context(), req)
+	data, apiErr := s.EngineStartApproved(r.Context(), req, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -825,7 +825,7 @@ func (s *Service) handleEngineStop(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, apiErr)
 		return
 	}
-	data, apiErr := s.EngineStop(r.Context(), id)
+	data, apiErr := s.EngineStopApproved(r.Context(), id, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -839,7 +839,7 @@ func (s *Service) handleEngineStopAll(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, apiErr)
 		return
 	}
-	data, apiErr := s.EngineStopAll(r.Context())
+	data, apiErr := s.EngineStopAllApproved(r.Context(), approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return

@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-25，Harness 可观测性扩展 44→48 工具 / 10→14 资源 + 强制脱敏隔离红线）：** 新增 `internal/harness/observability.go`（`monitor_snapshot`/`trace_dates`/`trace_diagnose`/`trace_session`）并升级 `trace_list`（`source=memory|disk|all`/多维筛选/在途合并）与 `trace_get`（多尝试 `attempts[]`/`bodyView=preview` SSE 折叠/8KiB-64KiB 限幅）；新增 4 个 MCP 资源（`tinylab://monitor/snapshot|inflight`、`tinylab://traces/dates|errors`）；严守本地 `trace.redactSensitive` 开关对 Harness 不可见不可改且所有 Harness 观测输出（含磁盘未脱敏回读）强制脱敏 API Key/Cookie/Set-Cookie/CSRF/URL/媒体载荷。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-25，Harness Batch 1 高危操作 UI 弹窗确认底座与 48→52 工具安全加固）：** 新增共享审批内核 `internal/approval/`（L0~L3 四级风险分级、`DefaultTimeout=120s`、活跃 UI 感知与 fail-closed `APPROVAL_NO_UI_CLIENT`、128-bit `uiConfirmNonce` 防 AI 自批）；新增 Web UI 专用端点 `internal/api/approvals/`（`GET /api/approvals/events`、`GET /api/approvals/pending`、`POST /api/approvals/{id}/resolve`，三道防线拒绝 `Authorization` 头、校验同源、ConstantTimeCompare 校验 nonce）；Harness 新增 4 个审批辅助工具（`approval_list`/`approval_status`/`approval_wait`/`approval_cancel`，总计 52 工具）与 5 个审批错误码（`APPROVAL_REQUIRED`/`APPROVAL_PENDING`/`APPROVAL_DENIED`/`APPROVAL_TIMEOUT`/`APPROVAL_NO_UI_CLIENT`），并对 12 个高危操作完成 L2/L3 加固；前端新增 `web/static/app-approval.js` 全局高优先级确认弹窗。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 

@@ -608,3 +608,11 @@ function changeStepper(id, delta) {
 
 
 
+
+if (typeof window !== 'undefined' && window.HarnessApproval && typeof window.HarnessApproval.initHarnessApprovalUI === 'function') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => window.HarnessApproval.initHarnessApprovalUI());
+  } else {
+    window.HarnessApproval.initHarnessApprovalUI();
+  }
+}

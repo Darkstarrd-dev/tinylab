@@ -34,6 +34,7 @@ import (
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/combo"
+	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/proxy"
@@ -143,7 +144,9 @@ type Service struct {
 	traces *TraceCache
 	rt     atomic.Pointer[RuntimeConfig]
 
-	localEngineMu sync.RWMutex
+	localEngineMu  sync.RWMutex
+	approvalMu     sync.RWMutex
+	approvalBroker *approval.Broker
 
 	sem     chan struct{}
 	semMu   sync.Mutex
@@ -774,8 +777,9 @@ type ProviderPatch struct {
 	BaseURL          *string `json:"baseUrl,omitempty"`
 	APIType          *string `json:"apiType,omitempty"`
 	IsActive         *bool   `json:"isActive,omitempty"`
-	RotationStrategy *string `json:"rotationStrategy,omitempty"`
-	StickyLimit      *int    `json:"stickyLimit,omitempty"`
+	RotationStrategy    *string `json:"rotationStrategy,omitempty"`
+	StickyLimit         *int    `json:"stickyLimit,omitempty"`
+	AllowPrivateNetwork *bool   `json:"allowPrivateNetwork,omitempty"`
 }
 
 // ProviderCreate 实现工具 provider_create。
@@ -877,6 +881,9 @@ func (s *Service) ProviderUpdate(id string, patch ProviderPatch) (*ProviderDTO, 
 	}
 	if patch.StickyLimit != nil {
 		merged.StickyLimit = *patch.StickyLimit
+	}
+	if patch.AllowPrivateNetwork != nil {
+		merged.AllowPrivateNetwork = *patch.AllowPrivateNetwork
 	}
 	if !s.deps.Reg.UpdateProvider(id, merged) {
 		return nil, NewAPIError(ErrCodeInternal, "update provider failed")
@@ -3789,13 +3796,13 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if err := rebind(&patch); err != nil {
 			return nil, err
 		}
-		return s.ProviderUpdate(id, patch)
+		return s.ProviderUpdateApproved(ctx, id, patch, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "provider_delete":
 		id := strArg("id")
 		if id == "" {
 			return nil, NewAPIError(ErrCodeValidation, "id is required")
 		}
-		return s.ProviderDelete(id)
+		return s.ProviderDeleteApproved(ctx, id, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "key_list":
 		pid := strArg("providerId")
 		if pid == "" {
@@ -3838,7 +3845,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 				}
 			}
 		}
-		return s.KeyDelete(pid, ids)
+		return s.KeyDeleteApproved(ctx, pid, ids, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "model_list":
 		var f ModelListFilter
 		if err := rebind(&f); err != nil {
@@ -3860,7 +3867,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if pid == "" || mid == "" {
 			return nil, NewAPIError(ErrCodeValidation, "providerId and modelId are required")
 		}
-		return s.ModelDelete(pid, mid)
+		return s.ModelDeleteApproved(ctx, pid, mid, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "model_probe":
 		var req ProbeRequest
 		if err := rebind(&req); err != nil {
@@ -3940,7 +3947,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if id == "" {
 			return nil, NewAPIError(ErrCodeValidation, "id is required")
 		}
-		return s.ComboDelete(id)
+		return s.ComboDeleteApproved(ctx, id, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "combo_reorder":
 		var req ReorderRequest
 		if err := rebind(&req); err != nil {
@@ -3976,7 +3983,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if id == "" {
 			return nil, NewAPIError(ErrCodeValidation, "id is required")
 		}
-		return s.QuickSlotDelete(id)
+		return s.QuickSlotDeleteApproved(ctx, id, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "quickslot_reorder":
 		var req ReorderRequest
 		if err := rebind(&req); err != nil {
@@ -3999,7 +4006,7 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if apiErr := rebindEngineArguments(arguments, &spec); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineUpsert(spec.ID, spec)
+		return s.EngineUpsertApproved(ctx, spec.ID, spec, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_set_enabled":
 		var req EngineSetEnabledRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
@@ -4008,13 +4015,13 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if req.Enabled == nil {
 			return nil, NewAPIError(ErrCodeValidation, "enabled is required")
 		}
-		return s.EngineSetEnabled(req.EngineID, *req.Enabled)
+		return s.EngineSetEnabledApproved(ctx, req.EngineID, *req.Enabled, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_delete":
 		var req EngineStopRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineDelete(req.EngineID)
+		return s.EngineDeleteApproved(ctx, req.EngineID, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_list":
 		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
 			return nil, apiErr
@@ -4031,24 +4038,52 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineStart(ctx, req)
+		return s.EngineStartApproved(ctx, req, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_stop":
 		var req EngineStopRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineStop(ctx, req.EngineID)
+		return s.EngineStopApproved(ctx, req.EngineID, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_stop_all":
 		if apiErr := rebindEngineArguments(arguments, &struct{}{}); apiErr != nil {
 			return nil, apiErr
 		}
-		return s.EngineStopAll(ctx)
+		return s.EngineStopAllApproved(ctx, ApprovalWaitOptions{Source: "mcp", Wait: true})
 	case "engine_logs":
 		var req EngineLogsRequest
 		if apiErr := rebindEngineArguments(arguments, &req); apiErr != nil {
 			return nil, apiErr
 		}
 		return s.EngineLogs(req.EngineID)
+	case "approval_list":
+		var req struct {
+			Limit int `json:"limit"`
+		}
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ApprovalList(req.Limit)
+	case "approval_status":
+		return s.ApprovalStatus(strArg("id"))
+	case "approval_wait":
+		var req struct {
+			ID      string `json:"id"`
+			WaitSec int    `json:"waitSec"`
+		}
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ApprovalWait(ctx, req.ID, req.WaitSec)
+	case "approval_cancel":
+		var req struct {
+			ID     string `json:"id"`
+			Reason string `json:"reason"`
+		}
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.ApprovalCancel(req.ID, req.Reason)
 	default:
 		return nil, NewAPIError(ErrCodeNotFound, "unknown tool "+name)
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/tinylab/tinylab/internal/api/anysearch"
 	"github.com/tinylab/tinylab/internal/api/apibase"
+	"github.com/tinylab/tinylab/internal/api/approvals"
 	archiveapi "github.com/tinylab/tinylab/internal/api/archive"
 	assistantapi "github.com/tinylab/tinylab/internal/api/assistant"
 	"github.com/tinylab/tinylab/internal/api/auth"
@@ -49,6 +50,7 @@ import (
 	storymakerapi "github.com/tinylab/tinylab/internal/api/storymaker"
 	"github.com/tinylab/tinylab/internal/api/textreview"
 	"github.com/tinylab/tinylab/internal/api/trace"
+	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/assistant"
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
@@ -122,6 +124,7 @@ type deps struct {
 	// (MCP Streamable HTTP + /api/harness REST). Nil in tests / minimal
 	// builds: the harness routes then stay unregistered.
 	harnessService *harness.Service
+	approvalBroker *approval.Broker
 	// harnessApplyFn pushes a harness settings PATCH into the running
 	// harness (read by the Deps closure at call time — the app wires it
 	// after Routes(), so value capture here would miss it).
@@ -462,6 +465,25 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		petsDir := config.ResolvePetsDir("", filepath.Dir(rt.configPath))
 		rt.petService = domainpet.NewService(petsDir, rt.reg.Config().Pet, rt.logger, nil)
 	}
+	if rt.approvalBroker == nil {
+		petSvc := rt.petService
+		rt.approvalBroker = approval.NewBroker(approval.BrokerOptions{
+			OnPending: func(req approval.Request) {
+				if petSvc != nil {
+					petSvc.OnApprovalPending("harness", req.ApprovalID)
+				}
+			},
+			OnResolved: func(req approval.Request) {
+				if petSvc != nil {
+					petSvc.OnApprovalResolved("harness", req.ApprovalID)
+				}
+			},
+		})
+	}
+	if rt.harnessService != nil && rt.harnessService.ApprovalBroker() == nil {
+		rt.harnessService.SetApprovalBroker(rt.approvalBroker)
+	}
+	approvalsHandler := approvals.NewHandler(rt.approvalBroker)
 	petHandler := petapi.NewHandler(apiDeps, rt.petService)
 
 	rt.assistantHandler.SetDeps(apiDeps)
@@ -617,6 +639,8 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			notesHandler.Register(r)
 			// Music (local playback + Jamendo/online; no extra feature gate)
 			r.Route("/music", func(r chi.Router) { musicHandler.Register(r) })
+			// Web UI 高危操作审批端点（SSE + pending + resolve）
+			approvalsHandler.RegisterRoutes(r)
 		})
 	})
 

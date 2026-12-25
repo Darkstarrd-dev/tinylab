@@ -49,6 +49,11 @@ const (
 	ErrCodeEngineStopFailed           = "ENGINE_STOP_FAILED"            // 500 停止失败
 	ErrCodeEngineNotReady             = "ENGINE_NOT_READY"              // 503 健康探活未就绪
 	ErrCodeEnginePreflightFailed      = "ENGINE_PREFLIGHT_FAILED"       // 422 preflight 失败
+	ErrCodeApprovalRequired           = "APPROVAL_REQUIRED"             // 409 高危操作需要 UI 弹窗审批
+	ErrCodeApprovalPending            = "APPROVAL_PENDING"              // 202 审批单等待用户确认中
+	ErrCodeApprovalDenied             = "APPROVAL_DENIED"               // 403 用户拒绝执行
+	ErrCodeApprovalTimeout            = "APPROVAL_TIMEOUT"              // 504 审批等待超时
+	ErrCodeApprovalNoUIClient         = "APPROVAL_NO_UI_CLIENT"         // 409 无活跃 Web UI 客户端（fail-closed）
 )
 
 // ErrCodeStatus 是错误码 → HTTP 状态码映射。
@@ -76,6 +81,11 @@ var ErrCodeStatus = map[string]int{
 	ErrCodeEngineStopFailed:           500,
 	ErrCodeEngineNotReady:             503,
 	ErrCodeEnginePreflightFailed:      422,
+	ErrCodeApprovalRequired:           409,
+	ErrCodeApprovalPending:            202,
+	ErrCodeApprovalDenied:             403,
+	ErrCodeApprovalTimeout:            504,
+	ErrCodeApprovalNoUIClient:         409,
 }
 
 // APIError 是 Harness 统一业务错误（REST 信封 error 字段 / MCP
@@ -407,6 +417,8 @@ type ToolMeta struct {
 	Description string         `json:"description"`
 	InputSchema map[string]any `json:"inputSchema"`
 	REST        ToolREST       `json:"rest"`
+	RiskLevel   string         `json:"riskLevel,omitempty"`
+	DynamicRisk bool           `json:"dynamicRisk,omitempty"`
 }
 
 // ResourceMeta 是一个 MCP Resource 的元数据。
@@ -905,6 +917,48 @@ var HarnessTools = []ToolMeta{
 		InputSchema: obj(map[string]any{"engineId": str("本地引擎 ID；省略读全局日志")}),
 		REST:        ToolREST{Method: "GET", Path: "/api/harness/engines/{id}/logs"},
 	},
+	{
+		Name:        "approval_list",
+		Description: "列出当前待批及近期已决的高危操作审批单（不含 uiConfirmNonce）",
+		InputSchema: obj(map[string]any{
+			"limit": map[string]any{"type": "integer", "description": "返回最大条数（默认 50）"},
+		}),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/approvals"},
+	},
+	{
+		Name:        "approval_status",
+		Description: "查询单条审批单状态、原因及已批准执行结果（不含 uiConfirmNonce）",
+		InputSchema: obj(map[string]any{
+			"id": map[string]any{"type": "string", "description": "审批单 ID"},
+		}, "id"),
+		REST: ToolREST{Method: "GET", Path: "/api/harness/approvals/{id}"},
+	},
+	{
+		Name:        "approval_wait",
+		Description: "阻塞等待指定审批单直至终态或达到 waitSec（默认 45s，上限 120s）",
+		InputSchema: obj(map[string]any{
+			"id":      map[string]any{"type": "string", "description": "审批单 ID"},
+			"waitSec": map[string]any{"type": "integer", "description": "最大等待秒数（默认 45，上限 120）"},
+		}, "id"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/approvals/{id}/wait"},
+	},
+	{
+		Name:        "approval_cancel",
+		Description: "由调用方撤销尚未决议的待批请求",
+		InputSchema: obj(map[string]any{
+			"id":     map[string]any{"type": "string", "description": "审批单 ID"},
+			"reason": map[string]any{"type": "string", "description": "撤销原因（可选）"},
+		}, "id"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/approvals/{id}/cancel"},
+	},
+}
+
+func init() {
+	for i := range HarnessTools {
+		p := ToolRiskProfile(HarnessTools[i].Name)
+		HarnessTools[i].RiskLevel = p.RiskLevel
+		HarnessTools[i].DynamicRisk = p.DynamicRisk
+	}
 }
 
 // MCPResources 是 MCP resources/list 暴露的资源。

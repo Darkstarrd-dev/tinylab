@@ -18,6 +18,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -106,6 +107,10 @@ func (s *Service) mount(r chi.Router) {
 			r.Get("/quickslots/{id}", s.handleQuickSlotGet)
 			r.Patch("/quickslots/{id}", s.handleQuickSlotUpdate)
 			r.Delete("/quickslots/{id}", s.handleQuickSlotDelete)
+			r.Get("/approvals", s.handleApprovalList)
+			r.Get("/approvals/{id}", s.handleApprovalStatus)
+			r.Post("/approvals/{id}/wait", s.handleApprovalWait)
+			r.Post("/approvals/{id}/cancel", s.handleApprovalCancel)
 		})
 	})
 }
@@ -270,7 +275,7 @@ func (s *Service) handleProviderUpdate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	data, apiErr := s.ProviderUpdate(chi.URLParam(r, "id"), patch)
+	data, apiErr := s.ProviderUpdateApproved(r.Context(), chi.URLParam(r, "id"), patch, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -279,7 +284,7 @@ func (s *Service) handleProviderUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleProviderDelete(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.ProviderDelete(chi.URLParam(r, "id"))
+	data, apiErr := s.ProviderDeleteApproved(r.Context(), chi.URLParam(r, "id"), approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -329,7 +334,7 @@ func (s *Service) handleKeyUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleKeyDelete(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.KeyDelete(chi.URLParam(r, "providerId"), []string{chi.URLParam(r, "keyId")})
+	data, apiErr := s.KeyDeleteApproved(r.Context(), chi.URLParam(r, "providerId"), []string{chi.URLParam(r, "keyId")}, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -351,7 +356,7 @@ func (s *Service) handleKeyDeleteBulk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, NewAPIError(ErrCodeValidation, "keyIds query parameter is required (comma-separated)"))
 		return
 	}
-	data, apiErr := s.KeyDelete(chi.URLParam(r, "providerId"), ids)
+	data, apiErr := s.KeyDeleteApproved(r.Context(), chi.URLParam(r, "providerId"), ids, approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -399,7 +404,7 @@ func (s *Service) handleModelUpsert(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleModelDelete(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.ModelDelete(chi.URLParam(r, "providerId"), chi.URLParam(r, "modelId"))
+	data, apiErr := s.ModelDeleteApproved(r.Context(), chi.URLParam(r, "providerId"), chi.URLParam(r, "modelId"), approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -661,7 +666,7 @@ func (s *Service) handleComboUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) handleComboDelete(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.ComboDelete(chi.URLParam(r, "id"))
+	data, apiErr := s.ComboDeleteApproved(r.Context(), chi.URLParam(r, "id"), approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -734,7 +739,7 @@ func (s *Service) handleQuickSlotUpdate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Service) handleQuickSlotDelete(w http.ResponseWriter, r *http.Request) {
-	data, apiErr := s.QuickSlotDelete(chi.URLParam(r, "id"))
+	data, apiErr := s.QuickSlotDeleteApproved(r.Context(), chi.URLParam(r, "id"), approvalWaitOptsFromRequest(r))
 	if apiErr != nil {
 		writeErr(w, apiErr)
 		return
@@ -838,4 +843,79 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 		},
 		"toolsCount": len(HarnessTools),
 	})
+}
+
+// ---------------------------------------------------------------------------
+// 审批辅助端点与 REST 等待参数解析
+// ---------------------------------------------------------------------------
+
+func approvalWaitOptsFromRequest(r *http.Request) ApprovalWaitOptions {
+	wait := true
+	if strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("wait")), "false") {
+		wait = false
+	}
+	waitDur := 60 * time.Second
+	if raw := strings.TrimSpace(r.URL.Query().Get("waitSec")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			if sec > 120 {
+				sec = 120
+			}
+			waitDur = time.Duration(sec) * time.Second
+		}
+	}
+	return ApprovalWaitOptions{
+		Source:  "rest",
+		Wait:    wait,
+		WaitDur: waitDur,
+	}
+}
+
+func (s *Service) handleApprovalList(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			limit = v
+		}
+	}
+	res, apiErr := s.ApprovalList(limit)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, res)
+}
+
+func (s *Service) handleApprovalStatus(w http.ResponseWriter, r *http.Request) {
+	res, apiErr := s.ApprovalStatus(chi.URLParam(r, "id"))
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, res)
+}
+
+func (s *Service) handleApprovalWait(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		WaitSec int `json:"waitSec"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	res, apiErr := s.ApprovalWait(r.Context(), chi.URLParam(r, "id"), body.WaitSec)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, res)
+}
+
+func (s *Service) handleApprovalCancel(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	res, apiErr := s.ApprovalCancel(chi.URLParam(r, "id"), body.Reason)
+	if apiErr != nil {
+		writeErr(w, apiErr)
+		return
+	}
+	writeOK(w, res)
 }
