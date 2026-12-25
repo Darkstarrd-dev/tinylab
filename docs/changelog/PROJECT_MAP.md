@@ -1,3 +1,13 @@
+## 2026-12-25 — 新版桌面宠物视觉伴侣模块
+
+- 新增 `internal/pet/`（`types`/`codex_defaults`/`image_dims`/`placement`/`store`/`service`/`pet_test`）与 `internal/api/pet/`（`/api/pet/*` 状态/SSE/受限资产+SVG sandbox CSP/配置/唤醒/确认/单图与 `.codex-pet` 导入/删除）；`internal/config/` 新增 `PetConfig`/`FinalizePetConfig`/`ResolvePetsDir`；`internal/assistant/engine.go` 新增 `AddEventObserver` 驱动宠物状态归约（`waiting>running>failed>review>waving>idle`）。
+- 新增 Windows 独立透明 WebView2 窗口 `host_pet_window.go`（`tray && webview && windows`，`WS_POPUP|WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE`、`WM_MOUSEACTIVATE`→`MA_NOACTIVATE`、`PutDefaultBackgroundColor(0,0,0,0)`，与主控制台 `webviews` 解耦，含跨 DPI 拖拽与原生右键/托盘菜单）及非 Windows/非 webview 桩 `host_pet_stub.go`。
+- 前端新增 `web/static/pet-window.html`、`web/static/pet/{pet-engine,pet-overlay,pet-window}.js`、`builtin-{tinylab,neko}.svg`、`web/static/settings/settings_pet.js` 与 `web/desktop-pet.test.js`，实现双模式（独立透明窗 + 窗口内浮层）与 L1/L2/L3 三级渲染管线。
+
+## 2026-12-25 — 智能助手系统基座 + Playground Normal Assistant 测试台 + 旧桌面小精灵移除
+
+- 重建 `internal/assistant/` 与 `internal/api/assistant/` 为基于 Harness API 的智能助手基座，Playground Normal 模式新增 `pg-assistant.js`，移除旧桌面小精灵（`host_webview_pet.go`、`internal/petstate/`、`sprite-pet.*`、`settings_assistant_model.js`、`cmd/assistant-bench*`）。
+
 ## 2026-12-25 — QuickSlot/Combo 在途请求即时切换与 Web 弹窗修复
 
 - 新增 `internal/registry/route_watch.go`（+ 测试）与 `internal/proxy/route_watch.go`（+ `route_reroute_test.go`），在 QuickSlot/Combo 被修改时立即打断在途重试/退避/挂起上游调用并重解析切换；`internal/combo/resolver.go` 按 `ComboVersion` 重置 `round-robin` 游标；`proxy` 补齐 QuickSlot `Disabled`/`DisabledModels` 门控。

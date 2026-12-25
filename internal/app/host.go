@@ -2,6 +2,7 @@ package app
 
 import (
 	"github.com/tinylab/tinylab/internal/console"
+	"github.com/tinylab/tinylab/internal/pet"
 )
 
 // HostContext carries everything the host loop needs to drive exit + UI without
@@ -13,6 +14,8 @@ type HostContext struct {
 	// ConsoleURL is the full URL to the admin UI (e.g. http://127.0.0.1:7700).
 	ConsoleURL string
 	SM         *ServerManager
+	// Pet is the desktop pet visual companion service (state, config, standalone window sync).
+	Pet *pet.Service
 	// Quit returns a channel that closes when the UI requests shutdown
 	// (POST /api/shutdown).
 	Quit func() <-chan struct{}

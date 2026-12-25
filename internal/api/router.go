@@ -38,6 +38,7 @@ import (
 	apimonitor "github.com/tinylab/tinylab/internal/api/monitor"
 	"github.com/tinylab/tinylab/internal/api/music"
 	"github.com/tinylab/tinylab/internal/api/notes"
+	petapi "github.com/tinylab/tinylab/internal/api/pet"
 	playgroundapi "github.com/tinylab/tinylab/internal/api/playground"
 	"github.com/tinylab/tinylab/internal/api/probe"
 	"github.com/tinylab/tinylab/internal/api/providers"
@@ -58,6 +59,7 @@ import (
 	"github.com/tinylab/tinylab/internal/harness"
 	domainimagebatch "github.com/tinylab/tinylab/internal/imagebatch"
 	"github.com/tinylab/tinylab/internal/jethub"
+	domainpet "github.com/tinylab/tinylab/internal/pet"
 	"github.com/tinylab/tinylab/internal/proxy"
 	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/rotation"
@@ -125,6 +127,10 @@ type deps struct {
 	// localEnginesApplyFn pushes localEngines settings/spec updates into the
 	// running app so toggling or editing engines takes effect without restart.
 	localEnginesApplyFn func(config.LocalEnginesConfig)
+
+	// petService owns the desktop pet visual companion state, asset storage,
+	// SSE fanout, and optional standalone WebView2 window coordination.
+	petService *domainpet.Service
 }
 
 // Router wires up HTTP routes for the admin API. It embeds the shared deps;
@@ -234,6 +240,13 @@ func (rt *Router) SetHarnessApplyFn(fn func(config.HarnessConfig)) {
 // enabled toggles and engine spec updates into the running Manager.
 func (rt *Router) SetLocalEnginesApplyFn(fn func(config.LocalEnginesConfig)) {
 	rt.localEnginesApplyFn = fn
+}
+
+// SetPetService wires the desktop pet Service built by the app. Must be called
+// before Routes() so /api/pet/* and the assistant event observer share the same
+// Service instance as the native window host.
+func (rt *Router) SetPetService(svc *domainpet.Service) {
+	rt.petService = svc
 }
 
 func (rt *Router) DebugMode() bool {
@@ -374,6 +387,11 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 				rt.archiveRunner.UpdateSettings(cfg)
 			}
 		},
+		PetSettingsFn: func(cfg config.PetConfig) {
+			if rt.petService != nil {
+				rt.petService.UpdateConfig(cfg)
+			}
+		},
 	}
 	authHandler := auth.NewHandler(apiDeps)
 	anysearchHandler := anysearch.NewHandler(apiDeps)
@@ -427,6 +445,13 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	if rt.archiveRunner != nil {
 		galleryHandler.SetArchive(archiveHandler)
 	}
+	// Ensure petService exists even in minimal Router-only tests.
+	if rt.petService == nil {
+		petsDir := config.ResolvePetsDir("", filepath.Dir(rt.configPath))
+		rt.petService = domainpet.NewService(petsDir, rt.reg.Config().Pet, rt.logger, nil)
+	}
+	petHandler := petapi.NewHandler(apiDeps, rt.petService)
+
 	rt.assistantHandler.SetDeps(apiDeps)
 	// Wire the intelligent assistant foundation Engine over the in-process
 	// Harness Service + Proxy Handler. Additional ToolProviders, ContextProviders,
@@ -452,6 +477,32 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 				assistant.ResultBudgetHook{MaxBytes: assistant.DefaultMaxToolResultBytes},
 			},
 		})
+		// Sync Assistant lifecycle events to the desktop pet visual companion.
+		if rt.petService != nil {
+			petSvc := rt.petService
+			eng.AddEventObserver(func(ev assistant.Event) {
+				switch ev.Type {
+				case assistant.EventRunStart:
+					petSvc.OnRunStart(ev.RunID)
+				case assistant.EventApprovalRequired:
+					aid, _ := ev.Data["approvalId"].(string)
+					petSvc.OnApprovalPending(ev.RunID, aid)
+				case assistant.EventApprovalResolved:
+					aid, _ := ev.Data["approvalId"].(string)
+					petSvc.OnApprovalResolved(ev.RunID, aid)
+				case assistant.EventRunDone:
+					status, _ := ev.Data["status"].(string)
+					errMsg, _ := ev.Data["error"].(string)
+					petSvc.OnRunEnd(ev.RunID, status, errMsg)
+				case assistant.EventError:
+					// Only record error if run didn't already transition through RunDone.
+					if ev.Step == 0 {
+						errMsg, _ := ev.Data["message"].(string)
+						petSvc.OnRunEnd(ev.RunID, "error", errMsg)
+					}
+				}
+			})
+		}
 		rt.assistantHandler.SetEngine(eng)
 	}
 	r.Route("/api", func(r chi.Router) {
@@ -565,6 +616,14 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	if rt.harnessService != nil {
 		rt.harnessService.RegisterRoutes(r)
 	}
+
+	// Desktop Pet visual companion API: mounted outside the generic 1 MiB /api
+	// group so single-image and .codex-pet bundle uploads up to 64 MiB work.
+	// Read-only state/SSE/asset routes accept authMW or the process-local
+	// standalone window token; mutating routes strictly require authMW.
+	r.Route("/api/pet", func(r chi.Router) {
+		petHandler.Register(r, authHandler.AuthMiddleware)
+	})
 
 	rt.registerPlaygroundRoutes(r, authHandler, imageHandler, playgroundHandler, comfyuiHandler, imageBatchHandler)
 

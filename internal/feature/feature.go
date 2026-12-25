@@ -144,7 +144,9 @@ func registerDefaults() {
 			"monitor/monitor.js", "monitor/monitor_io.js", "monitor/monitor_modal.js",
 			"monitor/monitor_quota.js", "monitor/monitor_recent.js", "monitor/monitor_state.js",
 			"providers.js", "providers-detail.js", "providers-keys.js", "providers-models.js", "quickslots.js",
-			"settings/settings.js", "settings/settings_modal.js", "settings/settings_shortcuts.js",
+			"pet-window.html", "pet/pet-engine.js", "pet/pet-overlay.js", "pet/pet-window.js",
+			"pet/builtin-tinylab.svg", "pet/builtin-neko.svg",
+			"settings/settings.js", "settings/settings_modal.js", "settings/settings_pet.js", "settings/settings_shortcuts.js",
 			"settings/settings_trace.js", "shortcuts.js", "shortcut-hints.js", "style-shortcut-hints.css", "theme.js",
 		},
 	})

@@ -53,6 +53,10 @@ async function renderEndpoint(c) {
           <span class="settings-row-title" data-tooltip="' + escapeHtml(t('assistantSettingsDesc')) + '" onclick="openAssistantModal()">' + t('assistantSettings') + '</span>\
         </div>\
         <div class="settings-row">\
+          <span class="settings-row-title" data-tooltip="' + escapeHtml(t('desktopPetDesc')) + '" onclick="openPetModal()">' + t('desktopPet') + '</span>\
+          <label class="toggle-switch settings-row-toggle" data-tooltip="' + escapeHtml(t('desktopPetDesc')) + '"><input type="checkbox" id="pet-enabled-toggle"' + (s.pet && s.pet.enabled ? ' checked' : '') + ' onchange="toggleDesktopPet(this.checked)"><span class="toggle-slider"></span></label>\
+        </div>\
+        <div class="settings-row">\
           <span class="settings-row-title" data-tooltip="' + escapeHtml(t('proxyDesc')) + '" onclick="openProxyModal()">' + t('proxySettings') + '</span>\
           <label class="toggle-switch settings-row-toggle" data-tooltip="' + escapeHtml(t('proxyDesc')) + '"><input type="checkbox" id="proxy-toggle"' + (s.proxy && s.proxy.enabled ? ' checked' : '') + ' onchange="toggleProxy(this.checked)"><span class="toggle-slider"></span></label>\
         </div>\

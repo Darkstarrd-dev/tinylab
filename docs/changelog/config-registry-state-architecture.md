@@ -1,3 +1,12 @@
+## 2026-12-25 — 桌面宠物配置 `Config.Pet` 与 `{configDir}/pets/`
+
+- `internal/config/` 新增 `PetConfig`（`yaml/json:"pet,omitempty"`，向后兼容旧 `config.yaml`）、`DefaultPetConfig`/`FinalizePetConfig` 与 `ResolvePetsDir`，配套 `pet_config_test.go`。
+- `internal/api/settings/register.go` 暴露 `pet` 并通过 presence-aware `petPatch` 与 `apibase.Deps.PetSettingsFn` 热同步至 `pet.Service`；实时动画态仅驻内存不落盘 `state.yaml`。
+
+## 2026-12-25 — AssistantConfig 重构与旧宠物字段自动迁移
+
+- `Config.Assistant` 移除旧桌面小精灵字段 `model`/`enabled`/`debug`（加入 `persistence.go::deprecatedFieldPaths` 自动迁移剥离），新增 `exposureStrategy`/`approvalPolicy`/`maxSteps`。
+
 ## 2026-12-23 — Local Engine Provider 类型、排序与绑定
 
 - 新增 `APITypeLocalEngine`/`IsLocalEngine`，Provider API 支持空字段创建、engine 绑定和删除解绑；ReorderProvider 按展示索引固定 Local Engine 在前。

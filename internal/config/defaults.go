@@ -71,6 +71,45 @@ func DefaultConfig() *Config {
 			Scope:   GalleryExcludeScopeTail,
 			Count:   DefaultGalleryExcludeCount,
 		},
+		Pet: DefaultPetConfig(),
+	}
+}
+
+// DefaultPetConfig returns the default desktop pet visual companion settings.
+func DefaultPetConfig() PetConfig {
+	vis := true
+	return PetConfig{
+		Enabled:       false,
+		Visible:       &vis,
+		OutsideWindow: false,
+		PetID:         DefaultBuiltinID,
+		Size:          PetSizeDefault,
+		CustomPets:    []CustomPet{},
+	}
+}
+
+// FinalizePetConfig normalizes PetConfig fields so missing, zero, or
+// out-of-range values resolve to safe defaults without clobbering explicit settings.
+func FinalizePetConfig(p *PetConfig) {
+	if p == nil {
+		return
+	}
+	if p.Visible == nil {
+		vis := true
+		p.Visible = &vis
+	}
+	if p.Size <= 0 {
+		p.Size = PetSizeDefault
+	} else if p.Size < PetSizeMin {
+		p.Size = PetSizeMin
+	} else if p.Size > PetSizeMax {
+		p.Size = PetSizeMax
+	}
+	if strings.TrimSpace(p.PetID) == "" {
+		p.PetID = DefaultBuiltinID
+	}
+	if p.CustomPets == nil {
+		p.CustomPets = []CustomPet{}
 	}
 }
 
@@ -367,5 +406,6 @@ func finalizeConfig(cfg *Config, raw []byte) *Config {
 		cfg.GalleryExclude.Enabled = true
 	}
 	FinalizeGalleryExcludeConfig(&cfg.GalleryExclude)
+	FinalizePetConfig(&cfg.Pet)
 	return cfg
 }

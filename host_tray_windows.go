@@ -56,13 +56,15 @@ func runHostLoop(hctx *app.HostContext) {
 		// "开启/关闭控制台" toggle entry is only present when the `webview` tag
 		// is set; otherwise addWebviewMenuItem is nil-typed and the menu skips it.
 		_ = addWebviewMenuItem(hctx)
+		_ = addPetMenuItem(hctx)
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("退出", "Quit TinyLab")
 		setTrayQuitItem(mQuit)
 
 		go handleTrayMenu(hctx, mOpen, mQuit)
 	}, func() {
-		// onExit: nothing to clean — main proceeds to HTTP server shutdown.
+		// onExit: ensure the standalone pet window is cleaned up when quitting.
+		closePetWindow()
 	})
 }
 

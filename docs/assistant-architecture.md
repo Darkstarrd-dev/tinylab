@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-25，智能助手基座重建 + Playground Normal Assistant 测试台 + 旧桌面小精灵移除）：** 重建 `internal/assistant/` 与 `internal/api/assistant/` 为基于 Harness API 的可扩展智能助手系统基座（动态覆盖全部 44 个 Harness 工具 + 10 资源、混合分层暴露、分级审批门控、进程内流式 Tool-Calling、可插拔 Hook/Context/Tool/Resource/Policy/Exposure/Session 接口），并在 Playground Normal 模式 `Window Setup` 行右对齐接入 Assistant 切换开关（强制单窗 + 仅保留 Select Model + 主界面工具时间线与交互审批卡片）；同步移除旧桌面小精灵窗口（`host_webview_pet.go`、`internal/petstate/`、`sprite-pet.*`）并保留 `/api/assistant/sheet-*` 与 `assistant.actions`/`presets` 供 Demo 测试台使用。
+> **最后核对（2026-12-25，新版桌面宠物视觉伴侣模块）：** 在智能助手系统基座之上新增桌面宠物视觉伴侣：`internal/assistant/engine.go` 提供 `AddEventObserver` 被动生命周期观察者；新增 `internal/pet/`（纯函数优先级归约 `waiting>running>failed>review>waving>idle`、`{configDir}/pets/` 单图与 `.codex-pet` 精灵包安全存储、纯 Go WebP/PNG 尺寸解析、多屏脚底锚点夹紧）与 `internal/api/pet/`（`/api/pet/*` 状态/SSE/受限资产路由+SVG sandbox CSP/配置/导入/删除）；新增 Windows 独立透明 WebView2 窗 `host_pet_window.go`（`tray && webview && windows`，与主控制台 `webviews` 解耦）及非 Windows/非 webview 降级桩 `host_pet_stub.go`；前端新增纯 vanilla JS 双模式与 L1/L2/L3 三级渲染管线（`web/static/pet/*` + `pet-window.html` + `settings/settings_pet.js`）。
 
 ## 1. 定位与设计原则
 
@@ -60,7 +60,17 @@
 - 开启行为：记录当前分屏数并强制切换为单窗口全宽（隐藏分屏控制与左侧 Recent Requests 栏，锁定 `Ctrl+1..4`/`Shift+1..4`），右侧边栏下方**仅保留 `Select Model`**。
 - 主界面能力：欢迎页示例指令、顶部可点击能力目录徽标（弹窗查看全部 44 项能力与风险标注）、流式思考折叠区、工具调用步骤卡片（参数/结果 JSON 折叠 + 状态色 + 耗时）、内联审批卡片（批准/拒绝 + 理由输入）。
 
-## 7. 变更维护清单
+## 7. 桌面宠物视觉伴侣模块（`internal/pet/` + `host_pet_window.go` + `web/static/pet/`）
+
+桌面宠物作为 `internal/assistant/` 的视觉伴侣，采用纯 Go 零 CGO、零数据库、零前端框架实现：
+
+- **配置与持久化（`internal/config/`）**：`Config.Pet`（`PetConfig`，全字段 `omitempty` 向后兼容）包含 `enabled`（默认 `false`）、`visible`（`*bool`，默认 `true`）、`outsideWindow`（默认 `false`）、`petId`（默认 `builtin-tinylab`）、`size`（60–360，默认 180）、`anchor`（脚底中心点 `{x, y}`）与 `customPets[]`。`PATCH /api/settings` 与 `PATCH /api/pet/config` 均采用 presence-aware 局部合并。
+- **状态归约与实时推送（`internal/pet/service.go`）**：`internal/api/router.go` 通过 `assistant.Engine.AddEventObserver` 将 `run_start` / `approval_required` / `approval_resolved` / `run_done` / `error` 事件接入 `pet.Service`。纯函数 `ReduceBaseAnimation` 严格按优先级归约：`waiting`（有待审批）> `running`（Assistant 运行中）> `failed`（15s 内未确认错误）> `review`（完成未查看）> `waving`（唤醒打招呼）> `idle`，并通过 `/api/pet/state` 与 `/api/pet/events` SSE 推送快照；提供 `POST /api/pet/wake` 与 `POST /api/pet/ack` 入口。
+- **资产存储与导入（`internal/pet/store.go` + `image_dims.go` + `codex_defaults.go`）**：内置两款 SVG 宠物（`builtin-tinylab` / `builtin-neko`），自定义资产存于 `{configDir}/pets/custom/`；支持单图（PNG/APNG/GIF/WebP/SVG/JPEG，上限 64 MiB）及 `.codex-pet` 精灵包（ZIP 上传或本地目录选择，校验 `pet.json`、防路径遍历/符号链接/zip-slip、纯 Go 解析 WebP `VP8X`/`VP8L`/`VP8 ` 与 PNG/GIF/JPEG 尺寸、兼容 192×208 8 列 9 行 Codex 默认契约、原子落盘）。静态资产路由 `GET /api/pet/assets/{id}/{fileName}` 执行严格 UUID 校验、`filepath.Clean`、严格 `Content-Type` + `X-Content-Type-Options: nosniff`，对 SVG 额外施加 `default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox` CSP。
+- **Windows 独立透明 WebView2 窗口（`host_pet_window.go` + `host_pet_stub.go`）**：在 `tray && webview && windows` 变体下，使用独立 Win32 类 `TinyLabPetWindow`（`WS_POPUP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`、`WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`、`DwmExtendFrameIntoClientArea` + `PutDefaultBackgroundColor(0,0,0,0)`）直嵌 `edge.NewChromium()`；与主控制台 `webviews` 注册表彻底解耦（不影响托盘 `hasAnyWebview()`，关控制台不误关，退出应用一并清理）。初始隐藏，待 `/pet-window.html` 通过 `ResizeObserver` 回调 `petFit(w, h)` 后按脚底锚点与最近显示器 `rcWork` 夹紧并 `SW_SHOWNOACTIVATE`；拖拽由 Go 读 `GetCursorPos` 并始终以完整矩形 `SetWindowPos(x, y, cx, cy)` 跨 DPI 定位；支持原生右键菜单（开启控制台/移回窗口内/隐藏宠物）及托盘显示/隐藏切换。
+- **前端双模式与三级动画管线（`web/static/pet/`）**：`pet-engine.js` 实现 L1（原生单图/动图 + CSS `pet-bob`，独立窗 `steps(4)` 省电）、L2（`.codex-pet` 清单精灵表 → 动态 `@keyframes` 均匀 `steps(N)` / 非均匀 `step-end` 百分比关键帧）、L3（无清单精灵表 → 离屏 Canvas `keyMagenta` 去边 + 透明沟槽自动切帧 → `ImageBitmap` + `rAF`）；支持指针捕获 4px 防抖拖拽、±4px 横向滞回 `running-left`/`running-right`、悬停 `jumping`、`visibilitychange` 与 `prefers-reduced-motion` 自动停帧；Settings 侧栏提供「桌面宠物」开关与管理弹窗（`settings_pet.js`）。
+
+## 8. 变更维护清单
 
 | 变更 | 同步点 |
 |---|---|
@@ -69,3 +79,4 @@
 | 新增暴露策略 / 审批策略 / Hook | `exposure.go` / `policy.go` / `hooks.go` + 本文 §2–§4 |
 | 修改配置字段 | `internal/config/types.go` + `persistence.go` + `internal/api/settings/register.go` + `docs/config-registry-state-architecture.md` |
 | 修改 Playground Assistant UI | `web/playground/static-pg/playground/pg-assistant.js` + `pg-ui.js` + `playground.css` + `web/static/i18n.js` + `web/pg-assistant.test.js` + `docs/playground-architecture.md` |
+| 修改桌面宠物视觉伴侣 | `internal/pet/*` + `internal/api/pet/*` + `host_pet_window.go`/`host_pet_stub.go` + `web/static/pet/*` + `web/static/pet-window.html` + `web/static/settings/settings_pet.js` + `web/desktop-pet.test.js` + 本文 §7 + `PROJECT_MAP.md` |

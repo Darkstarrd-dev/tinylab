@@ -74,6 +74,9 @@ type Deps struct {
 	// change so the running app can hot-apply localEngines.enabled and reload
 	// configured engine specs without restarting TinyLab.
 	LocalEnginesFn func(config.LocalEnginesConfig)
+	// PetSettingsFn is invoked after a pet settings PATCH so the running
+	// desktop pet service & standalone window update immediately.
+	PetSettingsFn func(config.PetConfig)
 }
 
 // ArchiveRunner is the runtime surface the /api/archive handlers consume. It

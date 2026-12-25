@@ -85,6 +85,7 @@ func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
 			"tempDir":      cfg.Archive.TempDir,
 		},
 		"assistant":      cfg.Assistant,
+		"pet":            cfg.Pet,
 		"galleryExclude": cfg.GalleryExclude,
 		// harness.token 绝不回显：仅返回 hasToken 布尔（安全红线）。
 		"harness": map[string]any{
@@ -145,6 +146,7 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 		StoryDir       *string              `json:"storyDir"`
 		Archive        *archivePatch        `json:"archive"`
 		Assistant      *assistantPatch      `json:"assistant"`
+		Pet            *petPatch            `json:"pet"`
 		GalleryExclude *galleryExcludePatch `json:"galleryExclude"`
 		Harness        *harnessPatch        `json:"harness"`
 		LocalEngines   *struct {
@@ -367,6 +369,9 @@ func (h *Handler) updateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if updates.Assistant != nil {
 		applyAssistantUpdates(&cfg, updates.Assistant)
+	}
+	if updates.Pet != nil {
+		applyPetUpdates(&cfg, updates.Pet)
 	}
 	if updates.GalleryExclude != nil {
 		if err := validateGalleryExcludePatch(updates.GalleryExclude); err != nil {
@@ -651,6 +656,9 @@ func (h *Handler) convergeRuntime(cfg config.Config) {
 	if h.d.ArchiveSettingsFn != nil {
 		h.d.ArchiveSettingsFn(cfg.Archive)
 	}
+	if h.d.PetSettingsFn != nil {
+		h.d.PetSettingsFn(cfg.Pet)
+	}
 	// Systray global hotkeys follow the shortcuts overrides. convergeRuntime
 	// is the single convergence point for settings PATCH and POST /api/reload
 	// (E-1), so rebinding a hotkey takes effect without an app restart. The
@@ -774,6 +782,47 @@ func applyAssistantUpdates(cfg *config.Config, patch *assistantPatch) {
 	if patch.Presets != nil {
 		cfg.Assistant.Presets = *patch.Presets
 	}
+}
+
+// petPatch is a presence-aware partial update for PetConfig so partial PATCHes
+// never wipe CustomPets or unrelated fields.
+type petPatch struct {
+	Enabled       *bool             `json:"enabled"`
+	Visible       *bool             `json:"visible"`
+	OutsideWindow *bool             `json:"outsideWindow"`
+	PetID         *string           `json:"petId"`
+	Size          *int              `json:"size"`
+	Anchor        *config.PetAnchor `json:"anchor"`
+	ClearAnchor   *bool             `json:"clearAnchor"`
+}
+
+func applyPetUpdates(cfg *config.Config, patch *petPatch) {
+	if patch == nil {
+		return
+	}
+	if patch.Enabled != nil {
+		cfg.Pet.Enabled = *patch.Enabled
+	}
+	if patch.Visible != nil {
+		v := *patch.Visible
+		cfg.Pet.Visible = &v
+	}
+	if patch.OutsideWindow != nil {
+		cfg.Pet.OutsideWindow = *patch.OutsideWindow
+	}
+	if patch.PetID != nil {
+		cfg.Pet.PetID = strings.TrimSpace(*patch.PetID)
+	}
+	if patch.Size != nil {
+		cfg.Pet.Size = *patch.Size
+	}
+	if patch.ClearAnchor != nil && *patch.ClearAnchor {
+		cfg.Pet.Anchor = nil
+	} else if patch.Anchor != nil {
+		a := *patch.Anchor
+		cfg.Pet.Anchor = &a
+	}
+	config.FinalizePetConfig(&cfg.Pet)
 }
 
 // validateProxyConfig checks that the proxy host and port are well-formed when

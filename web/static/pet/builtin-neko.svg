@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="nk-fur" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#fff4e6"/>
+      <stop offset="100%" stop-color="#f6d5b0"/>
+    </linearGradient>
+    <linearGradient id="nk-collar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+  </defs>
+  <!-- Tail -->
+  <path d="M90 100 Q114 96 112 76 Q110 64 100 68" fill="none" stroke="#e9b988" stroke-width="11" stroke-linecap="round"/>
+  <!-- Ears -->
+  <polygon points="32,48 28,16 54,32" fill="#f6d5b0" stroke="#c89262" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="96,48 100,16 74,32" fill="#f6d5b0" stroke="#c89262" stroke-width="3" stroke-linejoin="round"/>
+  <polygon points="35,42 33,24 48,34" fill="#fda4af"/>
+  <polygon points="93,42 95,24 80,34" fill="#fda4af"/>
+  <!-- Body -->
+  <ellipse cx="64" cy="96" rx="29" ry="22" fill="url(#nk-fur)" stroke="#c89262" stroke-width="3"/>
+  <!-- Head -->
+  <ellipse cx="64" cy="58" rx="36" ry="30" fill="url(#nk-fur)" stroke="#c89262" stroke-width="3"/>
+  <!-- Forehead stripes -->
+  <path d="M56 32 L58 40 M64 30 L64 40 M72 32 L70 40" stroke="#d99a64" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Eyes -->
+  <ellipse cx="49" cy="57" rx="5.2" ry="6.4" fill="#1e1b2e"/>
+  <ellipse cx="79" cy="57" rx="5.2" ry="6.4" fill="#1e1b2e"/>
+  <circle cx="47.5" cy="54.5" r="2" fill="#ffffff"/>
+  <circle cx="77.5" cy="54.5" r="2" fill="#ffffff"/>
+  <!-- Nose & mouth -->
+  <polygon points="64,63 60,67 68,67" fill="#fb7185"/>
+  <path d="M58 70 Q61 73 64 69 Q67 73 70 70" fill="none" stroke="#8b5a3c" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Whiskers -->
+  <path d="M36 60 L22 57 M36 66 L22 68 M92 60 L106 57 M92 66 L106 68" stroke="#c89262" stroke-width="2" stroke-linecap="round"/>
+  <!-- Collar & bell -->
+  <rect x="44" y="81" width="40" height="7" rx="3.5" fill="url(#nk-collar)"/>
+  <circle cx="64" cy="89" r="5" fill="#fbbf24" stroke="#b45309" stroke-width="1.5"/>
+  <!-- Paws -->
+  <ellipse cx="50" cy="113" rx="9" ry="6.5" fill="#fff4e6" stroke="#c89262" stroke-width="2.5"/>
+  <ellipse cx="78" cy="113" rx="9" ry="6.5" fill="#fff4e6" stroke="#c89262" stroke-width="2.5"/>
+</svg>

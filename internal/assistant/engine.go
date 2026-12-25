@@ -40,16 +40,19 @@ type EngineOptions struct {
 // capability exposure, streaming LLM tool calling, risk-tiered approval gating,
 // lifecycle hooks, and session management.
 type Engine struct {
-	reg      *Registry
-	llm      LLMClient
-	sessions SessionStore
-	strategy ExposureStrategy
-	policy   PolicyEngine
+	reg       *Registry
+	llm       LLMClient
+	sessions  SessionStore
+	strategy  ExposureStrategy
+	policy    PolicyEngine
 	approvals *ApprovalBroker
-	maxSteps int
+	maxSteps  int
 
 	hooksMu sync.RWMutex
 	hooks   []Hook
+
+	observersMu sync.RWMutex
+	observers   []func(Event)
 
 	runsMu      sync.Mutex
 	activeRuns  map[string]context.CancelFunc // runID -> cancel
@@ -126,6 +129,26 @@ func (e *Engine) RegisterHook(h Hook) {
 		}
 	}
 	e.hooks = append(e.hooks, h)
+}
+
+// AddEventObserver registers a passive lifecycle observer invoked for every
+// Event emitted during a Run (e.g. desktop pet visual companion state sync).
+func (e *Engine) AddEventObserver(fn func(Event)) {
+	if fn == nil {
+		return
+	}
+	e.observersMu.Lock()
+	e.observers = append(e.observers, fn)
+	e.observersMu.Unlock()
+}
+
+func (e *Engine) notifyObservers(ev Event) {
+	e.observersMu.RLock()
+	obs := append(([]func(Event))(nil), e.observers...)
+	e.observersMu.RUnlock()
+	for _, fn := range obs {
+		fn(ev)
+	}
 }
 
 func (e *Engine) hooksSnapshot() []Hook {
@@ -215,12 +238,13 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	}()
 
 	safeEmit := func(ev Event) {
-		if emit == nil {
-			return
-		}
 		ev.RunID = runID
 		ev.SessionID = sess.ID
 		ev.Timestamp = time.Now().UnixMilli()
+		e.notifyObservers(ev)
+		if emit == nil {
+			return
+		}
 		emit(ev)
 	}
 
@@ -678,6 +702,7 @@ func (e *Engine) executeRegisteredTool(
 		return res
 
 	case PolicyRequireApproval:
+		registeredApprovalID := ""
 		aprDec, waitErr := e.approvals.Wait(ctx, ApprovalRequest{
 			RunID:     runID,
 			CallID:    callID,
@@ -688,6 +713,7 @@ func (e *Engine) executeRegisteredTool(
 			Reason:    decision.Reason,
 			Arguments: args,
 		}, func(req ApprovalRequest) {
+			registeredApprovalID = req.ApprovalID
 			emit(Event{
 				Type: EventApprovalRequired,
 				Step: step,
@@ -708,11 +734,12 @@ func (e *Engine) executeRegisteredTool(
 			Type: EventApprovalResolved,
 			Step: step,
 			Data: map[string]any{
-				"callId":   callID,
-				"name":     name,
-				"approved": aprDec.Approved,
-				"reason":   aprDec.Reason,
-				"timedOut": aprDec.TimedOut,
+				"approvalId": registeredApprovalID,
+				"callId":     callID,
+				"name":       name,
+				"approved":   aprDec.Approved,
+				"reason":     aprDec.Reason,
+				"timedOut":   aprDec.TimedOut,
 			},
 		})
 		if waitErr != nil || !aprDec.Approved {

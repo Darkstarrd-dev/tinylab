@@ -238,6 +238,9 @@ function initApp() {
   if (typeof renderHeaderQuickSlots === 'function') {
     renderHeaderQuickSlots();
   }
+  if (typeof initPetOverlay === 'function') {
+    initPetOverlay();
+  }
   document.querySelectorAll('.nav-item').forEach(function(el) {
     el.addEventListener('click', function() {
       var page = el.dataset.page;

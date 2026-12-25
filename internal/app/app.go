@@ -27,6 +27,7 @@ import (
 	"github.com/tinylab/tinylab/internal/hotkey"
 	"github.com/tinylab/tinylab/internal/jethub"
 	"github.com/tinylab/tinylab/internal/localengine"
+	"github.com/tinylab/tinylab/internal/pet"
 	"github.com/tinylab/tinylab/internal/proxy"
 	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/rotation"
@@ -71,6 +72,10 @@ type App struct {
 	// Free Hub (jethub) components; nil when the storage dir cannot be created.
 	jethubManager *jethub.Manager
 	jethubBridge  *jethub.Bridge
+
+	// Desktop pet visual companion service + save lock.
+	petService *pet.Service
+	petSaveMu  sync.Mutex
 
 	// harnessService is the AI-friendly availability management port
 	// (MCP Streamable HTTP + /api/harness REST). Always constructed; the
@@ -341,8 +346,15 @@ func (a *App) buildComponents() error {
 		a.logger.Info("archive feature disabled (feature manifest); /api/archive not registered")
 	}
 
+	// Desktop pet visual companion service: owns live Assistant state
+	// reduction, {configDir}/pets/ asset store, SSE fanout, and standalone
+	// window bridge.
+	petsDir := config.ResolvePetsDir("", a.configDir)
+	a.petService = pet.NewService(petsDir, cfg.Pet, a.logger, a.savePetConfig)
+
 	// API router + UI handler. Shutdown is triggered by POST /api/shutdown.
 	a.apiRouter = api.New(a.reg, cfg, a.configPath, a.usageBuf, a.pgUsageBuf, a.quotaTracker, a.logger, a.proxyHandler, a.triggerShutdown, a.selector, a.comboRes, a.downloadMgr)
+	a.apiRouter.SetPetService(a.petService)
 	// Wire the archive runner (and its settings callback) into the router
 	// before Routes() so /api/archive handlers and the settings PATCH hook are
 	// populated.
@@ -505,6 +517,7 @@ func (a *App) Run(hostLoop HostLoopFunc) error {
 		Logger:     a.logger,
 		ConsoleURL: fmt.Sprintf("http://%s", a.addr),
 		SM:         a.sm,
+		Pet:        a.petService,
 		Quit:       a.shutdownCtx.Done,
 	}
 	hostLoop(hctx)
@@ -554,6 +567,9 @@ func (a *App) Shutdown(_ context.Context) error {
 	if a.apiRouter != nil {
 		a.apiRouter.Cleanup()
 	}
+	if a.petService != nil {
+		a.petService.Close()
+	}
 	if a.lockFile != nil {
 		a.lockFile.Close()
 		_ = os.Remove(a.lockPath)
@@ -575,5 +591,28 @@ func (a *App) Shutdown(_ context.Context) error {
 	// loops can resist termination); the default console host returns normally.
 	forceExitIfNeeded()
 
+	return nil
+}
+
+// savePetConfig persists a host-initiated PetConfig mutation (e.g. standalone
+// window anchor save, move-inside, hide, tray toggle) into config.yaml, reloads
+// the registry, and broadcasts the updated config via petService.
+func (a *App) savePetConfig(mutate func(*config.PetConfig)) error {
+	if mutate == nil {
+		return nil
+	}
+	a.petSaveMu.Lock()
+	defer a.petSaveMu.Unlock()
+
+	cfg := a.reg.Config()
+	mutate(&cfg.Pet)
+	config.FinalizePetConfig(&cfg.Pet)
+	if err := config.Save(a.configPath, &cfg); err != nil {
+		return err
+	}
+	a.reg.Reload(&cfg)
+	if a.petService != nil {
+		a.petService.UpdateConfig(cfg.Pet)
+	}
 	return nil
 }

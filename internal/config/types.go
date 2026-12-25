@@ -514,6 +514,73 @@ type AssistantPreset struct {
 	Actions []AssistantAction `yaml:"actions,omitempty" json:"actions,omitempty"`
 }
 
+// Pet size bounds and default matching the visual companion specification.
+const (
+	PetSizeMin       = 60
+	PetSizeMax       = 360
+	PetSizeDefault   = 180
+	DefaultBuiltinID = "builtin-tinylab"
+)
+
+// PetAnchor stores the pet window's bottom-center foot anchor in screen pixels,
+// so resizing or switching pets keeps the character standing in place.
+type PetAnchor struct {
+	X int `yaml:"x" json:"x"`
+	Y int `yaml:"y" json:"y"`
+}
+
+// SpriteAnimation describes one animation strip in a .codex-pet spritesheet:
+// Row is the 0-based y-index and Frames is the number of consecutive cells
+// played left-to-right.
+type SpriteAnimation struct {
+	Row              int       `yaml:"row" json:"row"`
+	Frames           int       `yaml:"frames" json:"frames"`
+	FrameDurationsMs []float64 `yaml:"frameDurationsMs,omitempty" json:"frameDurationsMs,omitempty"`
+}
+
+// CustomPetSprite stores validated spritesheet layout metadata extracted from
+// a .codex-pet manifest at import time so renderers need not probe images.
+type CustomPetSprite struct {
+	FrameWidth       int                        `yaml:"frameWidth" json:"frameWidth"`
+	FrameHeight      int                        `yaml:"frameHeight" json:"frameHeight"`
+	Columns          int                        `yaml:"columns" json:"columns"`
+	Rows             int                        `yaml:"rows" json:"rows"`
+	SheetWidth       int                        `yaml:"sheetWidth" json:"sheetWidth"`
+	SheetHeight      int                        `yaml:"sheetHeight" json:"sheetHeight"`
+	FPS              float64                    `yaml:"fps" json:"fps"`
+	DefaultAnimation string                     `yaml:"defaultAnimation,omitempty" json:"defaultAnimation,omitempty"`
+	Animations       map[string]SpriteAnimation `yaml:"animations,omitempty" json:"animations,omitempty"`
+}
+
+// CustomPet stores metadata for an imported custom pet (single image or
+// expanded .codex-pet bundle). Files live under {configDir}/pets/custom/.
+type CustomPet struct {
+	ID        string           `yaml:"id" json:"id"`
+	Label     string           `yaml:"label" json:"label"`
+	FileName  string           `yaml:"fileName" json:"fileName"`
+	MimeType  string           `yaml:"mimeType" json:"mimeType"`
+	Kind      string           `yaml:"kind,omitempty" json:"kind,omitempty"` // "image" | "bundle"
+	Sprite    *CustomPetSprite `yaml:"sprite,omitempty" json:"sprite,omitempty"`
+	SpriteFPS float64          `yaml:"spriteFps,omitempty" json:"spriteFps,omitempty"`
+}
+
+// PetConfig configures the Assistant visual companion (desktop pet).
+// All fields carry omitempty so older config.yaml files remain backward-compatible.
+type PetConfig struct {
+	Enabled       bool        `yaml:"enabled,omitempty" json:"enabled"`
+	Visible       *bool       `yaml:"visible,omitempty" json:"visible"`
+	OutsideWindow bool        `yaml:"outsideWindow,omitempty" json:"outsideWindow"`
+	PetID         string      `yaml:"petId,omitempty" json:"petId"`
+	Size          int         `yaml:"size,omitempty" json:"size"`
+	Anchor        *PetAnchor  `yaml:"anchor,omitempty" json:"anchor,omitempty"`
+	CustomPets    []CustomPet `yaml:"customPets,omitempty" json:"customPets,omitempty"`
+}
+
+// IsVisible reports whether the pet is temporarily visible (defaults to true when unset).
+func (p PetConfig) IsVisible() bool {
+	return p.Visible == nil || *p.Visible
+}
+
 // GalleryExcludeScope values control how many images of a pack are checked
 // against the exclude-hash store when opening a pack.
 const (
@@ -559,6 +626,7 @@ type Config struct {
 	TextReview         TextReviewConfig     `yaml:"textReview,omitempty" json:"textReview,omitempty"`
 	Archive            ArchiveConfig        `yaml:"archive,omitempty" json:"archive,omitempty"`
 	Assistant          AssistantConfig      `yaml:"assistant,omitempty" json:"assistant,omitempty"`
+	Pet                PetConfig            `yaml:"pet,omitempty" json:"pet,omitempty"`
 	GalleryExclude     GalleryExcludeConfig `yaml:"galleryExclude,omitempty" json:"galleryExclude,omitempty"`
 	// MusicDir is the default directory for downloaded music and playlists.
 	// Empty means {configDir}/Musics. Relative paths are resolved against

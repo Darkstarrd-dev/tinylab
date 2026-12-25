@@ -177,3 +177,22 @@ func ResolveStoryDir(storyDir, configDir string) string {
 	}
 	return filepath.Join(configDir, storyDir)
 }
+
+// ResolvePetsDir resolves the desktop pet asset storage directory. An empty
+// dir falls back to {configDir}/pets (or "pets" if configDir is empty); a
+// relative path is joined with configDir; an absolute path is used verbatim.
+func ResolvePetsDir(dir, configDir string) string {
+	if dir == "" {
+		if configDir == "" {
+			return "pets"
+		}
+		return filepath.Join(configDir, "pets")
+	}
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	if configDir != "" {
+		return filepath.Join(configDir, dir)
+	}
+	return dir
+}
