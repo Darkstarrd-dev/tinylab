@@ -167,7 +167,7 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 		h.writeRequestLogPrepared(id, sel.Provider.ID, sel.Provider.Name, model, sel, status, latencyMs, ttftMs, inputTokens, outputTokens, reasoningTokens, contentTokens, errMsg, reqBody, respBody, respHeaders, respStatus, reqHeaders, upstreamURL, originalModel, sessionKey, decision, provenance, true)
 	}
 
-	isPlayground := entry.Source == "playground"
+	isPlayground := entry.Source == "playground" || entry.Source == "assistant"
 	if len(reqBody) > 0 {
 		entry.ReqPayload = captureBody(reqBody)
 	}
@@ -260,7 +260,7 @@ func (h *Handler) recordNoKeyFailure(id, providerID, providerName, model, errMsg
 	if h.logRequests() {
 		h.writeRequestLogNoKey(id, providerID, providerName, model, model, "error", 0, errMsg, entry.Decision, reqHeaders, nil, "", sessionKey, provenance)
 	}
-	if entry.Source == "playground" && h.pgUsage != nil {
+	if (entry.Source == "playground" || entry.Source == "assistant") && h.pgUsage != nil {
 		h.pgUsage.Add(entry)
 	} else {
 		h.usage.Add(entry)

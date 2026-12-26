@@ -202,6 +202,8 @@ func classifyHarnessDomain(name string) string {
 		return "auth"
 	case strings.HasPrefix(name, "system_"):
 		return "system"
+	case strings.HasPrefix(name, "ui_"):
+		return "ui"
 	default:
 		return "general"
 	}

@@ -933,6 +933,7 @@ type PetPatch struct {
 	Visible       *bool             `json:"visible"`
 	OutsideWindow *bool             `json:"outsideWindow"`
 	PetID         *string           `json:"petId"`
+	Model         *string           `json:"model"`
 	Size          *int              `json:"size"`
 	Anchor        *config.PetAnchor `json:"anchor"`
 	ClearAnchor   *bool             `json:"clearAnchor"`
@@ -956,6 +957,9 @@ func applyPetUpdates(cfg *config.Config, patch *PetPatch) {
 	}
 	if patch.PetID != nil {
 		cfg.Pet.PetID = strings.TrimSpace(*patch.PetID)
+	}
+	if patch.Model != nil {
+		cfg.Pet.Model = strings.TrimSpace(*patch.Model)
 	}
 	if patch.Size != nil {
 		cfg.Pet.Size = *patch.Size

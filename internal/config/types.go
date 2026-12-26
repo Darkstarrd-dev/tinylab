@@ -584,6 +584,7 @@ type PetConfig struct {
 	Visible       *bool       `yaml:"visible,omitempty" json:"visible"`
 	OutsideWindow bool        `yaml:"outsideWindow,omitempty" json:"outsideWindow"`
 	PetID         string      `yaml:"petId,omitempty" json:"petId"`
+	Model         string      `yaml:"model,omitempty" json:"model"`
 	Size          int         `yaml:"size,omitempty" json:"size"`
 	Anchor        *PetAnchor  `yaml:"anchor,omitempty" json:"anchor,omitempty"`
 	CustomPets    []CustomPet `yaml:"customPets,omitempty" json:"customPets,omitempty"`

@@ -1,7 +1,7 @@
 // Package harness 实现 TinyLab 的 AI 友好可用性管理端口：MCP
 // Streamable HTTP（规范 2025-03-26，纯 Go 标准库 JSON-RPC 2.0，零第三方
 // SDK）与 Harness REST API（/api/harness/*），双协议共享本包单核
-// Service。77 个工具/端点一一映射，另提供 GET /api/harness/schema
+// Service。81 个工具/端点一一映射，另提供 GET /api/harness/schema
 // 自发现与 MCP Resources。
 //
 // 安全红线（违反即返工）：
@@ -54,6 +54,10 @@ const (
 	ErrCodeApprovalDenied             = "APPROVAL_DENIED"               // 403 用户拒绝执行
 	ErrCodeApprovalTimeout            = "APPROVAL_TIMEOUT"              // 504 审批等待超时
 	ErrCodeApprovalNoUIClient         = "APPROVAL_NO_UI_CLIENT"         // 409 无活跃 Web UI 客户端（fail-closed）
+	ErrCodeUINoClient                 = "UI_NO_CLIENT"                  // 409 无活跃 UI 客户端
+	ErrCodeUITargetUnavailable        = "UI_TARGET_UNAVAILABLE"         // 422 目标页面/弹窗不可用
+	ErrCodeUIForbiddenTarget          = "UI_FORBIDDEN_TARGET"           // 403 禁止访问的安全目标
+	ErrCodeUICommandTimeout           = "UI_COMMAND_TIMEOUT"            // 504 等待 UI 回执超时
 )
 
 // ErrCodeStatus 是错误码 → HTTP 状态码映射。
@@ -86,6 +90,10 @@ var ErrCodeStatus = map[string]int{
 	ErrCodeApprovalDenied:             403,
 	ErrCodeApprovalTimeout:            504,
 	ErrCodeApprovalNoUIClient:         409,
+	ErrCodeUINoClient:                 409,
+	ErrCodeUITargetUnavailable:        422,
+	ErrCodeUIForbiddenTarget:          403,
+	ErrCodeUICommandTimeout:           504,
 }
 
 // APIError 是 Harness 统一业务错误（REST 信封 error 字段 / MCP
@@ -102,7 +110,14 @@ func (e *APIError) Error() string { return e.Code + ": " + e.Message }
 
 // NewAPIError 按错误码构造业务错误。
 func NewAPIError(code, message string) *APIError {
-	return &APIError{Code: code, Message: message, Retryable: code == ErrCodeRateLimited || code == ErrCodeUpstreamTimeout}
+	return &APIError{
+		Code:    code,
+		Message: message,
+		Retryable: code == ErrCodeRateLimited ||
+			code == ErrCodeUpstreamTimeout ||
+			code == ErrCodeUINoClient ||
+			code == ErrCodeUICommandTimeout,
+	}
 }
 
 // WithDetails 附加错误细节（就地返回自身便于链式调用）。
@@ -453,7 +468,7 @@ func number(desc string) map[string]any {
 	return map[string]any{"type": "number", "description": desc}
 }
 
-// HarnessTools 是 77 个核心工具的元数据表（顺序即文档顺序）。
+// HarnessTools 是 81 个核心工具的元数据表（顺序即文档顺序）。
 var HarnessTools = []ToolMeta{
 	{
 		Name:        "availability_overview",
@@ -1169,6 +1184,42 @@ var HarnessTools = []ToolMeta{
 		InputSchema: obj(map[string]any{}),
 		REST:        ToolREST{Method: "POST", Path: "/api/harness/system/shutdown"},
 	},
+	{
+		Name:        "ui_catalog",
+		Description: "获取受控 Web UI 页面/弹窗白名单（含只读放行标记与参数要求）及实例特性开关。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/ui/catalog"},
+	},
+	{
+		Name:        "ui_state",
+		Description: "查询当前活跃 UI 客户端数与主控端页面/弹窗状态快照（不含表单内容、审批状态或凭据）。",
+		InputSchema: obj(map[string]any{}),
+		REST:        ToolREST{Method: "GET", Path: "/api/harness/ui/state"},
+	},
+	{
+		Name:        "ui_navigate",
+		Description: "导航主控制台 Web UI 到白名单页面/子页面（harness.readOnly=true 时仍放行；无窗口时可自动唤醒）。",
+		InputSchema: obj(map[string]any{
+			"page":         str("目标白名单页面 ID（见 ui_catalog）"),
+			"subPage":      str("可选子页面 ID"),
+			"targetId":     str("可选目标对象 ID（如 providers/detail 的 providerId）"),
+			"providerId":   str("targetId 别名"),
+			"storyTab":     str("utility/storyMaker 可选页签"),
+			"wakeIfClosed": boolean("无活跃窗口时是否自动唤醒桌面主窗（默认 true）"),
+		}, "page"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/ui/navigate"},
+	},
+	{
+		Name:        "ui_modal",
+		Description: "打开或关闭受控白名单弹窗（严格禁止安全/登录/审批/密码/确认目标；harness.readOnly=true 时仅放行只读查看类弹窗如 monitor.requestInfo）。",
+		InputSchema: obj(map[string]any{
+			"action":       str("open 或 close（默认 open）"),
+			"modalId":      str("目标白名单弹窗 ID（见 ui_catalog）"),
+			"params":       map[string]any{"type": "object", "description": "弹窗参数（见 ui_catalog）"},
+			"wakeIfClosed": boolean("无活跃窗口时是否自动唤醒桌面主窗（默认 true）"),
+		}, "modalId"),
+		REST: ToolREST{Method: "POST", Path: "/api/harness/ui/modal"},
+	},
 }
 
 func init() {
@@ -1197,6 +1248,7 @@ var MCPResources = []ResourceMeta{
 	{URI: "tinylab://traces/{id}", Name: "trace", Description: "单条 Trace 详情（JSON，含 attempts 与 SSE 折叠摘要）", MimeType: "application/json"},
 	{URI: "tinylab://settings", Name: "settings", Description: "系统配置脱敏视图（JSON，不含任何明文凭据）", MimeType: "application/json"},
 	{URI: "tinylab://console/logs", Name: "console-logs", Description: "服务端控制台最近 100 条日志（JSON，强制敏感信息脱敏）", MimeType: "application/json"},
+	{URI: "tinylab://ui/catalog", Name: "ui-catalog", Description: "受控 Web UI 页面与弹窗白名单及特性开关（JSON）", MimeType: "application/json"},
 }
 
 // HarnessSchema 是 GET /api/harness/schema 自发现文档。
@@ -1250,4 +1302,8 @@ var ErrorCodeDocs = []ErrorCodeDoc{
 	{ErrCodeApprovalDenied, 403, "用户拒绝执行或调用方已撤销审批"},
 	{ErrCodeApprovalTimeout, 504, "高危操作审批等待超时"},
 	{ErrCodeApprovalNoUIClient, 409, "当前无活跃 Web UI 客户端可确认高危操作（fail-closed）"},
+	{ErrCodeUINoClient, 409, "当前无活跃 Web UI 客户端可执行界面控制指令"},
+	{ErrCodeUITargetUnavailable, 422, "目标页面或弹窗在当前实例不可用"},
+	{ErrCodeUIForbiddenTarget, 403, "目标属于安全/登录/审批/密码或禁止控制层"},
+	{ErrCodeUICommandTimeout, 504, "等待 Web UI 执行指令回执超时"},
 }

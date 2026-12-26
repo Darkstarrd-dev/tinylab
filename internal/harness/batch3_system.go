@@ -602,8 +602,21 @@ func classifySettingsUpdateRisk(patch settings.SettingsPatch) (approval.RiskLeve
 		bump(approval.RiskHigh, "rotation")
 	}
 	if patch.Pet != nil {
-		updatedFields = append(updatedFields, "pet")
-		bump(approval.RiskHigh, "pet")
+		// 仅更新默认对话模型 pet.model 时归入 L1_LOW；涉及启停/外窗/尺寸/外观等仍按 L2_HIGH。
+		onlyModel := patch.Pet.Model != nil &&
+			patch.Pet.Enabled == nil &&
+			patch.Pet.Visible == nil &&
+			patch.Pet.OutsideWindow == nil &&
+			patch.Pet.PetID == nil &&
+			patch.Pet.Size == nil &&
+			patch.Pet.Anchor == nil &&
+			patch.Pet.ClearAnchor == nil
+		if onlyModel {
+			updatedFields = append(updatedFields, "pet.model")
+		} else {
+			updatedFields = append(updatedFields, "pet")
+			bump(approval.RiskHigh, "pet")
+		}
 	}
 	if patch.AnySearch != nil {
 		updatedFields = append(updatedFields, "anySearch")

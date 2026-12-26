@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-26，Harness Batch 4 盲审 1 P0 / 2 P1 / 4 P2 全量修复，77 工具 / 16 资源）：** 闭环 Batch 4 独立盲审全部问题：加固 `console_logs` 脱敏管线（纳入 `ApprovalBroker.WindowToken()` 与 `Security.EncryptionKey`、调整 URL 脱敏顺序使含未编码 `@` 密码先脱敏再解析 `?key=`/`?sig=`/`?auth=` 且保留 IPv6 尾括号 `[::1]`、补强 JSON 引号键/全方案 `Authorization`/`Digest`/审批与会话令牌正则，P0-1）；修正审批测试桩 `broker.Resolve` 实参顺序并启用 `checkNonce=true`（P1-1）；`bufferedTraceWriter` 新增 `ioMu` 串行化磁盘落盘周期并修复 `ClearTraces`/`clearTracesFallback` 删除失败误计 `clearedBytes`（P1-2）；`ConsoleLogsListRequest.Limit` 改为 `*int` 对齐双协议 `limit=0` 422、`RingBuffer`/`Logger` 新增单锁原子 `ClearAndCount()`、`monitor.ResetQuota` 补齐判空、`bareProxyCredRe` 支持裸代理含 `@` 密码（P2-1~P2-4）。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-26，Wave 1：Desktop Pet 模型选择 + Harness UI 控制能力增强，81 工具 / 17 资源 / 32 错误码）：** 新增 `internal/uibridge` 并发协调器与 `/api/ui/*` 受保护端点（拒绝 Bearer 头 + 回环同源校验 + SSE 25s 心跳 + 活跃 `clientId` 校验）；Harness 新增 `ui_catalog`/`ui_state`/`ui_navigate`/`ui_modal` 与 `tinylab://ui/catalog`（4 错误码：`UI_NO_CLIENT`/`UI_TARGET_UNAVAILABLE`/`UI_FORBIDDEN_TARGET`/`UI_COMMAND_TIMEOUT`），`harness.readOnly=true` 下放行导航与 `monitor.requestInfo` 只读弹窗、拦截其余编辑弹窗；`settings_update` 中仅改 `pet.model` 归入 `L1_LOW`。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 

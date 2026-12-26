@@ -20,6 +20,24 @@ async function toggleDesktopPet(enabled) {
   }
 }
 
+var _petModalModels = [];
+var _petModalQuickSlots = [];
+var _petModalModelsLoaded = false;
+
+async function refreshPetModalModels() {
+  try {
+    var results = await Promise.all([
+      apiGet('/models').catch(function() { return { models: [] }; }),
+      apiGet('/quickslots').catch(function() { return { quickslots: [] }; })
+    ]);
+    _petModalModels = (results[0] && Array.isArray(results[0].models)) ? results[0].models : [];
+    _petModalQuickSlots = (results[1] && Array.isArray(results[1].quickslots)) ? results[1].quickslots : [];
+    _petModalModelsLoaded = true;
+  } catch (e) {
+    _petModalModelsLoaded = true;
+  }
+}
+
 async function openPetModal() {
   var snap = window.__petStateSnapshot;
   if (!snap || !snap.config) {
@@ -62,6 +80,11 @@ async function openPetModal() {
   };
 
   renderPetModalBody(snap);
+  refreshPetModalModels().then(function() {
+    if (document.getElementById('pet-modal-body')) {
+      renderPetModalBody(window.__petStateSnapshot || snap);
+    }
+  });
   requestAnimationFrame(function() { overlay.classList.add('show'); });
 }
 
@@ -250,6 +273,83 @@ function renderPetModalBody(snap) {
   sizeRow.appendChild(sizeText);
   sizeRow.appendChild(range);
   controls.appendChild(sizeRow);
+
+  // Default Chat Model selector row
+  var configuredModel = typeof cfg.model === 'string' ? cfg.model.trim() : '';
+  var resolvedInfo = { model: '', source: 'none', invalidConfigured: false };
+  if (typeof petResolveModel === 'function') {
+    resolvedInfo = petResolveModel(configuredModel, _petModalModels, _petModalQuickSlots);
+  }
+  var modelRow = document.createElement('div');
+  modelRow.className = 'pet-control-row pet-model-row';
+  var modelText = document.createElement('div');
+  modelText.className = 'pet-control-text';
+  var modelLbl = document.createElement('div');
+  modelLbl.className = 'pet-control-label';
+  modelLbl.textContent = t('petDefaultModel');
+  var modelValWrap = document.createElement('div');
+  modelValWrap.className = 'pet-model-value-wrap';
+  var modelValSpan = document.createElement('span');
+  modelValSpan.className = 'code muted';
+  modelValSpan.id = 'pet-default-model-display';
+  if (!configuredModel) {
+    var autoTarget = resolvedInfo.model || t('petModelNoneAvailable');
+    modelValSpan.textContent = t('petModelAutoLabel', [autoTarget]);
+  } else {
+    modelValSpan.textContent = configuredModel;
+  }
+  modelValWrap.appendChild(modelValSpan);
+
+  if (_petModalModelsLoaded && configuredModel && resolvedInfo.invalidConfigured) {
+    var warnBadge = document.createElement('span');
+    warnBadge.className = 'pet-model-warn-badge';
+    warnBadge.id = 'pet-default-model-warning';
+    warnBadge.textContent = t('petModelInvalidWarning');
+    modelValWrap.appendChild(warnBadge);
+  }
+
+  var modelDesc = document.createElement('div');
+  modelDesc.className = 'pet-control-desc muted';
+  modelDesc.textContent = t('petDefaultModelDesc');
+  modelText.appendChild(modelLbl);
+  modelText.appendChild(modelValWrap);
+  modelText.appendChild(modelDesc);
+
+  var modelPickBtn = document.createElement('button');
+  modelPickBtn.type = 'button';
+  modelPickBtn.className = 'btn btn-sm';
+  modelPickBtn.id = 'pet-default-model-btn';
+  modelPickBtn.textContent = t('petDefaultModelSelect');
+  modelPickBtn.addEventListener('click', async function() {
+    await refreshPetModalModels();
+    if (typeof openPetModelPicker !== 'function') {
+      toast(t('failed', ['model picker unavailable']), 'error');
+      return;
+    }
+    openPetModelPicker({
+      currentModel: configuredModel,
+      models: _petModalModels,
+      quickslots: _petModalQuickSlots,
+      onSelect: async function(selectedModel) {
+        try {
+          var res = await apiPatch('/pet/config', { model: selectedModel || '' });
+          if (res && !res.error && typeof window.__petApplySnapshot === 'function') {
+            window.__petApplySnapshot(res);
+          } else {
+            renderPetModalBody(res && res.config ? res : snap);
+          }
+          toast(t('petModelSaved'), 'success');
+        } catch (e) {
+          toast(t('failed', [e.message]), 'error');
+        }
+      }
+    });
+  });
+
+  modelRow.appendChild(modelText);
+  modelRow.appendChild(modelPickBtn);
+  controls.appendChild(modelRow);
+
   body.appendChild(controls);
 
   // 3. Pet Gallery Section

@@ -4,6 +4,7 @@ import (
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/pet"
+	"github.com/tinylab/tinylab/internal/uibridge"
 )
 
 // HostContext carries everything the host loop needs to drive exit + UI without
@@ -19,6 +20,8 @@ type HostContext struct {
 	Pet *pet.Service
 	// Approval is the shared high-risk approval broker (UI wake callback + WebView2 native window token).
 	Approval *approval.Broker
+	// UIBridge coordinates live Web UI navigation/modal commands and wake-on-closed.
+	UIBridge *uibridge.Bridge
 	// Quit returns a channel that closes when the UI requests shutdown
 	// (POST /api/shutdown).
 	Quit func() <-chan struct{}

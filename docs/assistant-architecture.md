@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-26，Desktop Pet 动画循环修复）：** 修复 `web/static/pet/pet-engine.js`（默认忽略 `prefers-reduced-motion`、实时可见性 + `visibilitychange`/`focus`/`pageshow` 恢复、L3 `rAF` 去重稳定化、L2 `keyId` 纳入安全清洗 `animName`）与 `web/static/pet/pet-window.js`（`scheduleFit` 同步首试 + `rAF` 校准并按宽高去重），补齐 `web/desktop-pet.test.js` 回归。
+> **最后核对（2026-12-26，Wave 1：Assistant 底座安全加固、持久化与 UI 域注册）：** `harness_provider.go` 新增 `"ui"` 能力域并补充 UI 导航/弹窗系统指引；`engine.go` 在 `ApprovalRequest`、SSE 事件与会话历史落盘前通过 `harness.SanitizeArgsPreview` 深度脱敏敏感参数；`session.go` 新增原子写 `FileSessionStore`（`{configDir}/assistant-sessions.json`，损坏备份 `.corrupt` 降级）；`router.go` 将 `ProxyLLMClient` 来源标识改为 `"assistant"` 并由 `proxy/recorder.go` 纳入内置工具缓冲区。
 
 ## 1. 定位与设计原则
 

@@ -49,7 +49,7 @@ type ToolRiskInfo struct {
 	DynamicRisk bool
 }
 
-// toolRiskTable 显式声明全部 77 个 Harness 工具的风险分级，
+// toolRiskTable 显式声明全部 81 个 Harness 工具的风险分级，
 // 由单测 TestToolRiskTableMatchesHarnessToolsExact 强制保证与 HarnessTools 100% 精确相等。
 var toolRiskTable = map[string]ToolRiskInfo{
 	// L3_CRITICAL（新建或改执行/命令/安全配置为 L3，改 Enabled/Host/Port 为 L2，仅改元信息为 L1）
@@ -107,6 +107,8 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	"quickslot_select":      {RiskLevel: string(approval.RiskLow)},
 	"quickslot_preset_save": {RiskLevel: string(approval.RiskLow)},
 	"approval_cancel":       {RiskLevel: string(approval.RiskLow)},
+	"ui_navigate":           {RiskLevel: string(approval.RiskLow)},
+	"ui_modal":              {RiskLevel: string(approval.RiskLow)},
 
 	// L0_READ（纯只读查询/等待）
 	"availability_overview": {RiskLevel: string(approval.RiskReadOnly)},
@@ -140,6 +142,8 @@ var toolRiskTable = map[string]ToolRiskInfo{
 	"settings_get":          {RiskLevel: string(approval.RiskReadOnly)},
 	"auth_status":           {RiskLevel: string(approval.RiskReadOnly)},
 	"console_logs_list":     {RiskLevel: string(approval.RiskReadOnly)},
+	"ui_catalog":            {RiskLevel: string(approval.RiskReadOnly)},
+	"ui_state":              {RiskLevel: string(approval.RiskReadOnly)},
 }
 
 // ToolRiskProfile 返回工具的风险分级元数据；未显式列出的写操作默认为 L1_LOW。

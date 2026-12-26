@@ -198,6 +198,7 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 		Visible       *bool             `json:"visible"`
 		OutsideWindow *bool             `json:"outsideWindow"`
 		PetID         *string           `json:"petId"`
+		Model         *string           `json:"model"`
 		Size          *int              `json:"size"`
 		Anchor        *config.PetAnchor `json:"anchor"`
 		ClearAnchor   *bool             `json:"clearAnchor"`
@@ -220,6 +221,9 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.PetID != nil {
 		cfg.Pet.PetID = strings.TrimSpace(*body.PetID)
+	}
+	if body.Model != nil {
+		cfg.Pet.Model = strings.TrimSpace(*body.Model)
 	}
 	if body.Size != nil {
 		cfg.Pet.Size = *body.Size

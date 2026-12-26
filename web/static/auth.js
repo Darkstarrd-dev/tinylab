@@ -244,6 +244,9 @@ function initApp() {
   if (window.HarnessApproval && typeof window.HarnessApproval.initHarnessApprovalUI === 'function') {
     window.HarnessApproval.initHarnessApprovalUI();
   }
+  if (window.TinyLabUIBridge && typeof window.TinyLabUIBridge.initUIBridge === 'function') {
+    window.TinyLabUIBridge.initUIBridge();
+  }
   document.querySelectorAll('.nav-item').forEach(function(el) {
     el.addEventListener('click', function() {
       var page = el.dataset.page;

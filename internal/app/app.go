@@ -33,6 +33,7 @@ import (
 	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/rotation"
 	"github.com/tinylab/tinylab/internal/state"
+	"github.com/tinylab/tinylab/internal/uibridge"
 	"github.com/tinylab/tinylab/internal/usage"
 	"github.com/tinylab/tinylab/web"
 )
@@ -85,6 +86,8 @@ type App struct {
 	// approvalBroker coordinates high-risk UI approval dialogs, active UI
 	// presence (fail-closed), UI sessions, and native WebView2 window tokens.
 	approvalBroker *approval.Broker
+	// uiBridge coordinates live Web UI navigation/modal commands and wake-on-closed.
+	uiBridge *uibridge.Bridge
 	// harnessSrv/harnessLn are the optional dedicated 127.0.0.1 listener
 	// (harness.port > 0). harnessPortCur tracks the port that is ACTUALLY
 	// listening (0 when not listening) — never pre-assigned before a
@@ -423,7 +426,10 @@ func (a *App) buildComponents() error {
 		},
 	})
 	a.harnessService.SetApprovalBroker(a.approvalBroker)
+	a.uiBridge = uibridge.NewBridge()
+	a.harnessService.SetUIBridge(a.uiBridge)
 	a.apiRouter.SetApprovalBroker(a.approvalBroker)
+	a.apiRouter.SetUIBridge(a.uiBridge)
 	a.apiRouter.SetHarness(a.harnessService)
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
 	a.apiRouter.SetLocalEnginesApplyFn(a.applyLocalEnginesConfig)
@@ -547,6 +553,7 @@ func (a *App) Run(hostLoop HostLoopFunc) error {
 		SM:         a.sm,
 		Pet:        a.petService,
 		Approval:   a.approvalBroker,
+		UIBridge:   a.uiBridge,
 		Quit:       a.shutdownCtx.Done,
 	}
 	hostLoop(hctx)

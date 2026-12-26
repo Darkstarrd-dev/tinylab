@@ -1,4 +1,4 @@
-// service.go — Harness 单核 Service：77 个工具/REST 端点的共享实现。
+// service.go — Harness 单核 Service：81 个工具/REST 端点的共享实现。
 //
 // 设计要点：
 //   - 双协议（MCP / REST）共享本 Service；MCP tools/call 与 REST 端点
@@ -43,6 +43,7 @@ import (
 	"github.com/tinylab/tinylab/internal/proxy"
 	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/rotation"
+	"github.com/tinylab/tinylab/internal/uibridge"
 	"github.com/tinylab/tinylab/internal/urlutil"
 	"github.com/tinylab/tinylab/internal/usage"
 )
@@ -153,6 +154,8 @@ type Deps struct {
 	ConsoleLogsClear func() int
 	// TraceCacheMax 内存 Trace 缓存上限（<=0 用默认）。
 	TraceCacheMax int
+	// UIBridge 是 Web UI 控制桥接协调器（可空：未接线时 UI 指令返回 409 UI_NO_CLIENT）。
+	UIBridge *uibridge.Bridge
 }
 
 // RuntimeConfig 是 Harness 的可热更新运行配置（settings PATCH 生效）。
@@ -174,6 +177,8 @@ type Service struct {
 	localEngineMu    sync.RWMutex
 	approvalMu       sync.RWMutex
 	approvalBroker   *approval.Broker
+	uiBridgeMu       sync.RWMutex
+	uiBridge         *uibridge.Bridge
 	lifecycleMu      sync.RWMutex
 	shutdownDelay    time.Duration
 	shutdownDelaySet bool
@@ -247,7 +252,7 @@ func (s *Service) localEngineView() LocalEngineView {
 
 // NewService 构造 Service 并把内存 Trace 缓存注册为 proxy 的 TraceSink。
 func NewService(deps Deps) *Service {
-	s := &Service{deps: deps}
+	s := &Service{deps: deps, uiBridge: deps.UIBridge}
 	s.traces = NewTraceCache(deps.TraceCacheMax, deps.Proxy)
 	if deps.Proxy != nil {
 		deps.Proxy.SetTraceSink(s.traces)
@@ -4303,6 +4308,22 @@ func (s *Service) CallToolContext(ctx context.Context, name string, arguments ma
 			return nil, apiErr
 		}
 		return s.SystemShutdownApproved(ctx, ApprovalWaitOptions{Source: "mcp", Wait: true})
+	case "ui_catalog":
+		return s.UICatalog(), nil
+	case "ui_state":
+		return s.UIState(), nil
+	case "ui_navigate":
+		var req UINavigateRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.UINavigate(ctx, req)
+	case "ui_modal":
+		var req UIModalRequest
+		if err := rebind(&req); err != nil {
+			return nil, err
+		}
+		return s.UIModal(ctx, req)
 	default:
 		return nil, NewAPIError(ErrCodeNotFound, "unknown tool "+name)
 	}

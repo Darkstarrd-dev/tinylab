@@ -1,9 +1,15 @@
 package assistant
 
 import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/tinylab/tinylab/internal/console"
 )
 
 // DefaultMaxSessions caps the in-memory session cache (LRU eviction).
@@ -224,4 +230,237 @@ func (s *MemorySessionStore) evictIfFullLocked() {
 		}
 		delete(s.sessions, oldestID)
 	}
+}
+
+// persistedSessionRecord 是落盘 JSON 的单条会话结构（含 ActiveDomains 数组以支持跨重启恢复）。
+type persistedSessionRecord struct {
+	ID            string       `json:"id"`
+	Model         string       `json:"model,omitempty"`
+	Strategy      string       `json:"strategy,omitempty"`
+	Policy        string       `json:"policy,omitempty"`
+	ActiveDomains []string     `json:"activeDomains,omitempty"`
+	Messages      []LLMMessage `json:"messages"`
+	CreatedAt     time.Time    `json:"createdAt"`
+	UpdatedAt     time.Time    `json:"updatedAt"`
+}
+
+type persistedSessionsFile struct {
+	Version  int                      `json:"version"`
+	Sessions []persistedSessionRecord `json:"sessions"`
+}
+
+// FileSessionStore 基于原子写 JSON 文件持久化 Assistant 会话历史，
+// 保留最近 maxSize（默认 64）个会话、每会话最多 120 条消息。
+type FileSessionStore struct {
+	mu      sync.RWMutex
+	path    string
+	logger  *console.Logger
+	mem     *MemorySessionStore
+	maxSize int
+}
+
+// NewFileSessionStore 打开或初始化指定路径的持久化会话存储。
+// 若文件不存在则初始化为空存储；若 JSON 损坏则记录告警日志并备份为 .corrupt 后安全降级为空存储。
+func NewFileSessionStore(path string, maxSize int, logger *console.Logger) *FileSessionStore {
+	if maxSize <= 0 {
+		maxSize = DefaultMaxSessions
+	}
+	fs := &FileSessionStore{
+		path:    path,
+		logger:  logger,
+		mem:     NewMemorySessionStore(maxSize),
+		maxSize: maxSize,
+	}
+	fs.load()
+	return fs
+}
+
+func (f *FileSessionStore) load() {
+	if f.path == "" {
+		return
+	}
+	data, err := os.ReadFile(f.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return
+		}
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: failed to read %s: %v", f.path, err)
+		}
+		return
+	}
+	if len(data) == 0 {
+		return
+	}
+	var pf persistedSessionsFile
+	if err := json.Unmarshal(data, &pf); err != nil {
+		backupPath := fmt.Sprintf("%s.corrupt.%d", f.path, time.Now().Unix())
+		if renErr := os.Rename(f.path, backupPath); renErr != nil {
+			if f.logger != nil {
+				f.logger.Warn("assistant sessions: corrupt file %s (parse error: %v); backup failed: %v", f.path, err, renErr)
+			}
+		} else if f.logger != nil {
+			f.logger.Warn("assistant sessions: corrupt file %s backed up to %s (%v); starting empty", f.path, backupPath, err)
+		}
+		return
+	}
+	for _, rec := range pf.Sessions {
+		if rec.ID == "" {
+			continue
+		}
+		doms := make(map[string]bool, len(rec.ActiveDomains))
+		for _, d := range rec.ActiveDomains {
+			if d != "" {
+				doms[d] = true
+			}
+		}
+		sess := &Session{
+			ID:            rec.ID,
+			Model:         rec.Model,
+			Strategy:      rec.Strategy,
+			Policy:        rec.Policy,
+			ActiveDomains: doms,
+			Messages:      rec.Messages,
+			CreatedAt:     rec.CreatedAt,
+			UpdatedAt:     rec.UpdatedAt,
+		}
+		f.mem.mu.Lock()
+		if _, exists := f.mem.sessions[sess.ID]; !exists {
+			f.mem.evictIfFullLocked()
+		}
+		f.mem.sessions[sess.ID] = cloneSession(sess)
+		f.mem.mu.Unlock()
+	}
+}
+
+func (f *FileSessionStore) persistLocked() {
+	if f.path == "" {
+		return
+	}
+	f.mem.mu.RLock()
+	records := make([]persistedSessionRecord, 0, len(f.mem.sessions))
+	for _, sess := range f.mem.sessions {
+		records = append(records, persistedSessionRecord{
+			ID:            sess.ID,
+			Model:         sess.Model,
+			Strategy:      sess.Strategy,
+			Policy:        sess.Policy,
+			ActiveDomains: sortedDomains(sess.ActiveDomains),
+			Messages:      sess.Messages,
+			CreatedAt:     sess.CreatedAt,
+			UpdatedAt:     sess.UpdatedAt,
+		})
+	}
+	f.mem.mu.RUnlock()
+
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].UpdatedAt.After(records[j].UpdatedAt)
+	})
+	if len(records) > f.maxSize {
+		records = records[:f.maxSize]
+	}
+
+	payload, err := json.MarshalIndent(persistedSessionsFile{
+		Version:  1,
+		Sessions: records,
+	}, "", "  ")
+	if err != nil {
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: marshal failed: %v", err)
+		}
+		return
+	}
+
+	dir := filepath.Dir(f.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: mkdir %s failed: %v", dir, err)
+		}
+		return
+	}
+	tmp, err := os.CreateTemp(dir, "assistant-sessions-*.tmp")
+	if err != nil {
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: create temp file failed: %v", err)
+		}
+		return
+	}
+	tmpPath := tmp.Name()
+	cleanupTmp := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		// Windows 上 Chmod 仅影响只读位，忽略非致命错误
+		_ = err
+	}
+	if _, err := tmp.Write(payload); err != nil {
+		cleanupTmp()
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: write temp file failed: %v", err)
+		}
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanupTmp()
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: sync temp file failed: %v", err)
+		}
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: close temp file failed: %v", err)
+		}
+		return
+	}
+	if err := os.Rename(tmpPath, f.path); err != nil {
+		_ = os.Remove(tmpPath)
+		if f.logger != nil {
+			f.logger.Warn("assistant sessions: atomic rename failed: %v", err)
+		}
+		return
+	}
+}
+
+// GetOrCreate fetches an existing session or creates and persists a new one.
+func (f *FileSessionStore) GetOrCreate(id string) *Session {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	sess := f.mem.GetOrCreate(id)
+	return sess
+}
+
+// Get returns a defensive copy of the session by ID.
+func (f *FileSessionStore) Get(id string) (*Session, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.mem.Get(id)
+}
+
+// Save stores the updated session in memory and atomically persists to disk.
+func (f *FileSessionStore) Save(sess *Session) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.mem.Save(sess)
+	f.persistLocked()
+}
+
+// Delete removes the session and atomically persists the updated file.
+func (f *FileSessionStore) Delete(id string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	deleted := f.mem.Delete(id)
+	if deleted {
+		f.persistLocked()
+	}
+	return deleted
+}
+
+// List returns session summaries sorted by UpdatedAt descending.
+func (f *FileSessionStore) List() []SessionSummary {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.mem.List()
 }

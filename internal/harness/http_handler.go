@@ -136,6 +136,10 @@ func (s *Service) mount(r chi.Router) {
 			r.Post("/auth/password", s.handleAuthPasswordConfigure)
 			r.Post("/system/reload", s.handleSystemReload)
 			r.Post("/system/shutdown", s.handleSystemShutdown)
+			r.Get("/ui/catalog", s.handleUICatalog)
+			r.Get("/ui/state", s.handleUIState)
+			r.Post("/ui/navigate", s.handleUINavigate)
+			r.Post("/ui/modal", s.handleUIModal)
 		})
 	})
 }
@@ -833,6 +837,7 @@ func (s *Service) handleWellKnownAI(w http.ResponseWriter, r *http.Request) {
 		"rootEndpoint":         "/api/harness",
 		"enginesGuideEndpoint": "/api/harness/engines/guide",
 		"approvalsEndpoint":    "/api/harness/approvals",
+		"uiEndpoint":           "/api/harness/ui",
 		"authRequired":         authRequired,
 		"auth": map[string]any{
 			"type": "bearer",
@@ -871,6 +876,7 @@ func (s *Service) handleHarnessRoot(w http.ResponseWriter, r *http.Request) {
 			"monitor":      "GET /api/harness/monitor/snapshot；DELETE /api/harness/monitor/usage；POST /api/harness/monitor/reset-quota（监控快照、用量清空与配额锁重置）",
 			"traces":       "GET /api/harness/traces|dates|diagnose|sessions/{sessionKey}|{id}；POST /api/harness/traces/clear（请求追踪查询、诊断与清空）",
 			"consoleLogs":  "GET/DELETE /api/harness/console-logs（控制台脱敏日志读取与清空）",
+			"ui":           "GET /api/harness/ui/catalog|state；POST /api/harness/ui/navigate|modal（受控 Web UI 页面/弹窗导航与状态查询）",
 			"invoke":       "POST /api/harness/invoke",
 			"probe":        "POST /api/harness/probe",
 		},

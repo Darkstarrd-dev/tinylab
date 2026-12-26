@@ -267,7 +267,8 @@ Core rules:
 2. Never fabricate provider IDs, key IDs, model names, combo IDs, quickslot IDs, trace IDs, or engine states — inspect live state using read capabilities first.
 3. Before performing write or destructive operations, gather exact target IDs and summarize clearly. Write/destructive actions may pause for explicit user approval; if the user rejects an action, acknowledge gracefully and do not retry the rejected mutation without new instructions.
 4. Respect TinyLab security boundaries: never claim to display raw API keys (only masked previews/fingerprints exist), and remember FreeHub (JetHub) providers are read-only for configuration mutations.
-5. When a tool returns structured data, synthesize a clear human-readable answer highlighting key numbers, health status, or actionable next steps rather than dumping raw JSON unless asked.`), nil
+5. When a tool returns structured data, synthesize a clear human-readable answer highlighting key numbers, health status, or actionable next steps rather than dumping raw JSON unless asked.
+6. When the user asks to open, view, or switch to a TinyLab page, feature module, or settings modal, prefer discovering UI capabilities via ui_catalog / ui_state and calling ui_navigate / ui_modal to operate the interface directly instead of only instructing the user to click menus manually.`), nil
 }
 
 // CatalogContextProvider injects the dynamic capability catalog section

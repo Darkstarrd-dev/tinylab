@@ -309,6 +309,8 @@ func (s *Service) ReadResource(uri string) (string, *APIError) {
 		data, apiErr = s.SettingsGet()
 	case path == "console/logs":
 		data, apiErr = s.ConsoleLogsList(ConsoleLogsListRequest{})
+	case path == "ui/catalog":
+		data = s.UICatalog()
 	case path == "availability":
 		data, apiErr = s.AvailabilityOverview()
 	case path == "freehub":

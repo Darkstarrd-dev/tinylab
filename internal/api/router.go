@@ -50,6 +50,7 @@ import (
 	storymakerapi "github.com/tinylab/tinylab/internal/api/storymaker"
 	"github.com/tinylab/tinylab/internal/api/textreview"
 	"github.com/tinylab/tinylab/internal/api/trace"
+	uibridgeapi "github.com/tinylab/tinylab/internal/api/uibridge"
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/assistant"
 	"github.com/tinylab/tinylab/internal/combo"
@@ -66,6 +67,7 @@ import (
 	"github.com/tinylab/tinylab/internal/registry"
 	"github.com/tinylab/tinylab/internal/rotation"
 	"github.com/tinylab/tinylab/internal/storymaker"
+	"github.com/tinylab/tinylab/internal/uibridge"
 	"github.com/tinylab/tinylab/internal/usage"
 	"github.com/tinylab/tinylab/web"
 )
@@ -125,6 +127,7 @@ type deps struct {
 	// builds: the harness routes then stay unregistered.
 	harnessService *harness.Service
 	approvalBroker *approval.Broker
+	uiBridge       *uibridge.Bridge
 	// harnessApplyFn pushes a harness settings PATCH into the running
 	// harness (read by the Deps closure at call time — the app wires it
 	// after Routes(), so value capture here would miss it).
@@ -260,6 +263,11 @@ func (rt *Router) SetPetService(svc *domainpet.Service) {
 // the exact same Broker instance.
 func (rt *Router) SetApprovalBroker(b *approval.Broker) {
 	rt.approvalBroker = b
+}
+
+// SetUIBridge wires the shared UI control bridge built by the app.
+func (rt *Router) SetUIBridge(b *uibridge.Bridge) {
+	rt.uiBridge = b
 }
 
 func (rt *Router) DebugMode() bool {
@@ -490,6 +498,12 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	if rt.harnessService != nil && rt.harnessService.ApprovalBroker() == nil {
 		rt.harnessService.SetApprovalBroker(rt.approvalBroker)
 	}
+	if rt.uiBridge == nil {
+		rt.uiBridge = uibridge.NewBridge()
+	}
+	if rt.harnessService != nil && rt.harnessService.UIBridge() == nil {
+		rt.harnessService.SetUIBridge(rt.uiBridge)
+	}
 	if rt.harnessService != nil {
 		rt.harnessService.SetSystemCallbacks(harness.SystemCallbacks{
 			SettingsGet:      settingsHandler.BuildSettingsMap,
@@ -510,6 +524,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		})
 	}
 	approvalsHandler := approvals.NewHandler(rt.approvalBroker)
+	uiBridgeHandler := uibridgeapi.NewHandler(rt.uiBridge)
 	petHandler := petapi.NewHandler(apiDeps, rt.petService)
 
 	rt.assistantHandler.SetDeps(apiDeps)
@@ -526,9 +541,18 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		astReg.RegisterContextProvider(assistant.CatalogContextProvider{})
 
 		astCfg := rt.reg.Config().Assistant
+		var sessionStore assistant.SessionStore
+		if rt.configPath != "" {
+			sessionStore = assistant.NewFileSessionStore(
+				filepath.Join(filepath.Dir(rt.configPath), "assistant-sessions.json"),
+				assistant.DefaultMaxSessions,
+				rt.logger,
+			)
+		}
 		eng := assistant.NewEngine(assistant.EngineOptions{
 			Registry:        astReg,
-			LLM:             assistant.NewProxyLLMClient(rt.proxyHandler, "playground"),
+			LLM:             assistant.NewProxyLLMClient(rt.proxyHandler, "assistant"),
+			Sessions:        sessionStore,
 			DefaultStrategy: assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),
 			DefaultPolicy:   assistant.ResolvePolicyEngine(astCfg.ApprovalPolicy),
 			MaxSteps:        astCfg.MaxSteps,
@@ -667,6 +691,8 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			r.Route("/music", func(r chi.Router) { musicHandler.Register(r) })
 			// Web UI 高危操作审批端点（SSE + pending + resolve）
 			approvalsHandler.RegisterRoutes(r)
+			// Web UI 受控导航与弹窗桥接端点（SSE + ack + state）
+			uiBridgeHandler.Register(r)
 		})
 	})
 

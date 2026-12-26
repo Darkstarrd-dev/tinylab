@@ -34,6 +34,9 @@ func addWebviewMenuItem(hctx *app.HostContext) interface{} {
 	if hctx.Approval != nil {
 		hctx.Approval.SetWakeUI(func() { wakeConsoleWindow(hctx) })
 	}
+	if hctx.UIBridge != nil {
+		hctx.UIBridge.SetWakeUI(func() { wakeConsoleWindow(hctx) })
+	}
 	applyTrayLang(currentTrayLang())
 	go func() {
 		<-hctx.Quit()

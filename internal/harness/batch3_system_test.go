@@ -127,14 +127,14 @@ func (f *batch3TestFixture) authHeader() string {
 func TestBatch3_DiscoveryCountsExact(t *testing.T) {
 	f := newBatch3Fixture(t, "", false)
 
-	if len(HarnessTools) != 77 {
-		t.Fatalf("HarnessTools len=%d, want 77", len(HarnessTools))
+	if len(HarnessTools) != 81 {
+		t.Fatalf("HarnessTools len=%d, want 81", len(HarnessTools))
 	}
-	if len(MCPResources) != 16 {
-		t.Fatalf("MCPResources len=%d, want 16", len(MCPResources))
+	if len(MCPResources) != 17 {
+		t.Fatalf("MCPResources len=%d, want 17", len(MCPResources))
 	}
-	if len(ErrorCodeDocs) != 28 || len(ErrCodeStatus) != 28 {
-		t.Fatalf("ErrorCodeDocs=%d ErrCodeStatus=%d, want 28/28", len(ErrorCodeDocs), len(ErrCodeStatus))
+	if len(ErrorCodeDocs) != 32 || len(ErrCodeStatus) != 32 {
+		t.Fatalf("ErrorCodeDocs=%d ErrCodeStatus=%d, want 32/32", len(ErrorCodeDocs), len(ErrCodeStatus))
 	}
 
 	// /.well-known/ai.json
@@ -143,8 +143,8 @@ func TestBatch3_DiscoveryCountsExact(t *testing.T) {
 		t.Fatalf("well-known status=%d body=%s", w.Code, w.Body.String())
 	}
 	wkData := wk["data"].(map[string]any)
-	if int(wkData["tools"].(float64)) != 77 || int(wkData["resources"].(float64)) != 16 {
-		t.Fatalf("well-known tools=%v resources=%v, want 77/16", wkData["tools"], wkData["resources"])
+	if int(wkData["tools"].(float64)) != 81 || int(wkData["resources"].(float64)) != 17 {
+		t.Fatalf("well-known tools=%v resources=%v, want 81/17", wkData["tools"], wkData["resources"])
 	}
 
 	// /api/harness root
@@ -153,8 +153,8 @@ func TestBatch3_DiscoveryCountsExact(t *testing.T) {
 		t.Fatalf("root status=%d body=%s", w.Code, w.Body.String())
 	}
 	rootData := root["data"].(map[string]any)
-	if int(rootData["toolsCount"].(float64)) != 77 {
-		t.Fatalf("root toolsCount=%v, want 77", rootData["toolsCount"])
+	if int(rootData["toolsCount"].(float64)) != 81 {
+		t.Fatalf("root toolsCount=%v, want 81", rootData["toolsCount"])
 	}
 	endpoints := rootData["endpoints"].(map[string]any)
 	for _, ep := range []string{"settings", "auth", "system"} {
@@ -169,27 +169,27 @@ func TestBatch3_DiscoveryCountsExact(t *testing.T) {
 		t.Fatalf("schema status=%d body=%s", w.Code, w.Body.String())
 	}
 	sData := schema["data"].(map[string]any)
-	if len(sData["tools"].([]any)) != 77 {
-		t.Fatalf("schema tools=%d, want 77", len(sData["tools"].([]any)))
+	if len(sData["tools"].([]any)) != 81 {
+		t.Fatalf("schema tools=%d, want 81", len(sData["tools"].([]any)))
 	}
-	if len(sData["resources"].([]any)) != 16 {
-		t.Fatalf("schema resources=%d, want 16", len(sData["resources"].([]any)))
+	if len(sData["resources"].([]any)) != 17 {
+		t.Fatalf("schema resources=%d, want 17", len(sData["resources"].([]any)))
 	}
-	if len(sData["errorCodes"].([]any)) != 28 {
-		t.Fatalf("schema errorCodes=%d, want 28", len(sData["errorCodes"].([]any)))
+	if len(sData["errorCodes"].([]any)) != 32 {
+		t.Fatalf("schema errorCodes=%d, want 32", len(sData["errorCodes"].([]any)))
 	}
 
 	// MCP tools/list & resources/list
 	w, toolsResp := doHarnessRequest(t, f.env, http.MethodPost, "/mcp", map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/list",
 	}, "")
-	if w.Code != http.StatusOK || len(toolsResp["result"].(map[string]any)["tools"].([]any)) != 77 {
+	if w.Code != http.StatusOK || len(toolsResp["result"].(map[string]any)["tools"].([]any)) != 81 {
 		t.Fatalf("mcp tools/list unexpected: %d %s", w.Code, w.Body.String())
 	}
 	w, resResp := doHarnessRequest(t, f.env, http.MethodPost, "/mcp", map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "resources/list",
 	}, "")
-	if w.Code != http.StatusOK || len(resResp["result"].(map[string]any)["resources"].([]any)) != 16 {
+	if w.Code != http.StatusOK || len(resResp["result"].(map[string]any)["resources"].([]any)) != 17 {
 		t.Fatalf("mcp resources/list unexpected: %d %s", w.Code, w.Body.String())
 	}
 }

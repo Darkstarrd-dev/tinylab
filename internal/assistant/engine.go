@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/approval"
+	"github.com/tinylab/tinylab/internal/harness"
 )
 
 const (
@@ -383,12 +384,12 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			summary.KeyName = resp.KeyName
 		}
 
-		// Record assistant message in session history.
+		// Record assistant message in session history (sanitize tool-call args before persisting).
 		sess.Messages = append(sess.Messages, LLMMessage{
 			Role:      "assistant",
 			Content:   resp.Content,
 			Reasoning: resp.Reasoning,
-			ToolCalls: resp.ToolCalls,
+			ToolCalls: sanitizeToolCallsForStorage(resp.ToolCalls),
 		})
 		e.sessions.Save(sess)
 
@@ -414,7 +415,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			args := parseToolArgs(call.Function.Arguments)
 			res := e.dispatchToolCall(runCtx, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
 
-			toolJSON, _ := json.Marshal(res)
+			toolJSON, _ := json.Marshal(sanitizeToolResultForStorage(res))
 			sess.Messages = append(sess.Messages, LLMMessage{
 				Role:       "tool",
 				ToolCallID: call.ID,
@@ -478,7 +479,7 @@ func (e *Engine) dispatchToolCall(
 			}
 			emit(Event{
 				Type: EventToolCallStart, Step: step,
-				Data: map[string]any{"callId": callID, "name": name, "domain": "meta", "risk": string(RiskRead), "arguments": args},
+				Data: map[string]any{"callId": callID, "name": name, "domain": "meta", "risk": string(RiskRead), "arguments": sanitizeArgsMap(args)},
 			})
 			emit(Event{
 				Type: EventToolCallResult, Step: step,
@@ -508,7 +509,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 			"name":      MetaToolDiscover,
 			"domain":    "meta",
 			"risk":      string(RiskRead),
-			"arguments": args,
+			"arguments": sanitizeArgsMap(args),
 		},
 	})
 
@@ -588,7 +589,7 @@ func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID stri
 			"name":      MetaToolResource,
 			"domain":    "meta",
 			"risk":      string(RiskRead),
-			"arguments": args,
+			"arguments": sanitizeArgsMap(args),
 		},
 	})
 
@@ -647,6 +648,7 @@ func (e *Engine) executeRegisteredTool(
 		risk = RiskRead
 	}
 
+	safeArgs := sanitizeArgsMap(args)
 	emit(Event{
 		Type: EventToolCallStart,
 		Step: step,
@@ -655,7 +657,7 @@ func (e *Engine) executeRegisteredTool(
 			"name":      name,
 			"domain":    domain,
 			"risk":      string(risk),
-			"arguments": args,
+			"arguments": safeArgs,
 		},
 	})
 
@@ -715,7 +717,7 @@ func (e *Engine) executeRegisteredTool(
 			Risk:      spec.Risk,
 			Summary:   decision.Summary,
 			Reason:    decision.Reason,
-			Arguments: args,
+			Arguments: safeArgs,
 		}, func(req ApprovalRequest) {
 			registeredApprovalID = req.ApprovalID
 			emit(Event{
@@ -729,7 +731,7 @@ func (e *Engine) executeRegisteredTool(
 					"risk":       string(req.Risk),
 					"summary":    req.Summary,
 					"reason":     req.Reason,
-					"arguments":  req.Arguments,
+					"arguments":  sanitizeArgsMap(req.Arguments),
 					"expiresAt":  req.ExpiresAt,
 				},
 			})
@@ -834,6 +836,63 @@ func parseToolArgs(raw string) map[string]any {
 		return map[string]any{}
 	}
 	return m
+}
+
+// sanitizeArgsMap 使用 harness.SanitizeArgsPreview 对工具参数做深度脱敏，
+// 防止明文 apiKey/key/password/token/secret/cookie 进入 SSE 事件或持久化文件。
+func sanitizeArgsMap(args map[string]any) map[string]any {
+	if args == nil {
+		return map[string]any{}
+	}
+	sanitized := harness.SanitizeArgsPreview(args)
+	if m, ok := sanitized.(map[string]any); ok {
+		return m
+	}
+	return map[string]any{}
+}
+
+// sanitizeToolCallsForStorage 返回脱敏后的 ToolCalls 副本供会话历史落盘。
+func sanitizeToolCallsForStorage(calls []LLMToolCall) []LLMToolCall {
+	if len(calls) == 0 {
+		return nil
+	}
+	out := make([]LLMToolCall, len(calls))
+	for i, c := range calls {
+		cp := c
+		raw := strings.TrimSpace(c.Function.Arguments)
+		if raw != "" {
+			var parsed any
+			if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
+				sanitized := harness.SanitizeArgsPreview(parsed)
+				if b, mErr := json.Marshal(sanitized); mErr == nil {
+					cp.Function.Arguments = string(b)
+				}
+			}
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+// sanitizeToolResultForStorage 对写入会话历史的工具执行结果做深度脱敏。
+func sanitizeToolResultForStorage(res ToolResult) ToolResult {
+	cp := res
+	if res.Data != nil {
+		cp.Data = harness.SanitizeArgsPreview(res.Data)
+	}
+	if res.Metadata != nil {
+		if m, ok := harness.SanitizeArgsPreview(res.Metadata).(map[string]any); ok {
+			cp.Metadata = m
+		}
+	}
+	if res.Error != nil {
+		errCp := *res.Error
+		if errCp.Details != nil {
+			errCp.Details = harness.SanitizeArgsPreview(errCp.Details)
+		}
+		cp.Error = &errCp
+	}
+	return cp
 }
 
 func summaryToMap(s *RunSummary) map[string]any {

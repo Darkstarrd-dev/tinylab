@@ -1,3 +1,9 @@
+## 2026-12-26 — Wave 1：Desktop Pet 模型选择 + Harness UI 控制能力增强（77→81 工具 / 16→17 资源 / 28→32 错误码）
+
+- 新增 `internal/uibridge/bridge.go`（并发安全客户端注册表、`webview` > `browser` 优先级单播、窗口唤醒宽限期、Ack 超时与断线清理）与 `internal/api/uibridge/handler.go`（`/api/ui/events`、`/api/ui/ack`、`/api/ui/state`，拒绝 `Authorization` 头、强校验回环同源与活跃 `clientId`）；桌面端 `host_webview_tray_i18n.go` 将 `uiBridge.SetWakeUI` 接线至 `wakeConsoleWindow`。
+- 新增 `internal/harness/ui_control.go` 与 4 个工具（`ui_catalog`/`ui_state`/`ui_navigate`/`ui_modal`）、1 个资源（`tinylab://ui/catalog`）、4 个错误码（`UI_NO_CLIENT`/`UI_TARGET_UNAVAILABLE`/`UI_FORBIDDEN_TARGET`/`UI_COMMAND_TIMEOUT`）；硬编码白名单与安全黑名单双防线，`harness.readOnly=true` 下放行 `ui_navigate` 与 `monitor.requestInfo`，拦截其余编辑/新建弹窗；`settings_update` 中仅改 `pet.model` 归入 `L1_LOW`。
+- 新增前端执行器 `web/static/app-ui-bridge.js`（静态分发表、安全遮罩护栏、跨页串联、节流状态上报）与公共模型选择器 `web/static/pet/pet-model-picker.js`（`z-index: 9500`，三级回退解析）。
+
 ## 2026-12-26 — Harness Batch 4 盲审 1 P0 / 2 P1 / 4 P2 全量修复
 
 - **P0-1 (`console_logs` 脱敏管线 4 类漏洞加固)**：`consoleRedactionCredentials()` 纳入 `ApprovalBroker.WindowToken()` 与 `Security.EncryptionKey`；调整 `redactConsoleLogLine` 执行顺序将 `redactURLPassword` 提前至 `logredact.MaskURL` 之前，确保含未编码 `@` 密码先脱敏再解析 `?key=`/`?sig=`/`?signature=`/`?auth=`，并修复 IPv6 无端口 URL 尾括号 `[::1]` 误剥离；补强 JSON 引号键名（`Cookie`/`Set-Cookie` 不误吞同行无害字段）、全方案 `Authorization`/`Proxy-Authorization`（`Bearer`/`Basic`/`Token`/`ApiKey`/`Digest`/裸值及含特殊字符 Bearer）及审批/会话凭据正则（`uiConfirmNonce`/`X-UI-Approval-Token`/`windowToken`/`tinylab_ui_session`/`tinylab_session`/`petToken`），并补充 REST/MCP tool/MCP Resource 三入口攻防回归测试。
