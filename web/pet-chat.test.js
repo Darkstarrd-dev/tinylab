@@ -237,6 +237,16 @@ function loadRichPetChat(opts = {}) {
       sb.DOMPurify = {
         hooks: [],
         addHook(name, fn) { this.hooks.push({ name, fn }); },
+        removeHook(name, fn) {
+          if (fn) {
+            const idx = this.hooks.findIndex((h) => h.name === name && h.fn === fn);
+            if (idx >= 0) this.hooks.splice(idx, 1);
+          } else {
+            for (let i = this.hooks.length - 1; i >= 0; i--) {
+              if (this.hooks[i].name === name) { this.hooks.splice(i, 1); break; }
+            }
+          }
+        },
         sanitize(html, cfg) {
           const forbidTags = new Set((cfg && cfg.FORBID_TAGS || []).map((t) => t.toLowerCase()));
           let out = String(html || '');
@@ -275,12 +285,42 @@ test('md-render + pet-chat renders GFM tables, inline/display KaTeX, brackets, a
   assert.ok(bracketInCode.includes('\\[x+1\\]'), 'math inside fenced code must stay untouched');
   assert.ok(bracketInCode.includes('$$y+2$$'), 'math outside fenced code must be converted');
 
-  // 4. XSS 防护：raw HTML / script / img onerror / javascript: / data: / foreignObject / 外链图片
+  // 4. XSS 防护：raw HTML / script / img onerror / javascript: / data: / 协议相对 / 编码穿越 / foreignObject / 外链图片
   assert.equal(md.safeHref('javascript:alert(1)'), '#');
   assert.equal(md.safeHref('java\tscript:alert(1)'), '#');
   assert.equal(md.safeHref('data:text/html,<script>alert(1)</script>'), '#');
   assert.equal(md.safeHref('vbscript:msgbox(1)'), '#');
+  assert.equal(md.safeHref('//evil.com/x'), '#');
+  assert.equal(md.safeHref('\\\\evil.com\\x'), '#');
+  assert.equal(md.safeHref('/\\evil.com'), '#');
+  assert.equal(md.safeHref('\\/evil.com'), '#');
   assert.equal(md.safeHref('https://example.com/ok'), 'https://example.com/ok');
+
+  // safeMediaSrc 必须精确匹配小写 UUID v4，拒绝 %2e 编码穿越、非 UUID、query 与 hash
+  assert.equal(md.safeMediaSrc('/api/assistant/media/11111111-1111-4111-8111-111111111111'), '/api/assistant/media/11111111-1111-4111-8111-111111111111');
+  assert.equal(md.safeMediaSrc('/api/assistant/media/%2e%2e%2fsecret'), '');
+  assert.equal(md.safeMediaSrc('/api/assistant/media/not-a-uuid'), '');
+  assert.equal(md.safeMediaSrc('/api/assistant/media/11111111-1111-4111-8111-111111111111?x=1'), '');
+  assert.equal(md.safeMediaSrc('/api/assistant/media/11111111-1111-4111-8111-111111111111#h'), '');
+
+  // PURIFY_MATH_CONFIG 不得包含高危 mXSS/引用标签
+  for (const banned of ['annotation-xml', 'maction', 'use', 'symbol', 'marker', 'defs']) {
+    assert.ok(!md.PURIFY_MATH_CONFIG.ADD_TAGS.includes(banned), `ADD_TAGS must exclude ${banned}`);
+  }
+
+  // [P1-1] DOMPurify Hook 必须局部挂卸，渲染后全局 hooks 数组归零无污染
+  assert.equal(sb.DOMPurify.hooks.length, 0, 'DOMPurify hooks must be removed immediately after render');
+  const mailHtml = sb.DOMPurify.sanitize('<a href="mailto:a@b.com">x</a><svg><path style="marker-end:url(#a)"/></svg>');
+  assert.ok(mailHtml.includes('mailto:a@b.com') && mailHtml.includes('marker-end:url(#a)'), 'global DOMPurify must remain unpolluted');
+
+  // [P1-4] 美元金额不得被误解析为公式；行内代码与未闭合/波浪线围栏不被篡改
+  const priceHtml = chat.renderSafeMarkdown('Price is $100 and $200 today.');
+  assert.ok(!priceHtml.includes('katex'), `currency must not become KaTeX: ${priceHtml}`);
+  assert.ok(priceHtml.includes('$100') && priceHtml.includes('$200'), priceHtml);
+
+  assert.equal(md.normalizeDisplayMath('Use `$$x$$` in text'), 'Use `$$x$$` in text');
+  assert.equal(md.escapeBrackets('```tex\n\\[a+b\\]'), '```tex\n\\[a+b\\]');
+  assert.equal(md.escapeBrackets('~~~tex\n\\[a+b\\]\n~~~\noutside \\[c\\]'), '~~~tex\n\\[a+b\\]\n~~~\noutside $$c$$');
 
   // 分开渲染每类向量，避免 CommonMark 将 <script> 后的行吞入同一 HTML block
   const xssScript = chat.renderSafeMarkdown('<script>alert(1)</script>');
@@ -450,7 +490,7 @@ test('pet-chat image paste, limits, SVG rejection, image-only send, history atta
   assert.equal(hydrated[0].attachments.length, 1);
   assert.equal(hydrated[1].steps[0].name, 'ui_navigate');
 
-  // 7. Escape 优先关闭灯箱而非关闭对话 Modal
+  // 7. Escape 优先关闭灯箱而非关闭对话 Modal，且遇到右键菜单时让渡
   st.open = true;
   let cleaned = false;
   st.lightbox = { parentNode: { removeChild: () => {} }, __cleanup: () => { cleaned = true; } };
@@ -459,4 +499,65 @@ test('pet-chat image paste, limits, SVG rejection, image-only send, history atta
   assert.equal(st.lightbox, null, 'Escape must close lightbox first');
   assert.equal(cleaned, true);
   assert.equal(st.open, true, 'chat modal must remain open when Escape closes lightbox');
+
+  // [P2-1] 存在 .pet-context-menu 时 Escape 让渡
+  sb.document = { querySelector: (sel) => (sel === '.pet-context-menu' ? {} : null), getElementById: () => null };
+  assert.equal(chat.handleGlobalEscape(escEv), false, 'Escape must yield when .pet-context-menu is open');
+  assert.equal(st.open, true);
+
+  // [P2-4] 批量粘贴超额图片合并为单条 Toast，且 it.type 为空时回退读 file.type
+  toasts.length = 0;
+  st.pendingImages = [];
+  sb.FileReader = class {
+    readAsDataURL() { this.result = pngUrl; setTimeout(() => this.onload && this.onload(), 0); }
+  };
+  await chat.addPendingImageFiles([
+    { type: 'image/png', name: '1.png', size: 10 },
+    { type: 'image/png', name: '2.png', size: 10 },
+    { type: 'image/png', name: '3.png', size: 10 },
+    { type: 'image/png', name: '4.png', size: 10 },
+    { type: 'image/png', name: '5.png', size: 10 },
+    { type: 'image/png', name: '6.png', size: 10 },
+  ]);
+  assert.equal(st.pendingImages.length, 4);
+  assert.equal(toasts.length, 1, `expected merged single limit toast, got ${JSON.stringify(toasts)}`);
+
+  let fallbackPrevented = false;
+  assert.equal(chat.handlePasteEvent({
+    clipboardData: { items: [{ kind: 'file', type: '', getAsFile: () => ({ type: 'image/png', name: 'empty-type.png', size: 10 }) }] },
+    preventDefault: () => { fallbackPrevented = true; },
+  }), true);
+  assert.equal(fallbackPrevented, true);
+
+  // [P1-5] 独立槽位增量更新：text_delta 仅更新 body slot，不碰触 steps/approvals slot
+  const bodySlot = { innerHTML: '' };
+  const stepsSlot = { innerHTML: '<details open>kept</details>' };
+  const approvalsSlot = { innerHTML: '<input class="pet-chat-approval-reason" value="typing">' };
+  const msgNode = {
+    querySelector: (sel) => {
+      if (sel === '.pet-chat-body-slot') return bodySlot;
+      if (sel === '.pet-chat-steps-slot') return stepsSlot;
+      if (sel === '.pet-chat-approvals-slot') return approvalsSlot;
+      return null;
+    },
+  };
+  const msgBox = {
+    scrollTop: 0, scrollHeight: 100, clientHeight: 100,
+    querySelector: (sel) => (sel === '[data-pet-msg-idx="0"]' ? msgNode : null),
+  };
+  sb.document = {
+    getElementById: (id) => (id === 'pet-chat-messages' ? msgBox : null),
+    querySelector: () => null,
+  };
+  st.messages = [{ role: 'assistant', content: 'hello', thinking: '', steps: [], status: 'streaming' }];
+  assert.equal(chat.updateAssistantSlots(0, { body: true }), true);
+  assert.ok(bodySlot.innerHTML.includes('hello'));
+  assert.equal(stepsSlot.innerHTML, '<details open>kept</details>', 'steps slot must stay untouched');
+  assert.equal(approvalsSlot.innerHTML, '<input class="pet-chat-approval-reason" value="typing">', 'approvals slot must stay untouched');
+
+  // [P2-2] stopRun 收口 streaming 消息为 complete
+  st.running = true;
+  chat.stopRun();
+  assert.equal(st.messages[0].status, 'complete');
+  assert.equal(st.running, false);
 });

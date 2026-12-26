@@ -1,3 +1,11 @@
+## 2026-12-27 — Desktop Pet 富文本渲染与多模态图片交流（红队盲审 2 P0 + 6 P1 + 6 P2 全量闭环）
+
+- [P0-1] `internal/assistant/session.go` 与 `internal/api/assistant/handler.go` 新增 `ListByOwner` 按 `ownerID` 过滤会话列表，`POST /api/assistant/sessions` 校验已存在 `id` 的跨 owner 归属（404）并绑定新建会话 `OwnerID`。
+- [P0-2] `MediaStore.GCOrphans` 改为接收 `refProvider func() map[string]bool` 在持有 `MediaStore.mu` 期间实时采集引用，统一单向锁序 `MediaStore.mu → SessionStore.mu (RLock) → MemorySessionStore.mu (RLock)`，彻底闭合 TOCTOU 竞态。
+- [P1-1/P1-2/P1-4] `web/static/md-render.js` 改为 `try/finally` 局部 `DOMPurify` Hook 挂卸、`safeHref` 拦截协议相对路径、`safeMediaSrc` 严格校验小写 UUID v4 与无 query/hash/编码穿越、`PURIFY_MATH_CONFIG` 移除 `annotation-xml`/`maction`/`use`/`symbol`/`marker`/`defs`、`markedKatex` 设 `nonStandard: false` 防误伤美元金额，并统一单遍代码保护扫描器（支持流式未闭合与 `~~~` 围栏及多反引号行内代码）。
+- [P1-3/P1-6/P2-2/P2-3] `RunRequest.DecodedImages` + `SaveDecodedBatch` 消除二次解码并在进入 SSE/审批前立即置空；`FileSessionStore.GetOrCreate` 满额淘汰先 `persistLocked()` 再 GC；`Engine.Run` 首步 LLM 失败回滚用户消息；`buildWireMessagesWithBudget` 增加 16 MiB 倒序历史图片预算及缺失降级（`MediaStore.Exists` 零大内存探测）。
+- [P1-5/P2-1/P2-4/P2-5/P2-6] `web/static/pet/pet-chat.js` 拆分为 5 个独立稳定子槽位增量更新保留 `<details>` 展开态与审批输入焦点，新增 `cancelScheduledRender()`、`stopRun()` 收口 `streaming`、`Esc` 让渡 `.pet-context-menu`、批量粘贴合并超额 Toast 且空 `it.type` 回退 `file.type`；补齐全部对抗/并发/重启一致性单测并同步 `PROJECT_MAP.md` §13l。
+
 ## 2026-12-27 — Desktop Pet 富文本渲染与多模态图片交流
 
 - 新增共享渲染层 `web/static/md-render.js`（`window.TinyLabMarkdown`），抽取并加固 `marked` + `marked-katex-extension` + `KaTeX` + `highlight.js` + `DOMPurify` 管线（禁用 raw HTML、严格 `http/https` `safeHref`、仅放行同源 `/api/assistant/media/` 图片、无 `DOMPurify` 安全降级、FNV-1a+LRU 代码高亮缓存与 `.tl-code-block`/`.tl-table-wrap` 幂等包装）；`web/static/index-nopg.html` 补齐 `pg-highlight-theme.css`/`katex.min.css`，双变体在 `pet-chat.js` 前加载 `/md-render.js`，`internal/feature/feature.go` 登记 `md-render.js`。

@@ -159,6 +159,38 @@ func TestRuns_AcceptsOver1MiBAndRejectsOver24MiB(t *testing.T) {
 		t.Errorf("cross-owner GET session status = %d, want 404", bSessResp.StatusCode)
 	}
 
+	// 3b. [P0-1] 跨 owner 列出 sessions 看不到 Owner A 的会话
+	bListResp, err := clientB.Get(srv.URL + "/api/assistant/sessions")
+	if err != nil {
+		t.Fatalf("GET sessions list owner B failed: %v", err)
+	}
+	var bList struct {
+		Sessions []assistant.SessionSummary `json:"sessions"`
+	}
+	_ = json.NewDecoder(bListResp.Body).Decode(&bList)
+	bListResp.Body.Close()
+	for _, s := range bList.Sessions {
+		if s.ID == sessionID {
+			t.Errorf("owner B session list leaked owner A session %q", sessionID)
+		}
+	}
+
+	// 3c. [P0-1] 跨 owner POST /sessions 传 Owner A 的 session id 必返 404 且不泄露详情/mediaId
+	hijackBody, _ := json.Marshal(map[string]string{"id": sessionID})
+	bCreateResp, err := clientB.Post(srv.URL+"/api/assistant/sessions", "application/json", bytes.NewReader(hijackBody))
+	if err != nil {
+		t.Fatalf("POST /sessions cross-owner failed: %v", err)
+	}
+	var hijackRaw bytes.Buffer
+	_, _ = hijackRaw.ReadFrom(bCreateResp.Body)
+	bCreateResp.Body.Close()
+	if bCreateResp.StatusCode != http.StatusNotFound {
+		t.Errorf("cross-owner POST /sessions with owner A id status = %d, want 404 (body=%s)", bCreateResp.StatusCode, hijackRaw.String())
+	}
+	if strings.Contains(hijackRaw.String(), mediaID) {
+		t.Errorf("cross-owner POST /sessions leaked mediaId %q", mediaID)
+	}
+
 	// 4. 非法 UUID 必须拒绝（400）
 	for _, badID := range []string{"not-a-uuid", "11111111-1111-1111-1111-111111111111", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"} {
 		badResp, err := clientA.Get(srv.URL + "/api/assistant/media/" + badID)

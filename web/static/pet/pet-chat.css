@@ -276,6 +276,12 @@
 }
 .pet-chat-msg.user { align-self: flex-end; }
 .pet-chat-msg.assistant { align-self: flex-start; width: min(100%, 780px); }
+.pet-chat-thinking-slot:empty,
+.pet-chat-steps-slot:empty,
+.pet-chat-approvals-slot:empty,
+.pet-chat-body-slot:empty,
+.pet-chat-meta-slot:empty { display: none; }
+.pet-chat-approvals-slot { display: flex; flex-direction: column; gap: 6px; }
 .pet-chat-bubble {
   padding: 10px 14px;
   border-radius: var(--radius-lg, 12px);

@@ -275,6 +275,17 @@ func (s *MediaStore) SaveBatch(inputs []ImageAttachmentInput) ([]MediaAttachment
 	if err != nil {
 		return nil, err
 	}
+	return s.SaveDecodedBatch(decoded)
+}
+
+// SaveDecodedBatch 直接将已通过 ValidateAndDecodeImages 校验的图片原子落盘并预占 inFlight 引用计数。
+func (s *MediaStore) SaveDecodedBatch(decoded []DecodedImage) ([]MediaAttachment, error) {
+	if s == nil {
+		return nil, fmt.Errorf("media store is not configured")
+	}
+	if len(decoded) == 0 {
+		return nil, nil
+	}
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return nil, fmt.Errorf("create media dir: %w", err)
 	}
@@ -353,6 +364,19 @@ func (s *MediaStore) RemoveAttachments(attachments []MediaAttachment) {
 	}
 }
 
+// Exists 轻量检测指定 mediaID 与白名单 mimeType 对应的媒体文件是否存在（不读取文件内容）。
+func (s *MediaStore) Exists(mediaID, mimeType string) bool {
+	if s == nil || s.dir == "" || !IsValidMediaUUID(mediaID) {
+		return false
+	}
+	ext, ok := ExtForMime(mimeType)
+	if !ok {
+		return false
+	}
+	fi, err := os.Stat(filepath.Join(s.dir, mediaID+ext))
+	return err == nil && !fi.IsDir()
+}
+
 // LoadBytes 根据 mediaId 与白名单 mimeType 读取图片原始字节。
 func (s *MediaStore) LoadBytes(mediaID, mimeType string) ([]byte, error) {
 	if s == nil || s.dir == "" {
@@ -398,13 +422,20 @@ func (s *MediaStore) FindFile(mediaID string) ([]byte, string, error) {
 }
 
 // GCOrphans 删除既不在活跃会话引用集合中、也不在 inFlight 保护集合中的孤儿媒体文件。
+// 必须在持有 s.mu 期间调用 refProvider 实时采集最新引用集合，配合严格单向锁序
+// MediaStore.mu -> SessionStore.mu (RLock) -> MemorySessionStore.mu (RLock)，彻底闭合 TOCTOU 窗口。
 // 跳过目录及含 .tmp 的原子写入临时文件。返回实际删除的文件数。
-func (s *MediaStore) GCOrphans(referenced map[string]bool) int {
+func (s *MediaStore) GCOrphans(refProvider func() map[string]bool) int {
 	if s == nil || s.dir == "" {
 		return 0
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	var referenced map[string]bool
+	if refProvider != nil {
+		referenced = refProvider()
+	}
 
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {

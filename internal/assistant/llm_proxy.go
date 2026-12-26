@@ -45,12 +45,63 @@ func (c *ProxyLLMClient) SetMediaStore(media *MediaStore, logger *console.Logger
 	c.logger = logger
 }
 
-// buildWireMessages 将内部 LLMMessage 序列化为 OpenAI 兼容消息数组；
-// 对含 Attachments 的 user 消息从 MediaStore 读取图片并水合为标准 image_url data URL 数组。
-// 若历史媒体文件缺失/读取失败，跳过该损坏附件并记录轻量告警，确保对话不崩溃。
+// DefaultMaxHydratedImageBytes 限制单次发往代理的多轮历史图片原始字节总预算（16 MiB，
+// base64 编码后约 21.3 MiB，低于 proxy 请求体 32 MiB 上限）。
+const DefaultMaxHydratedImageBytes = 16 << 20
+
+// buildWireMessages 使用默认 16 MiB 预算将内部 LLMMessage 序列化为 OpenAI 兼容消息数组。
 func buildWireMessages(msgs []LLMMessage, media *MediaStore, warnFn func(string, ...any)) []any {
+	return buildWireMessagesWithBudget(msgs, media, DefaultMaxHydratedImageBytes, warnFn)
+}
+
+// buildWireMessagesWithBudget 倒序优先水合最新轮次的图片附件为 image_url data URL 数组；
+// 超出 maxBytes 预算的早期历史图片降级为纯文本占位 [Earlier image attachment: <name>]。
+// 若历史媒体文件缺失/读取失败，跳过该损坏附件并记录轻量告警，确保对话不崩溃。
+func buildWireMessagesWithBudget(msgs []LLMMessage, media *MediaStore, maxBytes int, warnFn func(string, ...any)) []any {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxHydratedImageBytes
+	}
+	type imgSlot struct {
+		msgIdx int
+		attIdx int
+	}
+	// 先倒序收集可水合的图片，确保最新轮次优先占用预算。
+	hydrated := make(map[imgSlot]string)
+	budgetUsed := 0
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Role != "user" || len(m.Attachments) == 0 {
+			continue
+		}
+		for j := len(m.Attachments) - 1; j >= 0; j-- {
+			att := m.Attachments[j]
+			if media == nil {
+				if warnFn != nil {
+					warnFn("assistant llm: media store unavailable, skipping attachment %s", att.MediaID)
+				}
+				continue
+			}
+			// 若已知元数据尺寸已超出剩余预算，无需再读盘直接降级。
+			if att.SizeBytes > 0 && budgetUsed+att.SizeBytes > maxBytes {
+				continue
+			}
+			raw, err := media.LoadBytes(att.MediaID, att.MimeType)
+			if err != nil {
+				if warnFn != nil {
+					warnFn("assistant llm: failed to load attachment %s (%s): %v", att.MediaID, att.MimeType, err)
+				}
+				continue
+			}
+			if budgetUsed+len(raw) > maxBytes {
+				continue
+			}
+			budgetUsed += len(raw)
+			hydrated[imgSlot{msgIdx: i, attIdx: j}] = "data:" + att.MimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
+		}
+	}
+
 	out := make([]any, 0, len(msgs))
-	for _, m := range msgs {
+	for i, m := range msgs {
 		if m.Role != "user" || len(m.Attachments) == 0 {
 			out = append(out, m)
 			continue
@@ -62,27 +113,27 @@ func buildWireMessages(msgs []LLMMessage, media *MediaStore, warnFn func(string,
 				"text": m.Content,
 			})
 		}
-		for _, att := range m.Attachments {
-			if media == nil {
-				if warnFn != nil {
-					warnFn("assistant llm: media store unavailable, skipping attachment %s", att.MediaID)
-				}
+		for j, att := range m.Attachments {
+			if dataURL, ok := hydrated[imgSlot{msgIdx: i, attIdx: j}]; ok {
+				parts = append(parts, map[string]any{
+					"type": "image_url",
+					"image_url": map[string]any{
+						"url": dataURL,
+					},
+				})
 				continue
 			}
-			raw, err := media.LoadBytes(att.MediaID, att.MimeType)
-			if err != nil {
-				if warnFn != nil {
-					warnFn("assistant llm: failed to load attachment %s (%s): %v", att.MediaID, att.MimeType, err)
+			// 仅当媒体存在且因预算被降级时生成占位文本；缺失文件保持静默跳过（若整条消息无有效 part 则回退 [Image unavailable]）。
+			if media != nil && media.Exists(att.MediaID, att.MimeType) {
+				label := strings.TrimSpace(att.Name)
+				if label == "" {
+					label = "image"
 				}
-				continue
+				parts = append(parts, map[string]any{
+					"type": "text",
+					"text": "[Earlier image attachment: " + label + "]",
+				})
 			}
-			dataURL := "data:" + att.MimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
-			parts = append(parts, map[string]any{
-				"type": "image_url",
-				"image_url": map[string]any{
-					"url": dataURL,
-				},
-			})
 		}
 		if len(parts) == 0 {
 			out = append(out, map[string]any{

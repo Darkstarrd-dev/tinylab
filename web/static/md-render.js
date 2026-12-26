@@ -12,27 +12,28 @@
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function (root) {
   'use strict';
 
-  var MEDIA_PATH_PREFIX = '/api/assistant/media/';
+  var MEDIA_PATH_RE = /^\/api\/assistant\/media\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  var PROTOCOL_REL_RE = /^(?:\/\/|\\\\|\/\\|\\\/)/;
+  var ENCODED_TRAVERSAL_RE = /%(?:2e|2f|5c)/i;
   var HL_CACHE_MAX = 256;
   var hlCache = new Map();
   var markedInstance = null;
   var markedSourceRef = null;
   var katexExtRef = null;
-  var purifyHookedRef = null;
 
-  // KaTeX 渲染所需的 MathML / SVG 标签与属性严格白名单（显式排除 foreignObject、script、iframe、style 等危险标签）。
+  // KaTeX 渲染所需的 MathML / SVG 标签与属性严格白名单。
+  // 显式排除 foreignObject/script/iframe/style 以及具 mXSS/引用风险的 annotation-xml/maction/use/symbol/marker/defs。
   var PURIFY_MATH_CONFIG = (function () {
     var mathTags = [
-      'math', 'semantics', 'annotation', 'annotation-xml', 'mrow', 'mi', 'mo', 'mn',
+      'math', 'semantics', 'annotation', 'mrow', 'mi', 'mo', 'mn',
       'msup', 'msub', 'msubsup', 'mfrac', 'mtable', 'mtr', 'mtd', 'mtext', 'mspace',
       'menclose', 'mstyle', 'merror', 'msqrt', 'mroot', 'mfenced', 'mover', 'munder',
-      'munderover', 'mpadded', 'mphantom', 'maligngroup', 'malignmark', 'maction',
+      'munderover', 'mpadded', 'mphantom', 'maligngroup', 'malignmark',
       'mlongdiv', 'mscarries', 'mscarry', 'msgroup', 'mstack', 'msline', 'msrow',
     ];
     var svgTags = [
       'svg', 'g', 'path', 'line', 'rect', 'circle', 'ellipse', 'polygon',
-      'polyline', 'defs', 'use', 'clippath', 'clipPath', 'text', 'tspan',
-      'title', 'desc', 'symbol', 'marker',
+      'polyline', 'clippath', 'clipPath', 'text', 'tspan', 'title', 'desc',
     ];
     var mathAttrs = [
       'aria-hidden', 'class', 'style', 'encoding', 'stretchy', 'fence', 'separator',
@@ -54,7 +55,8 @@
       FORBID_TAGS: [
         'script', 'iframe', 'object', 'embed', 'form', 'input', 'textarea',
         'button', 'select', 'option', 'style', 'foreignObject', 'foreignobject',
-        'base', 'meta', 'link', 'applet',
+        'base', 'meta', 'link', 'applet', 'annotation-xml', 'maction', 'use',
+        'symbol', 'marker', 'defs',
       ],
       FORBID_ATTR: [
         'onerror', 'onload', 'onclick', 'onmouseover', 'onmouseenter', 'onmouseleave',
@@ -95,13 +97,13 @@
     return null;
   }
 
-  // 严格仅允许 http: / https: 协议；其它协议或非法/混淆地址一律降级为 '#'。
+  // 严格仅允许 http: / https: 协议；拦截协议相对路径 (//, \\, /\, \/) 及非法/混淆地址，一律降级为 '#'。
   function safeHref(rawHref) {
     var href = rawHref == null ? '' : String(rawHref);
     var cleaned = href.replace(CTRL_CHARS_RE, '');
     if (!cleaned) return '#';
+    if (PROTOCOL_REL_RE.test(cleaned)) return '#';
     var lower = cleaned.toLowerCase();
-    // 显式拦截常见危险协议混淆
     if (
       lower.indexOf('javascript:') === 0 ||
       lower.indexOf('data:') === 0 ||
@@ -111,7 +113,6 @@
     ) {
       return '#';
     }
-    // 禁止包含显式非 http/https 的 scheme
     var schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(cleaned);
     if (schemeMatch) {
       var scheme = schemeMatch[1].toLowerCase();
@@ -119,8 +120,7 @@
     }
     var URLCtor = resolveURLCtor();
     if (!URLCtor) {
-      if (schemeMatch) return cleaned;
-      return '#';
+      return schemeMatch ? cleaned : '#';
     }
     try {
       var parsed = new URLCtor(cleaned, getOrigin());
@@ -131,38 +131,135 @@
     return '#';
   }
 
-  // 助手/聊天 Markdown 图片白名单：仅放行同源 /api/assistant/media/ 路径，杜绝任意外链探针与 SSRF。
+  // 助手/聊天 Markdown 图片白名单：仅放行同源精确 UUID v4 的 /api/assistant/media/{uuid}，禁止查询串、hash 与编码穿越。
   function safeMediaSrc(rawSrc) {
     var src = rawSrc == null ? '' : String(rawSrc);
     var cleaned = src.trim();
     if (!cleaned) return '';
-    // 拒绝控制字符混淆、协议相对路径 //、以及任何 .. 路径穿越片段
     if (/[\u0000-\u001f\u007f]/.test(cleaned)) return '';
-    if (cleaned.indexOf('//') === 0) return '';
-    if (cleaned.indexOf('..') >= 0) return '';
+    if (PROTOCOL_REL_RE.test(cleaned)) return '';
+    if (cleaned.indexOf('..') >= 0 || ENCODED_TRAVERSAL_RE.test(cleaned)) return '';
+    if (cleaned.indexOf('?') >= 0 || cleaned.indexOf('#') >= 0) return '';
     var URLCtor = resolveURLCtor();
     if (!URLCtor) {
-      return cleaned.indexOf(MEDIA_PATH_PREFIX) === 0 ? cleaned : '';
+      return MEDIA_PATH_RE.test(cleaned) ? cleaned : '';
     }
     try {
       var origin = getOrigin();
       var parsed = new URLCtor(cleaned, origin);
       if (parsed.origin !== origin) return '';
-      if (parsed.pathname.indexOf(MEDIA_PATH_PREFIX) !== 0) return '';
-      if (parsed.pathname.indexOf('..') >= 0) return '';
-      return parsed.pathname + (parsed.search || '');
+      if (parsed.search !== '' || parsed.hash !== '') return '';
+      if (!MEDIA_PATH_RE.test(parsed.pathname)) return '';
+      return parsed.pathname;
     } catch (_) {
       return '';
     }
   }
 
-  // 跳过 fenced code block 与行内代码，将 \[...\] 转为 $$...$$、\(...\) 转为 $...$。
-  function escapeBrackets(text) {
+  // 单遍代码保护扫描器：准确跳过闭合与流式未闭合的 ``` / ~~~ 围栏代码块，以及单/多反引号行内代码。
+  function transformOutsideCode(text, transformFn) {
     var src = String(text == null ? '' : text);
     if (!src) return '';
-    var pattern = /(```[\s\S]*?```|`[^`\n]*`)|\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/g;
-    return src.replace(pattern, function (m, code, sq, rd) {
-      if (code) return code;
+    var out = '';
+    var buf = '';
+    var i = 0;
+    var n = src.length;
+    var atLineStart = true;
+    var inFence = false;
+    var fenceChar = '';
+    var fenceLen = 0;
+
+    function flushBuf() {
+      if (buf) {
+        out += transformFn(buf);
+        buf = '';
+      }
+    }
+
+    while (i < n) {
+      // 围栏代码块开始/结束检测（行首允许 0-3 个前导空格，支持 ``` 与 ~~~ 且长度 >= 3）
+      if (atLineStart) {
+        var lineEnd = src.indexOf('\n', i);
+        var hasNewline = lineEnd >= 0;
+        var nextPos = hasNewline ? lineEnd + 1 : n;
+        var line = src.slice(i, nextPos);
+        var trimmedStart = line.replace(/^ {0,3}/, '');
+        if (!inFence) {
+          var openMatch = /^(`{3,}|~{3,})/.exec(trimmedStart);
+          if (openMatch) {
+            flushBuf();
+            inFence = true;
+            fenceChar = openMatch[1].charAt(0);
+            fenceLen = openMatch[1].length;
+            out += line;
+            i = nextPos;
+            atLineStart = hasNewline;
+            continue;
+          }
+        } else {
+          var closeRe = new RegExp('^' + (fenceChar === '`' ? '`' : '~') + '{' + fenceLen + ',}[ \\t]*\\r?\\n?$');
+          out += line;
+          if (closeRe.test(trimmedStart)) {
+            inFence = false;
+            fenceChar = '';
+            fenceLen = 0;
+          }
+          i = nextPos;
+          atLineStart = hasNewline;
+          continue;
+        }
+      }
+
+      if (inFence) {
+        // 未闭合围栏一直吞到文本末尾，确保流式输出中的代码块绝不被改写。
+        out += src.slice(i);
+        break;
+      }
+
+      var ch = src.charAt(i);
+      if (ch === '`') {
+        var tickEnd = i;
+        while (tickEnd < n && src.charAt(tickEnd) === '`') tickEnd++;
+        var tickLen = tickEnd - i;
+        // 查找完全等长的闭合反引号序列
+        var search = tickEnd;
+        var foundClose = -1;
+        while (search < n) {
+          var pos = src.indexOf('`', search);
+          if (pos < 0) break;
+          var runEnd = pos;
+          while (runEnd < n && src.charAt(runEnd) === '`') runEnd++;
+          if (runEnd - pos === tickLen) {
+            foundClose = runEnd;
+            break;
+          }
+          search = runEnd;
+        }
+        if (foundClose >= 0) {
+          flushBuf();
+          var codeSpan = src.slice(i, foundClose);
+          out += codeSpan;
+          atLineStart = codeSpan.charAt(codeSpan.length - 1) === '\n';
+          i = foundClose;
+          continue;
+        }
+        // 未闭合反引号作为普通字符处理，避免吞掉后续合法文本。
+        buf += src.slice(i, tickEnd);
+        atLineStart = false;
+        i = tickEnd;
+        continue;
+      }
+
+      buf += ch;
+      atLineStart = (ch === '\n');
+      i++;
+    }
+    flushBuf();
+    return out;
+  }
+
+  function escapeBracketsInChunk(chunk) {
+    return chunk.replace(/\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/g, function (m, sq, rd) {
       if (sq !== undefined) {
         if (!sq.trim()) return m;
         return '$$' + sq + '$$';
@@ -175,6 +272,11 @@
     });
   }
 
+  // 跳过围栏代码块（含流式未闭合与 ~~~）及单/多反引号行内代码，将 \[...\] 转为 $$...$$、\(...\) 转为 $...$。
+  function escapeBrackets(text) {
+    return transformOutsideCode(text, escapeBracketsInChunk);
+  }
+
   function normalizeDisplayInChunk(chunk) {
     var out = chunk.replace(/\$\$([^\n$]+?)\$\$/g, function (_, inner) {
       return '\n$$\n' + inner.trim() + '\n$$\n';
@@ -185,28 +287,18 @@
     return out;
   }
 
-  // 跳过 fenced code block，将块级 $$...$$ 规范化为独立段落行以确保 marked-katex-extension 稳定触发。
+  // 跳过围栏代码块（含流式未闭合与 ~~~）及单/多反引号行内代码，规范化块级 $$...$$。
   function normalizeDisplayMath(text) {
     var src = String(text == null ? '' : text);
     if (!src || src.indexOf('$$') < 0) return src;
-    var parts = [];
-    var last = 0;
-    var fence = /```[\s\S]*?```/g;
-    var m;
-    while ((m = fence.exec(src)) !== null) {
-      parts.push(normalizeDisplayInChunk(src.slice(last, m.index)));
-      parts.push(m[0]);
-      last = m.index + m[0].length;
-    }
-    parts.push(normalizeDisplayInChunk(src.slice(last)));
-    return parts.join('');
+    return transformOutsideCode(src, normalizeDisplayInChunk);
   }
 
   // 兼容 Playground 的裸 HTML 文档自动包裹为 ```html 代码块逻辑。
   function tryWrapHtmlCode(text) {
     var src = String(text == null ? '' : text);
     if (src.indexOf('```') >= 0) return src;
-    src = src.replace(/([`]*?)(\w*?)([\n\r]*?)(<!DOCTYPE html>)/g, function (m, qs, lang, nl, dt) {
+    src = src.replace(/([`]*?)(\w*?)([\n\r]*?)(<!DOCTYPE html)/g, function (m, qs, lang, nl, dt) {
       return qs ? m : '\n```html\n' + dt;
     });
     src = src.replace(/(<\/body>)([\r\n\s]*?)(<\/html>)([\n\r]*)([`]*)([\n\r]*?)/g, function (m, b, sp, h, nl, qe) {
@@ -275,24 +367,35 @@
     return null;
   }
 
-  function ensurePurifyHook(purify) {
-    if (!purify || typeof purify.addHook !== 'function' || purifyHookedRef === purify) return;
-    purify.addHook('uponSanitizeAttribute', function (_node, data) {
-      if (!data || !data.attrName) return;
-      var name = String(data.attrName).toLowerCase();
-      if (name.indexOf('on') === 0) {
-        data.keepAttr = false;
-        return;
+  // 局部属性清洗 Hook：严禁永久挂在全局 window.DOMPurify 上造成跨模块副作用。
+  function sanitizeAttributeHook(_node, data) {
+    if (!data || !data.attrName) return;
+    var name = String(data.attrName).toLowerCase();
+    if (name.indexOf('on') === 0) {
+      data.keepAttr = false;
+      return;
+    }
+    if (name === 'style' && UNSAFE_STYLE_RE.test(String(data.attrValue || ''))) {
+      data.keepAttr = false;
+      return;
+    }
+    if (name === 'href') {
+      data.attrValue = safeHref(data.attrValue);
+    }
+  }
+
+  function sanitizeWithScopedHook(purify, html) {
+    var hasHookAPI = typeof purify.addHook === 'function';
+    if (hasHookAPI) {
+      purify.addHook('uponSanitizeAttribute', sanitizeAttributeHook);
+    }
+    try {
+      return purify.sanitize(html, PURIFY_MATH_CONFIG);
+    } finally {
+      if (hasHookAPI && typeof purify.removeHook === 'function') {
+        purify.removeHook('uponSanitizeAttribute', sanitizeAttributeHook);
       }
-      if (name === 'style' && UNSAFE_STYLE_RE.test(String(data.attrValue || ''))) {
-        data.keepAttr = false;
-        return;
-      }
-      if (name === 'href') {
-        data.attrValue = safeHref(data.attrValue);
-      }
-    });
-    purifyHookedRef = purify;
+    }
   }
 
   function getMarkedInstance(markedLib, katexExt) {
@@ -302,7 +405,8 @@
     var inst = (typeof markedLib.Marked === 'function') ? new markedLib.Marked() : markedLib;
     if (typeof katexExt === 'function') {
       try {
-        inst.use(katexExt({ throwOnError: false, nonStandard: true }));
+        // nonStandard: false 确保 "Price is $100 and $200" 等美元金额不被误识别为数学公式。
+        inst.use(katexExt({ throwOnError: false, nonStandard: false }));
       } catch (_) {}
     }
     inst.use({
@@ -332,7 +436,7 @@
           out += '>' + (label || escapeHtml(safe)) + '</a>';
           return out;
         },
-        // 仅放行同源 /api/assistant/media/ 图片；外链图片降级为安全文本或外链占位，避免自动网络请求与隐私探针。
+        // 仅放行同源精确 UUID v4 /api/assistant/media/{uuid} 图片；外链图片降级为安全文本或外链占位。
         image: function (tokenOrHref, oldTitle, oldText) {
           var token = (tokenOrHref && typeof tokenOrHref === 'object') ? tokenOrHref : null;
           var src = token ? token.href : tokenOrHref;
@@ -373,14 +477,13 @@
     }
 
     try {
-      ensurePurifyHook(purify);
       var katexExt = resolveMarkedKatex(options);
       var inst = getMarkedInstance(markedLib, katexExt);
       var pre = options.wrapHtmlCode ? tryWrapHtmlCode(raw) : raw;
       pre = escapeBrackets(pre);
       pre = normalizeDisplayMath(pre);
       var html = inst.parse(pre, { breaks: true, gfm: true });
-      return purify.sanitize(html, PURIFY_MATH_CONFIG);
+      return sanitizeWithScopedHook(purify, html);
     } catch (_) {
       return renderFallback(raw);
     }

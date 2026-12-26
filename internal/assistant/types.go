@@ -263,9 +263,11 @@ type RunRequest struct {
 	Model     string                 `json:"model"`
 	Message   string                 `json:"message"`
 	Images    []ImageAttachmentInput `json:"images,omitempty"`
-	Strategy  string                 `json:"strategy,omitempty"` // optional override: hybrid | full | progressive
-	Policy    string                 `json:"policy,omitempty"`   // optional override: tiered | auto | read-only
-	MaxSteps  int                    `json:"maxSteps,omitempty"`
+	// DecodedImages 由 HTTP handler 预解码注入，避免二次解码并在落盘后立即释放，禁止从 JSON 读取。
+	DecodedImages []DecodedImage `json:"-"`
+	Strategy      string         `json:"strategy,omitempty"` // optional override: hybrid | full | progressive
+	Policy        string         `json:"policy,omitempty"`   // optional override: tiered | auto | read-only
+	MaxSteps      int            `json:"maxSteps,omitempty"`
 	// OwnerID 由服务端从 owner.Middleware 注入，禁止从客户端 JSON 读取。
 	OwnerID string `json:"-"`
 }

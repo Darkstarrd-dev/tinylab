@@ -369,7 +369,9 @@
       return { ok: false, reason: 'locked' };
     }
     if (state.pendingImages.length >= MAX_PENDING_IMAGES) {
-      notifyToast(tr('petChatImageLimit', 'Up to {0} images per message.', [String(MAX_PENDING_IMAGES)]), 'warning');
+      if (!item.silentLimit) {
+        notifyToast(tr('petChatImageLimit', 'Up to {0} images per message.', [String(MAX_PENDING_IMAGES)]), 'warning');
+      }
       return { ok: false, reason: 'limit' };
     }
     var sizeBytes = Number(item.sizeBytes) || estimateDataURLBytes(item.dataUrl);
@@ -505,18 +507,20 @@
       notifyToast(tr('petChatImageLocked', 'Wait for the current response before editing images.'), 'info');
       return Promise.resolve([]);
     }
+    var limitSkipped = 0;
+    var unsupportedSkipped = 0;
     var chain = Promise.resolve([]);
     files.forEach(function (file) {
       chain = chain.then(function (results) {
         if (!file) return results;
         var mime = String(file.type || '').toLowerCase();
         if (!isAllowedImageMime(mime)) {
-          notifyToast(tr('petChatImageUnsupported', 'Only PNG, JPEG, WebP, and GIF images are supported (SVG is rejected).'), 'warning');
+          unsupportedSkipped++;
           results.push({ ok: false, reason: 'mime' });
           return results;
         }
         if (state.pendingImages.length >= MAX_PENDING_IMAGES) {
-          notifyToast(tr('petChatImageLimit', 'Up to {0} images per message.', [String(MAX_PENDING_IMAGES)]), 'warning');
+          limitSkipped++;
           results.push({ ok: false, reason: 'limit' });
           return results;
         }
@@ -533,7 +537,9 @@
             mimeType: processed.mimeType,
             sizeBytes: processed.sizeBytes,
             name: file.name || '',
+            silentLimit: true,
           });
+          if (!res.ok && res.reason === 'limit') limitSkipped++;
           results.push(res);
           return results;
         }).catch(function (err) {
@@ -543,7 +549,15 @@
         });
       });
     });
-    return chain;
+    return chain.then(function (results) {
+      if (unsupportedSkipped > 0) {
+        notifyToast(tr('petChatImageUnsupported', 'Only PNG, JPEG, WebP, and GIF images are supported (SVG is rejected).'), 'warning');
+      }
+      if (limitSkipped > 0) {
+        notifyToast(tr('petChatImageLimit', 'Up to {0} images per message.', [String(MAX_PENDING_IMAGES)]), 'warning');
+      }
+      return results;
+    });
   }
 
   function handlePasteEvent(e) {
@@ -554,8 +568,11 @@
       var it = items[i];
       if (!it || it.kind !== 'file') continue;
       var t = String(it.type || '').toLowerCase();
+      var f = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+      if (!t && f && f.type) {
+        t = String(f.type).toLowerCase();
+      }
       if (t.indexOf('image/') === 0) {
-        var f = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
         if (f) imgFiles.push(f);
         else imgFiles.push({ type: t, name: 'pasted' });
       }
@@ -962,6 +979,29 @@
     }).join('');
   }
 
+  function renderApprovalCard(step) {
+    if (!step || !step.approval) return '';
+    var ap = step.approval;
+    if (ap.state === 'pending') {
+      return '<div class="pet-chat-approval" data-approval-box="' + escAttr(ap.approvalId) + '">' +
+        '<div class="pet-chat-approval-head">' +
+          '<strong>' + esc(tr('petChatApprovalRequired', 'Approval required:')) + '</strong>' +
+          '<span>' + esc(ap.summary || step.name) + '</span>' +
+        '</div>' +
+        '<div class="pet-chat-approval-controls">' +
+          '<input type="text" class="pet-chat-approval-reason" placeholder="' + escAttr(tr('petChatRejectReason', 'Optional reason…')) + '"' + (ap.submitting ? ' disabled' : '') + '>' +
+          '<button type="button" class="btn btn-sm btn-primary" data-pet-approval-action="approve" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatApprove', 'Approve')) + '</button>' +
+          '<button type="button" class="btn btn-sm" data-pet-approval-action="reject" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatReject', 'Reject')) + '</button>' +
+        '</div>' +
+      '</div>';
+    }
+    var label = ap.state === 'approved'
+      ? tr('petChatApproved', 'Approved')
+      : (ap.state === 'timed_out' ? tr('petChatTimedOut', 'Timed out') : tr('petChatRejected', 'Rejected'));
+    if (ap.decisionReason) label += ' — ' + ap.decisionReason;
+    return '<div class="pet-chat-approval pet-chat-approval-' + escAttr(ap.state) + '">' + esc(label) + '</div>';
+  }
+
   function renderStep(step) {
     var icon = '⏳';
     if (step.status === 'ok') icon = '✓';
@@ -975,31 +1015,6 @@
     if (step.result != null) {
       try { resJson = JSON.stringify(step.result, null, 2); } catch (_) { resJson = String(step.result); }
       if (resJson.length > 5000) resJson = resJson.slice(0, 5000) + '\n... (truncated)';
-    }
-
-    var approvalHtml = '';
-    if (step.approval) {
-      var ap = step.approval;
-      if (ap.state === 'pending') {
-        approvalHtml =
-          '<div class="pet-chat-approval" data-approval-box="' + escAttr(ap.approvalId) + '">' +
-            '<div class="pet-chat-approval-head">' +
-              '<strong>' + esc(tr('petChatApprovalRequired', 'Approval required:')) + '</strong>' +
-              '<span>' + esc(ap.summary || step.name) + '</span>' +
-            '</div>' +
-            '<div class="pet-chat-approval-controls">' +
-              '<input type="text" class="pet-chat-approval-reason" placeholder="' + escAttr(tr('petChatRejectReason', 'Optional reason…')) + '"' + (ap.submitting ? ' disabled' : '') + '>' +
-              '<button type="button" class="btn btn-sm btn-primary" data-pet-approval-action="approve" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatApprove', 'Approve')) + '</button>' +
-              '<button type="button" class="btn btn-sm" data-pet-approval-action="reject" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatReject', 'Reject')) + '</button>' +
-            '</div>' +
-          '</div>';
-      } else {
-        var label = ap.state === 'approved'
-          ? tr('petChatApproved', 'Approved')
-          : (ap.state === 'timed_out' ? tr('petChatTimedOut', 'Timed out') : tr('petChatRejected', 'Rejected'));
-        if (ap.decisionReason) label += ' — ' + ap.decisionReason;
-        approvalHtml = '<div class="pet-chat-approval pet-chat-approval-' + escAttr(ap.state) + '">' + esc(label) + '</div>';
-      }
     }
 
     var uiHintHtml = '';
@@ -1020,7 +1035,6 @@
         (step.durationMs != null ? '<span class="pet-chat-step-dur">' + esc(step.durationMs + 'ms') + '</span>' : '') +
       '</summary>' +
       '<div class="pet-chat-step-body">' +
-        approvalHtml +
         uiHintHtml +
         '<div><div class="pet-chat-json-label">' + esc(tr('petChatArgs', 'Arguments')) + '</div>' +
           '<pre class="pet-chat-json"><code>' + esc(argsJson) + '</code></pre></div>' +
@@ -1047,39 +1061,62 @@
     return '<div class="pet-chat-msg-thumbs">' + items.join('') + '</div>';
   }
 
+  function buildThinkingHTML(m) {
+    if (!m.thinking) return '';
+    var tOpen = m.status === 'streaming' && !m.content && (!m.steps || !m.steps.length);
+    return '<details class="pet-chat-thinking"' + (tOpen ? ' open' : '') + '>' +
+      '<summary>' + esc(tr('petChatThinking', 'Thinking')) + '</summary>' +
+      '<div class="pet-chat-thinking-body pet-chat-md">' + renderSafeMarkdown(m.thinking) + '</div>' +
+    '</details>';
+  }
+
+  function buildStepsHTML(m) {
+    if (!m.steps || !m.steps.length) return '';
+    return '<div class="pet-chat-steps">' + m.steps.map(renderStep).join('') + '</div>';
+  }
+
+  function buildApprovalsHTML(m) {
+    if (!m.steps || !m.steps.length) return '';
+    var cards = m.steps.map(renderApprovalCard).filter(Boolean);
+    if (!cards.length) return '';
+    return cards.join('');
+  }
+
+  function buildBodyHTML(m) {
+    if (m.status === 'loading' && !m.content && !m.thinking && (!m.steps || !m.steps.length)) {
+      return '<div class="pet-chat-bubble">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
+    }
+    if (m.content || m.error) {
+      var body = m.content ? renderSafeMarkdown(m.content) : '';
+      if (m.error) body += (body ? '<br>' : '') + '<span>[' + esc(tr('error', 'Error')) + '] ' + esc(m.error) + '</span>';
+      return '<div class="pet-chat-bubble pet-chat-md' + (m.status === 'error' ? ' is-error' : '') + '">' + body + '</div>';
+    }
+    return '';
+  }
+
+  function buildMetaHTML(m) {
+    var meta = [];
+    if (m.model) meta.push(m.model);
+    if (m.steps && m.steps.length) meta.push(m.steps.length + ' ' + tr('petChatStepsUnit', 'tools'));
+    if (m.durationMs != null) meta.push(m.durationMs + 'ms');
+    if (!meta.length) return '';
+    return '<div class="pet-chat-msg-meta">' + esc(meta.join(' · ')) + '</div>';
+  }
+
   function buildMessageInnerHTML(m) {
     var isUser = m.role === 'user';
-    var inner = '';
     if (isUser) {
-      inner += renderUserAttachments(m);
+      var inner = renderUserAttachments(m);
       if (m.content) {
         inner += '<div class="pet-chat-bubble pet-chat-md">' + renderSafeMarkdown(m.content) + '</div>';
       }
       return inner;
     }
-    if (m.thinking) {
-      var tOpen = m.status === 'streaming' && !m.content && (!m.steps || !m.steps.length);
-      inner += '<details class="pet-chat-thinking"' + (tOpen ? ' open' : '') + '>' +
-        '<summary>' + esc(tr('petChatThinking', 'Thinking')) + '</summary>' +
-        '<div class="pet-chat-thinking-body pet-chat-md">' + renderSafeMarkdown(m.thinking) + '</div>' +
-      '</details>';
-    }
-    if (m.steps && m.steps.length) {
-      inner += '<div class="pet-chat-steps">' + m.steps.map(renderStep).join('') + '</div>';
-    }
-    if (m.status === 'loading' && !m.content && !m.thinking && (!m.steps || !m.steps.length)) {
-      inner += '<div class="pet-chat-bubble">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
-    } else if (m.content || m.error) {
-      var body = m.content ? renderSafeMarkdown(m.content) : '';
-      if (m.error) body += (body ? '<br>' : '') + '<span>[' + esc(tr('error', 'Error')) + '] ' + esc(m.error) + '</span>';
-      inner += '<div class="pet-chat-bubble pet-chat-md' + (m.status === 'error' ? ' is-error' : '') + '">' + body + '</div>';
-    }
-    var meta = [];
-    if (m.model) meta.push(m.model);
-    if (m.steps && m.steps.length) meta.push(m.steps.length + ' ' + tr('petChatStepsUnit', 'tools'));
-    if (m.durationMs != null) meta.push(m.durationMs + 'ms');
-    if (meta.length) inner += '<div class="pet-chat-msg-meta">' + esc(meta.join(' · ')) + '</div>';
-    return inner;
+    return '<div class="pet-chat-thinking-slot">' + buildThinkingHTML(m) + '</div>' +
+      '<div class="pet-chat-steps-slot">' + buildStepsHTML(m) + '</div>' +
+      '<div class="pet-chat-approvals-slot">' + buildApprovalsHTML(m) + '</div>' +
+      '<div class="pet-chat-body-slot">' + buildBodyHTML(m) + '</div>' +
+      '<div class="pet-chat-meta-slot">' + buildMetaHTML(m) + '</div>';
   }
 
   function isScrolledNearBottom(box) {
@@ -1128,9 +1165,61 @@
     if (stickBottom) box.scrollTop = box.scrollHeight;
   }
 
-  // 流式局部增量更新：仅重绘指定消息节点，保留其他历史节点与滚动位置。
-  function updateMessageNode(msgIdx) {
+  var pendingStreamMsgIdx = -1;
+  var pendingStreamSlots = {};
+
+  function cancelScheduledRender() {
+    if (state.renderTimer) {
+      clearTimeout(state.renderTimer);
+      state.renderTimer = null;
+    }
+    pendingStreamMsgIdx = -1;
+    pendingStreamSlots = {};
+  }
+
+  // 仅增量更新单条助手消息的指定独立子槽位（保留 <details> 展开态与审批输入焦点/内容）。
+  function updateAssistantSlots(msgIdx, slots) {
+    if (typeof document === 'undefined') return false;
+    var box = document.getElementById('pet-chat-messages');
+    if (!box) return false;
+    var node = typeof box.querySelector === 'function'
+      ? box.querySelector('[data-pet-msg-idx="' + msgIdx + '"]')
+      : null;
+    var m = state.messages[msgIdx];
+    if (!node || !m || m.role !== 'assistant' || typeof node.querySelector !== 'function') {
+      return false;
+    }
+    var stickBottom = isScrolledNearBottom(box);
+    var updated = false;
+    if (slots.thinking) {
+      var tSlot = node.querySelector('.pet-chat-thinking-slot');
+      if (tSlot) { tSlot.innerHTML = buildThinkingHTML(m); decorateRichContent(tSlot); updated = true; }
+    }
+    if (slots.steps) {
+      var sSlot = node.querySelector('.pet-chat-steps-slot');
+      if (sSlot) { sSlot.innerHTML = buildStepsHTML(m); updated = true; }
+    }
+    if (slots.approvals) {
+      var aSlot = node.querySelector('.pet-chat-approvals-slot');
+      if (aSlot) { aSlot.innerHTML = buildApprovalsHTML(m); updated = true; }
+    }
+    if (slots.body) {
+      var bSlot = node.querySelector('.pet-chat-body-slot');
+      if (bSlot) { bSlot.innerHTML = buildBodyHTML(m); decorateRichContent(bSlot); updated = true; }
+    }
+    if (slots.meta) {
+      var mSlot = node.querySelector('.pet-chat-meta-slot');
+      if (mSlot) { mSlot.innerHTML = buildMetaHTML(m); updated = true; }
+    }
+    if (updated && stickBottom) box.scrollTop = box.scrollHeight;
+    return updated;
+  }
+
+  // 流式局部增量更新：仅重绘指定消息节点（若提供 slots 则进一步只更新对应子槽位）。
+  function updateMessageNode(msgIdx, slots) {
+    cancelScheduledRender();
     if (typeof document === 'undefined') return;
+    if (slots && updateAssistantSlots(msgIdx, slots)) return;
     var box = document.getElementById('pet-chat-messages');
     if (!box) return;
     var node = typeof box.querySelector === 'function'
@@ -1146,25 +1235,28 @@
     if (stickBottom) box.scrollTop = box.scrollHeight;
   }
 
-  var pendingStreamMsgIdx = -1;
-  function scheduleRender(msgIdx) {
+  function scheduleRender(msgIdx, slotName) {
     if (typeof msgIdx === 'number') pendingStreamMsgIdx = msgIdx;
+    if (slotName) pendingStreamSlots[slotName] = true;
     if (state.renderTimer) return;
     state.renderTimer = setTimeout(function () {
       state.renderTimer = null;
       var idx = pendingStreamMsgIdx;
+      var slots = pendingStreamSlots;
       pendingStreamMsgIdx = -1;
-      if (idx >= 0) updateMessageNode(idx);
-      else renderMessages(false);
+      pendingStreamSlots = {};
+      if (idx >= 0) {
+        if (!updateAssistantSlots(idx, slots)) {
+          updateMessageNode(idx);
+        }
+      } else {
+        renderMessages(false);
+      }
     }, 50);
   }
 
   function flushRenderNow(forceScrollBottom) {
-    if (state.renderTimer) {
-      clearTimeout(state.renderTimer);
-      state.renderTimer = null;
-    }
-    pendingStreamMsgIdx = -1;
+    cancelScheduledRender();
     renderMessages(!!forceScrollBottom);
   }
 
@@ -1211,16 +1303,17 @@
         msg.status = 'streaming';
         if (Array.isArray(d.activeDomains)) state.activeDomains = d.activeDomains.slice();
         updateHeaderUI();
-        flushRenderNow(false);
+        updateMessageNode(msgIdx, { body: true });
         break;
       case 'user_message':
-        // 回填服务端落盘的 attachments 元数据，保持与历史会话一致
+        // 回填服务端落盘的 attachments 元数据并保留前端本地 id 与 dataUrl
         if (Array.isArray(d.attachments) && d.attachments.length && msgIdx > 0) {
           var prevMsg = state.messages[msgIdx - 1];
           if (prevMsg && prevMsg.role === 'user') {
             var merged = d.attachments.map(function (att, i) {
               var local = prevMsg.attachments && prevMsg.attachments[i];
               return {
+                id: local && local.id ? local.id : '',
                 mediaId: att.mediaId,
                 mimeType: att.mimeType,
                 sizeBytes: att.sizeBytes,
@@ -1236,12 +1329,12 @@
       case 'thinking_delta':
         msg.status = 'streaming';
         if (d.delta) msg.thinking += d.delta;
-        scheduleRender(msgIdx);
+        scheduleRender(msgIdx, 'thinking');
         break;
       case 'text_delta':
         msg.status = 'streaming';
         if (d.delta) msg.content += d.delta;
-        scheduleRender(msgIdx);
+        scheduleRender(msgIdx, 'body');
         break;
       case 'tool_call_start':
         msg.status = 'streaming';
@@ -1256,7 +1349,7 @@
           result: null,
           durationMs: null,
         });
-        updateMessageNode(msgIdx);
+        updateMessageNode(msgIdx, { steps: true, meta: true });
         break;
       case 'approval_required': {
         var st = findStep(msg, d.callId);
@@ -1272,7 +1365,7 @@
             submitting: false,
           };
         }
-        updateMessageNode(msgIdx);
+        updateMessageNode(msgIdx, { steps: true, approvals: true });
         break;
       }
       case 'approval_resolved': {
@@ -1283,7 +1376,7 @@
           st2.approval.decisionReason = d.reason || '';
           st2.status = d.approved ? 'running' : 'rejected';
         }
-        updateMessageNode(msgIdx);
+        updateMessageNode(msgIdx, { steps: true, approvals: true });
         break;
       }
       case 'tool_call_result': {
@@ -1298,7 +1391,7 @@
             updateUIBanner();
           }
         }
-        updateMessageNode(msgIdx);
+        updateMessageNode(msgIdx, { steps: true, meta: true });
         break;
       }
       case 'domains_updated':
@@ -1310,7 +1403,7 @@
       case 'error':
         msg.error = d.message || 'Error';
         msg.status = 'error';
-        updateMessageNode(msgIdx);
+        updateMessageNode(msgIdx, { body: true });
         break;
       case 'run_done':
         if (typeof d.durationMs === 'number') msg.durationMs = d.durationMs;
@@ -1327,7 +1420,7 @@
         state.running = false;
         state.activeRunId = '';
         state.abortCtrl = null;
-        flushRenderNow(false);
+        updateMessageNode(msgIdx, { thinking: true, body: true, meta: true });
         updateHeaderUI();
         refreshSessions(false);
         break;
@@ -1515,6 +1608,7 @@
   }
 
   function stopRun() {
+    cancelScheduledRender();
     state.runSeq++;
     var rid = state.activeRunId;
     if (rid) {
@@ -1524,21 +1618,33 @@
       try { state.abortCtrl.abort(); } catch (_) {}
       state.abortCtrl = null;
     }
+    // 收口末尾仍处于 loading/streaming 状态的助手消息，避免永久停留在 thinking 提示。
+    if (state.messages.length) {
+      var lastIdx = state.messages.length - 1;
+      var last = state.messages[lastIdx];
+      if (last && last.role === 'assistant' && (last.status === 'loading' || last.status === 'streaming')) {
+        last.status = 'complete';
+        updateMessageNode(lastIdx, { thinking: true, body: true, meta: true });
+      }
+    }
     state.running = false;
     state.activeRunId = '';
     updateHeaderUI();
   }
 
   function submitApproval(runId, approvalId, approved, reason) {
+    var hitMsgIdx = -1;
     for (var i = state.messages.length - 1; i >= 0; i--) {
       var steps = state.messages[i].steps || [];
       for (var j = 0; j < steps.length; j++) {
         if (steps[j].approval && steps[j].approval.approvalId === approvalId) {
           steps[j].approval.submitting = true;
+          hitMsgIdx = i;
         }
       }
     }
-    flushRenderNow(false);
+    if (hitMsgIdx >= 0) updateMessageNode(hitMsgIdx, { approvals: true });
+    else flushRenderNow(false);
     return defaultPost('/assistant/runs/' + encodeURIComponent(runId) + '/approvals/' + encodeURIComponent(approvalId), {
       approved: !!approved,
       reason: String(reason || '').trim(),
@@ -1628,6 +1734,7 @@
 
   function loadSession(id) {
     if (!id) return Promise.resolve(null);
+    cancelScheduledRender();
     stopRun();
     var myLoadSeq = ++state.loadSeq;
     return defaultGet('/assistant/sessions/' + encodeURIComponent(id)).then(function (detail) {
@@ -1648,6 +1755,7 @@
   }
 
   function startNewSession() {
+    cancelScheduledRender();
     stopRun();
     state.loadSeq++;
     state.sessionId = '';
@@ -1789,10 +1897,13 @@
     });
   }
 
-  // 捕获阶段 Escape 处理：model picker > 灯箱 > capabilities > 对话 Modal
+  // 捕获阶段 Escape 处理：model picker / 右键菜单 > 灯箱 > capabilities > 对话 Modal
   function handleGlobalEscape(e) {
     if (!e || e.key !== 'Escape' || !state.open) return false;
-    if (typeof document !== 'undefined' && document.querySelector && document.querySelector('.pet-model-picker-overlay')) return false;
+    if (typeof document !== 'undefined' && document.querySelector) {
+      if (document.querySelector('.pet-model-picker-overlay')) return false;
+      if (document.querySelector('.pet-context-menu')) return false;
+    }
     if (state.lightbox) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
@@ -1861,6 +1972,7 @@
 
   function closePetChatModal() {
     if (!state.open) return false;
+    cancelScheduledRender();
     state.open = false;
     closeLightbox();
     closeCapabilitiesOverlay();
@@ -1915,6 +2027,8 @@
     openLightbox: openLightbox,
     closeLightbox: closeLightbox,
     handleGlobalEscape: handleGlobalEscape,
+    updateAssistantSlots: updateAssistantSlots,
+    cancelScheduledRender: cancelScheduledRender,
     getState: function () { return state; },
   };
 });

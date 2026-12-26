@@ -219,7 +219,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	if req.Model == "" {
 		return nil, fmt.Errorf("model is required")
 	}
-	if req.Message == "" && len(req.Images) == 0 {
+	if req.Message == "" && len(req.Images) == 0 && len(req.DecodedImages) == 0 {
 		return nil, fmt.Errorf("message or images is required")
 	}
 
@@ -269,12 +269,22 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 
 	var attachments []MediaAttachment
 	attachmentsSaved := false
-	if len(req.Images) > 0 {
+	if len(req.DecodedImages) > 0 || len(req.Images) > 0 {
 		if e.media == nil {
+			req.DecodedImages = nil
+			req.Images = nil
 			return nil, fmt.Errorf("media store is not configured")
 		}
 		var err error
-		attachments, err = e.media.SaveBatch(req.Images)
+		if len(req.DecodedImages) > 0 {
+			attachments, err = e.media.SaveDecodedBatch(req.DecodedImages)
+			// 落盘完成立即释放内存大图缓冲，避免 SSE/审批等待期间滞留。
+			req.DecodedImages = nil
+			req.Images = nil
+		} else {
+			attachments, err = e.media.SaveBatch(req.Images)
+			req.Images = nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -345,6 +355,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	sess.Model = req.Model
 	sess.Strategy = strategy.Name()
 	sess.Policy = policy.Name()
+	userMsgIdx := len(sess.Messages)
 	sess.Messages = append(sess.Messages, LLMMessage{
 		Role:        "user",
 		Content:     redactedMsg,
@@ -427,6 +438,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				summary.Error = "run canceled"
 				safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
 				return summary, nil
+			}
+			// 首步 LLM 即失败（如非视觉模型拒收图片）时回滚刚追加的用户消息，避免用户换模型重发导致重复消息。
+			if step == 1 && userMsgIdx >= 0 && userMsgIdx < len(sess.Messages) && sess.Messages[userMsgIdx].Role == "user" {
+				sess.Messages = sess.Messages[:userMsgIdx]
+				e.sessions.Save(sess)
 			}
 			redactedErr := logredact.RedactText(err.Error())
 			summary.Status = "error"

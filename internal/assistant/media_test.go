@@ -307,7 +307,7 @@ func TestMediaStore_ConcurrentGCInFlightProtection(t *testing.T) {
 
 	var stop atomic.Bool
 	var wg sync.WaitGroup
-	// 持续并发运行 GCOrphans
+	// 持续并发运行 GCOrphans（使用实时引用回调）
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
@@ -345,6 +345,159 @@ func TestMediaStore_ConcurrentGCInFlightProtection(t *testing.T) {
 	ms.GCOrphans(nil)
 	if _, _, err := ms.FindFile(orphanID); !errors.Is(err, ErrMediaNotFound) {
 		t.Errorf("expected orphan file to be removed by GC")
+	}
+}
+
+func TestMediaStore_SaveReleaseGC_NoTOCTOU(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), MediaDirName)
+	ms := NewMediaStore(dir, nil)
+	store := NewMemorySessionStore(64)
+	store.SetMediaStore(ms)
+
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	// 并发实时回调 GC
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				ms.GCOrphans(store.ReferencedMediaIDs)
+			}
+		}()
+	}
+
+	pngURL := toDataURL("image/png", samplePNGBytes())
+	var savedIDs []string
+	var idMu sync.Mutex
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				atts, err := ms.SaveBatch([]ImageAttachmentInput{{DataURL: pngURL, Name: "toctou.png"}})
+				if err != nil {
+					t.Errorf("worker %d SaveBatch failed: %v", worker, err)
+					return
+				}
+				sess := store.GetOrCreate(newRandomID("sess"))
+				sess.Messages = []LLMMessage{{Role: "user", Content: "img", Attachments: atts}}
+				store.Save(sess)
+				ms.ReleaseInFlight(atts)
+				idMu.Lock()
+				savedIDs = append(savedIDs, atts[0].MediaID)
+				idMu.Unlock()
+			}
+		}(w)
+	}
+	// 等待生产者结束再停止 GC
+	time.Sleep(150 * time.Millisecond)
+	stop.Store(true)
+	wg.Wait()
+
+	// 仍在活跃会话中的每一张图片都绝不能被误删
+	refs := store.ReferencedMediaIDs()
+	for id := range refs {
+		if !ms.Exists(id, "image/png") {
+			t.Fatalf("TOCTOU race: referenced media %s was deleted while live in session", id)
+		}
+	}
+	_ = savedIDs
+}
+
+func TestFileSessionStore_GetOrCreateEvictionPersistsBeforeGC(t *testing.T) {
+	dir := t.TempDir()
+	ms := NewMediaStore(filepath.Join(dir, MediaDirName), nil)
+	sessPath := filepath.Join(dir, "assistant-sessions.json")
+	store := NewFileSessionStore(sessPath, 2, nil)
+	store.SetMediaStore(ms)
+
+	pngURL := toDataURL("image/png", samplePNGBytes())
+	atts1, err := ms.SaveBatch([]ImageAttachmentInput{{DataURL: pngURL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1 := store.GetOrCreate("s1")
+	s1.Messages = []LLMMessage{{Role: "user", Content: "oldest", Attachments: atts1}}
+	store.Save(s1)
+	ms.ReleaseInFlight(atts1)
+
+	time.Sleep(15 * time.Millisecond)
+	s2 := store.GetOrCreate("s2")
+	store.Save(s2)
+
+	time.Sleep(15 * time.Millisecond)
+	// 仅调用 GetOrCreate("s3") 触发满额淘汰 s1（不显式调用 Save("s3")）
+	_ = store.GetOrCreate("s3")
+
+	// 重启重载磁盘：s1 必须已经不在磁盘文件中，且其媒体已被回收，绝无持久化撕裂
+	reloaded := NewFileSessionStore(sessPath, 2, nil)
+	if _, exists := reloaded.Get("s1"); exists {
+		t.Fatalf("expected evicted session s1 to be persisted out of %s before GC", sessPath)
+	}
+	if ms.Exists(atts1[0].MediaID, "image/png") {
+		t.Errorf("expected evicted session s1 media to be GC'd")
+	}
+}
+
+func TestBuildWireMessages_HistoryImageBudget(t *testing.T) {
+	dir := t.TempDir()
+	ms := NewMediaStore(filepath.Join(dir, MediaDirName), nil)
+	oldBytes := make([]byte, 200)
+	copy(oldBytes, samplePNGBytes())
+	newBytes := make([]byte, 200)
+	copy(newBytes, samplePNGBytes())
+
+	oldAtts, _ := ms.SaveBatch([]ImageAttachmentInput{{DataURL: toDataURL("image/png", oldBytes), Name: "old.png"}})
+	newAtts, _ := ms.SaveBatch([]ImageAttachmentInput{{DataURL: toDataURL("image/png", newBytes), Name: "new.png"}})
+	defer ms.ReleaseInFlight(oldAtts)
+	defer ms.ReleaseInFlight(newAtts)
+
+	// 预算只够装下 1 张 200B 图片 -> 最新轮次优先水合，早期图片降级为纯文本占位
+	wire := buildWireMessagesWithBudget([]LLMMessage{
+		{Role: "user", Content: "first", Attachments: oldAtts},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "second", Attachments: newAtts},
+	}, ms, 250, nil)
+	raw, _ := json.Marshal(wire)
+	s := string(raw)
+	if !strings.Contains(s, "[Earlier image attachment: old.png]") {
+		t.Errorf("expected old over-budget image to degrade to text placeholder, got %s", s)
+	}
+	if strings.Count(s, `"type":"image_url"`) != 1 {
+		t.Errorf("expected exactly 1 hydrated image_url (latest turn), got %s", s)
+	}
+}
+
+type failOnceLLM struct{}
+
+func (failOnceLLM) StreamChat(_ context.Context, _ LLMChatRequest, _ func(LLMStreamDelta)) (*LLMChatResponse, error) {
+	return nil, errors.New("HTTP 400: vision unsupported")
+}
+
+func TestEngine_FirstStepFailureRollsBackUserMessage(t *testing.T) {
+	dir := t.TempDir()
+	ms := NewMediaStore(filepath.Join(dir, MediaDirName), nil)
+	store := NewFileSessionStore(filepath.Join(dir, "assistant-sessions.json"), 64, nil)
+	store.SetMediaStore(ms)
+
+	eng := NewEngine(EngineOptions{
+		LLM:      failOnceLLM{},
+		Sessions: store,
+		Media:    ms,
+	})
+	sum, err := eng.Run(context.Background(), RunRequest{
+		Model:   "text/only",
+		Message: "look at this",
+		OwnerID: "owner-1",
+		Images:  []ImageAttachmentInput{{DataURL: toDataURL("image/png", samplePNGBytes()), Name: "a.png"}},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected error from failOnceLLM")
+	}
+	sess, found := store.Get(sum.SessionID)
+	if found && len(sess.Messages) != 0 {
+		t.Fatalf("expected failed first-step user message to be rolled back, got %d messages", len(sess.Messages))
 	}
 }
 

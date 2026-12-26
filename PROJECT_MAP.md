@@ -739,8 +739,9 @@ PNG 元数据注入 leaf 包（纯 stdlib）：ComfyUI 同款 `prompt` tEXt chun
 | `exposure.go` | 可插拔 `ExposureStrategy`（`hybrid` 默认 / `full` / `progressive`）、3 个基座元工具（`assistant_discover_capabilities`/`assistant_invoke_capability`/`assistant_read_resource`）与内置 `CoreInstructionContextProvider`/`CatalogContextProvider` |
 | `policy.go` / `approval.go` | 可插拔 `PolicyEngine`（`tiered` 默认 / `auto` / `read-only`）与 `ApprovalBroker`（挂起/恢复/超时/取消零泄漏协调器） |
 | `hooks.go` | 可插拔 `Hook` 管线（`BeforeTurn`/`BeforeToolCall`/`AfterToolCall`/`AfterTurn`）+ 内置 `AuditLogHook` 与 `ResultBudgetHook`（24 KiB 输出截断保护） |
-| `llm_proxy.go` | `ProxyLLMClient`：进程内直调 `proxy.Handler.ChatCompletions`（流式 `ResponseWriter` + `Flusher`），支持 `delta.content`（含跨 chunk `<think>` 拆分）、`reasoning_content`、`delta.tool_calls` 增量拼接与非流式 JSON 回退 |
-| `session.go` / `engine.go` | `SessionStore` + LRU `MemorySessionStore`（上限 64 会话）；`Engine` 编排多步 ReAct 工具循环、动态领域激活、`assistant_invoke_capability` 审批不绕过、取消与实时事件流 |
+| `llm_proxy.go` | `ProxyLLMClient`：进程内直调 `proxy.Handler.ChatCompletions`（流式 `ResponseWriter` + `Flusher`），支持 `delta.content`（含跨 chunk `<think>` 拆分）、`reasoning_content`、`delta.tool_calls` 增量拼接、非流式 JSON 回退，以及带 16 MiB 倒序预算的多模态 `image_url` 水合与缺失降级（`buildWireMessagesWithBudget`） |
+| `media.go` / `media_test.go` | `MediaStore`：四重硬校验（张数 ≤ 4、MIME 白名单拒 SVG、解码前粗估与单张 ≤ 5 MiB/总 ≤ 16 MiB、魔数一致）、UUID v4 原子落盘至 `{configDir}/assistant-media`（`0700`/`0600`）、`SaveDecodedBatch` 单次解码、`inFlight` 预占与实时回调 `GCOrphans` 并发安全 GC、并发 TOCTOU / 预算 / 回滚单测 |
+| `session.go` / `engine.go` | `SessionStore` + `MemorySessionStore` / 原子持久化 `FileSessionStore`（`{configDir}/assistant-sessions.json`，上限 64 会话 / 120 消息，`.tmp` 恢复、`.corrupt` 降级、`ListByOwner` 按 owner 隔离、`StoredMessage` 解耦 `LLMMessage.MarshalJSON` 保留附件与推理、满额淘汰先落盘再 GC）；`Engine` 编排多步 ReAct 工具循环、动态领域激活、`assistant_invoke_capability` 审批不绕过、纯图片消息与 `EventUserMessage`、首步 LLM 失败回滚用户消息、取消与实时事件流 |
 | `harness_provider_test.go` / `exposure_test.go` / `engine_test.go` | 单元测试（含 `TestHarnessProviderCoversAllHarnessTools` 1:1 覆盖守卫、混合分层暴露、审批防绕过、取消解阻塞、流式 think+tool_calls 拼接） |
 
 ## 13m. `internal/storymaker/` — Story Maker 小说工坊核心数据层与持久化（2026-09-06 新增）

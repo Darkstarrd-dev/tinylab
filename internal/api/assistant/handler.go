@@ -82,13 +82,20 @@ func (h *Handler) getCapabilities(w http.ResponseWriter, r *http.Request) {
 }
 
 // listSessions handles GET /api/assistant/sessions.
-func (h *Handler) listSessions(w http.ResponseWriter, _ *http.Request) {
+func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {
 	eng, ok := h.requireEngine(w)
 	if !ok {
 		return
 	}
+	reqOwner := owner.From(r.Context())
+	var sessions []assistant.SessionSummary
+	if lister, ok := eng.Sessions().(assistant.SessionOwnerLister); ok {
+		sessions = lister.ListByOwner(reqOwner)
+	} else {
+		sessions = eng.Sessions().List()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"sessions": eng.Sessions().List(),
+		"sessions": sessions,
 	})
 }
 
@@ -102,7 +109,23 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 		ID string `json:"id"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
-	sess := eng.Sessions().GetOrCreate(strings.TrimSpace(body.ID))
+	reqID := strings.TrimSpace(body.ID)
+	reqOwner := owner.From(r.Context())
+	if reqID != "" {
+		if existing, found := eng.Sessions().Get(reqID); found {
+			if existing.OwnerID != "" && reqOwner != "" && existing.OwnerID != reqOwner {
+				apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+				return
+			}
+			writeJSON(w, http.StatusOK, sessionDetailOf(existing))
+			return
+		}
+	}
+	sess := eng.Sessions().GetOrCreate(reqID)
+	if sess.OwnerID == "" && reqOwner != "" {
+		sess.OwnerID = reqOwner
+	}
+	eng.Sessions().Save(sess)
 	writeJSON(w, http.StatusOK, sessionDetailOf(sess))
 }
 
@@ -222,9 +245,12 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
+	// 原始 JSON body 解析后立即释放引用，避免 SSE/审批期间滞留大内存。
+	rawBody = nil
 	req.Model = strings.TrimSpace(req.Model)
 	req.Message = strings.TrimSpace(req.Message)
 	req.OwnerID = owner.From(r.Context())
+	sessionID := req.SessionID
 	if req.Model == "" {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "model is required")
 		return
@@ -233,16 +259,19 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "message or images is required")
 		return
 	}
-	// 在开启 SSE 200 响应头之前完成图片四重校验与会话归属检查，确保错误返回精确 HTTP 状态码。
+	// 在开启 SSE 200 响应头之前完成单次图片四重校验与解码，并立刻清掉 req.Images。
 	if len(req.Images) > 0 {
 		if eng.Media() == nil {
 			apibase.WriteAPIError(w, http.StatusServiceUnavailable, "assistant media store is not configured")
 			return
 		}
-		if _, err := assistant.ValidateAndDecodeImages(req.Images); err != nil {
+		decoded, err := assistant.ValidateAndDecodeImages(req.Images)
+		if err != nil {
 			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		req.DecodedImages = decoded
+		req.Images = nil
 	}
 	if req.SessionID != "" && req.OwnerID != "" {
 		if existing, found := eng.Sessions().Get(req.SessionID); found && existing.OwnerID != "" && existing.OwnerID != req.OwnerID {
@@ -317,7 +346,7 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 			if errors.Is(err, assistant.ErrSessionBusy) {
 				ev := assistant.Event{
 					Type:      assistant.EventError,
-					SessionID: req.SessionID,
+					SessionID: sessionID,
 					Timestamp: time.Now().UnixMilli(),
 					Data:      map[string]any{"code": "SESSION_BUSY", "message": err.Error()},
 				}
@@ -326,7 +355,7 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 			} else if errors.Is(err, assistant.ErrInvalidMedia) || errors.Is(err, assistant.ErrSessionForbidden) {
 				ev := assistant.Event{
 					Type:      assistant.EventError,
-					SessionID: req.SessionID,
+					SessionID: sessionID,
 					Timestamp: time.Now().UnixMilli(),
 					Data:      map[string]any{"code": "RUN_REJECTED", "message": err.Error()},
 				}

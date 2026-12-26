@@ -148,6 +148,11 @@ type MediaSessionInspector interface {
 	OwnsMedia(ownerID, mediaID string) bool
 }
 
+// SessionOwnerLister 提供按 owner 过滤的会话列表查询，防止跨 owner 泄露会话元数据。
+type SessionOwnerLister interface {
+	ListByOwner(ownerID string) []SessionSummary
+}
+
 // SessionStore is the pluggable storage seam for assistant sessions.
 // MemorySessionStore is the default zero-DB implementation; future stores can
 // persist or compact sessions without changing Engine.
@@ -182,10 +187,9 @@ func NewMemorySessionStore(maxSize int) *MemorySessionStore {
 func (s *MemorySessionStore) SetMediaStore(ms *MediaStore) {
 	s.mu.Lock()
 	s.media = ms
-	refs := s.referencedMediaLocked()
 	s.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(s.ReferencedMediaIDs)
 	}
 }
 
@@ -298,14 +302,12 @@ func (s *MemorySessionStore) GetOrCreate(id string) *Session {
 	evicted := s.evictIfFullLocked()
 	s.sessions[id] = cloneSession(sess)
 	var ms *MediaStore
-	var refs map[string]bool
 	if evicted && s.media != nil {
 		ms = s.media
-		refs = s.referencedMediaLocked()
 	}
 	s.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(s.ReferencedMediaIDs)
 	}
 	return sess
 }
@@ -350,14 +352,12 @@ func (s *MemorySessionStore) Save(sess *Session) {
 	}
 	s.sessions[cp.ID] = cp
 	var ms *MediaStore
-	var refs map[string]bool
 	if (trimmed || evicted) && s.media != nil {
 		ms = s.media
-		refs = s.referencedMediaLocked()
 	}
 	s.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(s.ReferencedMediaIDs)
 	}
 }
 
@@ -370,23 +370,27 @@ func (s *MemorySessionStore) Delete(id string) bool {
 	}
 	delete(s.sessions, id)
 	ms := s.media
-	var refs map[string]bool
-	if ms != nil {
-		refs = s.referencedMediaLocked()
-	}
 	s.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(s.ReferencedMediaIDs)
 	}
 	return true
 }
 
 // List returns session summaries sorted by UpdatedAt descending.
 func (s *MemorySessionStore) List() []SessionSummary {
+	return s.ListByOwner("")
+}
+
+// ListByOwner 返回指定 owner 可见的会话摘要（当 ownerID 为空时返回全部，否则仅返回 OwnerID 为空或匹配的会话）。
+func (s *MemorySessionStore) ListByOwner(ownerID string) []SessionSummary {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]SessionSummary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
+		if ownerID != "" && sess.OwnerID != "" && sess.OwnerID != ownerID {
+			continue
+		}
 		out = append(out, SessionSummary{
 			ID:            sess.ID,
 			Model:         sess.Model,
@@ -474,10 +478,9 @@ func NewFileSessionStore(path string, maxSize int, logger *console.Logger) *File
 func (f *FileSessionStore) SetMediaStore(ms *MediaStore) {
 	f.mu.Lock()
 	f.media = ms
-	refs := f.mem.ReferencedMediaIDs()
 	f.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(f.ReferencedMediaIDs)
 	}
 }
 
@@ -604,7 +607,7 @@ func (f *FileSessionStore) load() {
 	}
 	f.cleanupPendingTmps()
 	if f.media != nil {
-		f.media.GCOrphans(f.mem.ReferencedMediaIDs())
+		f.media.GCOrphans(f.mem.ReferencedMediaIDs)
 	}
 }
 
@@ -662,6 +665,8 @@ func (f *FileSessionStore) persistLocked() {
 }
 
 // GetOrCreate fetches an existing session or creates and persists a new one.
+// 当创建新会话触发满额 LRU 淘汰时，先在持锁下原子落盘最新会话表，再释放锁执行 GC，
+// 避免重启后 assistant-sessions.json 与 assistant-media/ 不一致。
 func (f *FileSessionStore) GetOrCreate(id string) *Session {
 	f.mu.Lock()
 	f.mem.mu.RLock()
@@ -669,15 +674,17 @@ func (f *FileSessionStore) GetOrCreate(id string) *Session {
 	wasFull := len(f.mem.sessions) >= f.maxSize
 	f.mem.mu.RUnlock()
 	sess := f.mem.GetOrCreate(id)
+	evicted := !existed && wasFull
+	if evicted {
+		f.persistLocked()
+	}
 	var ms *MediaStore
-	var refs map[string]bool
-	if f.media != nil && !existed && wasFull {
+	if evicted && f.media != nil {
 		ms = f.media
-		refs = f.mem.ReferencedMediaIDs()
 	}
 	f.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(f.ReferencedMediaIDs)
 	}
 	return sess
 }
@@ -695,13 +702,9 @@ func (f *FileSessionStore) Save(sess *Session) {
 	f.mem.Save(sess)
 	f.persistLocked()
 	ms := f.media
-	var refs map[string]bool
-	if ms != nil {
-		refs = f.mem.ReferencedMediaIDs()
-	}
 	f.mu.Unlock()
 	if ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(f.ReferencedMediaIDs)
 	}
 }
 
@@ -713,13 +716,9 @@ func (f *FileSessionStore) Delete(id string) bool {
 		f.persistLocked()
 	}
 	ms := f.media
-	var refs map[string]bool
-	if deleted && ms != nil {
-		refs = f.mem.ReferencedMediaIDs()
-	}
 	f.mu.Unlock()
 	if deleted && ms != nil {
-		ms.GCOrphans(refs)
+		ms.GCOrphans(f.ReferencedMediaIDs)
 	}
 	return deleted
 }
@@ -729,4 +728,11 @@ func (f *FileSessionStore) List() []SessionSummary {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.mem.List()
+}
+
+// ListByOwner 返回指定 owner 可见的持久化会话摘要。
+func (f *FileSessionStore) ListByOwner(ownerID string) []SessionSummary {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.mem.ListByOwner(ownerID)
 }

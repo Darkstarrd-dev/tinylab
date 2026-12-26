@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -94,8 +95,11 @@ func TestCapabilitiesAndSessionsAPI(t *testing.T) {
 		t.Errorf("totalTools = %d, want %d", snap.TotalTools, len(harness.HarnessTools))
 	}
 
-	// Create -> Get -> Delete session
-	cResp, err := http.Post(srv.URL+"/api/assistant/sessions", "application/json", strings.NewReader(`{}`))
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// Create -> Get -> Delete session (same browser owner session)
+	cResp, err := client.Post(srv.URL+"/api/assistant/sessions", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatalf("POST /sessions: %v", err)
 	}
@@ -106,14 +110,14 @@ func TestCapabilitiesAndSessionsAPI(t *testing.T) {
 		t.Fatal("expected non-empty session id")
 	}
 
-	gResp, err := http.Get(srv.URL + "/api/assistant/sessions/" + detail.ID)
+	gResp, err := client.Get(srv.URL + "/api/assistant/sessions/" + detail.ID)
 	if err != nil || gResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /sessions/{id}: status=%v err=%v", gResp, err)
 	}
 	gResp.Body.Close()
 
 	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/assistant/sessions/"+detail.ID, nil)
-	dResp, err := http.DefaultClient.Do(delReq)
+	dResp, err := client.Do(delReq)
 	if err != nil || dResp.StatusCode != http.StatusOK {
 		t.Fatalf("DELETE /sessions/{id}: err=%v", err)
 	}
