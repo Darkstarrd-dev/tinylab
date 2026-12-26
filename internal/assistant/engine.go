@@ -274,11 +274,12 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	}
 	for _, h := range hooks {
 		if err := h.BeforeTurn(runCtx, tc); err != nil {
+			redactedErr := logredact.RedactText(err.Error())
 			summary.Status = "error"
-			summary.Error = err.Error()
+			summary.Error = redactedErr
 			summary.EndedAt = time.Now()
 			summary.DurationMs = summary.EndedAt.Sub(startedAt).Milliseconds()
-			safeEmit(Event{Type: EventError, Data: map[string]any{"message": err.Error()}})
+			safeEmit(Event{Type: EventError, Data: map[string]any{"message": redactedErr}})
 			return summary, err
 		}
 	}
@@ -367,9 +368,10 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
 				return summary, nil
 			}
+			redactedErr := logredact.RedactText(err.Error())
 			summary.Status = "error"
-			summary.Error = err.Error()
-			safeEmit(Event{Type: EventError, Step: step, Data: map[string]any{"message": err.Error()}})
+			summary.Error = redactedErr
+			safeEmit(Event{Type: EventError, Step: step, Data: map[string]any{"message": redactedErr}})
 			safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
 			return summary, err
 		}
@@ -745,7 +747,7 @@ func (e *Engine) executeRegisteredTool(
 				"callId":     callID,
 				"name":       name,
 				"approved":   aprDec.Approved,
-				"reason":     aprDec.Reason,
+				"reason":     logredact.RedactText(aprDec.Reason),
 				"timedOut":   aprDec.TimedOut,
 			},
 		})
@@ -766,10 +768,11 @@ func (e *Engine) executeRegisteredTool(
 			for _, h := range hooks {
 				h.AfterToolCall(ctx, callCtx, &res)
 			}
+			safeRes := sanitizeToolResultForStorage(res)
 			emit(Event{
 				Type: EventToolCallResult,
 				Step: step,
-				Data: map[string]any{"callId": callID, "name": name, "ok": false, "rejected": true, "result": res},
+				Data: map[string]any{"callId": callID, "name": name, "ok": false, "rejected": true, "result": safeRes},
 			})
 			return res
 		}
@@ -788,10 +791,11 @@ func (e *Engine) executeRegisteredTool(
 			for _, ah := range hooks {
 				ah.AfterToolCall(execCtx, callCtx, &res)
 			}
+			safeRes := sanitizeToolResultForStorage(res)
 			emit(Event{
 				Type: EventToolCallResult,
 				Step: step,
-				Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": res},
+				Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": safeRes},
 			})
 			return res
 		}

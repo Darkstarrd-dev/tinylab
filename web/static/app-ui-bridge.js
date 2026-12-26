@@ -601,11 +601,12 @@
     }, 120);
   }
 
-  function postAck(cmdId, result, win) {
-    if (!bridgeState.clientId || typeof fetch !== 'function') return;
+  function postAck(cmdId, result, win, explicitClientId) {
+    var cid = explicitClientId || bridgeState.clientId;
+    if (!cid || typeof fetch !== 'function') return;
     var body = {
       commandId: cmdId,
-      clientId: bridgeState.clientId,
+      clientId: cid,
       ok: !!result.ok,
       errorCode: result.errorCode || '',
       error: result.error || '',
@@ -640,14 +641,15 @@
         return;
       }
       if (!cmd || !cmd.id) return;
+      var cmdClientId = bridgeState.clientId;
       executeCommand(cmd, win, doc).then(function (result) {
-        postAck(cmd.id, result, win);
+        postAck(cmd.id, result, win, cmdClientId);
       }).catch(function (err) {
         postAck(cmd.id, {
           ok: false,
           errorCode: 'UI_TARGET_UNAVAILABLE',
           error: (err && err.message) ? err.message : 'execution error',
-        }, win);
+        }, win, cmdClientId);
       });
     }
   }
@@ -660,6 +662,35 @@
     bridgeState.reconnectTimer = setTimeout(function () {
       connectSSE(win, doc);
     }, wait);
+  }
+
+  function drainSSEFrames(buf, flushAll) {
+    var carry = '';
+    var work = buf || '';
+    if (!flushAll && work.length > 0 && work.charAt(work.length - 1) === '\r') {
+      carry = '\r';
+      work = work.slice(0, -1);
+    }
+    work = work.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var parts = work.split('\n\n');
+    var rest = flushAll ? '' : (parts.pop() + carry);
+    if (flushAll) {
+      parts = parts.filter(function (f) { return !!(f && f.trim()); });
+    }
+    return { frames: parts, rest: rest };
+  }
+
+  function dispatchRawSSEFrame(frame, win, doc) {
+    var lines = frame.split('\n');
+    var evName = '';
+    var dataLines = [];
+    for (var j = 0; j < lines.length; j++) {
+      var ln = lines[j].trim();
+      if (!ln || ln.charAt(0) === ':') continue;
+      if (ln.indexOf('event:') === 0) evName = ln.slice(6).trim();
+      else if (ln.indexOf('data:') === 0) dataLines.push(ln.slice(5).trim());
+    }
+    if (dataLines.length) handleSSEMessage(evName, dataLines.join('\n'), win, doc);
   }
 
   function connectSSE(win, doc) {
@@ -692,30 +723,29 @@
         },
         signal: ctrl.signal,
       }).then(function (resp) {
+        if (bridgeState.streamAbort !== ctrl) return;
         if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
         var reader = resp.body.getReader();
         var decoder = new TextDecoder();
         var buf = '';
         function pump() {
+          if (bridgeState.streamAbort !== ctrl) return;
           return reader.read().then(function (chunk) {
+            if (bridgeState.streamAbort !== ctrl) return;
             if (chunk.done) {
+              buf += decoder.decode();
+              var tail = drainSSEFrames(buf, true);
+              for (var k = 0; k < tail.frames.length; k++) {
+                dispatchRawSSEFrame(tail.frames[k], win, doc);
+              }
               if (bridgeState.streamAbort === ctrl) scheduleReconnect(win, doc);
               return;
             }
             buf += decoder.decode(chunk.value, { stream: true });
-            var frames = buf.split('\n\n');
-            buf = frames.pop();
-            for (var i = 0; i < frames.length; i++) {
-              var lines = frames[i].split('\n');
-              var evName = '';
-              var dataLines = [];
-              for (var j = 0; j < lines.length; j++) {
-                var ln = lines[j].trim();
-                if (!ln || ln.charAt(0) === ':') continue;
-                if (ln.indexOf('event:') === 0) evName = ln.slice(6).trim();
-                else if (ln.indexOf('data:') === 0) dataLines.push(ln.slice(5).trim());
-              }
-              if (dataLines.length) handleSSEMessage(evName, dataLines.join('\n'), win, doc);
+            var drained = drainSSEFrames(buf, false);
+            buf = drained.rest;
+            for (var i = 0; i < drained.frames.length; i++) {
+              dispatchRawSSEFrame(drained.frames[i], win, doc);
             }
             return pump();
           });
@@ -730,10 +760,11 @@
     if (typeof EventSource === 'undefined') return;
     var es = new EventSource('/api/ui/events' + qs, { withCredentials: true });
     bridgeState.es = es;
-    es.addEventListener('ready', function (ev) { handleSSEMessage('ready', ev.data, win, doc); });
-    es.addEventListener('connected', function (ev) { handleSSEMessage('connected', ev.data, win, doc); });
-    es.addEventListener('command', function (ev) { handleSSEMessage('command', ev.data, win, doc); });
+    es.addEventListener('ready', function (ev) { if (bridgeState.es === es) handleSSEMessage('ready', ev.data, win, doc); });
+    es.addEventListener('connected', function (ev) { if (bridgeState.es === es) handleSSEMessage('connected', ev.data, win, doc); });
+    es.addEventListener('command', function (ev) { if (bridgeState.es === es) handleSSEMessage('command', ev.data, win, doc); });
     es.onerror = function () {
+      if (bridgeState.es !== es) return;
       try { es.close(); } catch (e) {}
       bridgeState.es = null;
       scheduleReconnect(win, doc);
@@ -769,6 +800,8 @@
 
   return {
     initUIBridge: initUIBridge,
+    connectSSE: connectSSE,
+    drainSSEFrames: drainSSEFrames,
     executeCommand: executeCommand,
     collectUIState: collectUIState,
     isForbiddenTarget: isForbiddenTarget,

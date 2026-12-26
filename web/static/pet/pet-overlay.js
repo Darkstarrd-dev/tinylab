@@ -195,6 +195,7 @@
         if (renderer) renderer.update(st);
       },
       onDragEnd: function() {
+        dockedCorner = null;
         if (preferredPos) saveStoredPos(preferredPos);
       },
       onClick: function() {

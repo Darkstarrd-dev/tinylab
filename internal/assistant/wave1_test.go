@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,4 +317,139 @@ func (s *wave1ScriptedLLM) StreamChat(_ context.Context, _ LLMChatRequest, _ fun
 	r := s.responses[s.idx]
 	s.idx++
 	return &r, nil
+}
+
+type failingHook struct {
+	BaseHook
+	beforeTurnErr     error
+	beforeToolCallErr error
+}
+
+func (h failingHook) ID() string { return "failing_hook" }
+func (h failingHook) BeforeTurn(context.Context, *TurnContext) error {
+	return h.beforeTurnErr
+}
+func (h failingHook) BeforeToolCall(context.Context, *ToolCallContext) error {
+	return h.beforeToolCallErr
+}
+
+type errLLM struct{ err error }
+
+func (e errLLM) StreamChat(context.Context, LLMChatRequest, func(LLMStreamDelta)) (*LLMChatResponse, error) {
+	return nil, e.err
+}
+
+func TestEngine_RedactsRejectionAndErrorBranches(t *testing.T) {
+	const (
+		secretKey  = "sk-branchsecret123456"
+		secretPass = "branchPass999"
+	)
+	rawErrMsg := "auth failed with " + secretKey + " and http://u:" + secretPass + "@host.local"
+
+	assertNoSecret := func(label string, evs []Event, summary *RunSummary) {
+		t.Helper()
+		raw, _ := json.Marshal(evs)
+		for _, s := range []string{secretKey, secretPass} {
+			if strings.Contains(string(raw), s) {
+				t.Fatalf("%s: SSE leaked secret %q: %s", label, s, string(raw))
+			}
+			if summary != nil && strings.Contains(summary.Error, s) {
+				t.Fatalf("%s: summary.Error leaked secret %q: %q", label, s, summary.Error)
+			}
+		}
+	}
+
+	// 1. BeforeTurn 错误分支
+	{
+		reg := NewRegistry()
+		eng := NewEngine(EngineOptions{
+			Registry: reg,
+			LLM:      &wave1ScriptedLLM{},
+			Sessions: NewMemorySessionStore(16),
+			Hooks:    []Hook{failingHook{beforeTurnErr: errors.New(rawErrMsg)}},
+		})
+		var evs []Event
+		summary, _ := eng.Run(context.Background(), RunRequest{SessionID: "s1", Model: "m"}, func(ev Event) { evs = append(evs, ev) })
+		assertNoSecret("BeforeTurn", evs, summary)
+	}
+
+	// 2. StreamChat 错误分支
+	{
+		reg := NewRegistry()
+		eng := NewEngine(EngineOptions{
+			Registry: reg,
+			LLM:      errLLM{err: errors.New(rawErrMsg)},
+			Sessions: NewMemorySessionStore(16),
+		})
+		var evs []Event
+		summary, _ := eng.Run(context.Background(), RunRequest{SessionID: "s2", Model: "m", Message: "hi"}, func(ev Event) { evs = append(evs, ev) })
+		assertNoSecret("StreamChat", evs, summary)
+	}
+
+	// 3. BeforeToolCall Hook 拒绝分支
+	{
+		reg := NewRegistry()
+		reg.RegisterToolProvider(&fakeToolProvider{
+			id:    "t",
+			tools: []ToolSpec{{Name: "read_x", Domain: "keys", Risk: RiskRead, InputSchema: map[string]any{"type": "object"}}},
+			execFn: func(context.Context, string, map[string]any) ToolResult {
+				return ToolResult{OK: true}
+			},
+		})
+		llm := &wave1ScriptedLLM{responses: []LLMChatResponse{
+			{ToolCalls: []LLMToolCall{{ID: "c1", Type: "function", Function: LLMFunctionCall{Name: "read_x", Arguments: `{}`}}}},
+			{Content: "done"},
+		}}
+		eng := NewEngine(EngineOptions{
+			Registry:      reg,
+			LLM:           llm,
+			Sessions:      NewMemorySessionStore(16),
+			DefaultPolicy: AutoApprovePolicy{},
+			Hooks:         []Hook{failingHook{beforeToolCallErr: errors.New(rawErrMsg)}},
+		})
+		var evs []Event
+		summary, err := eng.Run(context.Background(), RunRequest{SessionID: "s3", Model: "m", Message: "go"}, func(ev Event) { evs = append(evs, ev) })
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		assertNoSecret("BeforeToolCall", evs, summary)
+	}
+
+	// 4. 审批拒绝分支（Reason 含敏感凭据）
+	{
+		reg := NewRegistry()
+		reg.RegisterToolProvider(&fakeToolProvider{
+			id:    "t",
+			tools: []ToolSpec{{Name: "write_x", Domain: "keys", Risk: RiskWrite, InputSchema: map[string]any{"type": "object"}}},
+			execFn: func(context.Context, string, map[string]any) ToolResult {
+				return ToolResult{OK: true}
+			},
+		})
+		broker := NewApprovalBroker(0)
+		llm := &wave1ScriptedLLM{responses: []LLMChatResponse{
+			{ToolCalls: []LLMToolCall{{ID: "c1", Type: "function", Function: LLMFunctionCall{Name: "write_x", Arguments: `{}`}}}},
+			{Content: "done"},
+		}}
+		eng := NewEngine(EngineOptions{
+			Registry:      reg,
+			LLM:           llm,
+			Sessions:      NewMemorySessionStore(16),
+			DefaultPolicy: TieredPolicy{},
+			Approvals:     broker,
+		})
+		var evs []Event
+		summary, err := eng.Run(context.Background(), RunRequest{SessionID: "s4", Model: "m", Message: "go"}, func(ev Event) {
+			evs = append(evs, ev)
+			if ev.Type == EventApprovalRequired {
+				aprID, _ := ev.Data["approvalId"].(string)
+				go func() {
+					_ = broker.Resolve(ev.RunID, aprID, ApprovalDecision{Approved: false, Reason: rawErrMsg})
+				}()
+			}
+		})
+		if err != nil {
+			t.Fatalf("unexpected err: %v", err)
+		}
+		assertNoSecret("ApprovalReject", evs, summary)
+	}
 }

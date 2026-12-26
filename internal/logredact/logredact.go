@@ -10,26 +10,83 @@ import (
 )
 
 var (
-	textBearerRe   = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*)?(bearer|basic|token)\s+([^\s"',;}\]]{4,})`)
-	textAPIKeyRe   = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}\b`)
-	textURLCredRe  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'<>]+):([^/\s@"'<>]+)@`)
-	textKVSecretRe = regexp.MustCompile(`(?i)("?(?:api[_-]?key|password|passphrase|secret|token|cookie|set-cookie|credential|x-ui-approval-token|uiconfirmnonce)"?\s*[:=]\s*")([^"]*)(")`)
+	textAuthHeaderRe = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s"',;}\]]{4,})`)
+	textBearerRe     = regexp.MustCompile(`(?i)\b(bearer)\s+([^\s"',;}\]]{8,})`)
+	textBasicTokenRe = regexp.MustCompile(`(?i)\b(basic|token)\s+([^\s"',;}\]]{16,})`)
+	textAPIKeyRe     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}\b`)
+	textURLCredRe    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'<>]+):([^/\s@"'<>]+)@`)
+	textKVSecretRe   = regexp.MustCompile(`(?i)("?(?:api[_-]?key|password|passphrase|secret|token|cookie|set-cookie|credential|x-ui-approval-token|uiconfirmnonce)"?\s*[:=]\s*")([^"]*)(")`)
 )
 
+func looksLikeBearerToken(val string) bool {
+	if len(val) < 8 {
+		return false
+	}
+	hasUpperAfterFirst := false
+	hasLower := false
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		switch {
+		case c >= '0' && c <= '9':
+			return true
+		case c == '.' || c == '-' || c == '_' || c == '+' || c == '/' || c == '=':
+			return true
+		case c >= 'A' && c <= 'Z':
+			if i > 0 {
+				hasUpperAfterFirst = true
+			}
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+		}
+	}
+	return hasUpperAfterFirst && hasLower
+}
+
+func looksLikeHighEntropyToken(val string) bool {
+	if len(val) < 16 {
+		return false
+	}
+	hasLetter := false
+	hasDigitOrSym := false
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		switch {
+		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'):
+			hasLetter = true
+		case (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '/' || c == '=':
+			hasDigitOrSym = true
+		}
+		if hasLetter && hasDigitOrSym {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactText 对自由文本（错误消息、截断参数、对话历史）执行基础敏感凭据脱敏：
-// 覆盖 Bearer/Basic/Token、sk-... 密钥、URL 内嵌 user:pass@ 以及常见 JSON 凭据键值。
+// 覆盖 Authorization 上下文中的 Bearer/Basic/Token、无前缀的典型 Bearer 令牌、
+// 高熵裸 Basic/Token 令牌、sk-... 密钥、URL 内嵌 user:pass@ 以及常见 JSON 凭据键值，
+// 同时保留 "token usage" / "basic settings" 等自然语言表达。
 func RedactText(s string) string {
 	if s == "" {
 		return ""
 	}
 	out := textURLCredRe.ReplaceAllString(s, "$1:"+MaskedValue+"@")
 	out = textKVSecretRe.ReplaceAllString(out, "$1"+MaskedValue+"$3")
+	out = textAuthHeaderRe.ReplaceAllString(out, "$1"+MaskedValue)
 	out = textBearerRe.ReplaceAllStringFunc(out, func(m string) string {
 		parts := textBearerRe.FindStringSubmatch(m)
-		if len(parts) < 4 {
+		if len(parts) < 3 || !looksLikeBearerToken(parts[2]) {
 			return m
 		}
-		return parts[1] + parts[2] + " " + MaskedValue
+		return parts[1] + " " + MaskedValue
+	})
+	out = textBasicTokenRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textBasicTokenRe.FindStringSubmatch(m)
+		if len(parts) < 3 || !looksLikeHighEntropyToken(parts[2]) {
+			return m
+		}
+		return parts[1] + " " + MaskedValue
 	})
 	out = textAPIKeyRe.ReplaceAllString(out, "sk-"+MaskedValue)
 	return out

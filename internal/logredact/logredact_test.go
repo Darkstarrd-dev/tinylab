@@ -74,3 +74,38 @@ func TestMaskURL(t *testing.T) {
 		t.Fatalf("legacy url = %q, want %q", legacy, wantLegacy)
 	}
 }
+
+func TestRedactText_PreservesNaturalLanguageAndRedactsSecrets(t *testing.T) {
+	// 正常自然语言必须原样保留
+	natural := []string{
+		"Check today's token usage, max token limit, invalid token error, and basic settings.",
+		"请查看今天的 token 用量和 basic 配置",
+		"Explain basic auth flow and token count metrics.",
+	}
+	for _, s := range natural {
+		if got := RedactText(s); got != s {
+			t.Fatalf("natural language altered:\ngot:  %q\nwant: %q", got, s)
+		}
+	}
+
+	// 真实凭据必须全部脱敏
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"Authorization: Bearer abcdef12345", "Authorization: Bearer ******"},
+		{"Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic ******"},
+		{"Authorization: Token abc123456", "Authorization: Token ******"},
+		{"Proxy-Authorization: Bearer tok_xyz98765", "Proxy-Authorization: Bearer ******"},
+		{"Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig", "Bearer ******"},
+		{"token eyJhbGciOiJIUzI1NiJ9.payload", "token ******"},
+		{"key is sk-proj-abc1234567890", "key is sk-******"},
+		{"http://user:pass@127.0.0.1:2080", "http://user:******@127.0.0.1:2080"},
+		{`{"apiKey":"my-real-secret","password":"pw-value"}`, `{"apiKey":"******","password":"******"}`},
+	}
+	for _, tc := range cases {
+		if got := RedactText(tc.in); got != tc.want {
+			t.Fatalf("RedactText(%q)\ngot:  %q\nwant: %q", tc.in, got, tc.want)
+		}
+	}
+}

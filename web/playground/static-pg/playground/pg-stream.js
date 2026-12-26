@@ -499,7 +499,6 @@ function pgClearWindowMessages(winIdx) {
 }
 
 function pgIsGenerating() {
-  if (pgState.assistant && pgState.assistant.running) return true;
   return pgState.windows.some(function(w) { return w.streaming; });
 }
 

@@ -2,7 +2,7 @@
 
 > **项目入口文档。** 此文件是 TinyLab 的"活地图"：项目启动 / 接手 / 评审时首先读取此文件以了解模块分布与文件归属。
 >
-> **最后核对（2026-12-26，Desktop Pet 动画循环修复）：** 修复 `web/static/pet/pet-engine.js`（默认忽略 `prefers-reduced-motion` 并新增 `respectReducedMotion` 显式选项、实时 `isDocVisible()` + `visibilitychange`/`focus`/`pageshow` 恢复监听、L3 相同参数不中断 `rAF`、L2 `keyId` 纳入清洗并哈希防碰撞的 `animName`）与 `web/static/pet/pet-window.js`（`scheduleFit` 同步首试 + `rAF` 校准并按宽高去重），补齐 `web/desktop-pet.test.js` 回归测试。过程叙述见 docs/changelog/PROJECT_MAP.md。
+> **最后核对（2026-12-26，Desktop Pet 助手整合 + Harness UI 控制 + 二次红队盲审收口）：** 落地 `PetConfig.Model` 与叠层选择器 `web/static/pet/pet-model-picker.js`、独立高优先级对话 Modal `web/static/pet/pet-chat.{js,css}`（彻底剥离 Playground Normal Assistant Mode）、Harness UI 控制（81 工具 / 17 资源 / 32 错误码，`internal/uibridge` + `internal/api/uibridge` + `web/static/app-ui-bridge.js`）、`FileSessionStore`（`fsutil.AtomicWrite` + `.tmp` 崩溃恢复）及 `logredact.RedactText` 自然语言保真脱敏、窗外/窗内四角随机停靠、流式 SSE CRLF/拆包与代际守卫；`host_webview_tray_i18n.go` 独立 300ms 置前防抖并在 `webviews` 登记后立即复位 `wakeConsoleStarting`。过程叙述见 docs/changelog/PROJECT_MAP.md。
 >
 > **同步约束（必须遵守）：** 项目推进过程中，凡涉及以下变更，必须**同一次改动中同步更新本文件**对应条目，使本文件始终代表项目的真实结构：
 > - 新增 / 删除 / 重命名 任意源码文件或目录

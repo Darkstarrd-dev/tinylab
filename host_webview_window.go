@@ -179,6 +179,8 @@ func openWebviewWindow(hctx *app.HostContext) {
 	webviewMu.Lock()
 	webviews[uintptr(w.Window())] = w
 	webviewMu.Unlock()
+	// 窗口已登记进 webviews 后立即解除 wakeConsoleStarting，避免关窗尾声竞态空窗
+	clearWakeConsoleStarting()
 	onWebviewCountChanged()
 	defer func() {
 		webviewMu.Lock()

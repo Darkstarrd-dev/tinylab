@@ -661,10 +661,26 @@
     }
   }
 
+  function drainSSEFrames(buf, flushAll) {
+    var carry = '';
+    var work = buf || '';
+    if (!flushAll && work.length > 0 && work.charAt(work.length - 1) === '\r') {
+      carry = '\r';
+      work = work.slice(0, -1);
+    }
+    work = work.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    var parts = work.split('\n\n');
+    var rest = flushAll ? '' : (parts.pop() + carry);
+    if (flushAll) {
+      parts = parts.filter(function (f) { return !!(f && f.trim()); });
+    }
+    return { frames: parts, rest: rest };
+  }
+
   function consumeSSEFrame(frame, msgIdx, expectedRunSeq) {
     if (typeof expectedRunSeq === 'number' && expectedRunSeq !== state.runSeq) return;
     if (!frame || !frame.trim()) return;
-    var lines = frame.split('\n');
+    var lines = frame.split(/\r?\n/);
     var dataLines = [];
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
@@ -696,6 +712,7 @@
     if (!state.sessionTitle) state.sessionTitle = text.slice(0, 32);
 
     var myRunSeq = ++state.runSeq;
+    state.loadSeq++;
     var now = Date.now();
     state.messages.push({ role: 'user', content: text, createdAt: now });
     var msgIdx = state.messages.length;
@@ -742,6 +759,10 @@
         return reader.read().then(function (chunk) {
           if (myRunSeq !== state.runSeq) return;
           if (chunk.done) {
+            buf += decoder.decode();
+            var tail = drainSSEFrames(buf, true);
+            for (var k = 0; k < tail.frames.length; k++) consumeSSEFrame(tail.frames[k], msgIdx, myRunSeq);
+            if (myRunSeq !== state.runSeq) return;
             state.running = false;
             state.activeRunId = '';
             state.abortCtrl = null;
@@ -755,9 +776,9 @@
             return;
           }
           buf += decoder.decode(chunk.value, { stream: true });
-          var frames = buf.split('\n\n');
-          buf = frames.pop();
-          for (var i = 0; i < frames.length; i++) consumeSSEFrame(frames[i], msgIdx, myRunSeq);
+          var drained = drainSSEFrames(buf, false);
+          buf = drained.rest;
+          for (var i = 0; i < drained.frames.length; i++) consumeSSEFrame(drained.frames[i], msgIdx, myRunSeq);
           return pump();
         });
       }

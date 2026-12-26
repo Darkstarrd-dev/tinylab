@@ -71,24 +71,34 @@ func toggleConsoleWindow(hctx *app.HostContext) {
 	}
 }
 
+const wakeFocusDebounce = 300 * time.Millisecond
+
 var (
 	wakeConsoleMu       sync.Mutex
 	wakeConsoleLast     time.Time
+	wakeFocusLast       time.Time
 	wakeConsoleStarting bool
 )
 
+// clearWakeConsoleStarting 在窗口已登记或启动流程结束时立即复位启动标记。
+func clearWakeConsoleStarting() {
+	wakeConsoleMu.Lock()
+	wakeConsoleStarting = false
+	wakeConsoleMu.Unlock()
+}
+
 // wakeConsoleWindow 在无活跃 UI 客户端收到请求时唤起主控制台窗口：
-// 防抖仅用于阻止并发重复启动；若当前无打开窗口且不在启动过程中，即使距上次
-// 唤起不足 3s 也立即拉起（避免关窗 3s 内双击宠物导致干等 12s 超时）。
+// 置前分支使用独立的 300ms 极短防抖，避免刚拉起窗口 3s 内最小化/切走时双击被吞；
+// 无窗启动分支仅用 wakeConsoleStarting 防并发重复启动，并在 goroutine 中 defer 复位。
 func wakeConsoleWindow(hctx *app.HostContext) {
 	if hasAnyWebview() {
 		wakeConsoleMu.Lock()
 		now := time.Now()
-		if now.Sub(wakeConsoleLast) < 3*time.Second {
+		if now.Sub(wakeFocusLast) < wakeFocusDebounce {
 			wakeConsoleMu.Unlock()
 			return
 		}
-		wakeConsoleLast = now
+		wakeFocusLast = now
 		wakeConsoleMu.Unlock()
 		hctx.Logger.Info("wake UI: bringing existing console window to front")
 		bringFirstWebviewToFront()
@@ -106,10 +116,8 @@ func wakeConsoleWindow(hctx *app.HostContext) {
 
 	hctx.Logger.Info("wake UI: opening WebView2 console window")
 	go func() {
+		defer clearWakeConsoleStarting()
 		openWebviewWindow(hctx)
-		wakeConsoleMu.Lock()
-		wakeConsoleStarting = false
-		wakeConsoleMu.Unlock()
 	}()
 }
 

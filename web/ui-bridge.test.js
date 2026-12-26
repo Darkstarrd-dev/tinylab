@@ -260,3 +260,84 @@ test('prototype keys and malicious storyTab selector injection are blocked', asy
   assert.equal(headers['X-CSRF-Token'], 'csrf-1');
   assert.equal(headers['X-UI-Approval-Token'], 'wv-tok-1');
 });
+
+test('fetch SSE streaming handles CRLF framing, split CR/LF chunks, ready clientId, and ack', async () => {
+  const enc = new TextEncoder();
+  const chunks = [
+    enc.encode('event: ready\r'),
+    enc.encode('\ndata: {"clientId":"uicl-test-1"}\r\n\r'),
+    enc.encode('\nevent: command\r\ndata: {"id":"cmd-1","type":"navigate","target":"monitor"}\r\n\r\n'),
+    // 尾部无空行分隔、依赖 chunk.done flush 的非空帧
+    enc.encode('event: command\r\ndata: {"id":"cmd-2","type":"navigate","target":"combos"}'),
+  ];
+
+  const posted = [];
+  const origFetch = global.fetch;
+  const origSetTimeout = global.setTimeout;
+  const timersToClear = [];
+  global.setTimeout = (fn, ms, ...args) => {
+    const t = origSetTimeout(fn, ms, ...args);
+    if (ms >= 500 && t && typeof t.unref === 'function') t.unref();
+    if (ms >= 500) timersToClear.push(t);
+    return t;
+  };
+  global.fetch = async (url, init) => {
+    if (String(url).startsWith('/api/ui/events')) {
+      let i = 0;
+      return {
+        ok: true,
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (i >= chunks.length) return { done: true, value: undefined };
+                return { done: false, value: chunks[i++] };
+              },
+            };
+          },
+        },
+      };
+    }
+    posted.push({ url, body: JSON.parse(init.body || '{}') });
+    return { ok: true };
+  };
+
+  try {
+    const visited = [];
+    const win = {
+      currentPage: 'endpoint',
+      __tinylabApprovalToken: 'wv-tok-sse',
+      navigateTo(p) { visited.push(p); win.currentPage = p; },
+    };
+    const doc = makeMockDoc([]);
+
+    bridge.connectSSE(win, doc);
+    await new Promise((r) => setTimeout(r, 80));
+
+    assert.deepEqual(visited, ['monitor', 'combos']);
+    const acks = posted.filter((p) => p.url === '/api/ui/ack');
+    assert.equal(acks.length, 2);
+    assert.equal(acks[0].body.clientId, 'uicl-test-1');
+    assert.equal(acks[0].body.commandId, 'cmd-1');
+    assert.equal(acks[0].body.ok, true);
+    assert.equal(acks[1].body.clientId, 'uicl-test-1');
+    assert.equal(acks[1].body.commandId, 'cmd-2');
+    assert.equal(acks[1].body.ok, true);
+  } finally {
+    global.fetch = origFetch;
+    global.setTimeout = origSetTimeout;
+    for (const t of timersToClear) clearTimeout(t);
+  }
+});
+
+test('drainSSEFrames handles CRLF split across chunk boundaries and flushAll', () => {
+  const step1 = bridge.drainSSEFrames('event: ready\r', false);
+  assert.deepEqual(step1.frames, []);
+  const step2 = bridge.drainSSEFrames(step1.rest + '\ndata: {"a":1}\r\n\r', false);
+  assert.deepEqual(step2.frames, []);
+  const step3 = bridge.drainSSEFrames(step2.rest + '\n', false);
+  assert.deepEqual(step3.frames, ['event: ready\ndata: {"a":1}']);
+  assert.equal(step3.rest, '');
+  const tail = bridge.drainSSEFrames('event: command\r\ndata: {"id":"x"}', true);
+  assert.deepEqual(tail.frames, ['event: command\ndata: {"id":"x"}']);
+});
