@@ -147,3 +147,65 @@ test('pet-chat is loaded in both index.html and index-nopg.html with zero Playgr
   }
   assert.ok(!/\bpgState\b|\bpgRender|\bpgIsAssistantMode\b/.test(chatSrc), 'pet-chat.js must not reference Playground globals');
 });
+
+test('toast z-index sits above docked pet context menu and strictly below security layers', () => {
+  const mainCSS = fs.readFileSync(path.join(__dirname, 'static/style.css'), 'utf8');
+  const m = mainCSS.match(/--z-toast\s*:\s*(\d+)/);
+  assert.ok(m, '--z-toast must be declared');
+  const zToast = Number(m[1]);
+  assert.ok(zToast > 9600, `z-toast ${zToast} must sit above .pet-context-menu.pet-chat-docked-menu (9600)`);
+  assert.ok(zToast < 9999, `z-toast ${zToast} must stay strictly below #login-overlay (9999)`);
+});
+
+test('renderSafeMarkdown handles CRLF, protects inline code from bold parsing, and resists sentinel collisions', () => {
+  const chat = loadPetChat();
+  const out = chat.renderSafeMarkdown('line1\r\n`**not-bold**` and **bold**\r\n@@PET_CODE_0@@');
+  assert.ok(out.includes('<code>**not-bold**</code>'), `inline code altered: ${out}`);
+  assert.ok(out.includes('<strong>bold</strong>'));
+  assert.ok(out.includes('@@PET_CODE_0@@'));
+  assert.ok(out.includes('<br>'));
+});
+
+test('pet-chat runSeq and loadSeq isolate stale abort/fetch callbacks', async () => {
+  const fetchQueue = [];
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    AbortController: class { constructor() { this.signal = {}; } abort() {} },
+    fetch: (url) => new Promise((resolve, reject) => { fetchQueue.push({ url, resolve, reject }); }),
+    apiGet: (url) => new Promise((resolve, reject) => { fetchQueue.push({ url, resolve, reject }); }),
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.configuredModel = 'alpha/gpt-4o';
+
+  // 1. 旧 run 被 stop 后再启动新 run，旧 run 晚到的 AbortError 不得破坏新 run 状态
+  chat.sendMessage('first');
+  const run1 = fetchQueue.shift();
+  chat.stopRun();
+  chat.sendMessage('second');
+  const run2 = fetchQueue.shift();
+  assert.equal(st.running, true);
+  run1.reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(st.running, true, 'stale run1 AbortError must not clear active run2');
+  assert.ok(run2);
+
+  // 2. 连续切换会话 A -> B，A 晚返回不得覆盖 B
+  chat.stopRun();
+  const pA = chat.loadSession('sess-A');
+  const reqA = fetchQueue.shift();
+  const pB = chat.loadSession('sess-B');
+  const reqB = fetchQueue.shift();
+  reqB.resolve({ id: 'sess-B', messages: [{ role: 'user', content: 'from B' }] });
+  await pB;
+  assert.equal(st.sessionId, 'sess-B');
+  reqA.resolve({ id: 'sess-A', messages: [{ role: 'user', content: 'from A' }] });
+  await pA;
+  assert.equal(st.sessionId, 'sess-B', 'stale session A load must not overwrite session B');
+});

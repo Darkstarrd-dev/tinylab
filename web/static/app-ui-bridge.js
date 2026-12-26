@@ -1,9 +1,11 @@
 // Web UI 受控导航与弹窗桥接执行器（Harness UI Control Bridge）：
 // 1. 在 auth.js:initApp() 登录/初始化完成后建立 GET /api/ui/events SSE 长连接（指数退避重连）；
-// 2. 使用严格静态分发表执行页面跳转与弹窗打开/关闭，绝不接受任意 CSS 选择器或 JS 代码；
+//    WebView2 环境下通过 fetch + ReadableStream 携带 X-UI-Approval-Token（不自报 kind）；
+//    普通浏览器环境通过 EventSource 自动携带 tinylab_ui_session HttpOnly Cookie。
+// 2. 所有白名单均使用 Object.create(null) + hasOwn 校验，彻底防原型链绕过；
+//    绝不接受任意 CSS 选择器或 JS 代码，storyTab 遍历比对属性绝不拼接选择器。
 // 3. 强安全护栏：绝不触碰/关闭/隐藏 #harness-approval-layer、#login-overlay、#native-picker-blocker；
-//    #login-overlay 或 #native-picker-blocker 可见时拒绝执行并返回 UI_FORBIDDEN_TARGET；
-//    #harness-approval-layer 可见时禁止任何试图关闭/覆盖它的操作；
+//    任一安全层可见时拒绝 executeNavigate / executeModal / internal.pet_chat.toggle 并返回 UI_FORBIDDEN_TARGET。
 // 4. 在 navigateTo、focus/visibilitychange 与弹窗开关时节流上报 POST /api/ui/state。
 (function (root, factory) {
   var api = factory();
@@ -16,6 +18,18 @@
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function () {
   'use strict';
 
+  function makeNullMap(keys) {
+    var m = Object.create(null);
+    for (var i = 0; i < keys.length; i++) {
+      m[keys[i]] = true;
+    }
+    return m;
+  }
+
+  function hasOwn(map, key) {
+    return !!map && typeof key === 'string' && Object.prototype.hasOwnProperty.call(map, key);
+  }
+
   var FORBIDDEN_PATTERNS = [
     'approval',
     'harness-approval-layer',
@@ -26,60 +40,71 @@
     'confirm',
   ];
 
-  var PAGE_WHITELIST = {
-    monitor: true,
-    endpoint: true,
-    providers: true,
-    combos: true,
-    playground: true,
-    utility: true,
-    gallery: true,
-    demo: true,
-  };
+  var PAGE_WHITELIST = makeNullMap([
+    'monitor',
+    'endpoint',
+    'providers',
+    'combos',
+    'playground',
+    'utility',
+    'gallery',
+    'demo',
+  ]);
 
-  var MODAL_WHITELIST = {
-    'monitor.requestInfo': true,
-    'settings.shortcuts': true,
-    'settings.port': true,
-    'settings.rotation': true,
-    'settings.timeout': true,
-    'settings.theme': true,
-    'settings.path': true,
-    'settings.assistant': true,
-    'settings.pet': true,
-    'settings.proxy': true,
-    'settings.trace': true,
-    'settings.localEngine': true,
-    'provider.add': true,
-    'provider.edit': true,
-    'provider.modelMeta': true,
-    'combo.add': true,
-    'combo.edit': true,
-    'quickslot.edit': true,
-    'quickslot.presets': true,
-    'playground.groupChat': true,
-    'playground.setup': true,
-    'playground.presets': true,
-    'freehub.login': true,
-  };
+  var MODAL_WHITELIST = makeNullMap([
+    'monitor.requestInfo',
+    'settings.shortcuts',
+    'settings.port',
+    'settings.rotation',
+    'settings.timeout',
+    'settings.theme',
+    'settings.path',
+    'settings.assistant',
+    'settings.pet',
+    'settings.proxy',
+    'settings.trace',
+    'settings.localEngine',
+    'provider.add',
+    'provider.edit',
+    'provider.modelMeta',
+    'combo.add',
+    'combo.edit',
+    'quickslot.edit',
+    'quickslot.presets',
+    'playground.groupChat',
+    'playground.setup',
+    'playground.presets',
+    'freehub.login',
+  ]);
 
-  var UTILITY_SUBPAGES = {
-    editor: true,
-    editorV2: true,
-    logReader: true,
-    review: true,
-    gif: true,
-    download: true,
-    fileTransfer: true,
-    storyMaker: true,
-  };
+  var UTILITY_SUBPAGES = makeNullMap([
+    'editor',
+    'editorV2',
+    'logReader',
+    'review',
+    'gif',
+    'download',
+    'fileTransfer',
+    'storyMaker',
+  ]);
 
-  var DEMO_SUBPAGES = {
-    ademo: true,
-    tilemap: true,
-    design: true,
-    games: true,
-  };
+  var STORY_TAB_WHITELIST = makeNullMap([
+    'home',
+    'm0',
+    'm2',
+    'm3',
+    'm4',
+    'm5',
+    'batch',
+    'rolechat',
+  ]);
+
+  var DEMO_SUBPAGES = makeNullMap([
+    'ademo',
+    'tilemap',
+    'design',
+    'games',
+  ]);
 
   function isForbiddenTarget(target) {
     var low = String(target == null ? '' : target).trim().toLowerCase();
@@ -112,12 +137,26 @@
     return id === 'native-picker-blocker' ? true : !(el.style && el.style.display === 'none');
   }
 
+  function hasBlockingSecurityOverlay(doc) {
+    return isElementVisible(doc, 'harness-approval-layer') ||
+      isElementVisible(doc, 'login-overlay') ||
+      isElementVisible(doc, 'native-picker-blocker');
+  }
+
   function detectClientKind(win) {
     win = win || (typeof window !== 'undefined' ? window : null);
     if (!win) return 'browser';
     if (win.chrome && win.chrome.webview) return 'webview';
     if (typeof win.__tinylabApprovalToken === 'string' && win.__tinylabApprovalToken) return 'webview';
     return 'browser';
+  }
+
+  function readRuntimeApprovalToken(win) {
+    var target = win || (typeof window !== 'undefined' ? window : null);
+    if (target && typeof target.__tinylabApprovalToken === 'string') {
+      return target.__tinylabApprovalToken;
+    }
+    return '';
   }
 
   function readOpenModals(doc) {
@@ -141,13 +180,13 @@
     doc = doc || (typeof document !== 'undefined' ? document : null);
     var page = (win && typeof win.currentPage === 'string') ? win.currentPage : '';
     var subPage = '';
-    if (UTILITY_SUBPAGES[page]) {
+    if (hasOwn(UTILITY_SUBPAGES, page)) {
       subPage = page;
       page = 'utility';
     } else if (page === 'music') {
       subPage = 'music';
       page = 'gallery';
-    } else if (DEMO_SUBPAGES[page]) {
+    } else if (hasOwn(DEMO_SUBPAGES, page)) {
       subPage = page;
       page = 'demo';
     } else if (page === 'utility' && win && typeof win.utilityActiveTool === 'string') {
@@ -176,6 +215,10 @@
     if (target && typeof target.__getCsrfToken === 'function') {
       var csrf = target.__getCsrfToken();
       if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
+    var approvalToken = readRuntimeApprovalToken(target);
+    if (approvalToken) {
+      headers['X-UI-Approval-Token'] = approvalToken;
     }
     return headers;
   }
@@ -210,10 +253,10 @@
     if (isForbiddenTarget(page) || isForbiddenTarget(subPage)) {
       return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'target page is forbidden' };
     }
-    if (!PAGE_WHITELIST[page]) {
+    if (!hasOwn(PAGE_WHITELIST, page)) {
       return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'unsupported page: ' + page };
     }
-    if (isElementVisible(doc, 'login-overlay') || isElementVisible(doc, 'native-picker-blocker')) {
+    if (hasBlockingSecurityOverlay(doc)) {
       return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'blocked by active security overlay' };
     }
 
@@ -259,15 +302,28 @@
         break;
       case 'utility':
         if (subPage) {
-          if (!UTILITY_SUBPAGES[subPage]) {
+          if (!hasOwn(UTILITY_SUBPAGES, subPage)) {
             return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'unsupported utility subPage: ' + subPage };
+          }
+          if (subPage === 'storyMaker' && storyTab && !hasOwn(STORY_TAB_WHITELIST, storyTab)) {
+            return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'unsupported storyTab: ' + storyTab };
           }
           win.navigateTo(subPage);
           if (subPage === 'storyMaker' && storyTab) {
             await delay(120);
-            if (doc && typeof doc.querySelector === 'function') {
-              var tabBtn = doc.querySelector('[data-story-tab="' + storyTab + '"], [data-tab="' + storyTab + '"]');
-              if (tabBtn && typeof tabBtn.click === 'function') tabBtn.click();
+            if (doc && typeof doc.querySelectorAll === 'function') {
+              // 严禁把用户输入拼接进 CSS 选择器，改为遍历节点精确属性比对
+              var tabBtns = doc.querySelectorAll('[data-story-tab], [data-tab]');
+              for (var ti = 0; ti < tabBtns.length; ti++) {
+                var btn = tabBtns[ti];
+                if (!btn || typeof btn.getAttribute !== 'function') continue;
+                var stVal = btn.getAttribute('data-story-tab');
+                var tbVal = btn.getAttribute('data-tab');
+                if (stVal === storyTab || tbVal === storyTab) {
+                  if (typeof btn.click === 'function') btn.click();
+                  break;
+                }
+              }
             }
           }
         } else {
@@ -283,7 +339,7 @@
         break;
       case 'demo':
         if (subPage) {
-          if (!DEMO_SUBPAGES[subPage]) {
+          if (!hasOwn(DEMO_SUBPAGES, subPage)) {
             return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'unsupported demo subPage: ' + subPage };
           }
           win.navigateTo(subPage);
@@ -327,23 +383,15 @@
     if (isForbiddenTarget(modalId)) {
       return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'modal target is forbidden' };
     }
-    if (!MODAL_WHITELIST[modalId]) {
+    if (!hasOwn(MODAL_WHITELIST, modalId)) {
       return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'unsupported modalId: ' + modalId };
     }
-    if (isElementVisible(doc, 'login-overlay') || isElementVisible(doc, 'native-picker-blocker')) {
+    if (hasBlockingSecurityOverlay(doc)) {
       return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'blocked by active security overlay' };
     }
 
     if (action === 'close') {
-      if (isElementVisible(doc, 'harness-approval-layer')) {
-        return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'cannot close overlays while approval dialog is visible' };
-      }
       return closeBusinessModal(modalId, win, doc);
-    }
-
-    // 审批层可见时禁止任何覆盖性打开操作
-    if (isElementVisible(doc, 'harness-approval-layer')) {
-      return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'approval dialog is active' };
     }
 
     switch (modalId) {
@@ -497,7 +545,7 @@
     }
     // 仅供 Go 进程内部 uibridge 调用（不暴露给外部 Harness 工具或 HTTP 接口）
     if (type === 'internal.pet_chat.toggle') {
-      if (isElementVisible(doc, 'login-overlay') || isElementVisible(doc, 'native-picker-blocker')) {
+      if (hasBlockingSecurityOverlay(doc)) {
         return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'blocked by active security overlay' };
       }
       if (typeof win.togglePetChatModal !== 'function') {
@@ -528,6 +576,7 @@
     started: false,
     clientId: '',
     es: null,
+    streamAbort: null,
     reconnectDelay: 1000,
     reconnectTimer: null,
     stateTimer: null,
@@ -571,36 +620,22 @@
     }).catch(function () {});
   }
 
-  function connectSSE(win, doc) {
-    if (typeof EventSource === 'undefined') return;
-    if (bridgeState.es) {
-      try { bridgeState.es.close(); } catch (e) {}
-      bridgeState.es = null;
-    }
-    var st = collectUIState(win, doc);
-    var kind = detectClientKind(win);
-    var qs = '?kind=' + encodeURIComponent(kind) +
-      '&hasPlayground=' + (st.hasPlayground ? 'true' : 'false') +
-      '&page=' + encodeURIComponent(st.page || '') +
-      '&subPage=' + encodeURIComponent(st.subPage || '');
-    var es = new EventSource('/api/ui/events' + qs, { withCredentials: true });
-    bridgeState.es = es;
-
-    es.addEventListener('connected', function (ev) {
+  function handleSSEMessage(evName, rawData, win, doc) {
+    if (evName === 'ready' || evName === 'connected') {
       bridgeState.reconnectDelay = 1000;
       try {
-        var data = JSON.parse(ev.data || '{}');
+        var data = JSON.parse(rawData || '{}');
         if (data.clientId) {
           bridgeState.clientId = data.clientId;
           postStateThrottled(win, doc);
         }
       } catch (e) {}
-    });
-
-    es.addEventListener('command', function (ev) {
+      return;
+    }
+    if (evName === 'command') {
       var cmd = null;
       try {
-        cmd = JSON.parse(ev.data || '{}');
+        cmd = JSON.parse(rawData || '{}');
       } catch (e) {
         return;
       }
@@ -614,18 +649,94 @@
           error: (err && err.message) ? err.message : 'execution error',
         }, win);
       });
-    });
+    }
+  }
 
+  function scheduleReconnect(win, doc) {
+    bridgeState.clientId = '';
+    if (bridgeState.reconnectTimer) clearTimeout(bridgeState.reconnectTimer);
+    var wait = bridgeState.reconnectDelay;
+    bridgeState.reconnectDelay = Math.min(30000, bridgeState.reconnectDelay * 2);
+    bridgeState.reconnectTimer = setTimeout(function () {
+      connectSSE(win, doc);
+    }, wait);
+  }
+
+  function connectSSE(win, doc) {
+    if (bridgeState.es) {
+      try { bridgeState.es.close(); } catch (e) {}
+      bridgeState.es = null;
+    }
+    if (bridgeState.streamAbort) {
+      try { bridgeState.streamAbort.abort(); } catch (e) {}
+      bridgeState.streamAbort = null;
+    }
+
+    var st = collectUIState(win, doc);
+    // 绝不在 query 中发送 clientId 或 kind（均由服务端按真实会话/令牌权威决定）
+    var qs = '?hasPlayground=' + (st.hasPlayground ? 'true' : 'false') +
+      '&page=' + encodeURIComponent(st.page || '') +
+      '&subPage=' + encodeURIComponent(st.subPage || '');
+
+    var winToken = readRuntimeApprovalToken(win);
+    if (winToken && typeof fetch === 'function' && typeof AbortController === 'function' && typeof TextDecoder === 'function') {
+      // WebView2 原生窗口：经 fetch 流式携带 X-UI-Approval-Token，服务端据此授予 webview 优先级
+      var ctrl = new AbortController();
+      bridgeState.streamAbort = ctrl;
+      fetch('/api/ui/events' + qs, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: {
+          Accept: 'text/event-stream',
+          'X-UI-Approval-Token': winToken,
+        },
+        signal: ctrl.signal,
+      }).then(function (resp) {
+        if (!resp.ok || !resp.body) throw new Error('HTTP ' + resp.status);
+        var reader = resp.body.getReader();
+        var decoder = new TextDecoder();
+        var buf = '';
+        function pump() {
+          return reader.read().then(function (chunk) {
+            if (chunk.done) {
+              if (bridgeState.streamAbort === ctrl) scheduleReconnect(win, doc);
+              return;
+            }
+            buf += decoder.decode(chunk.value, { stream: true });
+            var frames = buf.split('\n\n');
+            buf = frames.pop();
+            for (var i = 0; i < frames.length; i++) {
+              var lines = frames[i].split('\n');
+              var evName = '';
+              var dataLines = [];
+              for (var j = 0; j < lines.length; j++) {
+                var ln = lines[j].trim();
+                if (!ln || ln.charAt(0) === ':') continue;
+                if (ln.indexOf('event:') === 0) evName = ln.slice(6).trim();
+                else if (ln.indexOf('data:') === 0) dataLines.push(ln.slice(5).trim());
+              }
+              if (dataLines.length) handleSSEMessage(evName, dataLines.join('\n'), win, doc);
+            }
+            return pump();
+          });
+        }
+        return pump();
+      }).catch(function () {
+        if (bridgeState.streamAbort === ctrl) scheduleReconnect(win, doc);
+      });
+      return;
+    }
+
+    if (typeof EventSource === 'undefined') return;
+    var es = new EventSource('/api/ui/events' + qs, { withCredentials: true });
+    bridgeState.es = es;
+    es.addEventListener('ready', function (ev) { handleSSEMessage('ready', ev.data, win, doc); });
+    es.addEventListener('connected', function (ev) { handleSSEMessage('connected', ev.data, win, doc); });
+    es.addEventListener('command', function (ev) { handleSSEMessage('command', ev.data, win, doc); });
     es.onerror = function () {
       try { es.close(); } catch (e) {}
       bridgeState.es = null;
-      bridgeState.clientId = '';
-      if (bridgeState.reconnectTimer) clearTimeout(bridgeState.reconnectTimer);
-      var wait = bridgeState.reconnectDelay;
-      bridgeState.reconnectDelay = Math.min(30000, bridgeState.reconnectDelay * 2);
-      bridgeState.reconnectTimer = setTimeout(function () {
-        connectSSE(win, doc);
-      }, wait);
+      scheduleReconnect(win, doc);
     };
   }
 
@@ -662,7 +773,9 @@
     collectUIState: collectUIState,
     isForbiddenTarget: isForbiddenTarget,
     detectClientKind: detectClientKind,
+    buildAuthHeaders: buildAuthHeaders,
     PAGE_WHITELIST: PAGE_WHITELIST,
     MODAL_WHITELIST: MODAL_WHITELIST,
+    STORY_TAB_WHITELIST: STORY_TAB_WHITELIST,
   };
 });

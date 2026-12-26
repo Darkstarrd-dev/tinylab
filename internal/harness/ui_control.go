@@ -405,8 +405,8 @@ func (s *Service) UIModal(ctx context.Context, req UIModalRequest) (map[string]a
 		return nil, NewAPIError(ErrCodeValidation, fmt.Sprintf("unsupported modalId %q; inspect ui_catalog", modalID))
 	}
 
-	// 只读守卫：harness.readOnly=true 时仅放行 readOnlyAllowed 弹窗，其余拦截。
-	if rc := s.rt.Load(); rc != nil && rc.ReadOnly && !spec.ReadOnlyAllowed {
+	// 只读守卫：harness.readOnly=true 时放行纯视图收起 action="close" 与 readOnlyAllowed 弹窗，其余 open 拦截。
+	if rc := s.rt.Load(); rc != nil && rc.ReadOnly && action != "close" && !spec.ReadOnlyAllowed {
 		return nil, NewAPIError(ErrCodeReadOnlyMode, fmt.Sprintf("harness is in read-only mode; modal %q is blocked", modalID))
 	}
 

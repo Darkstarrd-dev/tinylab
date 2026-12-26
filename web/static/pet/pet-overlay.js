@@ -22,6 +22,7 @@
   var preferredPos = null;
   var clampedPos = { x: 0, y: 0 };
   var currentSize = 180;
+  var dockedCorner = null;
 
   var eventSource = null;
   var reconnectTimer = null;
@@ -216,21 +217,42 @@
       openInWindowMenu(e.clientX, e.clientY);
     });
 
-    window.addEventListener('resize', applyPosition);
+    window.addEventListener('resize', function() {
+      if (dockedCorner && typeof window.isPetChatModalOpen === 'function' && window.isPetChatModalOpen()) {
+        alignPetToDockedCorner(dockedCorner);
+        return;
+      }
+      applyPosition();
+    });
+  }
+
+  function cornerToRng(corner) {
+    var map = { 'top-left': 0.1, 'top-right': 0.35, 'bottom-left': 0.6, 'bottom-right': 0.85 };
+    return typeof map[corner] === 'number' ? map[corner] : Math.random();
+  }
+
+  function alignPetToDockedCorner(corner) {
+    if (!overlayRoot || !window.TinyLabPet || typeof window.getPetChatDialogRect !== 'function') return;
+    var dlgRect = window.getPetChatDialogRect();
+    if (!dlgRect || dlgRect.width <= 0 || dlgRect.height <= 0) return;
+    var bounds = { left: 0, top: HEADER_SAFE_TOP, width: window.innerWidth, height: Math.max(100, window.innerHeight - HEADER_SAFE_TOP) };
+    var target = window.TinyLabPet.pickPetChatCornerPosition(
+      dlgRect,
+      currentSize,
+      bounds,
+      corner ? function() { return cornerToRng(corner); } : Math.random
+    );
+    dockedCorner = target.corner;
+    preferredPos = { x: target.x, y: target.y };
+    applyPosition();
+    saveStoredPos(preferredPos);
   }
 
   function dockPetToChatDialog() {
     if (!overlayRoot || !window.TinyLabPet) return;
     overlayRoot.classList.add('pet-chat-docked');
     var runDock = function() {
-      if (typeof window.getPetChatDialogRect !== 'function') return;
-      var dlgRect = window.getPetChatDialogRect();
-      if (!dlgRect || dlgRect.width <= 0 || dlgRect.height <= 0) return;
-      var bounds = { left: 0, top: HEADER_SAFE_TOP, width: window.innerWidth, height: Math.max(100, window.innerHeight - HEADER_SAFE_TOP) };
-      var target = window.TinyLabPet.pickPetChatCornerPosition(dlgRect, currentSize, bounds, Math.random);
-      preferredPos = { x: target.x, y: target.y };
-      applyPosition();
-      saveStoredPos(preferredPos);
+      alignPetToDockedCorner(null);
     };
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(runDock);
@@ -240,6 +262,7 @@
   }
 
   function undockPetFromChatDialog() {
+    dockedCorner = null;
     if (overlayRoot) overlayRoot.classList.remove('pet-chat-docked');
   }
 
@@ -301,6 +324,11 @@
     var cfg = snap.config || {};
     currentSize = Math.min(Pet.PET_SIZE_MAX, Math.max(Pet.PET_SIZE_MIN, cfg.size || Pet.PET_SIZE_DEFAULT));
     applyPosition();
+
+    // P1-4: 晚挂载或重新显示时若对话 Modal 已打开且未处于 docked 状态，立即提权并停靠至随机一角
+    if (typeof window.isPetChatModalOpen === 'function' && window.isPetChatModalOpen() && !overlayRoot.classList.contains('pet-chat-docked')) {
+      dockPetToChatDialog();
+    }
 
     var model = Pet.resolvePetModel(snap, '');
     var mKey = model.id + '|' + model.url + '|' + (model.sprite ? 's' : 'i');

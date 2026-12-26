@@ -134,3 +134,34 @@ test('drag movement never triggers click or double-click, and destroy clears pen
   flushTimers();
   assert.equal(clicks, 0);
 });
+
+test('contextmenu, right-click, and pointercancel clear pending single-click debounce timer', () => {
+  const { Pet, timers, flushTimers } = makeEnv();
+  const el = makeFakeElement();
+  let clicks = 0;
+
+  Pet.createPetPointerController(el, {
+    onClick: () => { clicks++; },
+    onDoubleClick: () => {},
+  });
+
+  // contextmenu 取消单击定时器
+  tap(el);
+  assert.equal(timers.size, 1);
+  el.dispatch('contextmenu', {});
+  assert.equal(timers.size, 0);
+  flushTimers();
+  assert.equal(clicks, 0);
+
+  // pointerdown button===2 取消单击定时器
+  tap(el);
+  assert.equal(timers.size, 1);
+  el.dispatch('pointerdown', { button: 2, pointerId: 2, clientX: 10, clientY: 10 });
+  assert.equal(timers.size, 0);
+
+  // pointercancel 取消单击定时器
+  tap(el);
+  assert.equal(timers.size, 1);
+  el.dispatch('pointercancel', { type: 'pointercancel', pointerId: 99 });
+  assert.equal(timers.size, 0);
+});

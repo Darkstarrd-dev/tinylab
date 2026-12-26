@@ -72,29 +72,45 @@ func toggleConsoleWindow(hctx *app.HostContext) {
 }
 
 var (
-	wakeConsoleMu   sync.Mutex
-	wakeConsoleLast time.Time
+	wakeConsoleMu       sync.Mutex
+	wakeConsoleLast     time.Time
+	wakeConsoleStarting bool
 )
 
-// wakeConsoleWindow 在无活跃 UI 客户端收到高危审批请求时唤起主控制台窗口（带 3s 防抖）：
-// 若无打开窗口则拉起 WebView2 控制台，若已有窗口则还原置前。
+// wakeConsoleWindow 在无活跃 UI 客户端收到请求时唤起主控制台窗口：
+// 防抖仅用于阻止并发重复启动；若当前无打开窗口且不在启动过程中，即使距上次
+// 唤起不足 3s 也立即拉起（避免关窗 3s 内双击宠物导致干等 12s 超时）。
 func wakeConsoleWindow(hctx *app.HostContext) {
-	wakeConsoleMu.Lock()
-	now := time.Now()
-	if now.Sub(wakeConsoleLast) < 3*time.Second {
-		wakeConsoleMu.Unlock()
-		return
-	}
-	wakeConsoleLast = now
-	wakeConsoleMu.Unlock()
-
 	if hasAnyWebview() {
-		hctx.Logger.Info("approval wake UI: bringing existing console window to front")
+		wakeConsoleMu.Lock()
+		now := time.Now()
+		if now.Sub(wakeConsoleLast) < 3*time.Second {
+			wakeConsoleMu.Unlock()
+			return
+		}
+		wakeConsoleLast = now
+		wakeConsoleMu.Unlock()
+		hctx.Logger.Info("wake UI: bringing existing console window to front")
 		bringFirstWebviewToFront()
 		return
 	}
-	hctx.Logger.Info("approval wake UI: opening WebView2 console window for high-risk confirmation")
-	go openWebviewWindow(hctx)
+
+	wakeConsoleMu.Lock()
+	if wakeConsoleStarting {
+		wakeConsoleMu.Unlock()
+		return
+	}
+	wakeConsoleStarting = true
+	wakeConsoleLast = time.Now()
+	wakeConsoleMu.Unlock()
+
+	hctx.Logger.Info("wake UI: opening WebView2 console window")
+	go func() {
+		openWebviewWindow(hctx)
+		wakeConsoleMu.Lock()
+		wakeConsoleStarting = false
+		wakeConsoleMu.Unlock()
+	}()
 }
 
 // onWebviewCountChanged refreshes tray labels after a console window opened or

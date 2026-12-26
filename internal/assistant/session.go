@@ -6,10 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/console"
+	"github.com/tinylab/tinylab/internal/fsutil"
+	"github.com/tinylab/tinylab/internal/logredact"
 )
 
 // DefaultMaxSessions caps the in-memory session cache (LRU eviction).
@@ -38,10 +41,33 @@ type SessionSummary struct {
 	Model         string    `json:"model,omitempty"`
 	Strategy      string    `json:"strategy,omitempty"`
 	Policy        string    `json:"policy,omitempty"`
+	FirstMessage  string    `json:"firstMessage,omitempty"`
 	MessageCount  int       `json:"messageCount"`
 	ActiveDomains []string  `json:"activeDomains,omitempty"`
 	CreatedAt     time.Time `json:"createdAt"`
 	UpdatedAt     time.Time `json:"updatedAt"`
+}
+
+const maxFirstMessageRunes = 60
+
+// extractFirstMessage 返回首条用户消息的脱敏单行截断摘要，供历史列表展示。
+func extractFirstMessage(msgs []LLMMessage) string {
+	for _, m := range msgs {
+		if m.Role != "user" {
+			continue
+		}
+		clean := strings.TrimSpace(logredact.RedactText(m.Content))
+		if clean == "" {
+			continue
+		}
+		clean = strings.Join(strings.Fields(clean), " ")
+		runes := []rune(clean)
+		if len(runes) > maxFirstMessageRunes {
+			return string(runes[:maxFirstMessageRunes]) + "…"
+		}
+		return clean
+	}
+	return ""
 }
 
 // SessionDetail is a full read-only snapshot of a Session.
@@ -203,6 +229,7 @@ func (s *MemorySessionStore) List() []SessionSummary {
 			Model:         sess.Model,
 			Strategy:      sess.Strategy,
 			Policy:        sess.Policy,
+			FirstMessage:  extractFirstMessage(sess.Messages),
 			MessageCount:  len(sess.Messages),
 			ActiveDomains: sortedDomains(sess.ActiveDomains),
 			CreatedAt:     sess.CreatedAt,
@@ -275,32 +302,79 @@ func NewFileSessionStore(path string, maxSize int, logger *console.Logger) *File
 	return fs
 }
 
+func (f *FileSessionStore) findPendingTmp() string {
+	if f.path == "" {
+		return ""
+	}
+	det := f.path + ".tmp"
+	if fi, err := os.Stat(det); err == nil && !fi.IsDir() {
+		return det
+	}
+	matches, err := filepath.Glob(f.path + ".tmp.*")
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	// 选择修改时间最新的临时恢复文件
+	var best string
+	var bestMod time.Time
+	for _, m := range matches {
+		fi, sErr := os.Stat(m)
+		if sErr != nil || fi.IsDir() {
+			continue
+		}
+		if best == "" || fi.ModTime().After(bestMod) {
+			best = m
+			bestMod = fi.ModTime()
+		}
+	}
+	return best
+}
+
+func (f *FileSessionStore) cleanupPendingTmps() {
+	_ = os.Remove(f.path + ".tmp")
+	if matches, err := filepath.Glob(f.path + ".tmp.*"); err == nil {
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
+}
+
 func (f *FileSessionStore) load() {
 	if f.path == "" {
 		return
 	}
 	data, err := os.ReadFile(f.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return
-		}
-		if f.logger != nil {
+	recoveredFromTmp := false
+	if err != nil || len(data) == 0 {
+		if err != nil && !os.IsNotExist(err) && f.logger != nil {
 			f.logger.Warn("assistant sessions: failed to read %s: %v", f.path, err)
 		}
-		return
-	}
-	if len(data) == 0 {
-		return
+		if tmpPath := f.findPendingTmp(); tmpPath != "" {
+			if tmpData, tErr := os.ReadFile(tmpPath); tErr == nil && len(tmpData) > 0 {
+				data = tmpData
+				recoveredFromTmp = true
+				if f.logger != nil {
+					f.logger.Warn("assistant sessions: recovering from pending temp file %s", tmpPath)
+				}
+			}
+		}
+		if len(data) == 0 {
+			return
+		}
 	}
 	var pf persistedSessionsFile
 	if err := json.Unmarshal(data, &pf); err != nil {
-		backupPath := fmt.Sprintf("%s.corrupt.%d", f.path, time.Now().Unix())
-		if renErr := os.Rename(f.path, backupPath); renErr != nil {
-			if f.logger != nil {
-				f.logger.Warn("assistant sessions: corrupt file %s (parse error: %v); backup failed: %v", f.path, err, renErr)
+		if !recoveredFromTmp {
+			backupPath := fmt.Sprintf("%s.corrupt.%d", f.path, time.Now().Unix())
+			if renErr := os.Rename(f.path, backupPath); renErr != nil {
+				if f.logger != nil {
+					f.logger.Warn("assistant sessions: corrupt file %s (parse error: %v); backup failed: %v", f.path, err, renErr)
+				}
+			} else if f.logger != nil {
+				f.logger.Warn("assistant sessions: corrupt file %s backed up to %s (%v); starting empty", f.path, backupPath, err)
 			}
 		} else if f.logger != nil {
-			f.logger.Warn("assistant sessions: corrupt file %s backed up to %s (%v); starting empty", f.path, backupPath, err)
+			f.logger.Warn("assistant sessions: pending temp file unparseable (%v); starting empty", err)
 		}
 		return
 	}
@@ -331,6 +405,10 @@ func (f *FileSessionStore) load() {
 		f.mem.sessions[sess.ID] = cloneSession(sess)
 		f.mem.mu.Unlock()
 	}
+	if recoveredFromTmp {
+		_ = fsutil.AtomicWrite(f.path, data, 0o600)
+	}
+	f.cleanupPendingTmps()
 }
 
 func (f *FileSessionStore) persistLocked() {
@@ -378,49 +456,10 @@ func (f *FileSessionStore) persistLocked() {
 		}
 		return
 	}
-	tmp, err := os.CreateTemp(dir, "assistant-sessions-*.tmp")
-	if err != nil {
+	if err := fsutil.AtomicWrite(f.path, payload, 0o600); err != nil {
 		if f.logger != nil {
-			f.logger.Warn("assistant sessions: create temp file failed: %v", err)
+			f.logger.Warn("assistant sessions: atomic write failed: %v", err)
 		}
-		return
-	}
-	tmpPath := tmp.Name()
-	cleanupTmp := func() {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		// Windows 上 Chmod 仅影响只读位，忽略非致命错误
-		_ = err
-	}
-	if _, err := tmp.Write(payload); err != nil {
-		cleanupTmp()
-		if f.logger != nil {
-			f.logger.Warn("assistant sessions: write temp file failed: %v", err)
-		}
-		return
-	}
-	if err := tmp.Sync(); err != nil {
-		cleanupTmp()
-		if f.logger != nil {
-			f.logger.Warn("assistant sessions: sync temp file failed: %v", err)
-		}
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		if f.logger != nil {
-			f.logger.Warn("assistant sessions: close temp file failed: %v", err)
-		}
-		return
-	}
-	if err := os.Rename(tmpPath, f.path); err != nil {
-		_ = os.Remove(tmpPath)
-		if f.logger != nil {
-			f.logger.Warn("assistant sessions: atomic rename failed: %v", err)
-		}
-		return
 	}
 }
 

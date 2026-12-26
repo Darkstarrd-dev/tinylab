@@ -109,19 +109,6 @@ var pgState = {
     schedulers: [],    // KSampler scheduler combo options
     templates: [],     // [{ prompt_id, title, workflow, workflowId, kind, source, signature }]
   },
-  // Intelligent Assistant foundation testbench state (Normal mode toggle)
-  assistant: {
-    enabled: false,
-    savedSplitCount: 1,
-    sessionId: '',
-    activeRunId: '',
-    abortCtrl: null,
-    running: false,
-    capabilities: null,
-    activeDomains: [],
-    messages: [],
-    renderTimer: null,
-  },
 };
 
 var pgSearchSavedSplit = 0;

@@ -5,8 +5,35 @@ package logredact
 import (
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 )
+
+var (
+	textBearerRe   = regexp.MustCompile(`(?i)\b(authorization\s*[:=]\s*)?(bearer|basic|token)\s+([^\s"',;}\]]{4,})`)
+	textAPIKeyRe   = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}\b`)
+	textURLCredRe  = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'<>]+):([^/\s@"'<>]+)@`)
+	textKVSecretRe = regexp.MustCompile(`(?i)("?(?:api[_-]?key|password|passphrase|secret|token|cookie|set-cookie|credential|x-ui-approval-token|uiconfirmnonce)"?\s*[:=]\s*")([^"]*)(")`)
+)
+
+// RedactText 对自由文本（错误消息、截断参数、对话历史）执行基础敏感凭据脱敏：
+// 覆盖 Bearer/Basic/Token、sk-... 密钥、URL 内嵌 user:pass@ 以及常见 JSON 凭据键值。
+func RedactText(s string) string {
+	if s == "" {
+		return ""
+	}
+	out := textURLCredRe.ReplaceAllString(s, "$1:"+MaskedValue+"@")
+	out = textKVSecretRe.ReplaceAllString(out, "$1"+MaskedValue+"$3")
+	out = textBearerRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textBearerRe.FindStringSubmatch(m)
+		if len(parts) < 4 {
+			return m
+		}
+		return parts[1] + parts[2] + " " + MaskedValue
+	})
+	out = textAPIKeyRe.ReplaceAllString(out, "sk-"+MaskedValue)
+	return out
+}
 
 // MaskedValue is the fixed replacement used for credential values.
 const MaskedValue = "******"

@@ -4,10 +4,10 @@
 
 ## 1. 定位与设计原则
 
-`internal/assistant/` 是 TinyLab 进程内统一的**智能助手系统基座**，面向多端复用（Playground 测试台是首个消费者；未来重建版桌面小精灵、CLI、自动化编排等可直接复用同一核心引擎）：
+`internal/assistant/` 是 TinyLab 进程内统一的**智能助手系统基座**，面向多端复用（Desktop Pet 高优先级对话 Modal 是主消费者；CLI、自动化编排等可直接复用同一核心引擎）：
 
 - **零第三方依赖**：纯 Go 标准库 + TinyLab 内部包（无数据库、无外部 Agent SDK）。
-- **零手工硬编码能力**：通过 `HarnessToolProvider` 动态读取 `harness.Service.Schema()`，自动映射全部 48 个 Harness 工具与 14 个 MCP 资源；未来 Harness 新增工具自动发现并按 REST 方法落入 fail-safe 风险级别。
+- **零手工硬编码能力**：通过 `HarnessToolProvider` 动态读取 `harness.Service.Schema()`，自动映射全部 81 个 Harness 工具与 17 个 MCP 资源；未来 Harness 新增工具自动发现并按 REST 方法落入 fail-safe 风险级别。
 - **继承全部 Harness 安全红线**：进程内直调 `harness.Service.CallToolContext`，无明文 API Key 泄露、FreeHub 写操作恒 403、并发限流、媒体净化与 `harness.readOnly` 守卫全部自动生效。
 - **进程内直调 Proxy 推理**：`ProxyLLMClient` 经 `proxy.Handler.ChatCompletions` + 流式 `ResponseWriter` 进程内零跳调用 TinyLab 任意已配置模型（Provider / Combo / QuickSlot / FreeHub / LocalEngine），自动复用轮转、故障转移、用量统计与 Trace。
 
@@ -21,13 +21,13 @@
 | `ExposureStrategy` | `exposure.go` | 控制发送给模型的 `tools[]` 与能力目录提示词：内置 `hybrid`（默认）、`full`、`progressive` |
 | `PolicyEngine` | `policy.go` | 按 `RiskLevel`（`read`/`action`/`write`/`destructive`）裁决 `allow` / `require_approval` / `deny`：内置 `tiered`（默认）、`auto`、`read-only` |
 | `Hook` | `hooks.go` | 生命周期中间件（`BeforeTurn`/`BeforeToolCall`/`AfterToolCall`/`AfterTurn`）：内置 `AuditLogHook`、`ResultBudgetHook`；未来可挂桌面小精灵动画同步、Token 预算、自动记忆归纳 |
-| `SessionStore` / `LLMClient` | `session.go` / `llm_proxy.go` | 会话存储（内置 LRU 64 内存存储）与推理客户端（内置 `ProxyLLMClient`） |
+| `SessionStore` / `LLMClient` | `session.go` / `llm_proxy.go` | 会话存储（生产默认原子写 `FileSessionStore`：`{configDir}/assistant-sessions.json`，兼容 `.tmp` 崩溃恢复与 `.corrupt` 降级，保留最近 64 会话 / 120 消息，提供脱敏 `FirstMessage` 摘要；另有 `MemorySessionStore` 供纯内存单测）与推理客户端（内置 `ProxyLLMClient`，`source="assistant"`） |
 
 ## 3. 混合分层暴露（`exposure.go`）
 
 默认策略 `hybrid` 在节省上下文 Token 与一步直达之间取得平衡：
 
-1. **8 个高频只读核心工具直出**：`availability_overview`、`model_list`、`provider_list`、`combo_list`、`quickslot_list`、`engine_list`、`freehub_balance`、`trace_list`。
+1. **9 个高频只读核心工具直出**：`availability_overview`、`monitor_snapshot`、`model_list`、`provider_list`、`combo_list`、`quickslot_list`、`engine_list`、`freehub_balance`、`trace_list`。
 2. **3 个基座元工具常驻**：
    - `assistant_discover_capabilities(domain?, query?)`：返回匹配能力的完整 JSON Schema，并在当前会话 `ActiveDomains` 中激活对应领域，使下一轮 LLM 可直接以原生函数名调用该领域全部工具；
    - `assistant_invoke_capability(name, arguments)`：万能直调桥，**严格经由同一套 `executeRegisteredTool` 管线**（绝不绕过 `PolicyEngine` / `ApprovalBroker` / `Hooks`）；
@@ -36,7 +36,7 @@
 
 ## 4. 分级审批门控（`policy.go` + `approval.go`）
 
-- `read`（所有 `GET` 工具与元工具）与 `action`（`model_probe`/`model_invoke`/`freehub_claim`/`freehub_claim_all`）：默认 `allow` 自动放行。
+- `read`（所有 `GET` 工具与元工具）与 `action`（`model_probe`/`model_invoke`/`freehub_claim`/`freehub_claim_all`/`ui_navigate`/`ui_modal`）：默认 `allow` 自动放行。
 - `write`（创建/更新/重排/本地引擎启停）与 `destructive`（所有 `DELETE` 工具）：默认 `require_approval`。
 - 运行中命中 `require_approval` 时，引擎通过 `ApprovalBroker.Wait` 挂起当前步骤并发出 `approval_required` SSE 事件；客户端提交 `POST /api/assistant/runs/{runId}/approvals/{approvalId}` 恢复执行或将拒绝结果回传模型。取消或超时均安全释放，不泄漏 goroutine。
 

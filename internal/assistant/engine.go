@@ -11,6 +11,7 @@ import (
 
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/harness"
+	"github.com/tinylab/tinylab/internal/logredact"
 )
 
 const (
@@ -290,13 +291,13 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 	}()
 
-	// Persist the user message into the working session copy.
+	// Persist the user message into the working session copy (sanitize credentials before persistence).
 	sess.Model = req.Model
 	sess.Strategy = strategy.Name()
 	sess.Policy = policy.Name()
 	sess.Messages = append(sess.Messages, LLMMessage{
 		Role:    "user",
-		Content: req.Message,
+		Content: logredact.RedactText(req.Message),
 	})
 	e.sessions.Save(sess)
 
@@ -384,11 +385,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			summary.KeyName = resp.KeyName
 		}
 
-		// Record assistant message in session history (sanitize tool-call args before persisting).
+		// Record assistant message in session history (sanitize text & tool-call args before persisting).
 		sess.Messages = append(sess.Messages, LLMMessage{
 			Role:      "assistant",
-			Content:   resp.Content,
-			Reasoning: resp.Reasoning,
+			Content:   logredact.RedactText(resp.Content),
+			Reasoning: logredact.RedactText(resp.Reasoning),
 			ToolCalls: sanitizeToolCallsForStorage(resp.ToolCalls),
 		})
 		e.sessions.Save(sess)
@@ -483,7 +484,7 @@ func (e *Engine) dispatchToolCall(
 			})
 			emit(Event{
 				Type: EventToolCallResult, Step: step,
-				Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": res},
+				Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": sanitizeToolResultForStorage(res)},
 			})
 			return res
 		}
@@ -571,7 +572,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 			"name":       MetaToolDiscover,
 			"ok":         true,
 			"durationMs": time.Since(start).Milliseconds(),
-			"result":     res,
+			"result":     sanitizeToolResultForStorage(res),
 		},
 	})
 	return res
@@ -622,7 +623,7 @@ func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID stri
 			"name":       MetaToolResource,
 			"ok":         res.OK,
 			"durationMs": dur,
-			"result":     res,
+			"result":     sanitizeToolResultForStorage(res),
 		},
 	})
 	return res
@@ -672,7 +673,7 @@ func (e *Engine) executeRegisteredTool(
 		emit(Event{
 			Type: EventToolCallResult,
 			Step: step,
-			Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": res},
+			Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": sanitizeToolResultForStorage(res)},
 		})
 		return res
 	}
@@ -703,7 +704,7 @@ func (e *Engine) executeRegisteredTool(
 		emit(Event{
 			Type: EventToolCallResult,
 			Step: step,
-			Data: map[string]any{"callId": callID, "name": name, "ok": false, "rejected": true, "result": res},
+			Data: map[string]any{"callId": callID, "name": name, "ok": false, "rejected": true, "result": sanitizeToolResultForStorage(res)},
 		})
 		return res
 
@@ -820,7 +821,7 @@ func (e *Engine) executeRegisteredTool(
 			"rejected":   res.Rejected,
 			"truncated":  res.Truncated,
 			"durationMs": durMs,
-			"result":     res,
+			"result":     sanitizeToolResultForStorage(res),
 		},
 	})
 	return res
@@ -852,6 +853,7 @@ func sanitizeArgsMap(args map[string]any) map[string]any {
 }
 
 // sanitizeToolCallsForStorage 返回脱敏后的 ToolCalls 副本供会话历史落盘。
+// 若 Arguments 无法解析为合法 JSON（如流式截断残片），绝不原样保留，统一替换为占位符。
 func sanitizeToolCallsForStorage(calls []LLMToolCall) []LLMToolCall {
 	if len(calls) == 0 {
 		return nil
@@ -866,7 +868,11 @@ func sanitizeToolCallsForStorage(calls []LLMToolCall) []LLMToolCall {
 				sanitized := harness.SanitizeArgsPreview(parsed)
 				if b, mErr := json.Marshal(sanitized); mErr == nil {
 					cp.Function.Arguments = string(b)
+				} else {
+					cp.Function.Arguments = `{"_redacted":"<unparseable-arguments>"}`
 				}
+			} else {
+				cp.Function.Arguments = `{"_redacted":"<unparseable-arguments>"}`
 			}
 		}
 		out[i] = cp
@@ -874,7 +880,7 @@ func sanitizeToolCallsForStorage(calls []LLMToolCall) []LLMToolCall {
 	return out
 }
 
-// sanitizeToolResultForStorage 对写入会话历史的工具执行结果做深度脱敏。
+// sanitizeToolResultForStorage 对写入会话历史与发出 SSE 的工具执行结果做深度脱敏。
 func sanitizeToolResultForStorage(res ToolResult) ToolResult {
 	cp := res
 	if res.Data != nil {
@@ -887,6 +893,7 @@ func sanitizeToolResultForStorage(res ToolResult) ToolResult {
 	}
 	if res.Error != nil {
 		errCp := *res.Error
+		errCp.Message = logredact.RedactText(errCp.Message)
 		if errCp.Details != nil {
 			errCp.Details = harness.SanitizeArgsPreview(errCp.Details)
 		}

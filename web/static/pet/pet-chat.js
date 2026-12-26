@@ -33,6 +33,8 @@
     running: false,
     activeRunId: '',
     abortCtrl: null,
+    runSeq: 0,
+    loadSeq: 0,
     renderTimer: null,
     uiChangedHint: '',
     capsOverlay: null,
@@ -64,21 +66,35 @@
 
   function escAttr(str) { return esc(str); }
 
-  // 严格防 XSS 安全轻量 Markdown 渲染（先全量转义 HTML，再仅恢复安全标签）
+  // 严格防 XSS 安全轻量 Markdown 渲染：
+  // 先归一化 \r\n，使用唯一随机哨兵分别保护 fenced code 与 inline code（防止内部 **text** 被误加粗），
+  // 全量转义 HTML 后再安全恢复占位符。
   function renderSafeMarkdown(text) {
-    var raw = String(text == null ? '' : text);
+    var raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
     if (!raw) return '';
+    var sentinel = '\u0000PETMD_' + Math.random().toString(36).slice(2) + '_';
+    while (raw.indexOf(sentinel) >= 0) {
+      sentinel += 'X';
+    }
     var blocks = [];
     var escaped = raw.replace(/```([\w-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
       var idx = blocks.length;
       blocks.push('<pre><code' + (lang ? ' class="lang-' + escAttr(lang) + '"' : '') + '>' + esc(code) + '</code></pre>');
-      return '@@PET_CODE_' + idx + '@@';
+      return sentinel + idx + '\u0000';
+    });
+    var inlines = [];
+    escaped = escaped.replace(/`([^`\n]+)`/g, function (_, code) {
+      var idx = inlines.length;
+      inlines.push('<code>' + esc(code) + '</code>');
+      return sentinel + 'I' + idx + '\u0000';
     });
     escaped = esc(escaped);
-    escaped = escaped.replace(/`([^`\n]+)`/g, '<code>$1</code>');
     escaped = escaped.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
     escaped = escaped.replace(/\n/g, '<br>');
-    escaped = escaped.replace(/@@PET_CODE_(\d+)@@/g, function (_, i) {
+    escaped = escaped.replace(new RegExp(sentinel + 'I(\\d+)\\u0000', 'g'), function (_, i) {
+      return inlines[Number(i)] || '';
+    });
+    escaped = escaped.replace(new RegExp(sentinel + '(\\d+)\\u0000', 'g'), function (_, i) {
       return blocks[Number(i)] || '';
     });
     return escaped;
@@ -367,7 +383,7 @@
       return;
     }
     el.innerHTML = state.sessions.map(function (s) {
-      var title = s.title || s.firstMessage || s.model || s.id;
+      var title = s.firstMessage || s.title || s.model || s.id;
       var active = s.id === state.sessionId ? ' active' : '';
       var sub = (s.messageCount || 0) + ' ' + tr('petChatMsgUnit', 'msgs');
       var tStr = formatSessionTime(s.updatedAt);
@@ -536,7 +552,8 @@
     return msg.steps.length ? msg.steps[msg.steps.length - 1] : null;
   }
 
-  function handleSSEEvent(ev, msgIdx) {
+  function handleSSEEvent(ev, msgIdx, expectedRunSeq) {
+    if (typeof expectedRunSeq === 'number' && expectedRunSeq !== state.runSeq) return;
     var msg = state.messages[msgIdx];
     if (!ev || !msg) return;
     if (ev.sessionId) state.sessionId = ev.sessionId;
@@ -644,7 +661,8 @@
     }
   }
 
-  function consumeSSEFrame(frame, msgIdx) {
+  function consumeSSEFrame(frame, msgIdx, expectedRunSeq) {
+    if (typeof expectedRunSeq === 'number' && expectedRunSeq !== state.runSeq) return;
     if (!frame || !frame.trim()) return;
     var lines = frame.split('\n');
     var dataLines = [];
@@ -655,7 +673,7 @@
     }
     if (!dataLines.length) return;
     try {
-      handleSSEEvent(JSON.parse(dataLines.join('\n')), msgIdx);
+      handleSSEEvent(JSON.parse(dataLines.join('\n')), msgIdx, expectedRunSeq);
     } catch (_) {}
   }
 
@@ -677,6 +695,7 @@
     }
     if (!state.sessionTitle) state.sessionTitle = text.slice(0, 32);
 
+    var myRunSeq = ++state.runSeq;
     var now = Date.now();
     state.messages.push({ role: 'user', content: text, createdAt: now });
     var msgIdx = state.messages.length;
@@ -694,7 +713,8 @@
 
     state.running = true;
     state.activeRunId = '';
-    state.abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    var myAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+    state.abortCtrl = myAbortCtrl;
     updateHeaderUI();
     flushRenderNow();
 
@@ -707,8 +727,9 @@
         model: resolved.model,
         message: text,
       }),
-      signal: state.abortCtrl ? state.abortCtrl.signal : undefined,
+      signal: myAbortCtrl ? myAbortCtrl.signal : undefined,
     }).then(function (resp) {
+      if (myRunSeq !== state.runSeq) return;
       if (!resp.ok || !resp.body) {
         return resp.text().then(function (raw) {
           throw new Error(raw || ('HTTP ' + resp.status));
@@ -719,6 +740,7 @@
       var buf = '';
       function pump() {
         return reader.read().then(function (chunk) {
+          if (myRunSeq !== state.runSeq) return;
           if (chunk.done) {
             state.running = false;
             state.activeRunId = '';
@@ -735,12 +757,13 @@
           buf += decoder.decode(chunk.value, { stream: true });
           var frames = buf.split('\n\n');
           buf = frames.pop();
-          for (var i = 0; i < frames.length; i++) consumeSSEFrame(frames[i], msgIdx);
+          for (var i = 0; i < frames.length; i++) consumeSSEFrame(frames[i], msgIdx, myRunSeq);
           return pump();
         });
       }
       return pump();
     }).catch(function (err) {
+      if (myRunSeq !== state.runSeq) return;
       var m = state.messages[msgIdx];
       if (m) {
         if (err && err.name === 'AbortError') {
@@ -759,6 +782,7 @@
   }
 
   function stopRun() {
+    state.runSeq++;
     var rid = state.activeRunId;
     if (rid) {
       defaultPost('/assistant/runs/' + encodeURIComponent(rid) + '/cancel', {}).catch(function () {});
@@ -867,8 +891,10 @@
 
   function loadSession(id) {
     if (!id) return Promise.resolve(null);
-    if (state.running) stopRun();
+    stopRun();
+    var myLoadSeq = ++state.loadSeq;
     return defaultGet('/assistant/sessions/' + encodeURIComponent(id)).then(function (detail) {
+      if (myLoadSeq !== state.loadSeq) return null;
       if (!detail || detail.error) return null;
       state.sessionId = detail.id || id;
       state.activeDomains = Array.isArray(detail.activeDomains) ? detail.activeDomains.slice() : [];
@@ -885,7 +911,8 @@
   }
 
   function startNewSession() {
-    if (state.running) stopRun();
+    stopRun();
+    state.loadSeq++;
     state.sessionId = '';
     state.sessionTitle = '';
     state.activeDomains = [];
@@ -1121,6 +1148,8 @@
     hydrateMessages: hydrateMessages,
     renderSafeMarkdown: renderSafeMarkdown,
     consumeSSEFrame: consumeSSEFrame,
+    sendMessage: sendMessage,
+    stopRun: stopRun,
     refreshSessions: refreshSessions,
     loadSession: loadSession,
     startNewSession: startNewSession,

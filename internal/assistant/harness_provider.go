@@ -65,6 +65,8 @@ var explicitActionHarnessTools = map[string]bool{
 	"model_invoke":      true,
 	"freehub_claim":     true,
 	"freehub_claim_all": true,
+	"ui_navigate":       true,
+	"ui_modal":          true,
 }
 
 // Tools dynamically maps every tool declared in harness.Service.Schema().

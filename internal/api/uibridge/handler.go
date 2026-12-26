@@ -1,12 +1,17 @@
 // Package uibridge 提供 /api/ui/* REST 与 SSE 端点，供主控制台 Web UI 与
-// internal/uibridge.Bridge 通信。对齐 /api/approvals/* 的纵深防线：
-//  1. GET /api/ui/events、POST /api/ui/ack、POST /api/ui/state 显式拒绝携带
-//     任意 Authorization 头（防止 AI/Bearer 客户端伪造前端连接或回执）；
+// internal/uibridge.Bridge 通信。严格对齐 /api/approvals/* 的纵深防线：
+//  1. 所有 /api/ui/* 端点（含 GET /api/ui/state）均拒绝携带任意 Authorization 头；
 //  2. 强制校验回环同源 Origin 与 Sec-Fetch-Site；
-//  3. ack / state 更新必须携带属于当前活跃 SSE 连接的 clientId。
+//  3. 强制要求有效 tinylab_ui_session HttpOnly Cookie 或 WebView2 原生 256-bit
+//     X-UI-Approval-Token；
+//  4. 彻底忽略外部传入的 clientId 与 kind 查询参数（服务端恒签发随机 clientId，
+//     仅当通过 X-UI-Approval-Token 校验时赋予 webview 优先级，否则恒为 browser）；
+//  5. GET /api/ui/state 响应脱敏移除所有 clientId；
+//  6. ack / state 更新必须携带属于当前活跃 SSE 连接的 clientId。
 package uibridge
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +22,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tinylab/tinylab/internal/api/approvals"
+	"github.com/tinylab/tinylab/internal/approval"
 	domainui "github.com/tinylab/tinylab/internal/uibridge"
 )
 
@@ -25,27 +32,29 @@ const heartbeatInterval = 25 * time.Second
 // Handler 处理 /api/ui/* 路由。
 type Handler struct {
 	bridge *domainui.Bridge
+	broker *approval.Broker
 }
 
-// NewHandler 创建 UI 桥接 HTTP 处理器。
-func NewHandler(bridge *domainui.Bridge) *Handler {
-	return &Handler{bridge: bridge}
+// NewHandler 创建 UI 桥接 HTTP 处理器，注入共享的 approval.Broker 以统一校验
+// tinylab_ui_session Cookie 与 WebView2 X-UI-Approval-Token。
+func NewHandler(bridge *domainui.Bridge, broker *approval.Broker) *Handler {
+	return &Handler{bridge: bridge, broker: broker}
 }
 
 // Register 在受保护的 /api 路由组（authMW 内）挂载 UI 控制桥接端点。
 func (h *Handler) Register(r chi.Router) {
 	r.Route("/ui", func(r chi.Router) {
+		r.Use(h.uiOnlyGuard)
 		r.Get("/state", h.handleGetState)
-		r.Group(func(r chi.Router) {
-			r.Use(h.uiOnlyGuard)
-			r.Get("/events", h.handleEvents)
-			r.Post("/ack", h.handleAck)
-			r.Post("/state", h.handleUpdateState)
-		})
+		r.Get("/events", h.handleEvents)
+		r.Post("/ack", h.handleAck)
+		r.Post("/state", h.handleUpdateState)
 	})
 }
 
-// uiOnlyGuard 阻断携带 Authorization 头的请求并执行回环同源校验。
+type authContextKey struct{}
+
+// uiOnlyGuard 执行防 AI 伪造前端连接/回执的纵深安全校验（与 /api/approvals/* 同源）。
 func (h *Handler) uiOnlyGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(r.Header.Values("Authorization")) > 0 {
@@ -66,6 +75,30 @@ func (h *Handler) uiOnlyGuard(next http.Handler) http.Handler {
 			writeJSONError(w, http.StatusForbidden, "non-loopback or mismatched origin rejected")
 			return
 		}
+
+		if h.broker == nil {
+			writeJSONError(w, http.StatusServiceUnavailable, "approval broker not initialized")
+			return
+		}
+
+		// 仅当显式携带并通过校验的 WebView2 X-UI-Approval-Token 时才赋予 webview 身份；
+		// 令牌错误一律 fail-closed，绝不降级。
+		verifiedWebView := false
+		if rawTok := strings.TrimSpace(r.Header.Get(approvals.UIApprovalTokenHeader)); rawTok != "" {
+			if !h.broker.ValidateWindowToken(rawTok) {
+				writeJSONError(w, http.StatusForbidden, "invalid ui approval window token")
+				return
+			}
+			verifiedWebView = true
+		} else {
+			cookie, err := r.Cookie(approvals.UISessionCookieName)
+			if err != nil || !h.broker.ValidateUISession(cookie.Value) {
+				writeJSONError(w, http.StatusForbidden, "missing or invalid ui session")
+				return
+			}
+		}
+
+		r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, verifiedWebView))
 		next.ServeHTTP(w, r)
 	})
 }
@@ -119,12 +152,46 @@ func splitHostPortDefault(hostport, scheme string) (string, string) {
 	return trimmed, "80"
 }
 
+// handleGetState 返回脱敏后的 UI 桥接状态快照，绝不暴露任何 clientId。
 func (h *Handler) handleGetState(w http.ResponseWriter, _ *http.Request) {
 	if h.bridge == nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "ui bridge not initialized")
 		return
 	}
-	writeJSON(w, http.StatusOK, h.bridge.Snapshot())
+	snap := h.bridge.Snapshot()
+	if snap.Primary == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"activeClients": snap.ActiveClients,
+			"primaryKind":   "",
+			"page":          "",
+			"subPage":       "",
+			"openModals":    []string{},
+			"hasPlayground": false,
+			"primary":       nil,
+		})
+		return
+	}
+	openModals := snap.Primary.State.OpenModals
+	if openModals == nil {
+		openModals = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"activeClients": snap.ActiveClients,
+		"primaryKind":   snap.Primary.Kind,
+		"page":          snap.Primary.State.Page,
+		"subPage":       snap.Primary.State.SubPage,
+		"openModals":    openModals,
+		"hasPlayground": snap.Primary.State.HasPlayground,
+		"primary": map[string]any{
+			"kind":          snap.Primary.Kind,
+			"connectedAt":   snap.Primary.ConnectedAt,
+			"lastActiveAt":  snap.Primary.LastActiveAt,
+			"page":          snap.Primary.State.Page,
+			"subPage":       snap.Primary.State.SubPage,
+			"openModals":    openModals,
+			"hasPlayground": snap.Primary.State.HasPlayground,
+		},
+	})
 }
 
 func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
@@ -149,14 +216,17 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 
-	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
-	clientIDParam := strings.TrimSpace(r.URL.Query().Get("clientId"))
+	// 彻底禁止外部通过 query 参数伪造 clientId（防顶号 DoS）或 kind=webview（防抢占主控优先级）。
+	kind := domainui.ClientKindBrowser
+	if isWV, _ := r.Context().Value(authContextKey{}).(bool); isWV {
+		kind = domainui.ClientKindWebView
+	}
 	hasPG := r.URL.Query().Get("hasPlayground") == "true" || r.URL.Query().Get("hasPlayground") == "1"
 	page := strings.TrimSpace(r.URL.Query().Get("page"))
 	subPage := strings.TrimSpace(r.URL.Query().Get("subPage"))
 
 	clientID, ch, unsub := h.bridge.Subscribe(domainui.ClientInfo{
-		ClientID: clientIDParam,
+		ClientID: "", // 强制由服务端生成不可预测随机 ID
 		Kind:     kind,
 		State: domainui.UIState{
 			Page:          page,
@@ -167,9 +237,10 @@ func (h *Handler) handleEvents(w http.ResponseWriter, r *http.Request) {
 	})
 	defer unsub()
 
-	// 连接建立后立即下发服务端分配/确认的 clientId，供后续 ack 与 state 上报使用。
-	if err := writeSSEEvent(w, "connected", map[string]any{
+	// 连接建立后立即通过 ready 事件下发服务端分配的 clientId 与权威 kind。
+	if err := writeSSEEvent(w, "ready", map[string]any{
 		"clientId": clientID,
+		"kind":     kind,
 	}); err != nil {
 		return
 	}

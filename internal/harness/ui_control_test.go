@@ -64,13 +64,20 @@ func TestUIControl_ReadOnlyPolicyAndBlacklist(t *testing.T) {
 		t.Fatalf("expected monitor.requestInfo allowed in readOnly mode, got res=%v err=%v", res, apiErr)
 	}
 
-	// 3. readOnly=true 时拦截编辑/配置弹窗
+	// 3. readOnly=true 时拦截编辑/配置弹窗 open，但放行纯视图收起 close
 	_, apiErr = svc.UIModal(context.Background(), UIModalRequest{
 		Action:  "open",
 		ModalID: "settings.pet",
 	})
 	if apiErr == nil || apiErr.Code != ErrCodeReadOnlyMode || apiErr.Status() != http.StatusForbidden {
-		t.Fatalf("expected 403 READ_ONLY_MODE for settings.pet in readOnly mode, got %v", apiErr)
+		t.Fatalf("expected 403 READ_ONLY_MODE for settings.pet open in readOnly mode, got %v", apiErr)
+	}
+	resClose, apiErr := svc.UIModal(context.Background(), UIModalRequest{
+		Action:  "close",
+		ModalID: "settings.pet",
+	})
+	if apiErr != nil || resClose["ok"] != true {
+		t.Fatalf("expected settings.pet close allowed in readOnly mode, got res=%v err=%v", resClose, apiErr)
 	}
 
 	// 4. 绝对禁止的安全黑名单目标返回 403 UI_FORBIDDEN_TARGET

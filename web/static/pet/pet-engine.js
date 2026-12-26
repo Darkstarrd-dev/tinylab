@@ -611,6 +611,10 @@
     }
 
     function onPointerDown(e) {
+      if (e.button === 2) {
+        clearClickTimer();
+        return;
+      }
       if (e.button !== 0 || activePointer !== null) return;
       activePointer = e.pointerId;
       var pt = pointOf(e);
@@ -649,6 +653,9 @@
     }
 
     function endDrag(e) {
+      if (e && e.type === 'pointercancel') {
+        clearClickTimer();
+      }
       if (e.pointerId !== activePointer) return;
       var didMove = dragMoved;
       activePointer = null;
@@ -694,9 +701,21 @@
       }
     }
 
+    function onContextMenu() {
+      clearClickTimer();
+    }
+
+    function onWindowBlur() {
+      clearClickTimer();
+    }
+
     el.addEventListener('pointerdown', onPointerDown);
     el.addEventListener('pointermove', onPointerMove);
     el.addEventListener('pointerup', endDrag);
+    el.addEventListener('contextmenu', onContextMenu);
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('blur', onWindowBlur);
+    }
     el.addEventListener('pointercancel', endDrag);
     el.addEventListener('lostpointercapture', endDrag);
     el.addEventListener('pointerenter', onPointerEnter);
@@ -707,6 +726,10 @@
       destroy: function() {
         clearClickTimer();
         el.removeEventListener('pointerdown', onPointerDown);
+        el.removeEventListener('contextmenu', onContextMenu);
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('blur', onWindowBlur);
+        }
         el.removeEventListener('pointermove', onPointerMove);
         el.removeEventListener('pointerup', endDrag);
         el.removeEventListener('pointercancel', endDrag);

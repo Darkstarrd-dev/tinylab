@@ -121,6 +121,7 @@ var (
 	procPetDispatchMessageW    = petUser32.NewProc("DispatchMessageW")
 	procPetShowWindow          = petUser32.NewProc("ShowWindow")
 	procPetIsWindowVisible     = petUser32.NewProc("IsWindowVisible")
+	procPetIsIconic            = petUser32.NewProc("IsIconic")
 	procPetGetWindowRect       = petUser32.NewProc("GetWindowRect")
 	procPetClientToScreen      = petUser32.NewProc("ClientToScreen")
 	procPetGetCursorPos        = petUser32.NewProc("GetCursorPos")
@@ -597,14 +598,31 @@ func (m *petWindowManager) toggleChatWithConsole() {
 	}
 	defer m.chatBusy.Store(false)
 
-	// 先唤醒/前置主控制台窗口，然后经内部 uibridge 指令切换对话 Modal。
-	wakeConsoleWindow(m.hctx)
+	// 先探测现有活跃客户端：
+	// - 若已有活跃 browser 客户端且无 WebView2 主控制台窗口，直接派发不拉起多余 WebView2 窗口；
+	// - 若已有 WebView2 控制台窗口，置前并派发；
+	// - 仅当无任何活跃客户端时才唤醒主窗。
+	snap := m.hctx.UIBridge.Snapshot()
+	hasWV := hasAnyWebview()
+	wakeIfClosed := false
+	targetIsWebView := false
+	if hasWV {
+		wakeConsoleWindow(m.hctx)
+		targetIsWebView = true
+	} else if snap.ActiveClients > 0 && snap.Primary != nil && snap.Primary.Kind == uibridge.ClientKindBrowser {
+		// 直接向现有浏览器客户端派发
+		targetIsWebView = false
+	} else {
+		wakeConsoleWindow(m.hctx)
+		wakeIfClosed = true
+		targetIsWebView = true
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ack, err := m.hctx.UIBridge.Dispatch(ctx, uibridge.Command{
 		Type:         "internal.pet_chat.toggle",
-		WakeIfClosed: true,
+		WakeIfClosed: wakeIfClosed,
 	})
 	if err != nil {
 		if m.hctx.Logger != nil {
@@ -616,7 +634,11 @@ func (m *petWindowManager) toggleChatWithConsole() {
 		return
 	}
 	chatOpen, _ := ack.Data["chatOpen"].(bool)
-	if !chatOpen {
+	if !chatOpen || !targetIsWebView {
+		return
+	}
+	// 确认回执来源确为主控制台 WebView2 客户端
+	if cur := m.hctx.UIBridge.Snapshot(); cur.Primary == nil || cur.Primary.Kind != uibridge.ClientKindWebView {
 		return
 	}
 	rawRect, ok := ack.Data["dialogRect"].(map[string]any)
@@ -671,6 +693,10 @@ func (w *standalonePetWindow) movePetToConsoleDialogCorner(rectFromJS pet.Rect, 
 	if consoleHWND == 0 {
 		return
 	}
+	// 主控制台最小化时不移动独立宠物小窗，避免跳到无效离屏坐标 (-32000, -32000)。
+	if iconic, _, _ := procPetIsIconic.Call(consoleHWND); iconic != 0 {
+		return
+	}
 
 	var origin tagPOINT
 	if ret, _, _ := procPetClientToScreen.Call(consoleHWND, uintptr(unsafe.Pointer(&origin))); ret == 0 {
@@ -693,7 +719,25 @@ func (w *standalonePetWindow) movePetToConsoleDialogCorner(rectFromJS pet.Rect, 
 	}
 	workAreas, _ := enumerateMonitorWorkAreas()
 	physSize := physicalWindowSize(*w.spriteCSS, scale)
-	target, _ := pet.PickChatCornerBounds(screenDlg, physSize, workAreas, rand.Float64)
+	target, corner := pet.PickChatCornerBounds(screenDlg, physSize, workAreas, rand.Float64)
+
+	// 跨屏 DPI 复核：若目标停靠点落在不同 DPI 显示器上，按目标中心点 DPI 重算物理尺寸与同角停靠矩形。
+	targetScale := dpiScaleForPoint(tagPOINT{
+		X: int32(target.X + target.Width/2),
+		Y: int32(target.Y + target.Height/2),
+	})
+	if targetScale > 0 && math.Abs(targetScale-scale) > 0.01 {
+		physSize = physicalWindowSize(*w.spriteCSS, targetScale)
+		cornerRng := func() float64 {
+			for i, name := range pet.ChatCornerNames {
+				if name == corner {
+					return (float64(i) + 0.5) / float64(len(pet.ChatCornerNames))
+				}
+			}
+			return 0
+		}
+		target, _ = pet.PickChatCornerBounds(screenDlg, physSize, workAreas, cornerRng)
+	}
 
 	a := pet.WindowAnchorOf(target)
 	w.anchor = &a

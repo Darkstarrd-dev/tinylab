@@ -184,4 +184,79 @@ test('internal.pet_chat.toggle toggles chat modal and returns dialogRect+dpr whi
   );
   assert.equal(rClose.ok, true);
   assert.equal(rClose.data.chatOpen, false);
+
+  // 审批层可见时同样必须拒绝 internal.pet_chat.toggle 与 navigate
+  const rAprToggle = await bridge.executeCommand(
+    { id: 'c33', type: 'internal.pet_chat.toggle' },
+    win,
+    makeMockDoc(['harness-approval-layer'])
+  );
+  assert.equal(rAprToggle.ok, false);
+  assert.equal(rAprToggle.errorCode, 'UI_FORBIDDEN_TARGET');
+
+  const rAprNav = await bridge.executeCommand(
+    { id: 'c34', type: 'navigate', target: 'monitor' },
+    { currentPage: 'combos', navigateTo() { throw new Error('must not navigate'); } },
+    makeMockDoc(['harness-approval-layer'])
+  );
+  assert.equal(rAprNav.ok, false);
+  assert.equal(rAprNav.errorCode, 'UI_FORBIDDEN_TARGET');
+});
+
+test('prototype keys and malicious storyTab selector injection are blocked', async () => {
+  let approveClicked = false;
+  let navCalled = false;
+  const win = {
+    currentPage: 'monitor',
+    navigateTo() { navCalled = true; },
+  };
+  const doc = {
+    getElementById() { return null; },
+    querySelector() {
+      throw new Error('querySelector must never be used with dynamic storyTab');
+    },
+    querySelectorAll() {
+      return [
+        {
+          id: 'harness-approval-approve',
+          getAttribute() { return 'home'; },
+          click() { approveClicked = true; },
+        },
+      ];
+    },
+  };
+
+  for (const protoKey of ['constructor', 'toString', '__proto__', 'valueOf']) {
+    const rNav = await bridge.executeCommand({ id: 'p1', type: 'navigate', target: protoKey }, win, doc);
+    assert.equal(rNav.ok, false);
+    assert.equal(rNav.errorCode, 'UI_TARGET_UNAVAILABLE');
+
+    const rMod = await bridge.executeCommand({ id: 'p2', type: 'modal', action: 'open', target: protoKey }, win, doc);
+    assert.equal(rMod.ok, false);
+    assert.equal(rMod.errorCode, 'UI_TARGET_UNAVAILABLE');
+  }
+
+  // 恶意 storyTab 注入企图点击审批按钮 -> 必须被拦截
+  const rInj = await bridge.executeCommand(
+    {
+      id: 'p3',
+      type: 'navigate',
+      target: 'utility',
+      params: { subPage: 'storyMaker', storyTab: '"], #harness-approval-approve, [x="' },
+    },
+    win,
+    doc
+  );
+  assert.equal(rInj.ok, false);
+  assert.equal(rInj.errorCode, 'UI_FORBIDDEN_TARGET');
+  assert.equal(approveClicked, false);
+  assert.equal(navCalled, false);
+
+  // buildAuthHeaders 应携带 WebView2 X-UI-Approval-Token
+  const headers = bridge.buildAuthHeaders({
+    __getCsrfToken: () => 'csrf-1',
+    __tinylabApprovalToken: 'wv-tok-1',
+  });
+  assert.equal(headers['X-CSRF-Token'], 'csrf-1');
+  assert.equal(headers['X-UI-Approval-Token'], 'wv-tok-1');
 });

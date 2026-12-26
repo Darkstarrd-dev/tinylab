@@ -524,7 +524,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		})
 	}
 	approvalsHandler := approvals.NewHandler(rt.approvalBroker)
-	uiBridgeHandler := uibridgeapi.NewHandler(rt.uiBridge)
+	uiBridgeHandler := uibridgeapi.NewHandler(rt.uiBridge, rt.approvalBroker)
 	petHandler := petapi.NewHandler(apiDeps, rt.petService)
 
 	rt.assistantHandler.SetDeps(apiDeps)
