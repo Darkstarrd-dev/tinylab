@@ -159,12 +159,13 @@ type LLMFunctionCall struct {
 
 // LLMMessage is one message in the conversation sent to / received from the LLM.
 type LLMMessage struct {
-	Role       string        `json:"role"` // system | user | assistant | tool
-	Content    string        `json:"content"`
-	Reasoning  string        `json:"reasoning,omitempty"`
-	ToolCalls  []LLMToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string        `json:"tool_call_id,omitempty"`
-	Name       string        `json:"name,omitempty"`
+	Role        string            `json:"role"` // system | user | assistant | tool
+	Content     string            `json:"content"`
+	Reasoning   string            `json:"reasoning,omitempty"`
+	Attachments []MediaAttachment `json:"attachments,omitempty"`
+	ToolCalls   []LLMToolCall     `json:"tool_calls,omitempty"`
+	ToolCallID  string            `json:"tool_call_id,omitempty"`
+	Name        string            `json:"name,omitempty"`
 }
 
 // MarshalJSON ensures OpenAI tool-calling wire compatibility:
@@ -232,6 +233,7 @@ type EventType string
 
 const (
 	EventRunStart         EventType = "run_start"
+	EventUserMessage      EventType = "user_message"
 	EventStepStart        EventType = "step_start"
 	EventThinkingDelta    EventType = "thinking_delta"
 	EventTextDelta        EventType = "text_delta"
@@ -257,12 +259,15 @@ type Event struct {
 
 // RunRequest starts one user turn inside an assistant session.
 type RunRequest struct {
-	SessionID string `json:"sessionId,omitempty"`
-	Model     string `json:"model"`
-	Message   string `json:"message"`
-	Strategy  string `json:"strategy,omitempty"` // optional override: hybrid | full | progressive
-	Policy    string `json:"policy,omitempty"`   // optional override: tiered | auto | read-only
-	MaxSteps  int    `json:"maxSteps,omitempty"`
+	SessionID string                 `json:"sessionId,omitempty"`
+	Model     string                 `json:"model"`
+	Message   string                 `json:"message"`
+	Images    []ImageAttachmentInput `json:"images,omitempty"`
+	Strategy  string                 `json:"strategy,omitempty"` // optional override: hybrid | full | progressive
+	Policy    string                 `json:"policy,omitempty"`   // optional override: tiered | auto | read-only
+	MaxSteps  int                    `json:"maxSteps,omitempty"`
+	// OwnerID 由服务端从 owner.Middleware 注入，禁止从客户端 JSON 读取。
+	OwnerID string `json:"-"`
 }
 
 // RunSummary summarizes a completed (or stopped/failed) assistant run.

@@ -541,18 +541,34 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		astReg.RegisterContextProvider(assistant.CatalogContextProvider{})
 
 		astCfg := rt.reg.Config().Assistant
-		var sessionStore assistant.SessionStore
+		var sessionStore *assistant.FileSessionStore
+		var mediaStore *assistant.MediaStore
 		if rt.configPath != "" {
+			cfgDir := filepath.Dir(rt.configPath)
 			sessionStore = assistant.NewFileSessionStore(
-				filepath.Join(filepath.Dir(rt.configPath), "assistant-sessions.json"),
+				filepath.Join(cfgDir, "assistant-sessions.json"),
 				assistant.DefaultMaxSessions,
 				rt.logger,
 			)
+			mediaStore = assistant.NewMediaStore(
+				filepath.Join(cfgDir, assistant.MediaDirName),
+				rt.logger,
+			)
+			// 绑定后立即执行一次孤儿媒体 GC，清理重启前遗留的无引用文件。
+			sessionStore.SetMediaStore(mediaStore)
+		}
+		llmClient := assistant.NewProxyLLMClient(rt.proxyHandler, "assistant")
+		llmClient.SetMediaStore(mediaStore, rt.logger)
+		var sessStoreIface assistant.SessionStore
+		if sessionStore != nil {
+			sessStoreIface = sessionStore
 		}
 		eng := assistant.NewEngine(assistant.EngineOptions{
 			Registry:        astReg,
-			LLM:             assistant.NewProxyLLMClient(rt.proxyHandler, "assistant"),
-			Sessions:        sessionStore,
+			LLM:             llmClient,
+			Sessions:        sessStoreIface,
+			Media:           mediaStore,
+			Logger:          rt.logger,
 			DefaultStrategy: assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),
 			DefaultPolicy:   assistant.ResolvePolicyEngine(astCfg.ApprovalPolicy),
 			MaxSteps:        astCfg.MaxSteps,
@@ -599,6 +615,12 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 				// (URL.Path never contains the query string, so a
 				// HasPrefix(...+"?") arm here would be dead code.)
 				if r.URL.Path == "/api/music/transcode" {
+					next.ServeHTTP(w, r)
+					return
+				}
+				// Assistant runs may carry up to 4 base64-encoded multimodal images;
+				// bypass the global 1 MiB cap and enforce 24 MiB inside startRun.
+				if r.Method == http.MethodPost && r.URL.Path == "/api/assistant/runs" {
 					next.ServeHTTP(w, r)
 					return
 				}

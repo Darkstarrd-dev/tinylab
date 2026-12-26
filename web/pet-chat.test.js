@@ -72,12 +72,16 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
 
   const zChat = getZ(chatCSS, /\.pet-chat-modal-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-modal-overlay');
   const zDocked = getZ(mainCSS, /\.pet-overlay-root\.pet-chat-docked\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-overlay-root.pet-chat-docked');
+  const zCaps = getZ(chatCSS, /\.pet-chat-caps-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-caps-overlay');
+  const zLightbox = getZ(chatCSS, /\.pet-chat-lightbox\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-lightbox');
   const zPicker = getZ(settingsCSS, /\.pet-model-picker-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-model-picker-overlay');
   const zLogin = getZ(settingsCSS, /\.login-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.login-overlay');
 
   assert.ok(zChat > 50, 'chat modal must sit above #modal-overlay (50)');
   assert.ok(zDocked > zChat, 'docked pet must sit above chat modal so double-click can close it');
-  assert.ok(zPicker > zDocked, 'model picker must sit above docked pet & chat modal');
+  assert.ok(zCaps > zDocked, 'caps overlay must sit above docked pet');
+  assert.ok(zLightbox > zCaps, 'lightbox must sit above chat modal, docked pet, and caps overlay');
+  assert.ok(zPicker > zLightbox, 'model picker must sit above lightbox');
   assert.ok(zPicker < zLogin, 'all pet overlays must stay strictly below #login-overlay (9999)');
 });
 
@@ -141,8 +145,12 @@ test('pet-chat is loaded in both index.html and index-nopg.html with zero Playgr
   const chatSrc = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
 
   for (const [name, html] of [['index.html', idx], ['index-nopg.html', nopg]]) {
+    assert.ok(html.includes('/vendor/pg-highlight-theme.css'), `${name} must load pg-highlight-theme.css`);
+    assert.ok(html.includes('/vendor/katex.min.css'), `${name} must load katex.min.css`);
+    assert.ok(html.includes('/md-render.js'), `${name} must load md-render.js`);
     assert.ok(html.includes('/pet/pet-chat.css'), `${name} must load pet-chat.css`);
     assert.ok(html.includes('/pet/pet-chat.js'), `${name} must load pet-chat.js`);
+    assert.ok(html.indexOf('/md-render.js') < html.indexOf('/pet/pet-chat.js'), `${name} must load md-render.js before pet-chat.js`);
     assert.ok(!html.includes('pg-assistant.js'), `${name} must not load pg-assistant.js`);
   }
   assert.ok(!/\bpgState\b|\bpgRender|\bpgIsAssistantMode\b/.test(chatSrc), 'pet-chat.js must not reference Playground globals');
@@ -208,4 +216,247 @@ test('pet-chat runSeq and loadSeq isolate stale abort/fetch callbacks', async ()
   reqA.resolve({ id: 'sess-A', messages: [{ role: 'user', content: 'from A' }] });
   await pA;
   assert.equal(st.sessionId, 'sess-B', 'stale session A load must not overwrite session B');
+});
+
+function loadRichPetChat(opts = {}) {
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, RegExp, URL, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  sb.self = sb;
+  vm.createContext(sb);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/core-util.js'), 'utf8'), sb, { filename: 'core-util.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/vendor/katex.min.js'), 'utf8'), sb, { filename: 'katex.min.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/vendor/marked.min.js'), 'utf8'), sb, { filename: 'marked.min.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/vendor/marked-katex-extension.umd.js'), 'utf8'), sb, { filename: 'marked-katex-extension.umd.js' });
+  if (!opts.omitDOMPurify) {
+    // 使用轻量但真实语义的 DOMPurify 测试替身（严格模拟禁止标签/属性移除，并保留 KaTeX 输出）
+    if (opts.useRealPurify !== false) {
+      sb.DOMPurify = {
+        hooks: [],
+        addHook(name, fn) { this.hooks.push({ name, fn }); },
+        sanitize(html, cfg) {
+          const forbidTags = new Set((cfg && cfg.FORBID_TAGS || []).map((t) => t.toLowerCase()));
+          let out = String(html || '');
+          forbidTags.forEach((tag) => {
+            out = out.replace(new RegExp('<' + tag + '\\b[^>]*>[\\s\\S]*?<\\/' + tag + '>', 'gi'), '');
+            out = out.replace(new RegExp('<' + tag + '\\b[^>]*\\/?>', 'gi'), '');
+          });
+          out = out.replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+          out = out.replace(/href\s*=\s*"\s*(?:javascript|data|vbscript):[^"]*"/gi, 'href="#"');
+          return out;
+        },
+      };
+    }
+  }
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/md-render.js'), 'utf8'), sb, { filename: 'md-render.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8'), sb, { filename: 'pet-chat.js' });
+  return sb;
+}
+
+test('md-render + pet-chat renders GFM tables, inline/display KaTeX, brackets, and blocks XSS', () => {
+  const sb = loadRichPetChat();
+  const chat = sb.PetChat;
+  const md = sb.TinyLabMarkdown;
+
+  // 1. GFM 表格
+  const tableHtml = chat.renderSafeMarkdown('| Col A | Col B |\n| --- | --- |\n| 1 | 2 |');
+  assert.ok(tableHtml.includes('<table>') && tableHtml.includes('<th>Col A</th>') && tableHtml.includes('<td>2</td>'), tableHtml);
+
+  // 2. 行内公式 $...$ 与块级 $$...$$ 与 \(...\) 与 \[...\]
+  const mathHtml = chat.renderSafeMarkdown('Inline $E=mc^2$ and \\(a+b\\)\n\n\\[\\frac{1}{2}\\]\n\n$$\nx^2 + y^2 = z^2\n$$');
+  assert.ok(mathHtml.includes('katex'), `expected KaTeX output: ${mathHtml}`);
+  assert.ok(mathHtml.includes('katex-display'), `expected KaTeX display output: ${mathHtml}`);
+
+  // 3. 代码围栏内的 \[...\] 不被改写
+  const bracketInCode = md.escapeBrackets('```tex\n\\[x+1\\]\n```\noutside \\[y+2\\]');
+  assert.ok(bracketInCode.includes('\\[x+1\\]'), 'math inside fenced code must stay untouched');
+  assert.ok(bracketInCode.includes('$$y+2$$'), 'math outside fenced code must be converted');
+
+  // 4. XSS 防护：raw HTML / script / img onerror / javascript: / data: / foreignObject / 外链图片
+  assert.equal(md.safeHref('javascript:alert(1)'), '#');
+  assert.equal(md.safeHref('java\tscript:alert(1)'), '#');
+  assert.equal(md.safeHref('data:text/html,<script>alert(1)</script>'), '#');
+  assert.equal(md.safeHref('vbscript:msgbox(1)'), '#');
+  assert.equal(md.safeHref('https://example.com/ok'), 'https://example.com/ok');
+
+  // 分开渲染每类向量，避免 CommonMark 将 <script> 后的行吞入同一 HTML block
+  const xssScript = chat.renderSafeMarkdown('<script>alert(1)</script>');
+  assert.ok(!xssScript.includes('<script'), `script tag leaked: ${xssScript}`);
+  assert.ok(xssScript.includes('&lt;script&gt;'), `script should be escaped: ${xssScript}`);
+
+  const xssImgErr = chat.renderSafeMarkdown('<img src=x onerror=alert(1)>');
+  assert.ok(!xssImgErr.includes('<img'), `raw img tag leaked: ${xssImgErr}`);
+
+  const xssSvg = chat.renderSafeMarkdown('<svg onload=alert(1)><foreignObject>boom</foreignObject></svg>');
+  assert.ok(!xssSvg.includes('<svg') && !xssSvg.includes('<foreignObject'), `raw svg/foreignObject leaked: ${xssSvg}`);
+
+  const xssJsLink = chat.renderSafeMarkdown('[bad](javascript:alert(1))');
+  assert.ok(xssJsLink.includes('href="#"') && !xssJsLink.includes('javascript:'), `javascript: link leaked: ${xssJsLink}`);
+
+  const xssDataLink = chat.renderSafeMarkdown('[bad2](data:text/html,hi)');
+  assert.ok(xssDataLink.includes('href="#"') && !xssDataLink.includes('data:text/html'), `data: link leaked: ${xssDataLink}`);
+
+  const extImg = chat.renderSafeMarkdown('![ext](https://evil.example/probe.png)');
+  assert.ok(!/<img[^>]+src="https:\/\/evil\.example/i.test(extImg), `external img tag must not render: ${extImg}`);
+
+  const mediaImg = chat.renderSafeMarkdown('![ok](/api/assistant/media/11111111-1111-4111-8111-111111111111)');
+  assert.ok(mediaImg.includes('<img src="/api/assistant/media/11111111-1111-4111-8111-111111111111"'), `same-origin media img should render: ${mediaImg}`);
+
+  // 5. 无 DOMPurify 时必须安全降级，严禁返回未清洗 marked HTML
+  const sbNoPurify = loadRichPetChat({ omitDOMPurify: true });
+  const fallback = sbNoPurify.TinyLabMarkdown.render('<script>alert(1)</script> **safe** `x`');
+  assert.ok(!fallback.includes('<script'), `must escape script without DOMPurify: ${fallback}`);
+  assert.ok(fallback.includes('&lt;script&gt;'), `must return escaped fallback: ${fallback}`);
+  assert.ok(fallback.includes('<strong>safe</strong>'), fallback);
+});
+
+test('md-render highlightAndDecorate wraps code blocks with copy button and tables with scroll container idempotently', () => {
+  const sb = loadRichPetChat();
+  const makeEl = (tag) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      children: [],
+      parentNode: null,
+      attrs: {},
+      innerHTML: '',
+      textContent: '',
+      classList: {
+        contains: (c) => el.className.split(/\s+/).includes(c),
+        add: (c) => { if (!el.classList.contains(c)) el.className = (el.className + ' ' + c).trim(); },
+      },
+      setAttribute: (k, v) => { el.attrs[k] = String(v); },
+      getAttribute: (k) => el.attrs[k] || '',
+      appendChild: (child) => {
+        if (child.parentNode && child.parentNode.children) {
+          const idx = child.parentNode.children.indexOf(child);
+          if (idx >= 0) child.parentNode.children.splice(idx, 1);
+        }
+        child.parentNode = el;
+        el.children.push(child);
+      },
+      insertBefore: (child, ref) => {
+        child.parentNode = el;
+        const idx = el.children.indexOf(ref);
+        if (idx >= 0) el.children.splice(idx, 0, child);
+        else el.children.push(child);
+      },
+      querySelector: (sel) => (sel === 'code' ? el.children.find((c) => c.tagName === 'CODE') || null : null),
+    };
+    return el;
+  };
+  const root = makeEl('div');
+  const pre = makeEl('pre');
+  const code = makeEl('code');
+  code.className = 'language-js';
+  code.textContent = 'const x = 1;';
+  code.innerHTML = 'const x = 1;';
+  pre.appendChild(code);
+  const table = makeEl('table');
+  root.appendChild(pre);
+  root.appendChild(table);
+
+  let hlCalls = 0;
+  const mockDoc = { createElement: makeEl };
+  root.ownerDocument = mockDoc;
+  root.querySelectorAll = (sel) => {
+    if (sel === 'pre') return [pre];
+    if (sel === 'table') return [table];
+    return [];
+  };
+  const mockHljs = { highlightElement: (el) => { hlCalls++; el.innerHTML = '<span>' + el.textContent + '</span>'; } };
+
+  sb.TinyLabMarkdown.highlightAndDecorate(root, { hljs: mockHljs, copyLabel: 'Copy' });
+  assert.equal(pre.parentNode.className, 'tl-code-block');
+  assert.equal(pre.parentNode.children[1].className, 'tl-code-copy');
+  assert.equal(table.parentNode.className, 'tl-table-wrap');
+  assert.equal(hlCalls, 1);
+
+  // 二次调用必须幂等且命中 LRU 缓存不重复高亮
+  sb.TinyLabMarkdown.highlightAndDecorate(root, { hljs: mockHljs, copyLabel: 'Copy' });
+  assert.equal(pre.parentNode.parentNode, root, 'must not double-wrap code block');
+  assert.equal(table.parentNode.parentNode, root, 'must not double-wrap table');
+  assert.equal(hlCalls, 1, 'identical code must hit FNV-1a LRU cache');
+});
+
+test('pet-chat image paste, limits, SVG rejection, image-only send, history attachments, vision hint, and lightbox Esc priority', async () => {
+  const fetchQueue = [];
+  const toasts = [];
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    AbortController: class { constructor() { this.signal = {}; } abort() {} },
+    toast: (msg, level) => toasts.push({ msg, level }),
+    fetch: (url, opts) => new Promise((resolve, reject) => { fetchQueue.push({ url, opts, resolve, reject }); }),
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.configuredModel = 'text/only';
+  st.models = [{ id: 'text/only', capabilities: ['chat'] }];
+
+  const pngUrl = 'data:image/png;base64,iVBORw0KGgo=';
+  // 1. 纯文本粘贴不拦截
+  let prevented = false;
+  const txtPaste = chat.handlePasteEvent({
+    clipboardData: { items: [{ kind: 'string', type: 'text/plain' }] },
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(txtPaste, false);
+  assert.equal(prevented, false);
+
+  // 2. 拒绝 SVG
+  const svgRes = chat.addPendingImageData({ dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=', name: 'evil.svg' });
+  assert.equal(svgRes.ok, false);
+  assert.equal(svgRes.reason, 'mime');
+
+  // 3. 最多 4 张 + 删除
+  for (let i = 0; i < 4; i++) {
+    assert.equal(chat.addPendingImageData({ dataUrl: pngUrl, name: `p${i}.png` }).ok, true);
+  }
+  const fifth = chat.addPendingImageData({ dataUrl: pngUrl, name: 'p4.png' });
+  assert.equal(fifth.ok, false);
+  assert.equal(fifth.reason, 'limit');
+  assert.equal(chat.isModelMissingVision('text/only'), true);
+  chat.removePendingImage(0);
+  assert.equal(st.pendingImages.length, 3);
+
+  // 4. 纯图片无文字发送，且请求体带 images
+  chat.sendMessage('');
+  const sent = fetchQueue.shift();
+  const body = JSON.parse(sent.opts.body);
+  assert.equal(body.message, '');
+  assert.equal(body.images.length, 3);
+  assert.equal(st.messages[0].attachments.length, 3);
+
+  // 5. 失败保留草稿
+  sent.resolve({ ok: false, status: 400, text: async () => '{"error":"vision not supported"}' });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(st.pendingImages.length, 3, 'failed send must retain pending images draft');
+
+  // 6. 历史多模态消息水合（含附件与 snake_case tool_calls）
+  const hydrated = chat.hydrateMessages([
+    { role: 'user', content: '', attachments: [{ mediaId: '11111111-1111-4111-8111-111111111111', mimeType: 'image/png', sizeBytes: 120 }] },
+    { role: 'assistant', content: 'seen', tool_calls: [{ id: 'c1', function: { name: 'ui_navigate', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: '{"ok":true}' },
+  ]);
+  assert.equal(hydrated[0].attachments.length, 1);
+  assert.equal(hydrated[1].steps[0].name, 'ui_navigate');
+
+  // 7. Escape 优先关闭灯箱而非关闭对话 Modal
+  st.open = true;
+  let cleaned = false;
+  st.lightbox = { parentNode: { removeChild: () => {} }, __cleanup: () => { cleaned = true; } };
+  const escEv = { key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} };
+  assert.equal(chat.handleGlobalEscape(escEv), true);
+  assert.equal(st.lightbox, null, 'Escape must close lightbox first');
+  assert.equal(cleaned, true);
+  assert.equal(st.open, true, 'chat modal must remain open when Escape closes lightbox');
 });

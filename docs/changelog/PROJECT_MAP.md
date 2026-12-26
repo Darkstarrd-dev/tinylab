@@ -1,3 +1,11 @@
+## 2026-12-27 — Desktop Pet 富文本渲染与多模态图片交流
+
+- 新增共享渲染层 `web/static/md-render.js`（`window.TinyLabMarkdown`），抽取并加固 `marked` + `marked-katex-extension` + `KaTeX` + `highlight.js` + `DOMPurify` 管线（禁用 raw HTML、严格 `http/https` `safeHref`、仅放行同源 `/api/assistant/media/` 图片、无 `DOMPurify` 安全降级、FNV-1a+LRU 代码高亮缓存与 `.tl-code-block`/`.tl-table-wrap` 幂等包装）；`web/static/index-nopg.html` 补齐 `pg-highlight-theme.css`/`katex.min.css`，双变体在 `pet-chat.js` 前加载 `/md-render.js`，`internal/feature/feature.go` 登记 `md-render.js`。
+- 新增 `internal/assistant/media.go`（`MediaStore` 四重校验、UUID v4 外置原子落盘 `{configDir}/assistant-media`、`inFlight` 预占并发安全 GC）及 `media_test.go`；扩展 `types.go`/`session.go`/`llm_proxy.go`/`engine.go` 支持纯图片消息、`"[Image]"` 摘要、`StoredMessage` 落盘与 `SessionDetail` 解耦 `LLMMessage.MarshalJSON`、`EventUserMessage`、`ProxyLLMClient` 多模态 `image_url` 水合与缺失降级。
+- `internal/api/router.go` 豁免 `POST /api/assistant/runs` 的全局 1 MiB 限流并装配 `MediaStore`；`internal/api/assistant/{handler,register}.go` 施加 24 MiB `MaxBytesReader`（超限返回 413）、新增 `GET /api/assistant/media/{mediaId}`（UUID v4 校验、防跨 owner IDOR、`nosniff`+`CSP sandbox`）与会话跨 owner 404 检查。
+- 升级 `web/static/pet/pet-chat.{js,css}` 与 `web/static/i18n.js`：接入 `TinyLabMarkdown`、流式局部增量更新与滚底保护、支持 `Ctrl+V` 粘贴/拖拽/选图、离屏缩放压缩、4 张预览条、非视觉模型软提示、失败保留草稿、独立灯箱（`z-index: 9460`，`Esc` 优先关闭灯箱）。
+- 新增/扩展 `internal/assistant/media_test.go`、`internal/api/assistant/media_api_test.go` 与 `web/pet-chat.test.js`。
+
 ## 2026-12-26 — Desktop Pet 动画循环修复
 
 - 修复 `web/static/pet/pet-engine.js`：默认忽略 `prefers-reduced-motion`（对齐 `style.css`；显式 `respectReducedMotion: true` 开启）、改为实时 `isDocVisible()` 并监听 `visibilitychange`/`focus`/`pageshow`、`destroy()` 完整清理、L3 参数未变时保持 `rAF` 不重置 `lastFrameAt`、L2 `keyId` 纳入清洗并附加短哈希防碰撞的 `animName`。

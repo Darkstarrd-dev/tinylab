@@ -3,12 +3,15 @@ package assistant
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/tinylab/tinylab/internal/console"
 )
 
 // ChatProxyHandler is the narrow in-process proxy surface required to invoke
@@ -23,6 +26,8 @@ type ChatProxyHandler interface {
 type ProxyLLMClient struct {
 	proxy  ChatProxyHandler
 	source string
+	media  *MediaStore
+	logger *console.Logger
 }
 
 // NewProxyLLMClient creates an in-process ProxyLLMClient. source defaults to
@@ -32,6 +37,66 @@ func NewProxyLLMClient(proxy ChatProxyHandler, source string) *ProxyLLMClient {
 		source = "playground"
 	}
 	return &ProxyLLMClient{proxy: proxy, source: source}
+}
+
+// SetMediaStore 绑定用于多模态消息水合的 MediaStore 与可选告警日志器。
+func (c *ProxyLLMClient) SetMediaStore(media *MediaStore, logger *console.Logger) {
+	c.media = media
+	c.logger = logger
+}
+
+// buildWireMessages 将内部 LLMMessage 序列化为 OpenAI 兼容消息数组；
+// 对含 Attachments 的 user 消息从 MediaStore 读取图片并水合为标准 image_url data URL 数组。
+// 若历史媒体文件缺失/读取失败，跳过该损坏附件并记录轻量告警，确保对话不崩溃。
+func buildWireMessages(msgs []LLMMessage, media *MediaStore, warnFn func(string, ...any)) []any {
+	out := make([]any, 0, len(msgs))
+	for _, m := range msgs {
+		if m.Role != "user" || len(m.Attachments) == 0 {
+			out = append(out, m)
+			continue
+		}
+		parts := make([]map[string]any, 0, len(m.Attachments)+1)
+		if m.Content != "" {
+			parts = append(parts, map[string]any{
+				"type": "text",
+				"text": m.Content,
+			})
+		}
+		for _, att := range m.Attachments {
+			if media == nil {
+				if warnFn != nil {
+					warnFn("assistant llm: media store unavailable, skipping attachment %s", att.MediaID)
+				}
+				continue
+			}
+			raw, err := media.LoadBytes(att.MediaID, att.MimeType)
+			if err != nil {
+				if warnFn != nil {
+					warnFn("assistant llm: failed to load attachment %s (%s): %v", att.MediaID, att.MimeType, err)
+				}
+				continue
+			}
+			dataURL := "data:" + att.MimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
+			parts = append(parts, map[string]any{
+				"type": "image_url",
+				"image_url": map[string]any{
+					"url": dataURL,
+				},
+			})
+		}
+		if len(parts) == 0 {
+			out = append(out, map[string]any{
+				"role":    "user",
+				"content": "[Image unavailable]",
+			})
+			continue
+		}
+		out = append(out, map[string]any{
+			"role":    "user",
+			"content": parts,
+		})
+	}
+	return out
 }
 
 type streamRW struct {
@@ -111,9 +176,13 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 		return nil, fmt.Errorf("model is required")
 	}
 
+	var warnFn func(string, ...any)
+	if c.logger != nil {
+		warnFn = c.logger.Warn
+	}
 	payload := map[string]any{
 		"model":    req.Model,
-		"messages": req.Messages,
+		"messages": buildWireMessages(req.Messages, c.media, warnFn),
 		"stream":   true,
 	}
 	if len(req.Tools) > 0 {

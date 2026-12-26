@@ -18,6 +18,14 @@
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function (root) {
   'use strict';
 
+  var ALLOWED_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+  var MAX_PENDING_IMAGES = 4;
+  var MAX_EDGE_PX = 2048;
+  var COMPRESS_TRIGGER_BYTES = 2 * 1024 * 1024;
+  var MAX_GIF_BYTES = 4 * 1024 * 1024;
+  var MAX_DECODED_IMAGE_BYTES = 5 * 1024 * 1024;
+  var MEDIA_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
   var state = {
     open: false,
     sidebarOpen: true,
@@ -30,6 +38,7 @@
     capabilities: null,
     activeDomains: [],
     messages: [],
+    pendingImages: [],
     running: false,
     activeRunId: '',
     abortCtrl: null,
@@ -38,6 +47,8 @@
     renderTimer: null,
     uiChangedHint: '',
     capsOverlay: null,
+    lightbox: null,
+    lightboxState: { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0, baseTx: 0, baseTy: 0 },
     listeners: { open: [], close: [] },
   };
 
@@ -66,10 +77,57 @@
 
   function escAttr(str) { return esc(str); }
 
-  // 严格防 XSS 安全轻量 Markdown 渲染：
-  // 先归一化 \r\n，使用唯一随机哨兵分别保护 fenced code 与 inline code（防止内部 **text** 被误加粗），
-  // 全量转义 HTML 后再安全恢复占位符。
-  function renderSafeMarkdown(text) {
+  function isAllowedImageMime(mime) {
+    return ALLOWED_IMAGE_MIMES.indexOf(String(mime || '').toLowerCase().trim()) >= 0;
+  }
+
+  function formatBytes(bytes) {
+    var n = Number(bytes) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    return (n / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function shortMimeLabel(mime) {
+    var m = String(mime || '').toLowerCase();
+    if (m === 'image/png') return 'PNG';
+    if (m === 'image/jpeg') return 'JPG';
+    if (m === 'image/webp') return 'WEBP';
+    if (m === 'image/gif') return 'GIF';
+    return 'IMG';
+  }
+
+  function estimateDataURLBytes(dataUrl) {
+    var s = String(dataUrl || '');
+    var idx = s.indexOf(';base64,');
+    if (idx < 0) return 0;
+    var payload = s.slice(idx + 8).replace(/[\r\n\t ]+/g, '');
+    var pad = 0;
+    if (payload.endsWith('==')) pad = 2;
+    else if (payload.endsWith('=')) pad = 1;
+    return Math.max(0, Math.floor((payload.length * 3) / 4) - pad);
+  }
+
+  function parseDataURLMime(dataUrl) {
+    var m = /^data:([^;,]+);base64,/i.exec(String(dataUrl || ''));
+    return m ? m[1].toLowerCase().trim() : '';
+  }
+
+  function safeAttachmentSrc(att) {
+    if (!att || typeof att !== 'object') return '';
+    if (att.dataUrl && /^data:image\/(png|jpeg|webp|gif);base64,/i.test(String(att.dataUrl))) {
+      return String(att.dataUrl);
+    }
+    if (att.mediaId && MEDIA_UUID_RE.test(String(att.mediaId))) {
+      return '/api/assistant/media/' + String(att.mediaId);
+    }
+    return '';
+  }
+
+  // 严格防 XSS 基础 Markdown 渲染兜底：
+  // 优先委托共享渲染层 TinyLabMarkdown（完整 GFM 表格 / KaTeX 公式 / 代码高亮 / DOMPurify 清洗）；
+  // 未加载时无缝回退既有哨兵转义渲染。
+  function fallbackSafeMarkdown(text) {
     var raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
     if (!raw) return '';
     var sentinel = '\u0000PETMD_' + Math.random().toString(36).slice(2) + '_';
@@ -98,6 +156,22 @@
       return blocks[Number(i)] || '';
     });
     return escaped;
+  }
+
+  function renderSafeMarkdown(text) {
+    if (root && root.TinyLabMarkdown && typeof root.TinyLabMarkdown.render === 'function') {
+      return root.TinyLabMarkdown.render(text);
+    }
+    return fallbackSafeMarkdown(text);
+  }
+
+  function decorateRichContent(container) {
+    if (!container) return;
+    if (root && root.TinyLabMarkdown && typeof root.TinyLabMarkdown.highlightAndDecorate === 'function') {
+      root.TinyLabMarkdown.highlightAndDecorate(container, {
+        copyLabel: tr('petChatCopyCode', 'Copy'),
+      });
+    }
   }
 
   function defaultGet(path) {
@@ -145,11 +219,32 @@
     return { model: preferred, source: preferred ? 'configured' : 'none', invalidConfigured: false };
   }
 
+  // 检测当前模型是否在 /api/models 声明了非空 capabilities 且不含 "vision"
+  function isModelMissingVision(modelId) {
+    if (!modelId || !Array.isArray(state.models) || !state.models.length) return false;
+    var found = null;
+    for (var i = 0; i < state.models.length; i++) {
+      var m = state.models[i];
+      if (!m) continue;
+      var id = m.id || m.name || m.model || '';
+      if (id === modelId) {
+        found = m;
+        break;
+      }
+    }
+    if (!found || !Array.isArray(found.capabilities) || found.capabilities.length === 0) return false;
+    for (var j = 0; j < found.capabilities.length; j++) {
+      if (String(found.capabilities[j] || '').toLowerCase() === 'vision') return false;
+    }
+    return true;
+  }
+
   function onPetConfigUpdate(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
     state.configuredModel = typeof cfg.model === 'string' ? cfg.model.trim() : '';
     updateHeaderUI();
     updateNoModelBar();
+    updateVisionHintBar();
   }
 
   function ensureOverlayDOM() {
@@ -198,13 +293,22 @@
             '<button type="button" class="btn btn-sm" id="pet-chat-nomodel-prov">' + esc(tr('providers', 'Providers')) + '</button>' +
           '</div>' +
         '</div>' +
-        '<div class="pet-chat-footer">' +
+        '<div class="pet-chat-footer" id="pet-chat-footer">' +
+          '<div class="pet-chat-vision-hint" id="pet-chat-vision-hint" hidden>' +
+            esc(tr('petChatVisionHint', 'The selected model may not declare vision capability. You can still send or switch to a multimodal model.')) +
+          '</div>' +
+          '<div class="pet-chat-input-thumbs" id="pet-chat-input-thumbs" hidden></div>' +
+          '<div class="pet-chat-drop-hint">' + esc(tr('petChatDropImageHint', 'Drop images here to attach (PNG/JPG/WEBP/GIF, max 4)')) + '</div>' +
           '<div class="pet-chat-input-row">' +
+            '<input type="file" id="pet-chat-image-input" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>' +
+            '<button type="button" class="pet-chat-icon-btn pet-chat-attach-btn" id="pet-chat-attach-btn" title="' + escAttr(tr('petChatAttachImage', 'Attach image (or Ctrl+V paste)')) + '" aria-label="' + escAttr(tr('petChatAttachImage', 'Attach image')) + '">' +
+              '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>' +
+            '</button>' +
             '<textarea class="pet-chat-input" id="pet-chat-input" rows="1" placeholder="' + escAttr(tr('petChatPlaceholder', 'Ask TinyLab Assistant to inspect, navigate, or operate...')) + '"></textarea>' +
             '<button type="button" class="btn btn-primary pet-chat-send-btn" id="pet-chat-send-btn">' + esc(tr('petChatSend', 'Send')) + '</button>' +
           '</div>' +
           '<div class="pet-chat-footer-hint">' +
-            '<span id="pet-chat-status-text">' + esc(tr('petChatDoubleClickHint', 'Double-click pet to toggle chat · Enter to send · Shift+Enter for newline')) + '</span>' +
+            '<span id="pet-chat-status-text">' + esc(tr('petChatDoubleClickHint', 'Double-click pet to toggle chat · Enter to send · Shift+Enter for newline · Ctrl+V to paste image')) + '</span>' +
             '<span id="pet-chat-session-hint"></span>' +
           '</div>' +
         '</div>' +
@@ -214,6 +318,396 @@
     bindOverlayEvents(overlay);
     return overlay;
   }
+
+  function copyTextToClipboard(text, btn) {
+    var done = function () {
+      if (!btn) return;
+      var orig = btn.getAttribute('data-orig-label') || btn.textContent || tr('petChatCopyCode', 'Copy');
+      if (!btn.getAttribute('data-orig-label')) btn.setAttribute('data-orig-label', orig);
+      btn.textContent = tr('petChatCopied', 'Copied');
+      btn.classList.add('is-copied');
+      setTimeout(function () {
+        btn.textContent = orig;
+        btn.classList.remove('is-copied');
+      }, 1800);
+    };
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).then(done).catch(function () {
+        fallbackCopyText(text, done);
+      });
+      return;
+    }
+    fallbackCopyText(text, done);
+  }
+
+  function fallbackCopyText(text, onDone) {
+    if (typeof document === 'undefined') return;
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (onDone) onDone();
+    } catch (_) {}
+  }
+
+  // ===================== 图片校验、压缩与待发队列 =====================
+
+  function addPendingImageData(item) {
+    if (!item || !item.dataUrl) return { ok: false, reason: 'empty' };
+    var mime = String(item.mimeType || parseDataURLMime(item.dataUrl) || '').toLowerCase();
+    if (!isAllowedImageMime(mime)) {
+      notifyToast(tr('petChatImageUnsupported', 'Only PNG, JPEG, WebP, and GIF images are supported (SVG is rejected).'), 'warning');
+      return { ok: false, reason: 'mime' };
+    }
+    if (state.running) {
+      notifyToast(tr('petChatImageLocked', 'Wait for the current response before editing images.'), 'info');
+      return { ok: false, reason: 'locked' };
+    }
+    if (state.pendingImages.length >= MAX_PENDING_IMAGES) {
+      notifyToast(tr('petChatImageLimit', 'Up to {0} images per message.', [String(MAX_PENDING_IMAGES)]), 'warning');
+      return { ok: false, reason: 'limit' };
+    }
+    var sizeBytes = Number(item.sizeBytes) || estimateDataURLBytes(item.dataUrl);
+    if (sizeBytes <= 0 || sizeBytes > MAX_DECODED_IMAGE_BYTES) {
+      notifyToast(tr('petChatImageTooLarge', 'Image exceeds the 5 MB limit.'), 'warning');
+      return { ok: false, reason: 'size' };
+    }
+    state.pendingImages.push({
+      id: 'img-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8),
+      dataUrl: String(item.dataUrl),
+      mimeType: mime,
+      sizeBytes: sizeBytes,
+      name: String(item.name || (shortMimeLabel(mime).toLowerCase() + '-image')).slice(0, 120),
+    });
+    renderPendingThumbs();
+    updateVisionHintBar();
+    return { ok: true };
+  }
+
+  function removePendingImage(idOrIndex) {
+    if (state.running) return false;
+    var prev = state.pendingImages.length;
+    if (typeof idOrIndex === 'number') {
+      if (idOrIndex >= 0 && idOrIndex < state.pendingImages.length) {
+        state.pendingImages.splice(idOrIndex, 1);
+      }
+    } else {
+      state.pendingImages = state.pendingImages.filter(function (img) { return img.id !== idOrIndex; });
+    }
+    if (state.pendingImages.length !== prev) {
+      renderPendingThumbs();
+      updateVisionHintBar();
+      return true;
+    }
+    return false;
+  }
+
+  function clearPendingImages() {
+    state.pendingImages = [];
+    renderPendingThumbs();
+    updateVisionHintBar();
+  }
+
+  function readFileAsDataURL(file) {
+    return new Promise(function (resolve, reject) {
+      if (typeof FileReader === 'undefined') {
+        reject(new Error('FileReader unavailable'));
+        return;
+      }
+      var fr = new FileReader();
+      fr.onload = function () { resolve(String(fr.result || '')); };
+      fr.onerror = function () { reject(new Error('read failed')); };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  function detectCanvasAlpha(ctx, w, h) {
+    try {
+      var data = ctx.getImageData(0, 0, w, h).data;
+      var step = Math.max(4, Math.floor(data.length / (4 * 4096)) * 4);
+      for (var i = 3; i < data.length; i += step) {
+        if (data[i] < 250) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function compressImageIfNeeded(file, rawDataUrl) {
+    var mime = String((file && file.type) || parseDataURLMime(rawDataUrl) || '').toLowerCase();
+    var size = (file && typeof file.size === 'number') ? file.size : estimateDataURLBytes(rawDataUrl);
+    if (mime === 'image/gif') {
+      if (size > MAX_GIF_BYTES) {
+        return Promise.reject(new Error(tr('petChatGifTooLarge', 'GIF exceeds the 4 MB limit.')));
+      }
+      return Promise.resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+    }
+    if (typeof Image === 'undefined' || typeof document === 'undefined') {
+      return Promise.resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+    }
+    return new Promise(function (resolve) {
+      var img = new Image();
+      img.onload = function () {
+        var nw = img.naturalWidth || img.width || 0;
+        var nh = img.naturalHeight || img.height || 0;
+        var needResize = nw > MAX_EDGE_PX || nh > MAX_EDGE_PX;
+        var needCompress = size > COMPRESS_TRIGGER_BYTES || needResize;
+        if (!needCompress || !nw || !nh) {
+          resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+          return;
+        }
+        var scale = needResize ? Math.min(MAX_EDGE_PX / nw, MAX_EDGE_PX / nh) : 1;
+        var tw = Math.max(1, Math.round(nw * scale));
+        var th = Math.max(1, Math.round(nh * scale));
+        try {
+          var canvas = document.createElement('canvas');
+          canvas.width = tw;
+          canvas.height = th;
+          var ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+            return;
+          }
+          ctx.drawImage(img, 0, 0, tw, th);
+          var hasAlpha = (mime === 'image/png' || mime === 'image/webp') && detectCanvasAlpha(ctx, tw, th);
+          var targetMime = hasAlpha ? 'image/webp' : 'image/jpeg';
+          var outUrl = canvas.toDataURL(targetMime, 0.88);
+          var outMime = parseDataURLMime(outUrl) || targetMime;
+          if (!isAllowedImageMime(outMime)) {
+            resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+            return;
+          }
+          var outBytes = estimateDataURLBytes(outUrl);
+          if (outBytes > 0 && (needResize || outBytes < size)) {
+            resolve({ dataUrl: outUrl, mimeType: outMime, sizeBytes: outBytes });
+          } else {
+            resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+          }
+        } catch (_) {
+          resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+        }
+      };
+      img.onerror = function () {
+        resolve({ dataUrl: rawDataUrl, mimeType: mime, sizeBytes: size });
+      };
+      img.src = rawDataUrl;
+    });
+  }
+
+  function addPendingImageFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return Promise.resolve([]);
+    if (state.running) {
+      notifyToast(tr('petChatImageLocked', 'Wait for the current response before editing images.'), 'info');
+      return Promise.resolve([]);
+    }
+    var chain = Promise.resolve([]);
+    files.forEach(function (file) {
+      chain = chain.then(function (results) {
+        if (!file) return results;
+        var mime = String(file.type || '').toLowerCase();
+        if (!isAllowedImageMime(mime)) {
+          notifyToast(tr('petChatImageUnsupported', 'Only PNG, JPEG, WebP, and GIF images are supported (SVG is rejected).'), 'warning');
+          results.push({ ok: false, reason: 'mime' });
+          return results;
+        }
+        if (state.pendingImages.length >= MAX_PENDING_IMAGES) {
+          notifyToast(tr('petChatImageLimit', 'Up to {0} images per message.', [String(MAX_PENDING_IMAGES)]), 'warning');
+          results.push({ ok: false, reason: 'limit' });
+          return results;
+        }
+        if (mime === 'image/gif' && typeof file.size === 'number' && file.size > MAX_GIF_BYTES) {
+          notifyToast(tr('petChatGifTooLarge', 'GIF exceeds the 4 MB limit.'), 'warning');
+          results.push({ ok: false, reason: 'size' });
+          return results;
+        }
+        return readFileAsDataURL(file).then(function (rawUrl) {
+          return compressImageIfNeeded(file, rawUrl);
+        }).then(function (processed) {
+          var res = addPendingImageData({
+            dataUrl: processed.dataUrl,
+            mimeType: processed.mimeType,
+            sizeBytes: processed.sizeBytes,
+            name: file.name || '',
+          });
+          results.push(res);
+          return results;
+        }).catch(function (err) {
+          notifyToast((err && err.message) || tr('petChatImageTooLarge', 'Image could not be processed.'), 'warning');
+          results.push({ ok: false, reason: 'error' });
+          return results;
+        });
+      });
+    });
+    return chain;
+  }
+
+  function handlePasteEvent(e) {
+    if (!e || !e.clipboardData || !e.clipboardData.items) return false;
+    var items = e.clipboardData.items;
+    var imgFiles = [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || it.kind !== 'file') continue;
+      var t = String(it.type || '').toLowerCase();
+      if (t.indexOf('image/') === 0) {
+        var f = typeof it.getAsFile === 'function' ? it.getAsFile() : null;
+        if (f) imgFiles.push(f);
+        else imgFiles.push({ type: t, name: 'pasted' });
+      }
+    }
+    if (!imgFiles.length) return false;
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    addPendingImageFiles(imgFiles);
+    return true;
+  }
+
+  function renderPendingThumbs() {
+    if (typeof document === 'undefined') return;
+    var box = document.getElementById('pet-chat-input-thumbs');
+    if (!box) return;
+    if (!state.pendingImages.length) {
+      box.hidden = true;
+      box.innerHTML = '';
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = state.pendingImages.map(function (img, idx) {
+      var meta = shortMimeLabel(img.mimeType) + ' · ' + formatBytes(img.sizeBytes);
+      var title = (img.name ? img.name + ' · ' : '') + meta;
+      return '<div class="pet-chat-input-thumb" title="' + escAttr(title) + '">' +
+        '<img class="pet-chat-thumb-img" src="' + escAttr(img.dataUrl) + '" alt="' + escAttr(img.name || meta) + '" data-pet-lightbox-src="' + escAttr(img.dataUrl) + '" data-pet-lightbox-alt="' + escAttr(title) + '">' +
+        '<span class="pet-chat-thumb-meta">' + esc(shortMimeLabel(img.mimeType)) + '</span>' +
+        '<button type="button" class="pet-chat-thumb-del" data-pet-remove-img="' + idx + '"' + (state.running ? ' disabled' : '') + ' aria-label="' + escAttr(tr('delete', 'Delete')) + '">×</button>' +
+      '</div>';
+    }).join('');
+  }
+
+  function updateVisionHintBar() {
+    if (typeof document === 'undefined') return;
+    var bar = document.getElementById('pet-chat-vision-hint');
+    if (!bar) return;
+    var res = resolveCurrentModel();
+    var show = state.pendingImages.length > 0 && !!res.model && isModelMissingVision(res.model);
+    bar.hidden = !show;
+  }
+
+  // ===================== 独立轻量图片灯箱 (z-index: 9460) =====================
+
+  function applyLightboxTransform() {
+    if (!state.lightbox) return;
+    var img = state.lightbox.querySelector('.pet-chat-lightbox-img');
+    if (!img) return;
+    var s = state.lightboxState;
+    img.style.transform = 'translate(' + s.tx + 'px, ' + s.ty + 'px) scale(' + s.scale + ')';
+    var zoomLabel = state.lightbox.querySelector('.pet-chat-lightbox-zoom');
+    if (zoomLabel) zoomLabel.textContent = Math.round(s.scale * 100) + '%';
+  }
+
+  function resetLightboxTransform() {
+    state.lightboxState.scale = 1;
+    state.lightboxState.tx = 0;
+    state.lightboxState.ty = 0;
+    state.lightboxState.dragging = false;
+    applyLightboxTransform();
+  }
+
+  function closeLightbox() {
+    if (state.lightbox) {
+      var cleanup = state.lightbox.__cleanup;
+      if (state.lightbox.parentNode) {
+        state.lightbox.parentNode.removeChild(state.lightbox);
+      }
+      state.lightbox = null;
+      if (typeof cleanup === 'function') cleanup();
+    }
+    resetLightboxTransform();
+  }
+
+  function openLightbox(src, alt) {
+    if (typeof document === 'undefined' || !src) return false;
+    closeLightbox();
+    resetLightboxTransform();
+
+    var ov = document.createElement('div');
+    ov.className = 'pet-chat-lightbox';
+    ov.id = 'pet-chat-lightbox';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', tr('petChatLightboxTitle', 'Image Preview'));
+    ov.innerHTML =
+      '<div class="pet-chat-lightbox-toolbar">' +
+        '<span class="pet-chat-lightbox-alt">' + esc(alt || '') + '</span>' +
+        '<span class="pet-chat-lightbox-zoom">100%</span>' +
+        '<button type="button" class="pet-chat-icon-btn" id="pet-chat-lightbox-reset" title="' + escAttr(tr('petChatLightboxReset', 'Reset Zoom')) + '">1:1</button>' +
+        '<button type="button" class="pet-chat-icon-btn" id="pet-chat-lightbox-close" aria-label="Close">×</button>' +
+      '</div>' +
+      '<div class="pet-chat-lightbox-stage">' +
+        '<img class="pet-chat-lightbox-img" src="' + escAttr(src) + '" alt="' + escAttr(alt || '') + '" draggable="false">' +
+      '</div>';
+
+    var img = ov.querySelector('.pet-chat-lightbox-img');
+    var stage = ov.querySelector('.pet-chat-lightbox-stage');
+
+    ov.addEventListener('click', function (e) {
+      if (e.target === ov || e.target === stage) closeLightbox();
+    });
+    ov.querySelector('#pet-chat-lightbox-close').addEventListener('click', closeLightbox);
+    ov.querySelector('#pet-chat-lightbox-reset').addEventListener('click', resetLightboxTransform);
+    img.addEventListener('dblclick', resetLightboxTransform);
+
+    stage.addEventListener('wheel', function (e) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      var factor = e.deltaY < 0 ? 1.15 : 0.87;
+      var next = Math.min(6, Math.max(0.5, state.lightboxState.scale * factor));
+      state.lightboxState.scale = next;
+      if (next === 1) {
+        state.lightboxState.tx = 0;
+        state.lightboxState.ty = 0;
+      }
+      applyLightboxTransform();
+    }, { passive: false });
+
+    img.addEventListener('mousedown', function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      state.lightboxState.dragging = true;
+      state.lightboxState.startX = e.clientX;
+      state.lightboxState.startY = e.clientY;
+      state.lightboxState.baseTx = state.lightboxState.tx;
+      state.lightboxState.baseTy = state.lightboxState.ty;
+      img.classList.add('is-dragging');
+    });
+
+    var onMove = function (e) {
+      if (!state.lightbox || !state.lightboxState.dragging) return;
+      state.lightboxState.tx = state.lightboxState.baseTx + (e.clientX - state.lightboxState.startX);
+      state.lightboxState.ty = state.lightboxState.baseTy + (e.clientY - state.lightboxState.startY);
+      applyLightboxTransform();
+    };
+    var onUp = function () {
+      if (!state.lightboxState.dragging) return;
+      state.lightboxState.dragging = false;
+      if (img && img.classList) img.classList.remove('is-dragging');
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+
+    ov.__cleanup = function () {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+    };
+
+    document.body.appendChild(ov);
+    state.lightbox = ov;
+    return true;
+  }
+
+  // ===================== 事件绑定 =====================
 
   function bindOverlayEvents(overlay) {
     overlay.addEventListener('click', function (e) {
@@ -243,10 +737,58 @@
 
     var input = q('pet-chat-input');
     input.addEventListener('input', autoResizeInput);
+    input.addEventListener('paste', handlePasteEvent);
     input.addEventListener('keydown', function (e) {
       if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
         if (!state.running) sendMessage(input.value);
+      }
+    });
+
+    var imgInput = q('pet-chat-image-input');
+    q('pet-chat-attach-btn').addEventListener('click', function () {
+      if (state.running) return;
+      if (imgInput) imgInput.click();
+    });
+    if (imgInput) {
+      imgInput.addEventListener('change', function () {
+        if (imgInput.files && imgInput.files.length) {
+          addPendingImageFiles(imgInput.files);
+        }
+        imgInput.value = '';
+      });
+    }
+
+    var footer = q('pet-chat-footer');
+    if (footer) {
+      footer.addEventListener('dragover', function (e) {
+        if (!e.dataTransfer) return;
+        e.preventDefault();
+        footer.classList.add('is-dragover');
+      });
+      footer.addEventListener('dragleave', function (e) {
+        if (e.currentTarget && e.relatedTarget && e.currentTarget.contains(e.relatedTarget)) return;
+        footer.classList.remove('is-dragover');
+      });
+      footer.addEventListener('drop', function (e) {
+        e.preventDefault();
+        footer.classList.remove('is-dragover');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          addPendingImageFiles(e.dataTransfer.files);
+        }
+      });
+    }
+
+    q('pet-chat-input-thumbs').addEventListener('click', function (e) {
+      var delBtn = e.target && e.target.closest ? e.target.closest('[data-pet-remove-img]') : null;
+      if (delBtn) {
+        e.stopPropagation();
+        removePendingImage(Number(delBtn.getAttribute('data-pet-remove-img')));
+        return;
+      }
+      var thumb = e.target && e.target.closest ? e.target.closest('[data-pet-lightbox-src]') : null;
+      if (thumb) {
+        openLightbox(thumb.getAttribute('data-pet-lightbox-src'), thumb.getAttribute('data-pet-lightbox-alt'));
       }
     });
 
@@ -269,6 +811,23 @@
     });
 
     q('pet-chat-messages').addEventListener('click', function (e) {
+      var copyBtn = e.target && e.target.closest ? e.target.closest('[data-tl-copy-code]') : null;
+      if (copyBtn) {
+        var wrap = copyBtn.closest ? copyBtn.closest('.tl-code-block') : null;
+        var codeEl = wrap ? wrap.querySelector('pre code, pre') : null;
+        if (codeEl) copyTextToClipboard(codeEl.textContent || '', copyBtn);
+        return;
+      }
+      var thumb = e.target && e.target.closest ? e.target.closest('[data-pet-lightbox-src]') : null;
+      if (thumb) {
+        openLightbox(thumb.getAttribute('data-pet-lightbox-src'), thumb.getAttribute('data-pet-lightbox-alt'));
+        return;
+      }
+      var mdImg = e.target && e.target.closest ? e.target.closest('.tl-md-img') : null;
+      if (mdImg) {
+        openLightbox(mdImg.getAttribute('src'), mdImg.getAttribute('alt') || '');
+        return;
+      }
       var sampleBtn = e.target && e.target.closest ? e.target.closest('[data-pet-sample]') : null;
       if (sampleBtn) {
         var prompt = sampleBtn.getAttribute('data-pet-sample') || '';
@@ -336,8 +895,13 @@
       sendBtn.classList.toggle('btn-primary', !state.running);
     }
 
+    var attachBtn = document.getElementById('pet-chat-attach-btn');
+    if (attachBtn) attachBtn.disabled = !!state.running;
+
     var sessHint = document.getElementById('pet-chat-session-hint');
     if (sessHint) sessHint.textContent = state.sessionId ? ('#' + state.sessionId.slice(-6)) : '';
+    renderPendingThumbs();
+    updateVisionHintBar();
   }
 
   function updateUIBanner() {
@@ -466,10 +1030,70 @@
     '</details>';
   }
 
-  function renderMessages() {
+  function renderUserAttachments(msg) {
+    var list = (Array.isArray(msg.attachments) && msg.attachments.length)
+      ? msg.attachments
+      : [];
+    if (!list.length) return '';
+    var items = list.map(function (att) {
+      var src = safeAttachmentSrc(att);
+      if (!src) return '';
+      var alt = att.name || shortMimeLabel(att.mimeType);
+      return '<button type="button" class="pet-chat-msg-thumb-btn" data-pet-lightbox-src="' + escAttr(src) + '" data-pet-lightbox-alt="' + escAttr(alt) + '">' +
+        '<img class="pet-chat-msg-thumb-img" src="' + escAttr(src) + '" alt="' + escAttr(alt) + '" loading="lazy">' +
+      '</button>';
+    }).filter(Boolean);
+    if (!items.length) return '';
+    return '<div class="pet-chat-msg-thumbs">' + items.join('') + '</div>';
+  }
+
+  function buildMessageInnerHTML(m) {
+    var isUser = m.role === 'user';
+    var inner = '';
+    if (isUser) {
+      inner += renderUserAttachments(m);
+      if (m.content) {
+        inner += '<div class="pet-chat-bubble pet-chat-md">' + renderSafeMarkdown(m.content) + '</div>';
+      }
+      return inner;
+    }
+    if (m.thinking) {
+      var tOpen = m.status === 'streaming' && !m.content && (!m.steps || !m.steps.length);
+      inner += '<details class="pet-chat-thinking"' + (tOpen ? ' open' : '') + '>' +
+        '<summary>' + esc(tr('petChatThinking', 'Thinking')) + '</summary>' +
+        '<div class="pet-chat-thinking-body pet-chat-md">' + renderSafeMarkdown(m.thinking) + '</div>' +
+      '</details>';
+    }
+    if (m.steps && m.steps.length) {
+      inner += '<div class="pet-chat-steps">' + m.steps.map(renderStep).join('') + '</div>';
+    }
+    if (m.status === 'loading' && !m.content && !m.thinking && (!m.steps || !m.steps.length)) {
+      inner += '<div class="pet-chat-bubble">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
+    } else if (m.content || m.error) {
+      var body = m.content ? renderSafeMarkdown(m.content) : '';
+      if (m.error) body += (body ? '<br>' : '') + '<span>[' + esc(tr('error', 'Error')) + '] ' + esc(m.error) + '</span>';
+      inner += '<div class="pet-chat-bubble pet-chat-md' + (m.status === 'error' ? ' is-error' : '') + '">' + body + '</div>';
+    }
+    var meta = [];
+    if (m.model) meta.push(m.model);
+    if (m.steps && m.steps.length) meta.push(m.steps.length + ' ' + tr('petChatStepsUnit', 'tools'));
+    if (m.durationMs != null) meta.push(m.durationMs + 'ms');
+    if (meta.length) inner += '<div class="pet-chat-msg-meta">' + esc(meta.join(' · ')) + '</div>';
+    return inner;
+  }
+
+  function isScrolledNearBottom(box) {
+    if (!box) return true;
+    var gap = (box.scrollHeight || 0) - (box.scrollTop || 0) - (box.clientHeight || 0);
+    return gap <= 80;
+  }
+
+  function renderMessages(forceScrollBottom) {
     if (typeof document === 'undefined') return;
     var box = document.getElementById('pet-chat-messages');
     if (!box) return;
+    var stickBottom = forceScrollBottom || isScrolledNearBottom(box);
+
     if (!state.messages.length) {
       var totalTools = state.capabilities ? (state.capabilities.totalTools || 0) : '…';
       var domCount = state.capabilities && state.capabilities.domains ? state.capabilities.domains.length : '…';
@@ -492,56 +1116,56 @@
       return;
     }
 
-    var html = state.messages.map(function (m) {
+    var html = state.messages.map(function (m, idx) {
       var isUser = m.role === 'user';
-      var inner = '';
-      if (isUser) {
-        inner = '<div class="pet-chat-bubble">' + renderSafeMarkdown(m.content || '') + '</div>';
-      } else {
-        if (m.thinking) {
-          var tOpen = m.status === 'streaming' && !m.content && (!m.steps || !m.steps.length);
-          inner += '<details class="pet-chat-thinking"' + (tOpen ? ' open' : '') + '>' +
-            '<summary>' + esc(tr('petChatThinking', 'Thinking')) + '</summary>' +
-            '<div class="pet-chat-thinking-body">' + renderSafeMarkdown(m.thinking) + '</div>' +
-          '</details>';
-        }
-        if (m.steps && m.steps.length) {
-          inner += '<div class="pet-chat-steps">' + m.steps.map(renderStep).join('') + '</div>';
-        }
-        if (m.status === 'loading' && !m.content && !m.thinking && (!m.steps || !m.steps.length)) {
-          inner += '<div class="pet-chat-bubble">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
-        } else if (m.content || m.error) {
-          var body = m.content ? renderSafeMarkdown(m.content) : '';
-          if (m.error) body += (body ? '<br>' : '') + '<span>[' + esc(tr('error', 'Error')) + '] ' + esc(m.error) + '</span>';
-          inner += '<div class="pet-chat-bubble' + (m.status === 'error' ? ' is-error' : '') + '">' + body + '</div>';
-        }
-        var meta = [];
-        if (m.model) meta.push(m.model);
-        if (m.steps && m.steps.length) meta.push(m.steps.length + ' ' + tr('petChatStepsUnit', 'tools'));
-        if (m.durationMs != null) meta.push(m.durationMs + 'ms');
-        if (meta.length) inner += '<div class="pet-chat-msg-meta">' + esc(meta.join(' · ')) + '</div>';
-      }
-      return '<div class="pet-chat-msg ' + (isUser ? 'user' : 'assistant') + '">' + inner + '</div>';
+      return '<div class="pet-chat-msg ' + (isUser ? 'user' : 'assistant') + '" data-pet-msg-idx="' + idx + '">' +
+        buildMessageInnerHTML(m) +
+      '</div>';
     }).join('');
 
     box.innerHTML = html;
-    box.scrollTop = box.scrollHeight;
+    decorateRichContent(box);
+    if (stickBottom) box.scrollTop = box.scrollHeight;
   }
 
-  function scheduleRender() {
+  // 流式局部增量更新：仅重绘指定消息节点，保留其他历史节点与滚动位置。
+  function updateMessageNode(msgIdx) {
+    if (typeof document === 'undefined') return;
+    var box = document.getElementById('pet-chat-messages');
+    if (!box) return;
+    var node = typeof box.querySelector === 'function'
+      ? box.querySelector('[data-pet-msg-idx="' + msgIdx + '"]')
+      : null;
+    if (!node || !state.messages[msgIdx]) {
+      renderMessages(false);
+      return;
+    }
+    var stickBottom = isScrolledNearBottom(box);
+    node.innerHTML = buildMessageInnerHTML(state.messages[msgIdx]);
+    decorateRichContent(node);
+    if (stickBottom) box.scrollTop = box.scrollHeight;
+  }
+
+  var pendingStreamMsgIdx = -1;
+  function scheduleRender(msgIdx) {
+    if (typeof msgIdx === 'number') pendingStreamMsgIdx = msgIdx;
     if (state.renderTimer) return;
     state.renderTimer = setTimeout(function () {
       state.renderTimer = null;
-      renderMessages();
+      var idx = pendingStreamMsgIdx;
+      pendingStreamMsgIdx = -1;
+      if (idx >= 0) updateMessageNode(idx);
+      else renderMessages(false);
     }, 50);
   }
 
-  function flushRenderNow() {
+  function flushRenderNow(forceScrollBottom) {
     if (state.renderTimer) {
       clearTimeout(state.renderTimer);
       state.renderTimer = null;
     }
-    renderMessages();
+    pendingStreamMsgIdx = -1;
+    renderMessages(!!forceScrollBottom);
   }
 
   function findStep(msg, callId) {
@@ -550,6 +1174,28 @@
       if (msg.steps[i].callId === callId) return msg.steps[i];
     }
     return msg.steps.length ? msg.steps[msg.steps.length - 1] : null;
+  }
+
+  function isLikelyVisionError(errMsg) {
+    var s = String(errMsg || '').toLowerCase();
+    return /\b(400|415|422)\b/.test(s) ||
+      s.indexOf('image') >= 0 ||
+      s.indexOf('vision') >= 0 ||
+      s.indexOf('multimodal') >= 0 ||
+      s.indexOf('unsupported content') >= 0;
+  }
+
+  function restoreDraft(text, images) {
+    var input = typeof document !== 'undefined' ? document.getElementById('pet-chat-input') : null;
+    if (input && !input.value && text) {
+      input.value = text;
+      autoResizeInput();
+    }
+    if (Array.isArray(images) && images.length && !state.pendingImages.length) {
+      state.pendingImages = images.slice();
+      renderPendingThumbs();
+      updateVisionHintBar();
+    }
   }
 
   function handleSSEEvent(ev, msgIdx, expectedRunSeq) {
@@ -565,17 +1211,37 @@
         msg.status = 'streaming';
         if (Array.isArray(d.activeDomains)) state.activeDomains = d.activeDomains.slice();
         updateHeaderUI();
-        flushRenderNow();
+        flushRenderNow(false);
+        break;
+      case 'user_message':
+        // 回填服务端落盘的 attachments 元数据，保持与历史会话一致
+        if (Array.isArray(d.attachments) && d.attachments.length && msgIdx > 0) {
+          var prevMsg = state.messages[msgIdx - 1];
+          if (prevMsg && prevMsg.role === 'user') {
+            var merged = d.attachments.map(function (att, i) {
+              var local = prevMsg.attachments && prevMsg.attachments[i];
+              return {
+                mediaId: att.mediaId,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+                name: att.name,
+                dataUrl: local && local.dataUrl ? local.dataUrl : '',
+              };
+            });
+            prevMsg.attachments = merged;
+            updateMessageNode(msgIdx - 1);
+          }
+        }
         break;
       case 'thinking_delta':
         msg.status = 'streaming';
         if (d.delta) msg.thinking += d.delta;
-        scheduleRender();
+        scheduleRender(msgIdx);
         break;
       case 'text_delta':
         msg.status = 'streaming';
         if (d.delta) msg.content += d.delta;
-        scheduleRender();
+        scheduleRender(msgIdx);
         break;
       case 'tool_call_start':
         msg.status = 'streaming';
@@ -590,7 +1256,7 @@
           result: null,
           durationMs: null,
         });
-        flushRenderNow();
+        updateMessageNode(msgIdx);
         break;
       case 'approval_required': {
         var st = findStep(msg, d.callId);
@@ -606,7 +1272,7 @@
             submitting: false,
           };
         }
-        flushRenderNow();
+        updateMessageNode(msgIdx);
         break;
       }
       case 'approval_resolved': {
@@ -617,7 +1283,7 @@
           st2.approval.decisionReason = d.reason || '';
           st2.status = d.approved ? 'running' : 'rejected';
         }
-        flushRenderNow();
+        updateMessageNode(msgIdx);
         break;
       }
       case 'tool_call_result': {
@@ -632,7 +1298,7 @@
             updateUIBanner();
           }
         }
-        flushRenderNow();
+        updateMessageNode(msgIdx);
         break;
       }
       case 'domains_updated':
@@ -644,17 +1310,24 @@
       case 'error':
         msg.error = d.message || 'Error';
         msg.status = 'error';
-        flushRenderNow();
+        updateMessageNode(msgIdx);
         break;
       case 'run_done':
         if (typeof d.durationMs === 'number') msg.durationMs = d.durationMs;
         if (Array.isArray(d.activeDomains)) state.activeDomains = d.activeDomains.slice();
         msg.status = d.status === 'error' ? 'error' : 'complete';
         if (d.error && !msg.error && d.status !== 'completed') msg.error = d.error;
+        if (msg.status === 'error' && !msg.content && msgIdx > 0) {
+          var userMsg = state.messages[msgIdx - 1];
+          if (userMsg && userMsg.role === 'user' && Array.isArray(userMsg.attachments) && userMsg.attachments.length && isLikelyVisionError(msg.error)) {
+            notifyToast(tr('petChatVisionUnsupportedError', 'Current model may not support image input. Your draft has been kept.'), 'warning');
+            restoreDraft(userMsg.content || '', userMsg.attachments.filter(function (a) { return !!a.dataUrl; }));
+          }
+        }
         state.running = false;
         state.activeRunId = '';
         state.abortCtrl = null;
-        flushRenderNow();
+        flushRenderNow(false);
         updateHeaderUI();
         refreshSessions(false);
         break;
@@ -696,7 +1369,8 @@
   function sendMessage(text) {
     if (state.running) return;
     text = String(text || '').trim();
-    if (!text) return;
+    var sentImages = state.pendingImages.slice();
+    if (!text && !sentImages.length) return;
     var resolved = resolveCurrentModel();
     if (!resolved.model) {
       updateNoModelBar();
@@ -709,12 +1383,26 @@
       input.value = '';
       autoResizeInput();
     }
-    if (!state.sessionTitle) state.sessionTitle = text.slice(0, 32);
+    if (!state.sessionTitle) state.sessionTitle = text ? text.slice(0, 32) : '[Image]';
 
     var myRunSeq = ++state.runSeq;
     state.loadSeq++;
     var now = Date.now();
-    state.messages.push({ role: 'user', content: text, createdAt: now });
+    var localAtts = sentImages.map(function (img) {
+      return {
+        id: img.id,
+        dataUrl: img.dataUrl,
+        mimeType: img.mimeType,
+        sizeBytes: img.sizeBytes,
+        name: img.name,
+      };
+    });
+    state.messages.push({
+      role: 'user',
+      content: text,
+      attachments: localAtts,
+      createdAt: now,
+    });
     var msgIdx = state.messages.length;
     state.messages.push({
       role: 'assistant',
@@ -728,30 +1416,49 @@
       error: '',
     });
 
+    var payload = {
+      sessionId: state.sessionId || '',
+      model: resolved.model,
+      message: text,
+    };
+    if (sentImages.length) {
+      payload.images = sentImages.map(function (img) {
+        return { dataUrl: img.dataUrl, name: img.name };
+      });
+    }
+
     state.running = true;
     state.activeRunId = '';
     var myAbortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
     state.abortCtrl = myAbortCtrl;
     updateHeaderUI();
-    flushRenderNow();
+    flushRenderNow(true);
 
     fetch('/api/assistant/runs', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({
-        sessionId: state.sessionId || '',
-        model: resolved.model,
-        message: text,
-      }),
+      body: JSON.stringify(payload),
       signal: myAbortCtrl ? myAbortCtrl.signal : undefined,
     }).then(function (resp) {
       if (myRunSeq !== state.runSeq) return;
       if (!resp.ok || !resp.body) {
         return resp.text().then(function (raw) {
-          throw new Error(raw || ('HTTP ' + resp.status));
+          var errText = raw || ('HTTP ' + resp.status);
+          try {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.error) {
+              errText = typeof parsed.error === 'string' ? parsed.error : (parsed.error.message || errText);
+            }
+          } catch (_) {}
+          var e = new Error(errText);
+          e.status = resp.status;
+          throw e;
         });
       }
+      // 响应成功进入流式读取后再清空待发图片队列，保证失败时草稿完整保留。
+      clearPendingImages();
+
       var reader = resp.body.getReader();
       var decoder = new TextDecoder();
       var buf = '';
@@ -770,7 +1477,7 @@
             if (m && (m.status === 'loading' || m.status === 'streaming')) {
               m.status = m.error ? 'error' : 'complete';
             }
-            flushRenderNow();
+            flushRenderNow(false);
             updateHeaderUI();
             refreshSessions(false);
             return;
@@ -786,18 +1493,23 @@
     }).catch(function (err) {
       if (myRunSeq !== state.runSeq) return;
       var m = state.messages[msgIdx];
-      if (m) {
-        if (err && err.name === 'AbortError') {
-          m.status = 'complete';
-        } else {
-          m.status = 'error';
-          m.error = (err && err.message) ? err.message : String(err);
+      if (err && err.name === 'AbortError') {
+        if (m) m.status = 'complete';
+      } else {
+        var msg = (err && err.message) ? err.message : String(err);
+        if (sentImages.length && ((err && (err.status === 400 || err.status === 415 || err.status === 422)) || isLikelyVisionError(msg))) {
+          msg = tr('petChatVisionUnsupportedError', 'Current model may not support image input. Your draft has been kept.') + ' (' + msg + ')';
         }
+        if (m) {
+          m.status = 'error';
+          m.error = msg;
+        }
+        restoreDraft(text, sentImages);
       }
       state.running = false;
       state.activeRunId = '';
       state.abortCtrl = null;
-      flushRenderNow();
+      flushRenderNow(false);
       updateHeaderUI();
     });
   }
@@ -826,7 +1538,7 @@
         }
       }
     }
-    flushRenderNow();
+    flushRenderNow(false);
     return defaultPost('/assistant/runs/' + encodeURIComponent(runId) + '/approvals/' + encodeURIComponent(approvalId), {
       approved: !!approved,
       reason: String(reason || '').trim(),
@@ -835,14 +1547,18 @@
     });
   }
 
-  // 把服务端持久化的扁平 LLMMessage[] 还原为带工具步骤卡的 UI 消息列表
+  // 把服务端持久化的扁平 StoredMessage[] 还原为带工具步骤卡与图片附件的 UI 消息列表
   function hydrateMessages(rawMsgs) {
     var out = [];
     var stepMap = {};
     (Array.isArray(rawMsgs) ? rawMsgs : []).forEach(function (m) {
       if (!m || !m.role) return;
       if (m.role === 'user') {
-        out.push({ role: 'user', content: m.content || '' });
+        var uMsg = { role: 'user', content: m.content || '' };
+        if (Array.isArray(m.attachments) && m.attachments.length) {
+          uMsg.attachments = m.attachments.slice();
+        }
+        out.push(uMsg);
         return;
       }
       if (m.role === 'assistant') {
@@ -854,27 +1570,26 @@
           status: 'complete',
           durationMs: null,
         };
-        if (Array.isArray(m.toolCalls)) {
-          m.toolCalls.forEach(function (tc) {
-            var fn = tc && tc.function ? tc.function : {};
-            var args = {};
-            if (fn.arguments) {
-              try { args = JSON.parse(fn.arguments); } catch (_) { args = { raw: fn.arguments }; }
-            }
-            var step = {
-              callId: tc.id || '',
-              name: fn.name || '',
-              domain: '',
-              risk: 'read',
-              arguments: args,
-              status: 'ok',
-              result: null,
-              durationMs: null,
-            };
-            entry.steps.push(step);
-            if (step.callId) stepMap[step.callId] = step;
-          });
-        }
+        var tcs = Array.isArray(m.toolCalls) ? m.toolCalls : (Array.isArray(m.tool_calls) ? m.tool_calls : []);
+        tcs.forEach(function (tc) {
+          var fn = tc && tc.function ? tc.function : {};
+          var args = {};
+          if (fn.arguments) {
+            try { args = JSON.parse(fn.arguments); } catch (_) { args = { raw: fn.arguments }; }
+          }
+          var step = {
+            callId: tc.id || '',
+            name: fn.name || '',
+            domain: '',
+            risk: 'read',
+            arguments: args,
+            status: 'ok',
+            result: null,
+            durationMs: null,
+          };
+          entry.steps.push(step);
+          if (step.callId) stepMap[step.callId] = step;
+        });
         out.push(entry);
         return;
       }
@@ -883,7 +1598,8 @@
         if (m.content) {
           try { parsed = JSON.parse(m.content); } catch (_) { parsed = m.content; }
         }
-        var target = m.toolCallId ? stepMap[m.toolCallId] : null;
+        var tcId = m.toolCallId || m.tool_call_id || '';
+        var target = tcId ? stepMap[tcId] : null;
         if (target) {
           target.result = parsed;
           if (parsed && typeof parsed === 'object' && parsed.ok === false) {
@@ -920,11 +1636,11 @@
       state.sessionId = detail.id || id;
       state.activeDomains = Array.isArray(detail.activeDomains) ? detail.activeDomains.slice() : [];
       state.messages = hydrateMessages(detail.messages);
-      var firstUser = state.messages.find(function (m) { return m.role === 'user' && m.content; });
-      state.sessionTitle = firstUser ? firstUser.content.slice(0, 32) : (detail.model || id);
+      var firstUser = state.messages.find(function (m) { return m.role === 'user' && (m.content || (m.attachments && m.attachments.length)); });
+      state.sessionTitle = firstUser ? (firstUser.content ? firstUser.content.slice(0, 32) : '[Image]') : (detail.model || id);
       state.uiChangedHint = '';
       renderSessionList();
-      renderMessages();
+      renderMessages(true);
       updateHeaderUI();
       updateUIBanner();
       return detail;
@@ -938,9 +1654,10 @@
     state.sessionTitle = '';
     state.activeDomains = [];
     state.messages = [];
+    clearPendingImages();
     state.uiChangedHint = '';
     renderSessionList();
-    renderMessages();
+    renderMessages(true);
     updateHeaderUI();
     updateUIBanner();
     var input = typeof document !== 'undefined' ? document.getElementById('pet-chat-input') : null;
@@ -971,7 +1688,8 @@
       if (res[2] && !res[2].error) state.capabilities = res[2];
       updateHeaderUI();
       updateNoModelBar();
-      if (!state.messages.length) renderMessages();
+      updateVisionHintBar();
+      if (!state.messages.length) renderMessages(true);
     });
   }
 
@@ -995,6 +1713,7 @@
           }
           updateHeaderUI();
           updateNoModelBar();
+          updateVisionHintBar();
           notifyToast(tr('petModelSaved', 'Pet default model updated'), 'success');
         }).catch(function (err) {
           notifyToast((err && err.message) || String(err), 'error');
@@ -1070,21 +1789,30 @@
     });
   }
 
-  // 捕获阶段 Escape 处理：model picker 或 capabilities 打开时先关闭上层，否则关闭对话 Modal
+  // 捕获阶段 Escape 处理：model picker > 灯箱 > capabilities > 对话 Modal
+  function handleGlobalEscape(e) {
+    if (!e || e.key !== 'Escape' || !state.open) return false;
+    if (typeof document !== 'undefined' && document.querySelector && document.querySelector('.pet-model-picker-overlay')) return false;
+    if (state.lightbox) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      closeLightbox();
+      return true;
+    }
+    if (state.capsOverlay) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      closeCapabilitiesOverlay();
+      return true;
+    }
+    if (typeof e.preventDefault === 'function') e.preventDefault();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+    closePetChatModal();
+    return true;
+  }
+
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-    document.addEventListener('keydown', function (e) {
-      if (e.key !== 'Escape' || !state.open) return;
-      if (document.querySelector('.pet-model-picker-overlay')) return;
-      if (state.capsOverlay) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        closeCapabilitiesOverlay();
-        return;
-      }
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      closePetChatModal();
-    }, true);
+    document.addEventListener('keydown', handleGlobalEscape, true);
   }
 
   function getPetChatDialogRect() {
@@ -1120,7 +1848,7 @@
     }
     updateHeaderUI();
     updateUIBanner();
-    renderMessages();
+    renderMessages(true);
     refreshModelsAndCapabilities();
     refreshSessions(true);
 
@@ -1134,6 +1862,7 @@
   function closePetChatModal() {
     if (!state.open) return false;
     state.open = false;
+    closeLightbox();
     closeCapabilitiesOverlay();
     if (typeof document !== 'undefined') {
       var overlay = document.getElementById('pet-chat-modal-overlay');
@@ -1168,6 +1897,7 @@
     on: on,
     hydrateMessages: hydrateMessages,
     renderSafeMarkdown: renderSafeMarkdown,
+    decorateRichContent: decorateRichContent,
     consumeSSEFrame: consumeSSEFrame,
     sendMessage: sendMessage,
     stopRun: stopRun,
@@ -1175,6 +1905,16 @@
     loadSession: loadSession,
     startNewSession: startNewSession,
     deleteSession: deleteSession,
+    isAllowedImageMime: isAllowedImageMime,
+    addPendingImageData: addPendingImageData,
+    addPendingImageFiles: addPendingImageFiles,
+    removePendingImage: removePendingImage,
+    clearPendingImages: clearPendingImages,
+    handlePasteEvent: handlePasteEvent,
+    isModelMissingVision: isModelMissingVision,
+    openLightbox: openLightbox,
+    closeLightbox: closeLightbox,
+    handleGlobalEscape: handleGlobalEscape,
     getState: function () { return state; },
   };
 });

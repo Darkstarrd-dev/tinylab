@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/approval"
+	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/harness"
 	"github.com/tinylab/tinylab/internal/logredact"
 )
@@ -33,6 +34,8 @@ type EngineOptions struct {
 	Registry        *Registry
 	LLM             LLMClient
 	Sessions        SessionStore
+	Media           *MediaStore
+	Logger          *console.Logger
 	DefaultStrategy ExposureStrategy
 	DefaultPolicy   PolicyEngine
 	Approvals       *ApprovalBroker
@@ -47,6 +50,8 @@ type Engine struct {
 	reg       *Registry
 	llm       LLMClient
 	sessions  SessionStore
+	media     *MediaStore
+	logger    *console.Logger
 	strategy  ExposureStrategy
 	policy    PolicyEngine
 	approvals *ApprovalBroker
@@ -102,6 +107,8 @@ func NewEngine(opts EngineOptions) *Engine {
 		reg:         reg,
 		llm:         opts.LLM,
 		sessions:    sessions,
+		media:       opts.Media,
+		logger:      opts.Logger,
 		strategy:    strategy,
 		policy:      policy,
 		approvals:   approvals,
@@ -118,6 +125,21 @@ func (e *Engine) Registry() *Registry { return e.reg }
 
 // Sessions returns the session store.
 func (e *Engine) Sessions() SessionStore { return e.sessions }
+
+// Media returns the optional MediaStore backing multimodal attachments.
+func (e *Engine) Media() *MediaStore { return e.media }
+
+// OwnsMedia 严格核实 mediaID 是否被属于 ownerID 的某条活跃会话消息引用。
+func (e *Engine) OwnsMedia(ownerID, mediaID string) bool {
+	if ownerID == "" || !IsValidMediaUUID(mediaID) {
+		return false
+	}
+	insp, ok := e.sessions.(MediaSessionInspector)
+	if !ok {
+		return false
+	}
+	return insp.OwnsMedia(ownerID, mediaID)
+}
 
 // RegisterHook appends (or replaces by ID) a lifecycle Hook.
 func (e *Engine) RegisterHook(h Hook) {
@@ -197,8 +219,8 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	if req.Model == "" {
 		return nil, fmt.Errorf("model is required")
 	}
-	if req.Message == "" {
-		return nil, fmt.Errorf("message is required")
+	if req.Message == "" && len(req.Images) == 0 {
+		return nil, fmt.Errorf("message or images is required")
 	}
 
 	strategy := e.strategy
@@ -218,6 +240,10 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	}
 
 	sess := e.sessions.GetOrCreate(req.SessionID)
+	// 防跨 owner 劫持已有会话：已绑定 OwnerID 的会话只允许同一 owner 续写。
+	if sess.OwnerID != "" && req.OwnerID != "" && sess.OwnerID != req.OwnerID {
+		return nil, ErrSessionForbidden
+	}
 	runID := newRandomID("run")
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -240,6 +266,25 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 		e.runsMu.Unlock()
 	}()
+
+	var attachments []MediaAttachment
+	attachmentsSaved := false
+	if len(req.Images) > 0 {
+		if e.media == nil {
+			return nil, fmt.Errorf("media store is not configured")
+		}
+		var err error
+		attachments, err = e.media.SaveBatch(req.Images)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			e.media.ReleaseInFlight(attachments)
+			if !attachmentsSaved {
+				e.media.RemoveAttachments(attachments)
+			}
+		}()
+	}
 
 	safeEmit := func(ev Event) {
 		ev.RunID = runID
@@ -292,15 +337,21 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 	}()
 
-	// Persist the user message into the working session copy (sanitize credentials before persistence).
+	// Persist the user message into the working session copy (sanitize text credentials only; never scan image bytes).
+	redactedMsg := logredact.RedactText(req.Message)
+	if sess.OwnerID == "" && req.OwnerID != "" {
+		sess.OwnerID = req.OwnerID
+	}
 	sess.Model = req.Model
 	sess.Strategy = strategy.Name()
 	sess.Policy = policy.Name()
 	sess.Messages = append(sess.Messages, LLMMessage{
-		Role:    "user",
-		Content: logredact.RedactText(req.Message),
+		Role:        "user",
+		Content:     redactedMsg,
+		Attachments: attachments,
 	})
 	e.sessions.Save(sess)
+	attachmentsSaved = true
 
 	initialCatalog := e.reg.CatalogSnapshot(runCtx, strategy.Name(), policy.Name())
 	safeEmit(Event{
@@ -313,6 +364,15 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			"activeDomains": sortedDomains(sess.ActiveDomains),
 		},
 	})
+	if len(attachments) > 0 {
+		safeEmit(Event{
+			Type: EventUserMessage,
+			Data: map[string]any{
+				"message":     redactedMsg,
+				"attachments": attachments,
+			},
+		})
+	}
 
 	for step := 1; step <= maxSteps; step++ {
 		if runCtx.Err() != nil {

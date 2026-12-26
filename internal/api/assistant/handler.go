@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -15,7 +16,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/assistant"
+	"github.com/tinylab/tinylab/internal/owner"
 )
+
+// maxRunRequestBodyBytes 限制 POST /api/assistant/runs 的最大请求体体积（24 MiB，容纳 4 张 5 MiB base64 图片 + JSON 开销）。
+const maxRunRequestBodyBytes = 24 << 20
 
 // Handler serves /api/assistant/* REST and SSE routes.
 type Handler struct {
@@ -113,6 +118,10 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
 		return
 	}
+	if reqOwner := owner.From(r.Context()); sess.OwnerID != "" && reqOwner != "" && sess.OwnerID != reqOwner {
+		apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+		return
+	}
 	writeJSON(w, http.StatusOK, sessionDetailOf(sess))
 }
 
@@ -123,6 +132,12 @@ func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	if existing, found := eng.Sessions().Get(id); found {
+		if reqOwner := owner.From(r.Context()); existing.OwnerID != "" && reqOwner != "" && existing.OwnerID != reqOwner {
+			apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+			return
+		}
+	}
 	deleted := eng.Sessions().Delete(id)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
@@ -145,8 +160,43 @@ func sessionDetailOf(sess *assistant.Session) assistant.SessionDetail {
 			CreatedAt:     sess.CreatedAt,
 			UpdatedAt:     sess.UpdatedAt,
 		},
-		Messages: sess.Messages,
+		Messages: assistant.ToStoredMessages(sess.Messages),
 	}
+}
+
+// getMedia handles GET /api/assistant/media/{mediaId} with strict UUID v4
+// validation, owner-scoped IDOR check, and hardened response headers.
+func (h *Handler) getMedia(w http.ResponseWriter, r *http.Request) {
+	eng, ok := h.requireEngine(w)
+	if !ok {
+		return
+	}
+	mediaID := chi.URLParam(r, "mediaId")
+	if !assistant.IsValidMediaUUID(mediaID) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid media id")
+		return
+	}
+	ownerID := owner.From(r.Context())
+	if !eng.OwnsMedia(ownerID, mediaID) {
+		apibase.WriteAPIError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	ms := eng.Media()
+	if ms == nil {
+		apibase.WriteAPIError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	data, mimeType, err := ms.FindFile(mediaID)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusNotFound, "media not found")
+		return
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 // startRun handles POST /api/assistant/runs and streams real-time assistant
@@ -156,20 +206,49 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRunRequestBodyBytes)
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			apibase.WriteAPIError(w, http.StatusRequestEntityTooLarge, "request body exceeds 24 MiB limit")
+			return
+		}
+		apibase.WriteAPIError(w, http.StatusBadRequest, "failed to read request body")
+		return
+	}
 	var req assistant.RunRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(rawBody, &req); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
 	req.Model = strings.TrimSpace(req.Model)
 	req.Message = strings.TrimSpace(req.Message)
+	req.OwnerID = owner.From(r.Context())
 	if req.Model == "" {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "model is required")
 		return
 	}
-	if req.Message == "" {
-		apibase.WriteAPIError(w, http.StatusBadRequest, "message is required")
+	if req.Message == "" && len(req.Images) == 0 {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "message or images is required")
 		return
+	}
+	// 在开启 SSE 200 响应头之前完成图片四重校验与会话归属检查，确保错误返回精确 HTTP 状态码。
+	if len(req.Images) > 0 {
+		if eng.Media() == nil {
+			apibase.WriteAPIError(w, http.StatusServiceUnavailable, "assistant media store is not configured")
+			return
+		}
+		if _, err := assistant.ValidateAndDecodeImages(req.Images); err != nil {
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if req.SessionID != "" && req.OwnerID != "" {
+		if existing, found := eng.Sessions().Get(req.SessionID); found && existing.OwnerID != "" && existing.OwnerID != req.OwnerID {
+			apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+			return
+		}
 	}
 
 	flusher, canFlush := w.(http.Flusher)
@@ -227,23 +306,34 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 		writeMu.Unlock()
 	}()
 
-	_, err := eng.Run(r.Context(), req, func(ev assistant.Event) {
+	_, err = eng.Run(r.Context(), req, func(ev assistant.Event) {
 		raw, mErr := json.Marshal(ev)
 		if mErr != nil {
 			return
 		}
 		writeSSE(string(ev.Type), raw)
 	})
-	if err != nil && errors.Is(err, assistant.ErrSessionBusy) {
-		ev := assistant.Event{
-			Type:      assistant.EventError,
-			SessionID: req.SessionID,
-			Timestamp: time.Now().UnixMilli(),
-			Data:      map[string]any{"code": "SESSION_BUSY", "message": err.Error()},
+		if err != nil {
+			if errors.Is(err, assistant.ErrSessionBusy) {
+				ev := assistant.Event{
+					Type:      assistant.EventError,
+					SessionID: req.SessionID,
+					Timestamp: time.Now().UnixMilli(),
+					Data:      map[string]any{"code": "SESSION_BUSY", "message": err.Error()},
+				}
+				raw, _ := json.Marshal(ev)
+				writeSSE(string(ev.Type), raw)
+			} else if errors.Is(err, assistant.ErrInvalidMedia) || errors.Is(err, assistant.ErrSessionForbidden) {
+				ev := assistant.Event{
+					Type:      assistant.EventError,
+					SessionID: req.SessionID,
+					Timestamp: time.Now().UnixMilli(),
+					Data:      map[string]any{"code": "RUN_REJECTED", "message": err.Error()},
+				}
+				raw, _ := json.Marshal(ev)
+				writeSSE(string(ev.Type), raw)
+			}
 		}
-		raw, _ := json.Marshal(ev)
-		writeSSE(string(ev.Type), raw)
-	}
 }
 
 // resolveApproval handles POST /api/assistant/runs/{runId}/approvals/{approvalId}.

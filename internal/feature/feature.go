@@ -138,7 +138,7 @@ func registerDefaults() {
 		StaticRoot:  RootStatic,
 		StaticFiles: []string{
 			"api.js", "app.js", "auth.js", "combos.js", "console.js", "core-util.js",
-			"fs-api.js", "headerStats.js", "i18n.js", "info_common.js",
+			"fs-api.js", "headerStats.js", "i18n.js", "info_common.js", "md-render.js",
 			"jethub.js", "style-jethub.css", "raccoon-qr.js", "free-hub-login.html",
 			"free-hub-loomy-login.html",
 			"monitor/monitor.js", "monitor/monitor_io.js", "monitor/monitor_modal.js",

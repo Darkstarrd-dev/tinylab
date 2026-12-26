@@ -26,6 +26,7 @@ const DefaultMaxSessionMessages = 120
 // one intelligent assistant conversation.
 type Session struct {
 	ID            string          `json:"id"`
+	OwnerID       string          `json:"ownerId,omitempty"`
 	Model         string          `json:"model,omitempty"`
 	Strategy      string          `json:"strategy,omitempty"`
 	Policy        string          `json:"policy,omitempty"`
@@ -51,6 +52,7 @@ type SessionSummary struct {
 const maxFirstMessageRunes = 60
 
 // extractFirstMessage 返回首条用户消息的脱敏单行截断摘要，供历史列表展示。
+// 若首条用户消息仅包含图片而无文字，则返回 "[Image]"。
 func extractFirstMessage(msgs []LLMMessage) string {
 	for _, m := range msgs {
 		if m.Role != "user" {
@@ -58,6 +60,9 @@ func extractFirstMessage(msgs []LLMMessage) string {
 		}
 		clean := strings.TrimSpace(logredact.RedactText(m.Content))
 		if clean == "" {
+			if len(m.Attachments) > 0 {
+				return "[Image]"
+			}
 			continue
 		}
 		clean = strings.Join(strings.Fields(clean), " ")
@@ -70,10 +75,77 @@ func extractFirstMessage(msgs []LLMMessage) string {
 	return ""
 }
 
+// StoredMessage 是会话落盘与 SessionDetail API 输出用的完整消息视图，
+// 与 LLMMessage.MarshalJSON（OpenAI wire 专精）解耦，完整保留 attachments 与 reasoning。
+type StoredMessage struct {
+	Role        string            `json:"role"`
+	Content     string            `json:"content"`
+	Reasoning   string            `json:"reasoning,omitempty"`
+	Attachments []MediaAttachment `json:"attachments,omitempty"`
+	ToolCalls   []LLMToolCall     `json:"tool_calls,omitempty"`
+	ToolCallID  string            `json:"tool_call_id,omitempty"`
+	Name        string            `json:"name,omitempty"`
+}
+
+// ToStoredMessages 将 LLMMessage 切片转换为完整保留 attachments 的 StoredMessage 切片。
+func ToStoredMessages(msgs []LLMMessage) []StoredMessage {
+	if len(msgs) == 0 {
+		return []StoredMessage{}
+	}
+	out := make([]StoredMessage, len(msgs))
+	for i, m := range msgs {
+		sm := StoredMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			Reasoning:  m.Reasoning,
+			ToolCallID: m.ToolCallID,
+			Name:       m.Name,
+		}
+		if len(m.Attachments) > 0 {
+			sm.Attachments = append([]MediaAttachment(nil), m.Attachments...)
+		}
+		if len(m.ToolCalls) > 0 {
+			sm.ToolCalls = append([]LLMToolCall(nil), m.ToolCalls...)
+		}
+		out[i] = sm
+	}
+	return out
+}
+
+func fromStoredMessages(msgs []StoredMessage) []LLMMessage {
+	if len(msgs) == 0 {
+		return nil
+	}
+	out := make([]LLMMessage, len(msgs))
+	for i, m := range msgs {
+		lm := LLMMessage{
+			Role:       m.Role,
+			Content:    m.Content,
+			Reasoning:  m.Reasoning,
+			ToolCallID: m.ToolCallID,
+			Name:       m.Name,
+		}
+		if len(m.Attachments) > 0 {
+			lm.Attachments = append([]MediaAttachment(nil), m.Attachments...)
+		}
+		if len(m.ToolCalls) > 0 {
+			lm.ToolCalls = append([]LLMToolCall(nil), m.ToolCalls...)
+		}
+		out[i] = lm
+	}
+	return out
+}
+
 // SessionDetail is a full read-only snapshot of a Session.
 type SessionDetail struct {
 	SessionSummary
-	Messages []LLMMessage `json:"messages"`
+	Messages []StoredMessage `json:"messages"`
+}
+
+// MediaSessionInspector 提供活跃会话媒体引用查询与防跨 owner IDOR 校验接口。
+type MediaSessionInspector interface {
+	ReferencedMediaIDs() map[string]bool
+	OwnsMedia(ownerID, mediaID string) bool
 }
 
 // SessionStore is the pluggable storage seam for assistant sessions.
@@ -92,6 +164,7 @@ type MemorySessionStore struct {
 	mu       sync.RWMutex
 	maxSize  int
 	sessions map[string]*Session
+	media    *MediaStore
 }
 
 // NewMemorySessionStore creates an in-memory SessionStore.
@@ -105,12 +178,24 @@ func NewMemorySessionStore(maxSize int) *MemorySessionStore {
 	}
 }
 
+// SetMediaStore 绑定 MediaStore 以在会话裁剪/删除/LRU 淘汰时触发孤儿 GC。
+func (s *MemorySessionStore) SetMediaStore(ms *MediaStore) {
+	s.mu.Lock()
+	s.media = ms
+	refs := s.referencedMediaLocked()
+	s.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
+}
+
 func cloneSession(s *Session) *Session {
 	if s == nil {
 		return nil
 	}
 	cp := &Session{
 		ID:            s.ID,
+		OwnerID:       s.OwnerID,
 		Model:         s.Model,
 		Strategy:      s.Strategy,
 		Policy:        s.Policy,
@@ -127,9 +212,55 @@ func cloneSession(s *Session) *Session {
 		if len(m.ToolCalls) > 0 {
 			mCopy.ToolCalls = append([]LLMToolCall(nil), m.ToolCalls...)
 		}
+		if len(m.Attachments) > 0 {
+			mCopy.Attachments = append([]MediaAttachment(nil), m.Attachments...)
+		}
 		cp.Messages[i] = mCopy
 	}
 	return cp
+}
+
+func (s *MemorySessionStore) referencedMediaLocked() map[string]bool {
+	refs := make(map[string]bool)
+	for _, sess := range s.sessions {
+		for _, m := range sess.Messages {
+			for _, att := range m.Attachments {
+				if att.MediaID != "" {
+					refs[att.MediaID] = true
+				}
+			}
+		}
+	}
+	return refs
+}
+
+// ReferencedMediaIDs 返回所有活跃会话引用的 mediaId 集合。
+func (s *MemorySessionStore) ReferencedMediaIDs() map[string]bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.referencedMediaLocked()
+}
+
+// OwnsMedia 严格核实 mediaID 是否被属于 ownerID 的某条活跃会话消息引用（防跨 owner IDOR）。
+func (s *MemorySessionStore) OwnsMedia(ownerID, mediaID string) bool {
+	if ownerID == "" || !IsValidMediaUUID(mediaID) {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sess := range s.sessions {
+		if sess.OwnerID == "" || sess.OwnerID != ownerID {
+			continue
+		}
+		for _, m := range sess.Messages {
+			for _, att := range m.Attachments {
+				if att.MediaID == mediaID {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func sortedDomains(m map[string]bool) []string {
@@ -149,12 +280,13 @@ func sortedDomains(m map[string]bool) []string {
 // GetOrCreate fetches an existing session by ID or initializes a new one.
 func (s *MemorySessionStore) GetOrCreate(id string) *Session {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if id == "" {
 		id = newRandomID("sess")
 	}
 	if existing, ok := s.sessions[id]; ok {
-		return cloneSession(existing)
+		cp := cloneSession(existing)
+		s.mu.Unlock()
+		return cp
 	}
 	now := time.Now()
 	sess := &Session{
@@ -163,8 +295,18 @@ func (s *MemorySessionStore) GetOrCreate(id string) *Session {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	s.evictIfFullLocked()
+	evicted := s.evictIfFullLocked()
 	s.sessions[id] = cloneSession(sess)
+	var ms *MediaStore
+	var refs map[string]bool
+	if evicted && s.media != nil {
+		ms = s.media
+		refs = s.referencedMediaLocked()
+	}
+	s.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
 	return sess
 }
 
@@ -185,9 +327,9 @@ func (s *MemorySessionStore) Save(sess *Session) {
 		return
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	cp := cloneSession(sess)
 	cp.UpdatedAt = time.Now()
+	trimmed := false
 	if len(cp.Messages) > DefaultMaxSessionMessages {
 		// Trim from the front while preserving tool_call/tool pairs by cutting
 		// at a user message boundary whenever possible.
@@ -200,21 +342,42 @@ func (s *MemorySessionStore) Save(sess *Session) {
 		} else {
 			cp.Messages = cp.Messages[len(cp.Messages)-DefaultMaxSessionMessages:]
 		}
+		trimmed = true
 	}
+	evicted := false
 	if _, exists := s.sessions[cp.ID]; !exists {
-		s.evictIfFullLocked()
+		evicted = s.evictIfFullLocked()
 	}
 	s.sessions[cp.ID] = cp
+	var ms *MediaStore
+	var refs map[string]bool
+	if (trimmed || evicted) && s.media != nil {
+		ms = s.media
+		refs = s.referencedMediaLocked()
+	}
+	s.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
 }
 
 // Delete removes a session by ID.
 func (s *MemorySessionStore) Delete(id string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if _, ok := s.sessions[id]; !ok {
+		s.mu.Unlock()
 		return false
 	}
 	delete(s.sessions, id)
+	ms := s.media
+	var refs map[string]bool
+	if ms != nil {
+		refs = s.referencedMediaLocked()
+	}
+	s.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
 	return true
 }
 
@@ -242,7 +405,8 @@ func (s *MemorySessionStore) List() []SessionSummary {
 	return out
 }
 
-func (s *MemorySessionStore) evictIfFullLocked() {
+func (s *MemorySessionStore) evictIfFullLocked() bool {
+	evicted := false
 	for len(s.sessions) >= s.maxSize {
 		var oldestID string
 		var oldest time.Time
@@ -256,19 +420,22 @@ func (s *MemorySessionStore) evictIfFullLocked() {
 			break
 		}
 		delete(s.sessions, oldestID)
+		evicted = true
 	}
+	return evicted
 }
 
-// persistedSessionRecord 是落盘 JSON 的单条会话结构（含 ActiveDomains 数组以支持跨重启恢复）。
+// persistedSessionRecord 是落盘 JSON 的单条会话结构（含 ActiveDomains 与完整 StoredMessage 以支持跨重启恢复附件与推理）。
 type persistedSessionRecord struct {
-	ID            string       `json:"id"`
-	Model         string       `json:"model,omitempty"`
-	Strategy      string       `json:"strategy,omitempty"`
-	Policy        string       `json:"policy,omitempty"`
-	ActiveDomains []string     `json:"activeDomains,omitempty"`
-	Messages      []LLMMessage `json:"messages"`
-	CreatedAt     time.Time    `json:"createdAt"`
-	UpdatedAt     time.Time    `json:"updatedAt"`
+	ID            string          `json:"id"`
+	OwnerID       string          `json:"ownerId,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	Strategy      string          `json:"strategy,omitempty"`
+	Policy        string          `json:"policy,omitempty"`
+	ActiveDomains []string        `json:"activeDomains,omitempty"`
+	Messages      []StoredMessage `json:"messages"`
+	CreatedAt     time.Time       `json:"createdAt"`
+	UpdatedAt     time.Time       `json:"updatedAt"`
 }
 
 type persistedSessionsFile struct {
@@ -284,6 +451,7 @@ type FileSessionStore struct {
 	logger  *console.Logger
 	mem     *MemorySessionStore
 	maxSize int
+	media   *MediaStore
 }
 
 // NewFileSessionStore 打开或初始化指定路径的持久化会话存储。
@@ -300,6 +468,31 @@ func NewFileSessionStore(path string, maxSize int, logger *console.Logger) *File
 	}
 	fs.load()
 	return fs
+}
+
+// SetMediaStore 绑定 MediaStore，并立即执行一次孤儿媒体 GC 清理重启前遗留的无引用文件。
+func (f *FileSessionStore) SetMediaStore(ms *MediaStore) {
+	f.mu.Lock()
+	f.media = ms
+	refs := f.mem.ReferencedMediaIDs()
+	f.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
+}
+
+// ReferencedMediaIDs 返回所有活跃会话引用的 mediaId 集合。
+func (f *FileSessionStore) ReferencedMediaIDs() map[string]bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.mem.ReferencedMediaIDs()
+}
+
+// OwnsMedia 严格核实 mediaID 是否被属于 ownerID 的某条活跃会话消息引用（防跨 owner IDOR）。
+func (f *FileSessionStore) OwnsMedia(ownerID, mediaID string) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.mem.OwnsMedia(ownerID, mediaID)
 }
 
 func (f *FileSessionStore) findPendingTmp() string {
@@ -390,11 +583,12 @@ func (f *FileSessionStore) load() {
 		}
 		sess := &Session{
 			ID:            rec.ID,
+			OwnerID:       rec.OwnerID,
 			Model:         rec.Model,
 			Strategy:      rec.Strategy,
 			Policy:        rec.Policy,
 			ActiveDomains: doms,
-			Messages:      rec.Messages,
+			Messages:      fromStoredMessages(rec.Messages),
 			CreatedAt:     rec.CreatedAt,
 			UpdatedAt:     rec.UpdatedAt,
 		}
@@ -409,6 +603,9 @@ func (f *FileSessionStore) load() {
 		_ = fsutil.AtomicWrite(f.path, data, 0o600)
 	}
 	f.cleanupPendingTmps()
+	if f.media != nil {
+		f.media.GCOrphans(f.mem.ReferencedMediaIDs())
+	}
 }
 
 func (f *FileSessionStore) persistLocked() {
@@ -420,11 +617,12 @@ func (f *FileSessionStore) persistLocked() {
 	for _, sess := range f.mem.sessions {
 		records = append(records, persistedSessionRecord{
 			ID:            sess.ID,
+			OwnerID:       sess.OwnerID,
 			Model:         sess.Model,
 			Strategy:      sess.Strategy,
 			Policy:        sess.Policy,
 			ActiveDomains: sortedDomains(sess.ActiveDomains),
-			Messages:      sess.Messages,
+			Messages:      ToStoredMessages(sess.Messages),
 			CreatedAt:     sess.CreatedAt,
 			UpdatedAt:     sess.UpdatedAt,
 		})
@@ -466,8 +664,21 @@ func (f *FileSessionStore) persistLocked() {
 // GetOrCreate fetches an existing session or creates and persists a new one.
 func (f *FileSessionStore) GetOrCreate(id string) *Session {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.mem.mu.RLock()
+	_, existed := f.mem.sessions[id]
+	wasFull := len(f.mem.sessions) >= f.maxSize
+	f.mem.mu.RUnlock()
 	sess := f.mem.GetOrCreate(id)
+	var ms *MediaStore
+	var refs map[string]bool
+	if f.media != nil && !existed && wasFull {
+		ms = f.media
+		refs = f.mem.ReferencedMediaIDs()
+	}
+	f.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
 	return sess
 }
 
@@ -481,18 +692,34 @@ func (f *FileSessionStore) Get(id string) (*Session, bool) {
 // Save stores the updated session in memory and atomically persists to disk.
 func (f *FileSessionStore) Save(sess *Session) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.mem.Save(sess)
 	f.persistLocked()
+	ms := f.media
+	var refs map[string]bool
+	if ms != nil {
+		refs = f.mem.ReferencedMediaIDs()
+	}
+	f.mu.Unlock()
+	if ms != nil {
+		ms.GCOrphans(refs)
+	}
 }
 
 // Delete removes the session and atomically persists the updated file.
 func (f *FileSessionStore) Delete(id string) bool {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	deleted := f.mem.Delete(id)
 	if deleted {
 		f.persistLocked()
+	}
+	ms := f.media
+	var refs map[string]bool
+	if deleted && ms != nil {
+		refs = f.mem.ReferencedMediaIDs()
+	}
+	f.mu.Unlock()
+	if deleted && ms != nil {
+		ms.GCOrphans(refs)
 	}
 	return deleted
 }
