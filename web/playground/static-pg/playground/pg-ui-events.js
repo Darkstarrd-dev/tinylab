@@ -324,10 +324,9 @@ function pgInitGlobalShortcuts() {
       return;
     }
 
-    // 4. Ctrl + 1~4 -> switch splitCount (1~4) (locked in Assistant mode)
+    // 4. Ctrl + 1~4 -> switch splitCount (1~4)
     for (var si = 1; si <= 4; si++) {
       if (Shortcuts.matchBinding(PG_LOCAL_SHORTCUTS['split' + si], e)) {
-        if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) return;
         e.preventDefault();
         if (typeof pgSetSplitCount === 'function') {
           pgSetSplitCount(si);
@@ -336,11 +335,10 @@ function pgInitGlobalShortcuts() {
       }
     }
 
-    // 5. Shift + 1~4 -> switch active window (0~3) (locked in Assistant mode)
+    // 5. Shift + 1~4 -> switch active window (0~3)
     for (var wi = 1; wi <= 4; wi++) {
       if (Shortcuts.matchBinding(PG_LOCAL_SHORTCUTS['win' + wi], e)) {
         if (pgIsEditingTarget(e.target)) return;
-        if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) return;
         e.preventDefault();
         if (wi - 1 < pgState.splitCount && typeof pgSetActiveWin === 'function') {
           pgSetActiveWin(wi - 1);

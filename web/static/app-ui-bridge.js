@@ -495,6 +495,32 @@
     if (type === 'modal') {
       return executeModal(cmd, win, doc);
     }
+    // 仅供 Go 进程内部 uibridge 调用（不暴露给外部 Harness 工具或 HTTP 接口）
+    if (type === 'internal.pet_chat.toggle') {
+      if (isElementVisible(doc, 'login-overlay') || isElementVisible(doc, 'native-picker-blocker')) {
+        return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'blocked by active security overlay' };
+      }
+      if (typeof win.togglePetChatModal !== 'function') {
+        return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'pet chat modal unavailable' };
+      }
+      var chatOpen = !!win.togglePetChatModal();
+      var dialogRect = null;
+      if (chatOpen) {
+        await delay(50);
+        if (typeof win.getPetChatDialogRect === 'function') {
+          dialogRect = win.getPetChatDialogRect();
+        }
+      }
+      return {
+        ok: true,
+        data: {
+          chatOpen: chatOpen,
+          dialogRect: dialogRect,
+          dpr: typeof win.devicePixelRatio === 'number' && win.devicePixelRatio > 0 ? win.devicePixelRatio : 1,
+        },
+        state: collectUIState(win, doc),
+      };
+    }
     return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'unsupported command type: ' + type };
   }
 

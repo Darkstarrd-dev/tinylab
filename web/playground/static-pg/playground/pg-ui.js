@@ -241,15 +241,6 @@ function pgUserSend() {
     return;
   }
 
-  // Normal + Assistant testbench mode
-  if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) {
-    if (pgIsGenerating()) return;
-    if (!pgAnyWindowHasModel()) { pgToast(pgT('pgSelectModel'), 'warning'); return; }
-    ta.value = '';
-    if (typeof pgAssistantSend === 'function') pgAssistantSend(text);
-    return;
-  }
-
   if (pgIsGenerating()) return;
   if (!pgAnyWindowHasModel()) {
     pgToast(pgT('pgSelectModel'), 'warning'); return;
@@ -405,12 +396,8 @@ function pgPasteImage(e) {
 function pgRenderPanes() {
   var panes = document.getElementById('pg-panes');
   if (!panes) return;
-  var isAssistant = typeof pgIsAssistantMode === 'function' && pgIsAssistantMode();
   var isBatchActive = pgState.mode === 'image' && pgState.imageBatch && pgState.imageBatch.uiMode !== 'idle';
-  if (isAssistant) {
-    pgState.splitCount = 1;
-    pgState.activeWin = 0;
-  } else if (isBatchActive) {
+  if (isBatchActive) {
     if (pgState.imageBatch.uiMode === 'executing') {
       pgState.splitCount = 1;
     } else {
@@ -436,9 +423,7 @@ function pgRenderPanes() {
     var modelLabel = w && w.config && w.config.model ? pgEscapeHtml(w.config.model) : pgEscapeHtml(pgT('pgSelectModel'));
     if (modelLabel.length > 30) modelLabel = modelLabel.substring(0, 30) + '…';
     var paneLabel = (w && w.config.agentName) ? w.config.agentName : pgT('pgPaneName', [i + 1]);
-    if (isAssistant) {
-      paneLabel = pgT('pgAssistant');
-    } else if (pgState.mode === 'search') {
+    if (pgState.mode === 'search') {
       paneLabel = i === 0 ? pgT('pgSearchPaneLeft') : pgT('pgSearchPaneRight');
     } else if (isBatchActive) {
       var stg = pgState.imageBatch.stage;
@@ -447,23 +432,21 @@ function pgRenderPanes() {
       else if (stg === 3) paneLabel = i === 0 ? 'Conversion Items' : '3. Review & Start';
       else if (stg === 4) paneLabel = 'Batch Execution Viewer';
     }
-    html += '<div class="pg-pane' + (i === pgState.activeWin ? ' active' : '') + (isAssistant ? ' pg-pane-assistant' : '') + '" data-win="' + i + '">' +
+    html += '<div class="pg-pane' + (i === pgState.activeWin ? ' active' : '') + '" data-win="' + i + '">' +
       '<div class="pg-pane-head" onclick="pgSetActiveWin(' + i + ')">' +
         '<span class="pg-pane-idx">' + pgEscapeHtml(paneLabel) +
           '<span class="pg-pane-typing" style="display:none"></span>' +
         '</span>' +
         (!isBatchActive ? '<span class="pg-pane-model">' + modelLabel + '</span>' : '') +
-        (isAssistant ? '<button type="button" class="pg-ast-cap-pill" id="pg-ast-cap-pill" onclick="event.stopPropagation(); if(typeof pgAssistantOpenCapabilitiesModal===\'function\') pgAssistantOpenCapabilitiesModal()" data-tooltip="' + pgEscapeAttr(pgT('pgAssistantCapTitle')) + '">' + pgEscapeHtml(pgT('pgAssistantLoadingCaps')) + '</button>' : '') +
         (pgState.mode === 'image' && !isBatchActive ? '<span class="pg-pane-img-meta" id="pg-pane-img-meta-' + i + '"></span><span class="pg-pane-img-nav" id="pg-pane-img-nav-' + i + '"></span>' : '') +
         '<span class="pg-zoom-group" onclick="event.stopPropagation()" role="group" aria-label="Text size">' +
           '<button class="pg-pane-btn pg-zoom-btn" onclick="event.stopPropagation(); if(window.pgZoomStep) window.pgZoomStep(-0.1);" data-tooltip="Decrease text size" aria-label="Decrease text size">' + (typeof PG_ICON_ZOOM_OUT !== 'undefined' ? PG_ICON_ZOOM_OUT : '−') + '</button>' +
           '<button class="pg-pane-btn pg-zoom-btn" onclick="event.stopPropagation(); if(window.pgZoomReset) window.pgZoomReset();" data-tooltip="Reset text size" aria-label="Reset text size">' + (typeof PG_ICON_ZOOM_RESET !== 'undefined' ? PG_ICON_ZOOM_RESET : '↺') + '</button>' +
           '<button class="pg-pane-btn pg-zoom-btn" onclick="event.stopPropagation(); if(window.pgZoomStep) window.pgZoomStep(0.1);" data-tooltip="Increase text size" aria-label="Increase text size">' + (typeof PG_ICON_ZOOM_IN !== 'undefined' ? PG_ICON_ZOOM_IN : '+') + '</button>' +
         '</span>' +
-        (!isBatchActive && !isAssistant ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgAppendWindow(' + i + ')" data-tooltip="' + pgEscapeHtml(pgT('pgAppendWindow')) + '">' + (typeof PG_ICON_APPEND !== 'undefined' ? PG_ICON_APPEND : '+') + '</button>' : '') +
-        (isAssistant ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgAssistantClear()" data-tooltip="' + pgEscapeHtml(pgT('pgClear')) + '">' + PG_ICON_DELETE + '</button>' : '') +
-        (pgState.mode !== 'search' && !isBatchActive && !isAssistant ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgClearWindowMessages(' + i + ')" data-tooltip="' + pgEscapeHtml(pgT('pgClearWin')) + '">' + PG_ICON_DELETE + '</button>' : '') +
-        (!isBatchActive && !isAssistant ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgOpenDebugModal(' + i + ')" data-tooltip="' + pgEscapeHtml(pgT('pgDebugWin')) + '">' + PG_ICON_DEBUG + '</button>' : '') +
+        (!isBatchActive ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgAppendWindow(' + i + ')" data-tooltip="' + pgEscapeHtml(pgT('pgAppendWindow')) + '">' + (typeof PG_ICON_APPEND !== 'undefined' ? PG_ICON_APPEND : '+') + '</button>' : '') +
+        (pgState.mode !== 'search' && !isBatchActive ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgClearWindowMessages(' + i + ')" data-tooltip="' + pgEscapeHtml(pgT('pgClearWin')) + '">' + PG_ICON_DELETE + '</button>' : '') +
+        (!isBatchActive ? '<button class="pg-pane-btn" onclick="event.stopPropagation();pgOpenDebugModal(' + i + ')" data-tooltip="' + pgEscapeHtml(pgT('pgDebugWin')) + '">' + PG_ICON_DEBUG + '</button>' : '') +
       '</div>' +
       '<div class="pg-messages" id="pg-messages-' + i + '"></div>' +
     '</div>';
@@ -473,7 +456,7 @@ function pgRenderPanes() {
   if (inner) {
     inner.classList.toggle('pg-split', n > 1);
   }
-  var showReqLeft = !pgState.autoChat.enabled && !isAssistant && n === 1 && pgState.mode !== 'search';
+  var showReqLeft = !pgState.autoChat.enabled && n === 1 && pgState.mode !== 'search';
   var layout = document.querySelector('.pg-layout');
   if (layout) {
     layout.classList.toggle('pg-req-left-mode', showReqLeft);
@@ -482,14 +465,8 @@ function pgRenderPanes() {
   if (typeof pgRenderTaskQueue === 'function') {
     pgRenderTaskQueue(showReqLeft);
   }
-  if (isAssistant) {
-    if (typeof pgAssistantUpdateHeaderMeta === 'function') pgAssistantUpdateHeaderMeta();
-    if (typeof pgAssistantLoadCapabilities === 'function') pgAssistantLoadCapabilities(false);
-    if (typeof pgAssistantRenderMessages === 'function') pgAssistantRenderMessages();
-  } else {
-    for (var i2 = 0; i2 < n; i2++) {
-      pgRenderMessages(i2);
-    }
+  for (var i2 = 0; i2 < n; i2++) {
+    pgRenderMessages(i2);
   }
 }
 
@@ -591,9 +568,6 @@ function pgSetMode(mode) {
 }
 
 function pgSetSplitCount(n) {
-  if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) {
-    return;
-  }
   if (pgState.mode === 'image' && pgState.imageBatch && pgState.imageBatch.uiMode !== 'idle') {
     return;
   }
@@ -705,31 +679,17 @@ function pgRenderSidebar() {
   }
   var splitSelHtml = pgRenderCustomSelect('pg-split-wrap', 'pg-split-sel', splitOptsList, pgState.splitCount, 'pgSetSplitCount(parseInt(this.value,10))', 'width:60px');
 
-  var isAssistantMode = typeof pgIsAssistantMode === 'function' && pgIsAssistantMode();
-  var assistantSwitchHtml = pgState.mode === 'normal' ? (
-    '<span class="pg-assistant-switch" data-tooltip="' + pgEscapeAttr(pgT('pgAssistantTip')) + '">' +
-      '<span class="pg-assistant-switch-label">' + pgEscapeHtml(pgT('pgAssistant')) + '</span>' +
-      '<label class="toggle-switch">' +
-        '<input type="checkbox" id="pg-assistant-toggle"' + (isAssistantMode ? ' checked' : '') + (generating ? ' disabled' : '') + ' onchange="if(typeof pgAssistantToggle===\'function\') pgAssistantToggle(this.checked)">' +
-        '<span class="toggle-slider"></span>' +
-      '</label>' +
-    '</span>'
-  ) : '';
-
   var winbarRow = pgState.mode === 'search' ? '' : (
-    '<div class="pg-panel-title" style="margin-bottom:' + (isAssistantMode ? '0' : '8px') + '">' +
+    '<div class="pg-panel-title" style="margin-bottom:8px">' +
       '<span>' + pgEscapeHtml(pgT('pgWinBarTitle')) + '</span>' +
-      assistantSwitchHtml +
     '</div>' +
-    (isAssistantMode ? '' : (
-      '<div class="pg-winbar-row">' +
-        '<div class="pg-winbar-btns">' +
-          winBtns +
-          '<button class="pg-win-btn pg-reset-btn" onclick="pgResetSettings()"' + (generating ? ' disabled' : '') + ' data-tooltip="' + pgEscapeHtml(pgT('pgResetCfg')) + '">' + PG_ICON_RESET + '</button>' +
-        '</div>' +
-        splitSelHtml +
-      '</div>'
-    ))
+    '<div class="pg-winbar-row">' +
+      '<div class="pg-winbar-btns">' +
+        winBtns +
+        '<button class="pg-win-btn pg-reset-btn" onclick="pgResetSettings()"' + (generating ? ' disabled' : '') + ' data-tooltip="' + pgEscapeHtml(pgT('pgResetCfg')) + '">' + PG_ICON_RESET + '</button>' +
+      '</div>' +
+      splitSelHtml +
+    '</div>'
   );
 
   var currentMode = pgState.mode;
@@ -1010,10 +970,6 @@ function pgRenderSidebar() {
       '<div class="pg-panel"><div class="pg-panel-title">' + pgEscapeHtml(pgT('pgSelectModel')) + '</div>' + modelSel + '</div>' +
       '<div class="pg-panel"><div class="pg-panel-title">' + pgEscapeHtml(pgT('pgSearchSettings')) + '<button class="pg-btn" onclick="window.open(\'https://www.anysearch.com/pricing\',\'_blank\')">' + pgEscapeHtml(pgT('pgSearchGetKey')) + '</button></div>' + searchSettings + '</div>' +
       '<div class="pg-panel"><div class="pg-panel-title">' + pgEscapeHtml(pgT('pgSearchHistory')) + '</div>' + pgRenderSearchHistory() + '</div>';
-  } else if (isAssistantMode) {
-    side.innerHTML =
-      winbar +
-      '<div class="pg-panel"><div class="pg-panel-title">' + pgEscapeHtml(pgT('pgSelectModel')) + '</div>' + modelSel + '</div>';
   } else {
     side.innerHTML =
       winbar +
@@ -1115,7 +1071,6 @@ function pgToggleInputMaximize() {
 }
 
 function pgMaxEditorPlaceholder() {
-  if (typeof pgIsAssistantMode === 'function' && pgIsAssistantMode()) return pgT('pgAssistantPlaceholder');
   return pgState.mode === 'image' ? pgT('pgImagePromptPlaceholder') : (pgState.mode === 'search' ? pgT('pgSearchPlaceholder') : pgT('pgEnterMessage'));
 }
 
@@ -1299,11 +1254,10 @@ function pgRenderInputBar() {
   var wandSvg = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 4 2 2M18 13l-1.5-1.5M10.5 4.5 9 3M19 8l2-2M2 22l10-10"/><path d="M12 2v2M12 8v2M8 4.5l-1.5-1.5M14.5 4.5l1.5-1.5"/></svg>';
   var attachSvg = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>';
 
-  var isAstInput = typeof pgIsAssistantMode === 'function' && pgIsAssistantMode();
   bar.innerHTML =
     '<div class="pg-input-card' + (isMax ? ' pg-input-card-maximized' : '') + '">' +
       '<div class="pg-input-thumbs" id="pg-input-thumbs"></div>' +
-      '<textarea class="pg-input" id="pg-input" placeholder="' + pgEscapeHtml(isAstInput ? pgT('pgAssistantPlaceholder') : (pgState.mode === 'image' ? pgT('pgImagePromptPlaceholder') : (pgState.mode === 'search' ? pgT('pgSearchPlaceholder') : pgT('pgEnterMessage')))) + '" onkeydown="pgOnInputKey(event)"></textarea>' +
+      '<textarea class="pg-input" id="pg-input" placeholder="' + pgEscapeHtml(pgState.mode === 'image' ? pgT('pgImagePromptPlaceholder') : (pgState.mode === 'search' ? pgT('pgSearchPlaceholder') : pgT('pgEnterMessage'))) + '" onkeydown="pgOnInputKey(event)"></textarea>' +
       expandBtnHtml +
       infinitySvgHtml +
       '<input type="file" id="pg-file-input" accept="image/*,video/*,audio/*,application/pdf" multiple style="display:none" onchange="if(this.files){pgHandleFiles(this.files); this.value=\'\';}">' +
@@ -1311,7 +1265,7 @@ function pgRenderInputBar() {
     '<div class="pg-input-actions">' +
       sendBtn +
       '<div class="pg-btn-row">' +
-        (!isAstInput ? '<button type="button" class="pg-btn pg-btn-attach" onclick="document.getElementById(\'pg-file-input\').click()" data-tooltip="Upload / Attach (Image, Video, Audio, PDF)">' + attachSvg + '</button>' : '') +
+        '<button type="button" class="pg-btn pg-btn-attach" onclick="document.getElementById(\'pg-file-input\').click()" data-tooltip="Upload / Attach (Image, Video, Audio, PDF)">' + attachSvg + '</button>' +
         (pgState.autoChat.enabled && pgState.autoChat.isRunning
           ? '<button class="pg-btn danger" onclick="pgAutoChatStop()" data-tooltip="' + pgEscapeHtml(pgT('pgAutoChatStop')) + '">' + pgEscapeHtml(pgT('pgAutoChatStop')) + '</button>'
           : '') +

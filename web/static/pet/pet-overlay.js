@@ -99,10 +99,19 @@
     closePetContextMenu();
     var snap = currentSnapshot || {};
     var menu = document.createElement('div');
-    menu.className = 'pet-context-menu';
+    var chatOpen = typeof window.isPetChatModalOpen === 'function' && window.isPetChatModalOpen();
+    menu.className = 'pet-context-menu' + (chatOpen ? ' pet-chat-docked-menu' : '');
     menu.setAttribute('role', 'menu');
 
     var items = [];
+    items.push({
+      label: chatOpen
+        ? (typeof t === 'function' ? t('petCloseChat') : 'Close Assistant Chat')
+        : (typeof t === 'function' ? t('petOpenChat') : 'Open Assistant Chat'),
+      action: function() {
+        if (typeof window.togglePetChatModal === 'function') window.togglePetChatModal();
+      }
+    });
     if (snap.windowSupported) {
       items.push({
         label: typeof t === 'function' ? t('petPopOutWindow') : 'Pop out to desktop window',
@@ -194,6 +203,11 @@
         } else {
           apiPost('/pet/wake', {}).catch(function() {});
         }
+      },
+      onDoubleClick: function() {
+        if (typeof window.togglePetChatModal === 'function') {
+          window.togglePetChatModal();
+        }
       }
     });
 
@@ -203,6 +217,30 @@
     });
 
     window.addEventListener('resize', applyPosition);
+  }
+
+  function dockPetToChatDialog() {
+    if (!overlayRoot || !window.TinyLabPet) return;
+    overlayRoot.classList.add('pet-chat-docked');
+    var runDock = function() {
+      if (typeof window.getPetChatDialogRect !== 'function') return;
+      var dlgRect = window.getPetChatDialogRect();
+      if (!dlgRect || dlgRect.width <= 0 || dlgRect.height <= 0) return;
+      var bounds = { left: 0, top: HEADER_SAFE_TOP, width: window.innerWidth, height: Math.max(100, window.innerHeight - HEADER_SAFE_TOP) };
+      var target = window.TinyLabPet.pickPetChatCornerPosition(dlgRect, currentSize, bounds, Math.random);
+      preferredPos = { x: target.x, y: target.y };
+      applyPosition();
+      saveStoredPos(preferredPos);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(runDock);
+    } else {
+      runDock();
+    }
+  }
+
+  function undockPetFromChatDialog() {
+    if (overlayRoot) overlayRoot.classList.remove('pet-chat-docked');
   }
 
   function destroyOverlayDOM() {
@@ -234,6 +272,9 @@
     }
     if (typeof window.__petModalOnSnapshot === 'function') {
       try { window.__petModalOnSnapshot(snap); } catch (_) {}
+    }
+    if (typeof window.__petChatOnConfigUpdate === 'function') {
+      try { window.__petChatOnConfigUpdate(snap.config); } catch (_) {}
     }
   }
 
@@ -317,6 +358,10 @@
   function initPetOverlay() {
     if (initialized) return;
     initialized = true;
+    if (window.PetChat && typeof window.PetChat.on === 'function') {
+      window.PetChat.on('open', dockPetToChatDialog);
+      window.PetChat.on('close', undockPetFromChatDialog);
+    }
     refreshPetState();
     connectPetSSE();
   }

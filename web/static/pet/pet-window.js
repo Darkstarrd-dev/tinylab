@@ -100,6 +100,11 @@
       } else if (typeof host.wake === 'function') {
         host.wake();
       }
+    },
+    onDoubleClick: function() {
+      if (host && typeof host.toggleChat === 'function') {
+        host.toggleChat();
+      }
     }
   });
 

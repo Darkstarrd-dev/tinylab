@@ -255,7 +255,7 @@ katex -> marked -> marked-katex-extension -> DOMPurify -> highlight.js -> mermai
 modules:
 pg-i18n -> pg-core -> pg-state -> pg-markdown -> pg-request -> pg-stream
 -> pg-comfyui -> pg-image-model -> pg-image-inspire -> pg-image-batch
--> pg-autochat -> pg-setup -> pg-director -> pg-search -> pg-assistant -> pg-render -> pg-ui-params
+-> pg-autochat -> pg-setup -> pg-director -> pg-search -> pg-render -> pg-ui-params
 -> pg-presets -> pg-ui-reqleft -> pg-ui-events -> pg-ui -> pg-modal -> pg-lifecycle
 -> gallery modules
 
@@ -286,7 +286,7 @@ pg-i18n -> pg-core -> pg-state -> pg-markdown -> pg-request -> pg-stream
 | `pg-setup.js` | 场景向导、ScenarioProfile、导入导出和应用 |
 | `pg-director.js` | Director 判断、Narrator 生成和生命周期 |
 | `pg-search.js` | Search 模式：3 步 AI 编排、搜索设置面板、结果渲染 |
-| `pg-assistant.js` | Normal 模式 Assistant 测试台：`Window Setup` 行开关、强制单窗全宽、`/api/assistant/*` SSE 流、工具卡片、审批交互与能力目录弹窗 |
+| `pg-search.js` | Search 模式界面与 AnySearch 交互（原 Normal 模式 `pg-assistant.js` 已迁移至 Desktop Pet 对话 Modal） |
 | `pg-lifecycle.js` | render/cleanup；Batch 离开页面只关闭 SSE，不取消后端任务；离开页面不中止在途聊天请求 |
 | `pg-i18n.js` | Playground 独立中英文字典 + 共享 `T()` 回退 |
 | `playground.css` | 全屏布局、Manual Canvas、Batch、侧栏、modal 与既有模块样式 |

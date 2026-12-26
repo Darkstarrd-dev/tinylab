@@ -3,11 +3,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"math"
+	"math/rand"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -17,6 +20,7 @@ import (
 	"github.com/tinylab/tinylab/internal/app"
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/pet"
+	"github.com/tinylab/tinylab/internal/uibridge"
 	"golang.org/x/sys/windows"
 )
 
@@ -63,6 +67,7 @@ const (
 	petMenuOpenConsole = 1001
 	petMenuMoveInside  = 1002
 	petMenuHide        = 1003
+	petMenuToggleChat  = 1004
 
 	petMaxCrashes   = 3
 	petCrashWindowS = 60
@@ -117,6 +122,7 @@ var (
 	procPetShowWindow          = petUser32.NewProc("ShowWindow")
 	procPetIsWindowVisible     = petUser32.NewProc("IsWindowVisible")
 	procPetGetWindowRect       = petUser32.NewProc("GetWindowRect")
+	procPetClientToScreen      = petUser32.NewProc("ClientToScreen")
 	procPetGetCursorPos        = petUser32.NewProc("GetCursorPos")
 	procPetSetForegroundWindow = petUser32.NewProc("SetForegroundWindow")
 	procPetEnumDisplayMonitors = petUser32.NewProc("EnumDisplayMonitors")
@@ -234,6 +240,7 @@ type petWindowManager struct {
 	starting  bool
 	wantOpen  bool
 	crashedAt []time.Time
+	chatBusy  atomic.Bool
 }
 
 func (m *petWindowManager) Supported() bool { return true }
@@ -403,7 +410,8 @@ func (m *petWindowManager) runWindow() {
 			endDrag: function() { window.external.invoke(JSON.stringify({ cmd: 'endDrag' })); },
 			openMenu: function() { window.external.invoke(JSON.stringify({ cmd: 'openMenu' })); },
 			wake: function() { window.external.invoke(JSON.stringify({ cmd: 'wake' })); },
-			ack: function() { window.external.invoke(JSON.stringify({ cmd: 'ack' })); }
+			ack: function() { window.external.invoke(JSON.stringify({ cmd: 'ack' })); },
+			toggleChat: function() { window.external.invoke(JSON.stringify({ cmd: 'toggleChat' })); }
 		};
 	})();`)
 
@@ -575,7 +583,139 @@ func (w *standalonePetWindow) onWebMessage(raw string) {
 		go w.mgr.svc.Wake(0)
 	case "ack":
 		go w.mgr.svc.Acknowledge()
+	case "toggleChat":
+		go w.mgr.toggleChatWithConsole()
 	}
+}
+
+func (m *petWindowManager) toggleChatWithConsole() {
+	if m == nil || m.hctx == nil || m.hctx.UIBridge == nil {
+		return
+	}
+	if !m.chatBusy.CompareAndSwap(false, true) {
+		return
+	}
+	defer m.chatBusy.Store(false)
+
+	// 先唤醒/前置主控制台窗口，然后经内部 uibridge 指令切换对话 Modal。
+	wakeConsoleWindow(m.hctx)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	ack, err := m.hctx.UIBridge.Dispatch(ctx, uibridge.Command{
+		Type:         "internal.pet_chat.toggle",
+		WakeIfClosed: true,
+	})
+	if err != nil {
+		if m.hctx.Logger != nil {
+			m.hctx.Logger.Warn("[pet-window] toggleChat dispatch failed: %v", err)
+		}
+		return
+	}
+	if !ack.OK || ack.Data == nil {
+		return
+	}
+	chatOpen, _ := ack.Data["chatOpen"].(bool)
+	if !chatOpen {
+		return
+	}
+	rawRect, ok := ack.Data["dialogRect"].(map[string]any)
+	if !ok || rawRect == nil {
+		return
+	}
+	rect := pet.Rect{
+		X:      jsonInt(rawRect["left"]),
+		Y:      jsonInt(rawRect["top"]),
+		Width:  jsonInt(rawRect["width"]),
+		Height: jsonInt(rawRect["height"]),
+	}
+	dpr := 1.0
+	if v, ok := ack.Data["dpr"].(float64); ok && v > 0 {
+		dpr = v
+	}
+
+	m.mu.Lock()
+	win := m.active
+	m.mu.Unlock()
+	if win != nil {
+		win.dispatch(func() {
+			win.movePetToConsoleDialogCorner(rect, dpr)
+		})
+	}
+}
+
+func jsonInt(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(math.Round(n))
+	case int:
+		return n
+	default:
+		return 0
+	}
+}
+
+// movePetToConsoleDialogCorner 把前端回传的 .pet-chat-dialog 视口坐标经主窗
+// ClientToScreen + DPI 换算为物理屏幕坐标，再随机停靠到弹窗四角之一并防出屏 clamp。
+func (w *standalonePetWindow) movePetToConsoleDialogCorner(rectFromJS pet.Rect, dpr float64) {
+	if w.spriteCSS == nil || w.hwnd == 0 {
+		return
+	}
+	webviewMu.Lock()
+	var consoleHWND uintptr
+	for hwnd := range webviews {
+		consoleHWND = hwnd
+		break
+	}
+	webviewMu.Unlock()
+	if consoleHWND == 0 {
+		return
+	}
+
+	var origin tagPOINT
+	if ret, _, _ := procPetClientToScreen.Call(consoleHWND, uintptr(unsafe.Pointer(&origin))); ret == 0 {
+		return
+	}
+	scale := dpiScaleForWindow(consoleHWND)
+	if scale <= 0 {
+		if dpr > 0 {
+			scale = dpr
+		} else {
+			scale = 1.0
+		}
+	}
+
+	screenDlg := pet.Rect{
+		X:      int(origin.X) + int(math.Round(float64(rectFromJS.X)*scale)),
+		Y:      int(origin.Y) + int(math.Round(float64(rectFromJS.Y)*scale)),
+		Width:  int(math.Round(float64(rectFromJS.Width) * scale)),
+		Height: int(math.Round(float64(rectFromJS.Height) * scale)),
+	}
+	workAreas, _ := enumerateMonitorWorkAreas()
+	physSize := physicalWindowSize(*w.spriteCSS, scale)
+	target, _ := pet.PickChatCornerBounds(screenDlg, physSize, workAreas, rand.Float64)
+
+	a := pet.WindowAnchorOf(target)
+	w.anchor = &a
+	w.lastRect = target
+	_, _, _ = procSetWindowPos.Call(
+		w.hwnd,
+		hwndTopmost,
+		uintptr(target.X),
+		uintptr(target.Y),
+		uintptr(target.Width),
+		uintptr(target.Height),
+		swpNoActivate,
+	)
+	if w.chromium != nil {
+		w.chromium.Resize()
+	}
+	saved := config.PetAnchor{X: a.X, Y: a.Y}
+	go func() {
+		if err := w.mgr.svc.SaveAnchor(saved); err != nil && w.mgr.hctx.Logger != nil {
+			w.mgr.hctx.Logger.Warn("[pet-window] failed to save chat-docked anchor: %v", err)
+		}
+	}()
 }
 
 func (w *standalonePetWindow) fitToSprite(cssW, cssH int) {
@@ -710,14 +850,17 @@ func (w *standalonePetWindow) openContextMenu() {
 	defer procPetDestroyMenu.Call(hMenu)
 
 	cn := currentTrayLang() == "cn"
+	lblToggleChat := "Open/Close Assistant Chat"
 	lblConsole := "Open Console"
 	lblMoveIn := "Move back into window"
 	lblHide := "Hide pet"
 	if cn {
+		lblToggleChat = "打开/关闭助手对话"
 		lblConsole = "开启控制台"
 		lblMoveIn = "移回窗口内"
 		lblHide = "隐藏宠物"
 	}
+	appendPopupItem(hMenu, mfString, petMenuToggleChat, lblToggleChat)
 	appendPopupItem(hMenu, mfString, petMenuOpenConsole, lblConsole)
 	appendPopupItem(hMenu, mfSeparator, 0, "")
 	appendPopupItem(hMenu, mfString, petMenuMoveInside, lblMoveIn)
@@ -740,6 +883,8 @@ func (w *standalonePetWindow) openContextMenu() {
 	_, _, _ = procPetPostMessageW.Call(w.hwnd, wmNull, 0, 0)
 
 	switch cmd {
+	case petMenuToggleChat:
+		go w.mgr.toggleChatWithConsole()
 	case petMenuOpenConsole:
 		go openOrFocusConsoleWindow(w.mgr.hctx)
 	case petMenuMoveInside:

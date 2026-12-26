@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-26，Wave 1：Assistant 底座安全加固、持久化与 UI 域注册）：** `harness_provider.go` 新增 `"ui"` 能力域并补充 UI 导航/弹窗系统指引；`engine.go` 在 `ApprovalRequest`、SSE 事件与会话历史落盘前通过 `harness.SanitizeArgsPreview` 深度脱敏敏感参数；`session.go` 新增原子写 `FileSessionStore`（`{configDir}/assistant-sessions.json`，损坏备份 `.corrupt` 降级）；`router.go` 将 `ProxyLLMClient` 来源标识改为 `"assistant"` 并由 `proxy/recorder.go` 纳入内置工具缓冲区。
+> **最后核对（2026-12-26，Wave 2：Assistant 全面整合至 Desktop Pet 高优先级对话 Modal + Playground Assistant 彻底剥离）：** 新增独立于 Playground 的 `#pet-chat-modal-overlay`（`web/static/pet/pet-chat.{js,css}`，在 `index.html`/`index-nopg.html` 双引入），实现双击宠物 230ms 消抖开关对话 Modal 与弹窗四角随机停靠（窗内 `.pet-chat-docked` 提权至 `9400`、窗外经 `internal.pet_chat.toggle` + `ClientToScreen` + `PickChatCornerBounds` 移动独立透明窗并 `HWND_TOPMOST`），严格低于 `#login-overlay` (9999) / `#harness-approval-layer` (12000) / `#native-picker-blocker`；彻底移除 Playground Normal 模式 `pg-assistant.js` 与相关分支。
 
 ## 1. 定位与设计原则
 
@@ -54,11 +54,14 @@
 | `/api/assistant/runs/{runId}/cancel` | `POST` | 中止运行中的 Run |
 | `/api/assistant/sheet-preview*` / `/sheet-image/{name}` | `POST` / `GET` | 保留的精灵图预览/服务接口（供 Demo 测试台与 Survivor 游戏插件使用） |
 
-## 6. Playground Normal 模式测试台（`pg-assistant.js`）
+## 6. Desktop Pet 高优先级对话 Modal（`pet-chat.js` / `pet-chat.css`）
 
-- 位置：Playground 右侧边栏 Normal 模式顶部 `Window Setup` 标题行右对齐 `Assistant` 切换开关。
-- 开启行为：记录当前分屏数并强制切换为单窗口全宽（隐藏分屏控制与左侧 Recent Requests 栏，锁定 `Ctrl+1..4`/`Shift+1..4`），右侧边栏下方**仅保留 `Select Model`**。
-- 主界面能力：欢迎页示例指令、顶部可点击能力目录徽标（弹窗查看全部 44 项能力与风险标注）、流式思考折叠区、工具调用步骤卡片（参数/结果 JSON 折叠 + 状态色 + 耗时）、内联审批卡片（批准/拒绝 + 理由输入）。
+原 Playground Normal 模式下的 Assistant Mode 已彻底剥离并整合为桌面宠物独立对话 Modal（`#pet-chat-modal-overlay`），在含/不含 `-tags playground` 的全部构建变体中均可独立使用：
+
+- **交互形态**：双击桌面宠物打开/关闭（`230ms` 单双击消抖，拖拽不误触发），右键菜单辅助入口「打开/关闭助手对话」。打开时宠物随机停靠于弹窗四角之一（`top-left` / `top-right` / `bottom-left` / `bottom-right`，严格 clamp 在视口或屏幕工作区边界内），再次双击停靠宠物即可关闭。
+- **层级阶梯**：`#modal-overlay (50) < .pet-context-menu (1200) < #pet-chat-modal-overlay (9300) < .pet-overlay-root.pet-chat-docked (9400) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
+- **完整能力**：顶部模型胶囊双向同步 `PetConfig.Model` 与 `openPetModelPicker`、能力目录弹层、可折叠持久化历史会话侧栏（`GET/DELETE /api/assistant/sessions*`）、安全防 XSS Markdown 渲染、思考折叠区、工具步骤卡片、`ui_navigate`/`ui_modal` 切换提示条、内联审批卡片、底部自适应输入与停止控制。
+- **窗外模式联动**：`host_pet_window.go` 通过仅进程内可用的 `uibridge` 命令 `internal.pet_chat.toggle` 切换主控制台对话 Modal，经 `ClientToScreen` + DPI 换算 + `pet.PickChatCornerBounds` 将独立透明宠物小窗移动至弹窗四角之一并保持 `HWND_TOPMOST` / `SWP_NOACTIVATE`。
 
 ## 7. 桌面宠物视觉伴侣模块（`internal/pet/` + `host_pet_window.go` + `web/static/pet/`）
 
@@ -78,5 +81,5 @@
 | 新增非 Harness 能力域 | 实现 `ToolProvider`/`ResourceProvider` 并在 `internal/api/router.go` 注册到 `astReg` |
 | 新增暴露策略 / 审批策略 / Hook | `exposure.go` / `policy.go` / `hooks.go` + 本文 §2–§4 |
 | 修改配置字段 | `internal/config/types.go` + `persistence.go` + `internal/api/settings/register.go` + `docs/config-registry-state-architecture.md` |
-| 修改 Playground Assistant UI | `web/playground/static-pg/playground/pg-assistant.js` + `pg-ui.js` + `playground.css` + `web/static/i18n.js` + `web/pg-assistant.test.js` + `docs/playground-architecture.md` |
+| 修改 Desktop Pet 对话 Modal | `web/static/pet/pet-chat.{js,css}` + `pet-overlay.js` + `pet-window.js` + `pet-engine.js` + `host_pet_window.go` + `web/static/i18n.js` + `web/pet-chat.test.js` + `web/pet-engine-dblclick.test.js` |
 | 修改桌面宠物视觉伴侣 | `internal/pet/*` + `internal/api/pet/*` + `host_pet_window.go`/`host_pet_stub.go` + `web/static/pet/*` + `web/static/pet-window.html` + `web/static/settings/settings_pet.js` + `web/desktop-pet.test.js` + 本文 §7 + `PROJECT_MAP.md` |

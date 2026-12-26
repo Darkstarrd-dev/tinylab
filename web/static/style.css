@@ -2092,6 +2092,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   z-index:45;
   pointer-events:none;
 }
+/* 对话 Modal 打开时抬升停靠宠物层级（高于 #pet-chat-modal-overlay 9300，严格低于 .pet-model-picker-overlay 9500 与安全层 9999+） */
+.pet-overlay-root.pet-chat-docked{
+  z-index:9400;
+}
 .pet-overlay-inner{
   width:100%;
   height:100%;
@@ -2116,6 +2120,9 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   border-radius:var(--radius-md);
   box-shadow:var(--shadow-modal);
   backdrop-filter:blur(var(--glass-blur));
+}
+.pet-context-menu.pet-chat-docked-menu{
+  z-index:9600;
 }
 .pet-context-menu-item{
   appearance:none;

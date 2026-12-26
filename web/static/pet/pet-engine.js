@@ -512,6 +512,61 @@
   function clientPoint(e) { return { x: e.clientX, y: e.clientY }; }
   function screenPoint(e) { return { x: e.screenX, y: e.screenY }; }
 
+  var PET_CLICK_DEBOUNCE_MS = 230;
+  var PET_CHAT_CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
+
+  // pickPetChatCornerPosition 从弹窗四角之一随机选角，将宠物轻搭在角边缘并严格 clamp 到视口/工作区 boundsRect。
+  function pickPetChatCornerPosition(dialogRect, petSize, boundsRect, rng) {
+    var dr = dialogRect || { left: 0, top: 0, width: 640, height: 480 };
+    var left = typeof dr.left === 'number' ? dr.left : (typeof dr.x === 'number' ? dr.x : 0);
+    var top = typeof dr.top === 'number' ? dr.top : (typeof dr.y === 'number' ? dr.y : 0);
+    var dw = typeof dr.width === 'number' ? dr.width : 0;
+    var dh = typeof dr.height === 'number' ? dr.height : 0;
+
+    var pw = typeof petSize === 'number' ? petSize : ((petSize && petSize.width) || PET_SIZE_DEFAULT);
+    var ph = typeof petSize === 'number' ? petSize : ((petSize && petSize.height) || PET_SIZE_DEFAULT);
+    pw = Math.max(1, pw);
+    ph = Math.max(1, ph);
+
+    var br = boundsRect || { left: 0, top: 0, width: 1280, height: 720 };
+    var bLeft = typeof br.left === 'number' ? br.left : (typeof br.x === 'number' ? br.x : 0);
+    var bTop = typeof br.top === 'number' ? br.top : (typeof br.y === 'number' ? br.y : 0);
+    var bWidth = typeof br.width === 'number' ? br.width : 0;
+    var bHeight = typeof br.height === 'number' ? br.height : 0;
+
+    var fn = typeof rng === 'function' ? rng : Math.random;
+    var r = Number(fn());
+    if (!Number.isFinite(r) || r < 0) r = 0;
+    if (r >= 1) r = 0.999999;
+    var idx = Math.min(PET_CHAT_CORNERS.length - 1, Math.floor(r * PET_CHAT_CORNERS.length));
+    var corner = PET_CHAT_CORNERS[idx];
+
+    var insetX = Math.round(pw * 0.25);
+    var insetY = Math.round(ph * 0.25);
+    var x = 0;
+    var y = 0;
+    if (corner === 'top-left') {
+      x = left - pw + insetX;
+      y = top - ph + insetY;
+    } else if (corner === 'top-right') {
+      x = left + dw - insetX;
+      y = top - ph + insetY;
+    } else if (corner === 'bottom-left') {
+      x = left - pw + insetX;
+      y = top + dh - insetY;
+    } else {
+      x = left + dw - insetX;
+      y = top + dh - insetY;
+    }
+
+    var maxX = bLeft + Math.max(0, bWidth - pw);
+    var maxY = bTop + Math.max(0, bHeight - ph);
+    x = Math.min(Math.max(bLeft, Math.round(x)), maxX);
+    y = Math.min(Math.max(bTop, Math.round(y)), maxY);
+
+    return { x: x, y: y, corner: corner };
+  }
+
   function createPetPointerController(el, opts) {
     opts = opts || {};
     var getPos = opts.getPosition || function() { return { x: 0, y: 0 }; };
@@ -520,6 +575,10 @@
     var onStateChange = opts.onStateChange || function() {};
     var onDragEnd = opts.onDragEnd || function() {};
     var onClick = opts.onClick || function() {};
+    var onDoubleClick = typeof opts.onDoubleClick === 'function' ? opts.onDoubleClick : null;
+    var dblClickMs = typeof opts.doubleClickMs === 'number' && opts.doubleClickMs >= 0
+      ? opts.doubleClickMs
+      : PET_CLICK_DEBOUNCE_MS;
 
     var state = {
       dragging: false,
@@ -533,6 +592,14 @@
     var dragBaselineX = 0;
     var dragDirection = null;
     var activePointer = null;
+    var clickTimer = null;
+
+    function clearClickTimer() {
+      if (clickTimer !== null) {
+        clearTimeout(clickTimer);
+        clickTimer = null;
+      }
+    }
 
     function emit() {
       onStateChange({
@@ -595,9 +662,21 @@
       state.dragAnimation = null;
       emit();
       if (didMove) {
+        clearClickTimer();
         onDragEnd();
       } else if (e.type === 'pointerup') {
-        onClick(e);
+        if (!onDoubleClick) {
+          onClick(e);
+        } else if (clickTimer !== null) {
+          clearClickTimer();
+          onDoubleClick(e);
+        } else {
+          var ev = e;
+          clickTimer = setTimeout(function() {
+            clickTimer = null;
+            onClick(ev);
+          }, dblClickMs);
+        }
       }
     }
 
@@ -626,6 +705,7 @@
     return {
       getState: function() { return Object.assign({}, state); },
       destroy: function() {
+        clearClickTimer();
         el.removeEventListener('pointerdown', onPointerDown);
         el.removeEventListener('pointermove', onPointerMove);
         el.removeEventListener('pointerup', endDrag);
@@ -986,6 +1066,9 @@
     PET_SIZE_DEFAULT: PET_SIZE_DEFAULT,
     PET_WINDOW_BOB_PX: PET_WINDOW_BOB_PX,
     PET_DRAG_THRESHOLD_PX: PET_DRAG_THRESHOLD_PX,
+    PET_CLICK_DEBOUNCE_MS: PET_CLICK_DEBOUNCE_MS,
+    PET_CHAT_CORNERS: PET_CHAT_CORNERS,
+    pickPetChatCornerPosition: pickPetChatCornerPosition,
     CODEX_PET_ANIMATIONS: CODEX_PET_ANIMATIONS,
     applyCodexSpriteTimingDefaults: applyCodexSpriteTimingDefaults,
     reducePetBaseAnimation: reducePetBaseAnimation,
