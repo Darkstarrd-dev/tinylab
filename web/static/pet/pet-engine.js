@@ -9,7 +9,8 @@
 //         (`keyMagenta`) + transparent gutter frame detection -> ImageBitmap + rAF.
 //   - Pointer interaction: pointer capture, 4px drag threshold, ±4px horizontal
 //         hysteresis (`running-left` / `running-right`), hover `jumping`,
-//         visibilitychange & prefers-reduced-motion auto-pause.
+//         live visibility tracking (visibilitychange/focus/pageshow);
+//         ignores prefers-reduced-motion by default.
 'use strict';
 
 (function(root) {
@@ -648,18 +649,41 @@
     document.head.appendChild(st);
   }
 
+  function sanitizeAnimKey(animName) {
+    var raw = String(animName || 'default');
+    var clean = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
+    if (clean === raw) return clean;
+    // 含特殊字符时附加确定性 FNV-1a 短哈希，避免清洗后发生 keyId 碰撞
+    var h = 2166136261;
+    for (var i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul ? Math.imul(h, 16777619) : ((h * 16777619) >>> 0);
+    }
+    return (clean || 'anim') + '_' + ((h >>> 0).toString(36));
+  }
+
   function createPetRenderer(hostEl, opts) {
     opts = opts || {};
     ensureBobKeyframes();
     var steppedBob = !!opts.steppedBob;
+    var respectReducedMotion = !!opts.respectReducedMotion;
     var uid = 'tlp' + Math.random().toString(36).slice(2, 8);
 
-    var docVisible = typeof document === 'undefined' ? true : document.visibilityState === 'visible';
-    var reducedMotion = false;
-    var mq = (typeof window !== 'undefined' && window.matchMedia)
+    // 默认忽略 prefers-reduced-motion（与 style.css 一致），仅显式开启时才受其限制
+    var mq = (respectReducedMotion && typeof window !== 'undefined' && window.matchMedia)
       ? window.matchMedia('(prefers-reduced-motion: reduce)')
       : null;
-    if (mq) reducedMotion = !!mq.matches;
+    var reducedMotion = mq ? !!mq.matches : false;
+
+    function isDocVisible() {
+      return typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    }
+
+    function nowMs() {
+      return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+    }
 
     var cur = {
       resolved: null,
@@ -680,6 +704,7 @@
     var lastFrameAt = 0;
     var activeTier = '';
     var lastCanvasKey = '';
+    var lastL3State = null;
     var lastSpriteKey = '';
 
     hostEl.style.display = 'flex';
@@ -708,6 +733,7 @@
       canvasEl = null;
       activeTier = '';
       lastCanvasKey = '';
+      lastL3State = null;
       lastSpriteKey = '';
       hostEl.textContent = '';
     }
@@ -719,7 +745,8 @@
         return;
       }
       var size = Math.min(PET_SIZE_MAX, Math.max(PET_SIZE_MIN, cur.size || PET_SIZE_DEFAULT));
-      var motionAllowed = docVisible && !reducedMotion;
+      if (mq) reducedMotion = !!mq.matches;
+      var motionAllowed = isDocVisible() && (!respectReducedMotion || !reducedMotion);
       var spriteAnimate = motionAllowed && (!cur.dragging || cur.dragAnimation !== null);
       var bobAnimate = motionAllowed && !cur.dragging;
       var animName = resolvePetAnimationName(cur.baseAnimation, {
@@ -757,7 +784,7 @@
         var bgW = sp.sheetWidth * scale;
         var bgH = sp.sheetHeight * scale;
         var startY = -(row * sp.frameHeight * scale);
-        var keyId = uid + '-' + row + '-' + frames + '-' + cur.dragGeneration;
+        var keyId = uid + '-' + sanitizeAnimKey(animName) + '-' + row + '-' + frames + '-' + cur.dragGeneration;
         var css = buildSpriteAnimationCss({
           keyframesId: keyId,
           frames: frames,
@@ -825,6 +852,28 @@
         }
         var ctx = canvasEl.getContext('2d');
         var fps3 = det.fps > 0 ? det.fps : 8;
+        var shouldAnimate = spriteAnimate && det.frames.length > 1;
+        var l3Changed = !lastL3State ||
+          lastL3State.url !== res.url ||
+          lastL3State.frames !== det.frames ||
+          lastL3State.bitmaps !== det.bitmaps ||
+          lastL3State.frameCount !== det.frames.length ||
+          lastL3State.footW !== footW ||
+          lastL3State.footH !== footH ||
+          lastL3State.size !== size ||
+          lastL3State.fps !== fps3;
+
+        // 参数未变且 rAF 已运行时不中断循环，避免重复 render 重置 lastFrameAt
+        if (!l3Changed && shouldAnimate && rafId) {
+          lastL3State.spriteAnimate = spriteAnimate;
+          return;
+        }
+        if (!l3Changed && !shouldAnimate) {
+          stopRaf();
+          lastL3State.spriteAnimate = spriteAnimate;
+          return;
+        }
+
         function drawDetected() {
           if (!ctx || !canvasEl) return;
           var idx = frameIndex % det.frames.length;
@@ -840,8 +889,19 @@
         }
         stopRaf();
         drawDetected();
-        if (spriteAnimate && det.frames.length > 1) {
-          lastFrameAt = performance.now();
+        lastL3State = {
+          url: res.url,
+          frames: det.frames,
+          bitmaps: det.bitmaps,
+          frameCount: det.frames.length,
+          footW: footW,
+          footH: footH,
+          size: size,
+          fps: fps3,
+          spriteAnimate: spriteAnimate
+        };
+        if (shouldAnimate) {
+          lastFrameAt = nowMs();
           var tick = function(now) {
             if (now - lastFrameAt >= 1000 / fps3) {
               lastFrameAt = now;
@@ -873,19 +933,23 @@
       imgEl.style.maxHeight = size + 'px';
     }
 
-    function onVisChange() {
-      docVisible = document.visibilityState === 'visible';
+    function onVisibilityOrFocus() {
+      if (mq) reducedMotion = !!mq.matches;
       render();
     }
     function onMotionChange(e) {
-      reducedMotion = !!e.matches;
+      reducedMotion = !!(e && e.matches);
       render();
     }
 
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisChange);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', onVisibilityOrFocus);
     }
-    if (mq && mq.addEventListener) {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', onVisibilityOrFocus);
+      window.addEventListener('pageshow', onVisibilityOrFocus);
+    }
+    if (mq && typeof mq.addEventListener === 'function') {
       mq.addEventListener('change', onMotionChange);
     }
 
@@ -902,10 +966,14 @@
       },
       destroy: function() {
         clearContent();
-        if (typeof document !== 'undefined') {
-          document.removeEventListener('visibilitychange', onVisChange);
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityOrFocus);
         }
-        if (mq && mq.removeEventListener) {
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('focus', onVisibilityOrFocus);
+          window.removeEventListener('pageshow', onVisibilityOrFocus);
+        }
+        if (mq && typeof mq.removeEventListener === 'function') {
           mq.removeEventListener('change', onMotionChange);
         }
       }

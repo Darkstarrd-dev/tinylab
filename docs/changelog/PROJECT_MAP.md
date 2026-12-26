@@ -1,3 +1,9 @@
+## 2026-12-26 — Desktop Pet 动画循环修复
+
+- 修复 `web/static/pet/pet-engine.js`：默认忽略 `prefers-reduced-motion`（对齐 `style.css`；显式 `respectReducedMotion: true` 开启）、改为实时 `isDocVisible()` 并监听 `visibilitychange`/`focus`/`pageshow`、`destroy()` 完整清理、L3 参数未变时保持 `rAF` 不重置 `lastFrameAt`、L2 `keyId` 纳入清洗并附加短哈希防碰撞的 `animName`。
+- 加固 `web/static/pet/pet-window.js`：`scheduleFit()` 先同步尝试 `fitWindow()` 再由 `rAF` 校准，并按 `(w, h)` 去重避免重复 IPC。
+- 扩展 `web/desktop-pet.test.js` 覆盖 reduced-motion、隐藏期恢复、L3 `rAF` 稳定性、L2 `keyId` 唯一性与 `destroy()` 清理。
+
 ## 2026-12-26 — Harness Batch 4 盲审 1 P0 / 2 P1 / 4 P2 全量修复
 
 - 修复 `internal/harness/`（`batch4_observability.go`/`batch4_observability_test.go`/`batch3_system.go`/`mcp_handler.go`）、`internal/proxy/trace_writer.go`（`ioMu`）、`internal/api/{trace,monitor,console_logs}/register.go`、`internal/usage/ring.go` 与 `internal/console/logger.go`（`ClearAndCount`）的全部盲审 1 P0 / 2 P1 / 4 P2 项，详见 `docs/changelog/harness-architecture.md` 同日记录。

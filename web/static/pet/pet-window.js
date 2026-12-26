@@ -27,6 +27,9 @@
   var draggingNow = false;
 
   var renderer = Pet.createPetRenderer(charEl, { steppedBob: true });
+  var lastFitW = 0;
+  var lastFitH = 0;
+  var fitRafId = 0;
 
   function fitWindow() {
     if (!host || typeof host.fit !== 'function') return;
@@ -35,8 +38,21 @@
     var rect = frameEl.getBoundingClientRect();
     var w = Math.min(currentSize, Math.ceil(rect.width));
     var h = Math.min(currentSize, Math.ceil(rect.height));
-    if (w > 0 && h > 0) {
+    if (w > 0 && h > 0 && (w !== lastFitW || h !== lastFitH)) {
+      lastFitW = w;
+      lastFitH = h;
       host.fit(w, h);
+    }
+  }
+
+  // 隐藏窗口首显阶段 rAF 可能被挂起，先同步尝试一次 fit，再由 rAF 做布局后校准
+  function scheduleFit() {
+    fitWindow();
+    if (typeof requestAnimationFrame === 'function' && !fitRafId) {
+      fitRafId = requestAnimationFrame(function() {
+        fitRafId = 0;
+        fitWindow();
+      });
     }
   }
 
@@ -107,10 +123,10 @@
       Pet.resolveRenderablePet(model).then(function(resolved) {
         if (myGen !== loadGen) return;
         renderer.update({ resolved: resolved, size: currentSize });
-        requestAnimationFrame(fitWindow);
+        scheduleFit();
       }).catch(function() {});
     } else {
-      requestAnimationFrame(fitWindow);
+      scheduleFit();
     }
   }
 
