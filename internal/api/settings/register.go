@@ -257,6 +257,15 @@ func (h *Handler) PrecheckSettingsPatch(updates SettingsPatch) (int, error) {
 			return http.StatusBadRequest, err
 		}
 	}
+	if updates.Assistant != nil && updates.Assistant.AdvancedMode != nil {
+		configDir := ""
+		if strings.TrimSpace(h.d.ConfigPath) != "" {
+			configDir = filepath.Dir(h.d.ConfigPath)
+		}
+		if err := validateAssistantAdvancedPatch(updates.Assistant.AdvancedMode, configDir); err != nil {
+			return http.StatusBadRequest, err
+		}
+	}
 	if updates.Harness != nil {
 		if updates.Harness.Port != nil && (*updates.Harness.Port < 0 || *updates.Harness.Port > 65535) {
 			return http.StatusBadRequest, fmt.Errorf("invalid harness port: %d", *updates.Harness.Port)
@@ -493,8 +502,19 @@ func (h *Handler) ApplySettingsPatch(updates SettingsPatch, remoteAddr string, w
 	if updates.Archive != nil {
 		applyArchiveUpdates(&cfg, updates.Archive)
 	}
+	assistantChanged := false
 	if updates.Assistant != nil {
+		if updates.Assistant.AdvancedMode != nil {
+			configDir := ""
+			if strings.TrimSpace(h.d.ConfigPath) != "" {
+				configDir = filepath.Dir(h.d.ConfigPath)
+			}
+			if err := validateAssistantAdvancedPatch(updates.Assistant.AdvancedMode, configDir); err != nil {
+				return nil, http.StatusBadRequest, err
+			}
+		}
 		applyAssistantUpdates(&cfg, updates.Assistant)
+		assistantChanged = true
 	}
 	if updates.Pet != nil {
 		applyPetUpdates(&cfg, updates.Pet)
@@ -610,6 +630,9 @@ func (h *Handler) ApplySettingsPatch(updates SettingsPatch, remoteAddr string, w
 	}
 	if localEnginesChanged && h.d.LocalEnginesFn != nil {
 		h.d.LocalEnginesFn(cfg.LocalEngines)
+	}
+	if assistantChanged && h.d.AssistantSettingsFn != nil {
+		h.d.AssistantSettingsFn(cfg.Assistant)
 	}
 	// If password protection was just enabled or a new password was set,
 	// issue a session token (with its bound CSRF token) to the current client
@@ -894,16 +917,57 @@ func applyGalleryExcludeUpdates(cfg *config.Config, patch *GalleryExcludePatch) 
 	config.FinalizeGalleryExcludeConfig(&cfg.GalleryExclude)
 }
 
+// AssistantAdvancedPatch is a presence-aware partial update for AssistantAdvancedConfig.
+type AssistantAdvancedPatch struct {
+	Enabled                     *bool   `json:"enabled"`
+	WorkspaceRoot               *string `json:"workspaceRoot"`
+	AllowOutsideWorkspace       *bool   `json:"allowOutsideWorkspace"`
+	Shell                       *string `json:"shell"`
+	DefaultTimeoutSec           *int    `json:"defaultTimeoutSec"`
+	MaxTimeoutSec               *int    `json:"maxTimeoutSec"`
+	StallTimeoutSec             *int    `json:"stallTimeoutSec"`
+	AutoApproveReadOnlyShell    *bool   `json:"autoApproveReadOnlyShell"`
+	RequireConfirmOnDestructive *bool   `json:"requireConfirmOnDestructive"`
+}
+
 // AssistantPatch is a presence-aware partial update for AssistantConfig.
 type AssistantPatch struct {
 	ExposureStrategy *string                   `json:"exposureStrategy"`
 	ApprovalPolicy   *string                   `json:"approvalPolicy"`
 	MaxSteps         *int                      `json:"maxSteps"`
+	AdvancedMode     *AssistantAdvancedPatch   `json:"advancedMode"`
 	Actions          *[]config.AssistantAction `json:"actions"`
 	Presets          *[]config.AssistantPreset `json:"presets"`
 }
 
 type assistantPatch = AssistantPatch
+
+func validateAssistantAdvancedPatch(patch *AssistantAdvancedPatch, configDir string) error {
+	if patch == nil {
+		return nil
+	}
+	if patch.Shell != nil {
+		s := strings.ToLower(strings.TrimSpace(*patch.Shell))
+		if s != "" && s != "auto" && s != "powershell" && s != "bash" {
+			return fmt.Errorf("invalid assistant.advancedMode.shell: %q (must be auto, powershell, or bash)", *patch.Shell)
+		}
+	}
+	if patch.DefaultTimeoutSec != nil && (*patch.DefaultTimeoutSec < 5 || *patch.DefaultTimeoutSec > 600) {
+		return fmt.Errorf("invalid assistant.advancedMode.defaultTimeoutSec: %d (5-600)", *patch.DefaultTimeoutSec)
+	}
+	if patch.MaxTimeoutSec != nil && (*patch.MaxTimeoutSec < 5 || *patch.MaxTimeoutSec > 600) {
+		return fmt.Errorf("invalid assistant.advancedMode.maxTimeoutSec: %d (5-600)", *patch.MaxTimeoutSec)
+	}
+	if patch.StallTimeoutSec != nil && (*patch.StallTimeoutSec < 10 || *patch.StallTimeoutSec > 300) {
+		return fmt.Errorf("invalid assistant.advancedMode.stallTimeoutSec: %d (10-300)", *patch.StallTimeoutSec)
+	}
+	if patch.WorkspaceRoot != nil {
+		if err := config.ValidateAssistantWorkspaceRoot(*patch.WorkspaceRoot, configDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func applyAssistantUpdates(cfg *config.Config, patch *AssistantPatch) {
 	if patch == nil {
@@ -918,12 +982,45 @@ func applyAssistantUpdates(cfg *config.Config, patch *AssistantPatch) {
 	if patch.MaxSteps != nil && *patch.MaxSteps >= 0 {
 		cfg.Assistant.MaxSteps = *patch.MaxSteps
 	}
+	if patch.AdvancedMode != nil {
+		am := patch.AdvancedMode
+		if am.Enabled != nil {
+			cfg.Assistant.AdvancedMode.Enabled = *am.Enabled
+		}
+		if am.WorkspaceRoot != nil {
+			cfg.Assistant.AdvancedMode.WorkspaceRoot = strings.TrimSpace(*am.WorkspaceRoot)
+		}
+		if am.AllowOutsideWorkspace != nil {
+			cfg.Assistant.AdvancedMode.AllowOutsideWorkspace = *am.AllowOutsideWorkspace
+		}
+		if am.Shell != nil {
+			cfg.Assistant.AdvancedMode.Shell = strings.ToLower(strings.TrimSpace(*am.Shell))
+		}
+		if am.DefaultTimeoutSec != nil {
+			cfg.Assistant.AdvancedMode.DefaultTimeoutSec = *am.DefaultTimeoutSec
+		}
+		if am.MaxTimeoutSec != nil {
+			cfg.Assistant.AdvancedMode.MaxTimeoutSec = *am.MaxTimeoutSec
+		}
+		if am.StallTimeoutSec != nil {
+			cfg.Assistant.AdvancedMode.StallTimeoutSec = *am.StallTimeoutSec
+		}
+		if am.AutoApproveReadOnlyShell != nil {
+			v := *am.AutoApproveReadOnlyShell
+			cfg.Assistant.AdvancedMode.AutoApproveReadOnlyShell = &v
+		}
+		if am.RequireConfirmOnDestructive != nil {
+			v := *am.RequireConfirmOnDestructive
+			cfg.Assistant.AdvancedMode.RequireConfirmOnDestructive = &v
+		}
+	}
 	if patch.Actions != nil {
 		cfg.Assistant.Actions = *patch.Actions
 	}
 	if patch.Presets != nil {
 		cfg.Assistant.Presets = *patch.Presets
 	}
+	config.FinalizeAssistantConfig(&cfg.Assistant)
 }
 
 // PetPatch is a presence-aware partial update for PetConfig so partial PATCHes

@@ -92,3 +92,7 @@ tools/editor-v2/node_modules/
 
 # Exported assistant session logs (runtime output)
 /session-logs/
+
+# Assistant Advanced Mode runtime workspace & shell overflow logs
+/workspace/
+/assistant-shell-out/

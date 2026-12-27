@@ -75,6 +75,7 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
   const zCaps = getZ(chatCSS, /\.pet-chat-caps-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-caps-overlay');
   const zLog = getZ(chatCSS, /\.pet-chat-log-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-log-overlay');
   const zLightbox = getZ(chatCSS, /\.pet-chat-lightbox\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-lightbox');
+  const zAdvConfirm = getZ(chatCSS, /\.pet-chat-adv-confirm-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-adv-confirm-overlay');
   const zPicker = getZ(settingsCSS, /\.pet-model-picker-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-model-picker-overlay');
   const zLogin = getZ(settingsCSS, /\.login-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.login-overlay');
 
@@ -83,7 +84,8 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
   assert.ok(zCaps > zDocked, 'caps overlay must sit above docked pet');
   assert.ok(zLog > zCaps, 'log overlay must sit above caps overlay');
   assert.ok(zLightbox > zLog, 'lightbox must sit above log overlay');
-  assert.ok(zPicker > zLightbox, 'model picker must sit above lightbox');
+  assert.ok(zAdvConfirm > zLightbox, 'advanced confirm overlay must sit above lightbox');
+  assert.ok(zPicker > zAdvConfirm, 'model picker must sit above advanced confirm overlay');
   assert.ok(zPicker < zLogin, 'all pet overlays must stay strictly below #login-overlay (9999)');
 });
 
@@ -762,4 +764,343 @@ test('pet-chat session log save, analyze, preview XSS safety, Escape priority, a
   });
   await pSlowAnalyze;
   assert.equal(st.sessionId, 'user-switched-sess', 'stale analyzeSession response must not overwrite switched session');
+});
+
+test('pet-chat Advanced Mode toggle, first-use confirm, analysis guard, approval cards, and nonce forwarding', async () => {
+  const storage = new Map();
+  const toasts = [];
+  const postCalls = [];
+  const fetchCalls = [];
+  const elements = {};
+  const makeEl = (tag, id) => {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = {};
+    return {
+      tagName: (tag || 'div').toUpperCase(),
+      id: id || '',
+      hidden: false,
+      disabled: false,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      title: '',
+      className: '',
+      children: [],
+      parentNode: null,
+      style: {
+        _props: {},
+        setProperty(k, v) { this._props[k] = v; },
+        getPropertyValue(k) { return this._props[k] || ''; },
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c); return true;
+          }
+          if (force) classes.add(c); else classes.delete(c);
+          return !!force;
+        },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(ev, fn) {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      dispatch(ev, payload) {
+        (listeners[ev] || []).forEach((fn) => fn(payload || {}));
+      },
+      appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      querySelector(sel) {
+        if (sel === '#pet-chat-adv-confirm-ok') return this._okBtn || (this._okBtn = makeEl('button', 'pet-chat-adv-confirm-ok'));
+        if (sel === '#pet-chat-adv-confirm-cancel') return this._cancelBtn || (this._cancelBtn = makeEl('button', 'pet-chat-adv-confirm-cancel'));
+        if (sel === '#pet-chat-adv-confirm-close') return this._closeBtn || (this._closeBtn = makeEl('button', 'pet-chat-adv-confirm-close'));
+        return null;
+      },
+    };
+  };
+  elements['pet-chat-adv-pill'] = makeEl('button', 'pet-chat-adv-pill');
+  elements['pet-chat-adv-banner'] = makeEl('div', 'pet-chat-adv-banner');
+  elements['pet-chat-adv-banner'].hidden = true;
+  elements['pet-chat-adv-banner-text'] = makeEl('span', 'pet-chat-adv-banner-text');
+  const mockBody = makeEl('body', 'body');
+
+  const sessStorage = new Map();
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => { storage.set(k, String(v)); },
+    },
+    sessionStorage: {
+      getItem: (k) => (sessStorage.has(k) ? sessStorage.get(k) : null),
+      setItem: (k, v) => { sessStorage.set(k, String(v)); },
+    },
+    document: {
+      body: mockBody,
+      createElement: (tag) => makeEl(tag, ''),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+    },
+    toast: (msg, type) => toasts.push({ msg, type }),
+    apiPost: (url, body) => {
+      postCalls.push({ url, body });
+      return Promise.resolve({ ok: true });
+    },
+    fetch: (url, init) => {
+      fetchCalls.push({ url, body: init && init.body ? JSON.parse(init.body) : null });
+      return new Promise(() => {});
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.open = true;
+  st.configuredModel = 'alpha/gpt-4o';
+
+  // 1. Disabled globally: toggle blocked, pill stays disabled, banner hidden
+  st.capabilities = { advancedModeAvailable: false };
+  chat.updateAdvancedModeUI();
+  assert.equal(elements['pet-chat-adv-pill'].disabled, true);
+  assert.equal(chat.toggleAdvancedMode(), false);
+  assert.equal(st.advancedMode, false);
+  assert.equal(elements['pet-chat-adv-banner'].hidden, true);
+
+  // 2. Enabled globally: first toggle opens confirmation overlay showing advancedModeShell; Escape & startNewSession close it
+  st.capabilities = {
+    advancedModeAvailable: true,
+    advancedWorkspaceLabel: 'project-root',
+    advancedModeShell: 'bash',
+    defaultPolicy: 'tiered',
+  };
+  chat.updateAdvancedModeUI();
+  assert.equal(elements['pet-chat-adv-pill'].disabled, false);
+  assert.equal(chat.toggleAdvancedMode(), false);
+  assert.ok(st.advConfirmOverlay, 'first-use must open confirmation overlay');
+  assert.ok(st.advConfirmOverlay.el.innerHTML.includes('bash'), 'confirm modal must display advancedModeShell');
+  assert.equal(mockBody.children.length, 1);
+
+  const handled = chat.handleGlobalEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(handled, true);
+  assert.equal(st.advConfirmOverlay, null, 'Escape must close advConfirmOverlay first');
+  assert.equal(st.open, true, 'chat modal must remain open when Escape closes advConfirmOverlay');
+  assert.equal(st.advancedMode, false);
+
+  // Switching to a new session also closes any open confirm overlay (Minor #4)
+  chat.toggleAdvancedMode();
+  assert.ok(st.advConfirmOverlay);
+  chat.startNewSession();
+  assert.equal(st.advConfirmOverlay, null, 'startNewSession must close advConfirmOverlay');
+
+  // 3. Re-open and click confirm -> persists confirmation in sessionStorage, activates Advanced Mode & banner
+  chat.toggleAdvancedMode();
+  const ov = st.advConfirmOverlay.el;
+  ov.querySelector('#pet-chat-adv-confirm-ok').dispatch('click');
+  assert.equal(st.advancedMode, true);
+  assert.equal(sessStorage.get('tinylab_pet_chat_adv_confirmed'), '1');
+  assert.equal(storage.get('tinylab_pet_chat_adv_confirmed'), undefined, 'must use sessionStorage rather than localStorage');
+  assert.equal(elements['pet-chat-adv-banner'].hidden, false);
+  assert.ok(elements['pet-chat-adv-banner-text'].textContent.includes('project-root'));
+  assert.ok(elements['pet-chat-adv-banner-text'].textContent.includes('bash'), 'banner must display advancedModeShell');
+
+  // 4. sendMessage includes advancedMode: true when active
+  chat.sendMessage('run check');
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].body.advancedMode, true);
+  chat.stopRun();
+
+  // 5. SessionLog analysis session forces Advanced Mode OFF and disables pill
+  st.attachedContext = { sourceSessionId: 'diag-1' };
+  chat.updateAdvancedModeUI();
+  assert.equal(st.advancedMode, false);
+  assert.equal(elements['pet-chat-adv-pill'].disabled, true);
+  assert.equal(elements['pet-chat-adv-banner'].hidden, true);
+  assert.equal(chat.toggleAdvancedMode(), false);
+  st.attachedContext = null;
+
+  // 6. Enhanced approval card renders escaped local_shell command, cwd, risk badge, and nonce
+  st.messages = [{ role: 'assistant', content: '', thinking: '', steps: [], status: 'streaming' }];
+  chat.consumeSSEFrame('data: ' + JSON.stringify({
+    type: 'tool_call_start',
+    data: { callId: 'c-sh', name: 'local_shell', domain: 'local', risk: 'destructive', arguments: { command: 'rm -rf <script>x</script>', cwd: 'sub/dir' } },
+  }), 0);
+  chat.consumeSSEFrame('data: ' + JSON.stringify({
+    type: 'approval_required',
+    runId: 'run-9',
+    data: {
+      callId: 'c-sh',
+      approvalId: 'ap-9',
+      toolName: 'local_shell',
+      risk: 'destructive',
+      summary: 'Run shell command',
+      reason: 'Destructive <delete> operation',
+      uiConfirmNonce: 'nonce-xyz-123',
+      arguments: { command: 'rm -rf <script>x</script>', cwd: 'sub/dir' },
+    },
+  }), 0);
+  const cardHtml = chat.renderApprovalCard(st.messages[0].steps[0]);
+  assert.ok(cardHtml.includes('pet-chat-approval-destructive'), 'destructive class must be present');
+  assert.ok(cardHtml.includes('DESTRUCTIVE'), 'risk badge must be present');
+  assert.ok(cardHtml.includes('btn-danger'), 'destructive approve button must use btn-danger');
+  assert.ok(cardHtml.includes('Destructive &lt;delete&gt; operation'), 'ap.reason must be rendered and HTML-escaped');
+  assert.ok(cardHtml.includes('pet-chat-approval-cmd'), 'shell command block must be present');
+  assert.ok(cardHtml.includes('&lt;script&gt;x&lt;/script&gt;'), 'shell command must be HTML-escaped');
+  assert.ok(cardHtml.includes('sub/dir'), 'cwd must be rendered');
+  assert.ok(cardHtml.includes('data-confirm-nonce="nonce-xyz-123"'), 'nonce data attribute must be rendered');
+
+  // 7. submitApproval forwards nonce to backend
+  await chat.submitApproval('run-9', 'ap-9', true, 'looks good');
+  assert.equal(postCalls.length, 1);
+  assert.equal(postCalls[0].url, '/assistant/runs/run-9/approvals/ap-9');
+  assert.deepEqual(JSON.parse(JSON.stringify(postCalls[0].body)), { approved: true, reason: 'looks good', nonce: 'nonce-xyz-123' });
+});
+
+test('pet-chat background overlay opacity slider updates CSS vars, clears blur at 0%, persists safely, and blocks close propagation', () => {
+  const storage = new Map();
+  let throwStorage = false;
+  const elements = {};
+  const makeEl = (tag, id) => {
+    const classes = new Set();
+    const attrs = new Map();
+    const listeners = {};
+    return {
+      tagName: (tag || 'div').toUpperCase(),
+      id: id || '',
+      hidden: false,
+      disabled: false,
+      innerHTML: '',
+      textContent: '',
+      value: '100',
+      style: {
+        _props: {},
+        setProperty(k, v) { this._props[k] = v; },
+        getPropertyValue(k) { return this._props[k] || ''; },
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          if (force) classes.add(c); else classes.delete(c);
+          return !!force;
+        },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(ev, fn) {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      dispatch(ev, payload) {
+        (listeners[ev] || []).forEach((fn) => fn(payload || {}));
+      },
+    };
+  };
+
+  elements['pet-chat-modal-overlay'] = makeEl('div', 'pet-chat-modal-overlay');
+  elements['pet-chat-opacity-slider'] = makeEl('input', 'pet-chat-opacity-slider');
+  elements['pet-chat-opacity-val'] = makeEl('span', 'pet-chat-opacity-val');
+
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    localStorage: {
+      getItem: (k) => {
+        if (throwStorage) throw new Error('SecurityError');
+        return storage.has(k) ? storage.get(k) : null;
+      },
+      setItem: (k, v) => {
+        if (throwStorage) throw new Error('QuotaExceededError');
+        storage.set(k, String(v));
+      },
+    },
+    document: {
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const overlay = elements['pet-chat-modal-overlay'];
+  const slider = elements['pet-chat-opacity-slider'];
+  const valEl = elements['pet-chat-opacity-val'];
+
+  // 1. Default value is 100 -> alpha 0.56, blur 6px, no .is-overlay-clear
+  assert.equal(chat.loadOverlayOpacity(), 100);
+  const def = chat.applyOverlayOpacity(100, false);
+  assert.equal(def.pct, 100);
+  assert.equal(overlay.style._props['--pet-chat-overlay-alpha'], '0.56');
+  assert.equal(overlay.style._props['--pet-chat-overlay-blur'], '6px');
+  assert.equal(overlay.classList.contains('is-overlay-clear'), false);
+  assert.equal(valEl.textContent, '100%');
+  assert.equal(slider.getAttribute('aria-valuetext'), '100%');
+
+  // 2. Mid value 50 -> alpha 0.28, blur 3px, persisted to localStorage
+  chat.applyOverlayOpacity(50, true);
+  assert.equal(overlay.style._props['--pet-chat-overlay-alpha'], '0.28');
+  assert.equal(overlay.style._props['--pet-chat-overlay-blur'], '3px');
+  assert.equal(overlay.classList.contains('is-overlay-clear'), false);
+  assert.equal(storage.get('tinylab_pet_chat_overlay_opacity'), '50');
+  assert.equal(chat.loadOverlayOpacity(), 50);
+  assert.equal(valEl.textContent, '50%');
+
+  // 3. Zero value 0 -> alpha 0, blur 0px, .is-overlay-clear added (removes backdrop-filter)
+  chat.applyOverlayOpacity(0, true);
+  assert.equal(overlay.style._props['--pet-chat-overlay-alpha'], '0');
+  assert.equal(overlay.style._props['--pet-chat-overlay-blur'], '0px');
+  assert.equal(overlay.classList.contains('is-overlay-clear'), true);
+  assert.equal(storage.get('tinylab_pet_chat_overlay_opacity'), '0');
+  assert.equal(valEl.textContent, '0%');
+
+  // 4. Invalid / out-of-range values clamp or fall back safely to 100
+  storage.set('tinylab_pet_chat_overlay_opacity', 'not-a-number');
+  assert.equal(chat.loadOverlayOpacity(), 100);
+  storage.set('tinylab_pet_chat_overlay_opacity', '-40');
+  assert.equal(chat.loadOverlayOpacity(), 0);
+  storage.set('tinylab_pet_chat_overlay_opacity', '999');
+  assert.equal(chat.loadOverlayOpacity(), 100);
+
+  // 5. Privacy mode / throwing localStorage does not crash and falls back to 100
+  throwStorage = true;
+  assert.equal(chat.loadOverlayOpacity(), 100);
+  assert.doesNotThrow(() => chat.applyOverlayOpacity(30, true));
+  assert.equal(overlay.style._props['--pet-chat-overlay-alpha'], '0.168');
+  assert.equal(overlay.style._props['--pet-chat-overlay-blur'], '1.8px');
+  throwStorage = false;
+
+  // 6. CSS uses --pet-chat-overlay-alpha, --pet-chat-overlay-blur, and .is-overlay-clear { backdrop-filter: none }
+  const chatCSS = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.css'), 'utf8');
+  assert.ok(chatCSS.includes('--pet-chat-overlay-alpha'), 'CSS must parameterize overlay alpha');
+  assert.ok(chatCSS.includes('--pet-chat-overlay-blur'), 'CSS must parameterize overlay blur');
+  assert.ok(/\.pet-chat-modal-overlay\.is-overlay-clear\s*\{[^}]*backdrop-filter\s*:\s*none/.test(chatCSS), 'CSS must clear backdrop-filter at 0%');
+
+  // 7. Source binds click/mousedown/pointerdown stopPropagation on slider container, drag-out guard on overlay, and aligned CSS classes
+  assert.ok(src.includes("opacityCtrl.addEventListener('pointerdown', stopProp)"), 'slider container must stop pointerdown propagation');
+  assert.ok(src.includes("opacityCtrl.addEventListener('mousedown', stopProp)"), 'slider container must stop mousedown propagation');
+  assert.ok(src.includes("opacityCtrl.addEventListener('click', stopProp)"), 'slider container must stop click propagation');
+  assert.ok(src.includes("overlay.addEventListener('pointerdown', recordPress, true)"), 'overlay pointerdown must listen in capture phase so child stopPropagation cannot bypass drag-out guard');
+  assert.ok(src.includes("overlay.addEventListener('mousedown', recordPress, true)"), 'overlay mousedown must listen in capture phase so child stopPropagation cannot bypass drag-out guard');
+  assert.ok(src.includes('pet-chat-opacity-icon'), 'opacity icon class must match CSS .pet-chat-opacity-icon');
+  assert.ok(src.includes('class="pet-chat-adv-banner-text"'), 'adv banner text must carry .pet-chat-adv-banner-text');
+  assert.ok(src.includes('pet-chat-adv-banner-close'), 'adv banner must provide quick-disable close button');
 });

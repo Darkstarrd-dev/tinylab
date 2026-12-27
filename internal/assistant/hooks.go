@@ -115,13 +115,96 @@ func (h ResultBudgetHook) AfterToolCall(_ context.Context, _ *ToolCallContext, r
 	if err != nil || len(raw) <= limit {
 		return
 	}
-	preview := string(raw[:limit])
+	// Tools that already manage their own head/tail truncation and redaction
+	// (e.g. local_read 32 KiB, local_shell 22 KiB) skip double-wrapping up to 36 KiB.
+	// If JSON escaping (e.g. <, >, &) pushes the envelope beyond 36 KiB, trim only
+	// the large text field in place so structured control fields (nextOffset,
+	// overflowLogId, fullOutputPath, exitCode, truncated, etc.) stay intact.
+	if res.Metadata != nil {
+		if managed, ok := res.Metadata["budgetManaged"].(bool); ok && managed {
+			if len(raw) <= 36*1024 {
+				return
+			}
+			if m, ok := res.Data.(map[string]any); ok {
+				if trimManagedPayloadInPlace(m, 36*1024) {
+					res.Truncated = true
+					return
+				}
+			}
+		}
+	}
+	cut := limit
+	for cut > 0 && (raw[cut-1]&0xC0) == 0x80 {
+		cut--
+	}
+	if cut > 0 && (raw[cut-1]&0x80) != 0 {
+		// Trim potentially incomplete leading UTF-8 byte sequence.
+		for cut > 0 && !isValidUTF8Bytes(raw[:cut]) {
+			cut--
+		}
+	}
+	preview := string(raw[:cut])
 	res.Truncated = true
 	res.Data = map[string]any{
 		"truncated":      true,
 		"totalBytes":     len(raw),
-		"returnedBytes":  limit,
+		"returnedBytes":  len(preview),
 		"preview":        preview,
 		"truncationNote": "tool output exceeded context budget; refine filters or inspect specific IDs",
 	}
+}
+
+// trimManagedPayloadInPlace shrinks the primary text field ("content" or "output")
+// of a budget-managed tool result so the serialized JSON fits within maxJSONBytes
+// while preserving all control metadata fields intact.
+func trimManagedPayloadInPlace(m map[string]any, maxJSONBytes int) bool {
+	targetKey := ""
+	if _, ok := m["content"].(string); ok {
+		targetKey = "content"
+	} else if _, ok := m["output"].(string); ok {
+		targetKey = "output"
+	}
+	if targetKey == "" {
+		return false
+	}
+	orig, _ := m[targetKey].(string)
+	// Clone so we never mutate caller-owned maps unexpectedly.
+	clone := make(map[string]any, len(m)+1)
+	for k, v := range m {
+		clone[k] = v
+	}
+	clone[targetKey] = ""
+	clone["truncated"] = true
+	overheadRaw, err := json.Marshal(clone)
+	if err != nil || len(overheadRaw) >= maxJSONBytes {
+		return false
+	}
+	// Binary search the longest UTF-8-safe prefix of orig that keeps json.Marshal <= maxJSONBytes.
+	lo, hi := 0, len(orig)
+	best := 0
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		cut := mid
+		for cut > 0 && (orig[cut-1]&0xC0) == 0x80 {
+			cut--
+		}
+		for cut > 0 && !isValidUTF8Bytes([]byte(orig[:cut])) {
+			cut--
+		}
+		clone[targetKey] = orig[:cut]
+		b, err := json.Marshal(clone)
+		if err == nil && len(b) <= maxJSONBytes {
+			best = cut
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	m[targetKey] = orig[:best]
+	m["truncated"] = true
+	return true
+}
+
+func isValidUTF8Bytes(b []byte) bool {
+	return len(b) == 0 || string(b) == string([]rune(string(b)))
 }

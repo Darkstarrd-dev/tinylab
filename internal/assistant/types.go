@@ -21,6 +21,12 @@ var (
 	ErrSessionNotFound = errors.New("assistant session not found")
 	// ErrLogExportUnavailable 表示未配置会话日志导出目录（例如无 configPath 的纯内存模式）。
 	ErrLogExportUnavailable = errors.New("session log export directory is not configured")
+	// ErrAdvancedModeDisabled 表示全局未启用 Advanced Mode。
+	ErrAdvancedModeDisabled = errors.New("advanced mode is disabled in settings")
+	// ErrInvalidWorkspaceDir 表示请求的 workspaceDir 非法或越界。
+	ErrInvalidWorkspaceDir = errors.New("invalid workspace directory")
+	// ErrInvalidApprovalNonce 表示审批请求携带的 uiConfirmNonce 缺失或不匹配。
+	ErrInvalidApprovalNonce = errors.New("invalid approval confirmation nonce")
 )
 
 // RiskLevel classifies the side-effect level of a capability for PolicyEngine.
@@ -104,16 +110,38 @@ type DomainSummary struct {
 
 // CatalogSnapshot is an immutable point-in-time view of all capabilities.
 type CatalogSnapshot struct {
-	Domains         []DomainSummary `json:"domains"`
-	Tools           []ToolSpec      `json:"tools"`
-	Resources       []ResourceSpec  `json:"resources"`
-	TotalTools      int             `json:"totalTools"`
-	TotalResources  int             `json:"totalResources"`
-	HarnessReadOnly bool            `json:"harnessReadOnly"`
-	DefaultStrategy string          `json:"defaultStrategy"`
-	DefaultPolicy   string          `json:"defaultPolicy"`
-	Strategies      []string        `json:"strategies"`
-	Policies        []string        `json:"policies"`
+	Domains                []DomainSummary `json:"domains"`
+	Tools                  []ToolSpec      `json:"tools"`
+	Resources              []ResourceSpec  `json:"resources"`
+	TotalTools             int             `json:"totalTools"`
+	TotalResources         int             `json:"totalResources"`
+	HarnessReadOnly        bool            `json:"harnessReadOnly"`
+	DefaultStrategy        string          `json:"defaultStrategy"`
+	DefaultPolicy          string          `json:"defaultPolicy"`
+	Strategies             []string        `json:"strategies"`
+	Policies               []string        `json:"policies"`
+	AdvancedModeAvailable  bool            `json:"advancedModeAvailable"`
+	AdvancedModeShell      string          `json:"advancedModeShell,omitempty"`
+	AdvancedWorkspaceLabel string          `json:"advancedWorkspaceLabel,omitempty"`
+}
+
+// AdvancedRunBundle holds the per-run isolated local tools, context provider,
+// and policy wrapper created by an AdvancedRuntime for one Advanced Mode turn.
+type AdvancedRunBundle struct {
+	Provider        ToolProvider
+	ContextProvider ContextProvider
+	Policy          PolicyEngine
+	WorkspaceLabel  string
+	ExtraLLMTools   []LLMToolDef
+}
+
+// AdvancedRuntime decouples Engine from the localtools sub-package while
+// providing hot-reloadable Advanced Mode capabilities.
+type AdvancedRuntime interface {
+	Enabled() bool
+	EffectiveShell() string
+	WorkspaceLabel() string
+	PrepareRun(ownerID, sessionID, workspaceDir string, basePolicy PolicyEngine, harnessReadOnly bool) (AdvancedRunBundle, error)
 }
 
 // ContextBuildInput carries runtime context to ContextProvider plugins when
@@ -276,6 +304,7 @@ type RunRequest struct {
 	Strategy      string         `json:"strategy,omitempty"` // optional override: hybrid | full | progressive
 	Policy        string         `json:"policy,omitempty"`   // optional override: tiered | auto | read-only
 	AdvancedMode  bool           `json:"advancedMode,omitempty"`
+	WorkspaceDir  string         `json:"workspaceDir,omitempty"`
 	MaxSteps      int            `json:"maxSteps,omitempty"`
 	// OwnerID 由服务端从 owner.Middleware 注入，禁止从客户端 JSON 读取。
 	OwnerID string `json:"-"`
@@ -289,6 +318,7 @@ type RunSummary struct {
 	Strategy      string    `json:"strategy"`
 	Policy        string    `json:"policy"`
 	AdvancedMode  bool      `json:"advancedMode,omitempty"`
+	WorkspaceDir  string    `json:"workspaceDir,omitempty"`
 	Status        string    `json:"status"` // completed | max_steps | canceled | error
 	Steps         int       `json:"steps"`
 	ToolCalls     int       `json:"toolCalls"`

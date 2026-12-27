@@ -189,7 +189,47 @@ function openAssistantModal() {
       '<div class="assistant-section-head"><h3 class="assistant-section-title">' + escapeHtml(t('assistantStateMatrix')) + '</h3></div>' +
       '<p class="assistant-section-sub">' + escapeHtml(t('assistantStateMatrixDesc')) + '</p>' +
       '<div id="assistant-state-matrix" class="assistant-state-card"></div>' +
-    '</div>';
+    '</div>' +
+    (function() {
+      var adv = a.advancedMode || {};
+      var autoRO = adv.autoApproveReadOnlyShell !== false;
+      var reqDest = adv.requireConfirmOnDestructive !== false;
+      var sh = adv.shell || 'auto';
+      return '<div class="assistant-section" id="assistant-section-advanced">' +
+        '<div class="assistant-section-head"><h3 class="assistant-section-title">' + escapeHtml(t('assistantAdvTitle') || 'Advanced Mode (Local Automation)') + '</h3></div>' +
+        '<p class="assistant-section-sub">' + escapeHtml(t('assistantAdvDesc') || 'Allow opt-in local workspace file tools and shell commands. Off by default and strictly local-only.') + '</p>' +
+        '<div class="assistant-debug-row" style="margin-bottom:12px">' +
+          '<div><strong>' + escapeHtml(t('assistantAdvEnabled') || 'Enable Advanced Mode') + '</strong><div class="muted">' + escapeHtml(t('assistantAdvEnabledHint') || 'Master switch required before chat sessions can toggle Advanced Mode.') + '</div></div>' +
+          '<label class="toggle-switch"><input type="checkbox" id="settings-assistant-adv-enabled"' + (adv.enabled ? ' checked' : '') + '><span class="toggle-slider"></span></label>' +
+        '</div>' +
+        '<div class="assistant-grid-2">' +
+          '<div class="form-group"><label class="assistant-field-label" for="settings-assistant-adv-workspace">' + escapeHtml(t('assistantAdvWorkspace') || 'Workspace Root') + '</label>' +
+            '<div style="display:flex;gap:6px;align-items:center">' +
+              '<input type="text" id="settings-assistant-adv-workspace" class="form-input" style="flex:1;min-width:0" value="' + escapeHtml(adv.workspaceRoot || '') + '" placeholder="workspace">' +
+              '<button type="button" class="btn btn-sm" id="settings-assistant-adv-workspace-browse" onclick="browseAssistantWorkspaceRoot()">' + escapeHtml(t('browse') || 'Browse') + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="form-group"><label class="assistant-field-label" for="settings-assistant-adv-shell">' + escapeHtml(t('assistantAdvShell') || 'Shell') + '</label>' +
+            '<select id="settings-assistant-adv-shell" class="form-input">' +
+              '<option value="auto"' + (sh === 'auto' ? ' selected' : '') + '>auto</option>' +
+              '<option value="powershell"' + (sh === 'powershell' ? ' selected' : '') + '>powershell</option>' +
+              '<option value="bash"' + (sh === 'bash' ? ' selected' : '') + '>bash</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="form-group"><label class="assistant-field-label" for="settings-assistant-adv-timeout">' + escapeHtml(t('assistantAdvTimeout') || 'Default Timeout (s)') + '</label>' +
+            '<input type="number" id="settings-assistant-adv-timeout" class="form-input" min="5" max="600" value="' + escapeHtml(String(adv.defaultTimeoutSec || 120)) + '">' +
+          '</div>' +
+          '<div class="form-group"><label class="assistant-field-label" for="settings-assistant-adv-stall">' + escapeHtml(t('assistantAdvStall') || 'Stall Guard Timeout (s)') + '</label>' +
+            '<input type="number" id="settings-assistant-adv-stall" class="form-input" min="10" max="300" value="' + escapeHtml(String(adv.stallTimeoutSec || 90)) + '">' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;flex-direction:column;gap:8px;margin-top:12px">' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:12px"><input type="checkbox" id="settings-assistant-adv-autoro"' + (autoRO ? ' checked' : '') + '> ' + escapeHtml(t('assistantAdvAutoRO') || 'Auto-approve strict read-only shell commands in tiered policy') + '</label>' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:12px"><input type="checkbox" id="settings-assistant-adv-reqdest"' + (reqDest ? ' checked' : '') + '> ' + escapeHtml(t('assistantAdvReqDest') || 'Require confirmation for destructive commands even in auto policy') + '</label>' +
+          '<label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--warning, #f59e0b)"><input type="checkbox" id="settings-assistant-adv-outside"' + (adv.allowOutsideWorkspace ? ' checked' : '') + '> ' + escapeHtml(t('assistantAdvOutside') || 'Allow paths outside Workspace Root (sensitive system paths remain blocked)') + '</label>' +
+        '</div>' +
+      '</div>';
+    })()
   openSettingsModal(t('assistantSettings'), assistantBody);
   // Widen to Appearance-like scale: existing modal is 520px, Appearance uses 760px.
   var _amModal = document.querySelector('#modal-overlay .modal');
@@ -427,10 +467,31 @@ async function saveAssistantModal() {
       })
     };
   }).filter(function(p) { return !!p.name; });
+  var patchAssistant = { actions: actions, presets: presets };
+  var advEnabledEl = document.getElementById('settings-assistant-adv-enabled');
+  if (advEnabledEl) {
+    var advWsEl = document.getElementById('settings-assistant-adv-workspace');
+    var advShEl = document.getElementById('settings-assistant-adv-shell');
+    var advToEl = document.getElementById('settings-assistant-adv-timeout');
+    var advStEl = document.getElementById('settings-assistant-adv-stall');
+    var advRoEl = document.getElementById('settings-assistant-adv-autoro');
+    var advDeEl = document.getElementById('settings-assistant-adv-reqdest');
+    var advOutEl = document.getElementById('settings-assistant-adv-outside');
+    patchAssistant.advancedMode = {
+      enabled: !!advEnabledEl.checked,
+      workspaceRoot: advWsEl ? String(advWsEl.value || '').trim() : '',
+      shell: advShEl ? String(advShEl.value || 'auto') : 'auto',
+      defaultTimeoutSec: advToEl ? (parseInt(advToEl.value, 10) || 120) : 120,
+      stallTimeoutSec: advStEl ? (parseInt(advStEl.value, 10) || 90) : 90,
+      autoApproveReadOnlyShell: advRoEl ? !!advRoEl.checked : true,
+      requireConfirmOnDestructive: advDeEl ? !!advDeEl.checked : true,
+      allowOutsideWorkspace: advOutEl ? !!advOutEl.checked : false
+    };
+  }
   try {
-    await apiPatch('/settings', { assistant: { actions: actions, presets: presets } });
+    await apiPatch('/settings', { assistant: patchAssistant });
     if (window.__settings) {
-      window.__settings.assistant = Object.assign({}, window.__settings.assistant, { actions: actions, presets: presets });
+      window.__settings.assistant = Object.assign({}, window.__settings.assistant, patchAssistant);
     }
     window.__assistantActions = null;
     window.__assistantPresets = null;
@@ -439,6 +500,20 @@ async function saveAssistantModal() {
     closeModalOverlay();
   } catch (e) {
     toast(t('failed', [e.message]), 'error');
+  }
+}
+
+async function browseAssistantWorkspaceRoot() {
+  if (typeof beginNativePickerLock === 'function' && !beginNativePickerLock('directory')) return;
+  try {
+    var picked = await apiPost('/browse', { mode: 'directory' });
+    if (!picked || !picked.path) return;
+    var el = document.getElementById('settings-assistant-adv-workspace');
+    if (el) el.value = picked.path;
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  } finally {
+    if (typeof endNativePickerLock === 'function') endNativePickerLock();
   }
 }
 

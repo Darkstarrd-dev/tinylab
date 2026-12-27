@@ -194,6 +194,9 @@ func walkStrictJSONValue(dec *json.Decoder, targetType reflect.Type, path string
 			if fullPath == "trace.redactSensitive" || strings.EqualFold(fullPath, "trace.redactSensitive") {
 				return NewAPIError(ErrCodeValidation, "trace.redactSensitive is local-only and cannot be modified via Harness API")
 			}
+			if strings.EqualFold(fullPath, "assistant.advancedMode") || strings.HasPrefix(strings.ToLower(fullPath), "assistant.advancedmode.") {
+				return NewAPIError(ErrCodeValidation, "assistant.advancedMode is local-only and cannot be modified via Harness API")
+			}
 
 			var childType reflect.Type
 			if allowed != nil {
@@ -474,6 +477,14 @@ func (s *Service) SettingsGet() (map[string]any, *APIError) {
 		delete(tm, "redactSensitive")
 		sanitized["trace"] = tm
 	}
+	// assistant.advancedMode 红线：仅暴露非敏感布尔摘要，绝不向 MCP/Harness 泄露宿主机 workspaceRoot 路径。
+	if am, ok := sanitized["assistant"].(map[string]any); ok {
+		am["advancedMode"] = map[string]any{
+			"enabled":             cfg.Assistant.AdvancedMode.Enabled,
+			"workspaceConfigured": strings.TrimSpace(cfg.Assistant.AdvancedMode.WorkspaceRoot) != "",
+		}
+		sanitized["assistant"] = am
+	}
 	return sanitized, nil
 }
 
@@ -688,6 +699,10 @@ func (s *Service) precheckSettingsPatch(patch settings.SettingsPatch, cb SystemC
 	// P1-1 红线：trace.redactSensitive 严格限本地 Web UI，Harness 不可见且不可修改。
 	if patch.Trace != nil && patch.Trace.RedactSensitive != nil {
 		return NewAPIError(ErrCodeValidation, "trace.redactSensitive is local-only and cannot be modified via Harness API")
+	}
+	// Advanced Mode 红线：assistant.advancedMode 严格限本地 Web UI，禁止 Harness/AI 自开启或改沙箱边界。
+	if patch.Assistant != nil && patch.Assistant.AdvancedMode != nil {
+		return NewAPIError(ErrCodeValidation, "assistant.advancedMode is local-only and cannot be modified via Harness API")
 	}
 	if cb.SettingsPrecheck != nil {
 		if status, err := cb.SettingsPrecheck(patch); err != nil {

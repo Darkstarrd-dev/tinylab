@@ -8,13 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
+	"github.com/tinylab/tinylab/internal/api/approvals"
 	"github.com/tinylab/tinylab/internal/assistant"
 	"github.com/tinylab/tinylab/internal/owner"
 )
@@ -22,11 +25,19 @@ import (
 // maxRunRequestBodyBytes 限制 POST /api/assistant/runs 的最大请求体体积（24 MiB，容纳 4 张 5 MiB base64 图片 + JSON 开销）。
 const maxRunRequestBodyBytes = 24 << 20
 
+// UISessionValidator validates that an approval request originates from a real
+// TinyLab Web UI browser session or native WebView2 window (anti-self-approval).
+type UISessionValidator interface {
+	ValidateUISession(sid string) bool
+	ValidateWindowToken(tok string) bool
+}
+
 // Handler serves /api/assistant/* REST and SSE routes.
 type Handler struct {
-	mu     sync.RWMutex
-	d      *apibase.Deps
-	engine *assistant.Engine
+	mu          sync.RWMutex
+	d           *apibase.Deps
+	engine      *assistant.Engine
+	uiValidator UISessionValidator
 }
 
 // NewHandler constructs a Handler for the intelligent assistant API.
@@ -39,6 +50,20 @@ func (h *Handler) SetDeps(d *apibase.Deps) {
 	h.mu.Lock()
 	h.d = d
 	h.mu.Unlock()
+}
+
+// SetUISessionValidator wires the anti-self-approval session/window validator.
+func (h *Handler) SetUISessionValidator(v UISessionValidator) {
+	h.mu.Lock()
+	h.uiValidator = v
+	h.mu.Unlock()
+}
+
+func (h *Handler) getUIValidator() UISessionValidator {
+	h.mu.RLock()
+	v := h.uiValidator
+	h.mu.RUnlock()
+	return v
 }
 
 // SetEngine wires or hot-replaces the underlying assistant Engine.
@@ -397,6 +422,17 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if err := eng.ValidateAdvancedRun(req); err != nil {
+		switch {
+		case errors.Is(err, assistant.ErrAdvancedModeDisabled):
+			apibase.WriteAPIError(w, http.StatusForbidden, err.Error())
+		case errors.Is(err, assistant.ErrInvalidWorkspaceDir):
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		default:
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
 
 	flusher, canFlush := w.(http.Flusher)
 	if !canFlush {
@@ -483,29 +519,65 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 		}
 }
 
-// resolveApproval handles POST /api/assistant/runs/{runId}/approvals/{approvalId}.
+// resolveApproval handles POST /api/assistant/runs/{runId}/approvals/{approvalId}
+// with 4-layer anti-self-approval defense (no Authorization header, same-origin
+// Sec-Fetch-Site/Origin, tinylab_ui_session or X-UI-Approval-Token, and 128-bit
+// uiConfirmNonce + owner verification).
 func (h *Handler) resolveApproval(w http.ResponseWriter, r *http.Request) {
 	eng, ok := h.requireEngine(w)
 	if !ok {
 		return
 	}
+	if len(r.Header.Values("Authorization")) > 0 {
+		apibase.WriteAPIError(w, http.StatusForbidden, "authorization header is forbidden on UI approval endpoints")
+		return
+	}
+	if secFetch := strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")); secFetch != "" && secFetch != "same-origin" {
+		apibase.WriteAPIError(w, http.StatusForbidden, "cross-site request rejected")
+		return
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" || !isSameOriginLoopback(origin, r.Host) {
+		apibase.WriteAPIError(w, http.StatusForbidden, "missing or mismatched loopback origin")
+		return
+	}
+	if uiVal := h.getUIValidator(); uiVal != nil {
+		if rawTok := strings.TrimSpace(r.Header.Get(approvals.UIApprovalTokenHeader)); rawTok != "" {
+			if !uiVal.ValidateWindowToken(rawTok) {
+				apibase.WriteAPIError(w, http.StatusForbidden, "invalid ui approval window token")
+				return
+			}
+		} else {
+			cookie, err := r.Cookie(approvals.UISessionCookieName)
+			if err != nil || !uiVal.ValidateUISession(cookie.Value) {
+				apibase.WriteAPIError(w, http.StatusForbidden, "missing or invalid ui session")
+				return
+			}
+		}
+	}
+
 	runID := chi.URLParam(r, "runId")
 	approvalID := chi.URLParam(r, "approvalId")
 
 	var body struct {
 		Approved bool   `json:"approved"`
 		Reason   string `json:"reason"`
+		Nonce    string `json:"nonce"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if err := eng.ResolveApproval(runID, approvalID, body.Approved, body.Reason); err != nil {
-		if errors.Is(err, assistant.ErrApprovalNotFound) {
+	reqOwner := owner.From(r.Context())
+	if err := eng.ResolveApprovalForOwner(reqOwner, runID, approvalID, body.Nonce, body.Approved, body.Reason); err != nil {
+		switch {
+		case errors.Is(err, assistant.ErrApprovalNotFound):
 			apibase.WriteAPIError(w, http.StatusNotFound, err.Error())
-			return
+		case errors.Is(err, assistant.ErrInvalidApprovalNonce):
+			apibase.WriteAPIError(w, http.StatusForbidden, err.Error())
+		default:
+			apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
 		}
-		apibase.WriteAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -516,6 +588,49 @@ func (h *Handler) resolveApproval(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isSameOriginLoopback(origin, reqHost string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if !isLoopbackHostname(u.Hostname()) {
+		return false
+	}
+	originPort := u.Port()
+	if originPort == "" {
+		if u.Scheme == "https" {
+			originPort = "443"
+		} else {
+			originPort = "80"
+		}
+	}
+	hostName, hostPort, err := net.SplitHostPort(reqHost)
+	if err != nil {
+		hostName = strings.Trim(reqHost, "[]")
+		if u.Scheme == "https" {
+			hostPort = "443"
+		} else {
+			hostPort = "80"
+		}
+	}
+	if !isLoopbackHostname(hostName) {
+		return false
+	}
+	return originPort == hostPort
+}
+
+func isLoopbackHostname(h string) bool {
+	h = strings.ToLower(strings.Trim(strings.TrimSpace(h), "[]"))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
 // cancelRun handles POST /api/assistant/runs/{runId}/cancel.
 func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 	eng, ok := h.requireEngine(w)
@@ -523,7 +638,7 @@ func (h *Handler) cancelRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runID := chi.URLParam(r, "runId")
-	if err := eng.CancelRun(runID); err != nil {
+	if err := eng.CancelRunForOwner(owner.From(r.Context()), runID); err != nil {
 		if errors.Is(err, assistant.ErrRunNotFound) {
 			apibase.WriteAPIError(w, http.StatusNotFound, err.Error())
 			return

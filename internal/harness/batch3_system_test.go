@@ -887,3 +887,53 @@ func TestBatch3_P2_RedactURLShutdownOnceAndPrecheck(t *testing.T) {
 		t.Fatalf("503 should not map to FREEHUB_NOT_READY: %+v", err503)
 	}
 }
+
+// TestBatch3_AdvancedModeLocalOnly 验证 assistant.advancedMode 严格为 Local-Only：
+// Harness settings_update 必须拒绝修改（不弹窗、不落盘），且 settings_get 必须脱敏 workspaceRoot。
+func TestBatch3_AdvancedModeLocalOnly(t *testing.T) {
+	f := newBatch3Fixture(t, "", false)
+
+	// 1. Harness settings_update 传入 assistant.advancedMode -> 直接 422 拒绝且无审批弹窗
+	payloads := []string{
+		`{"assistant":{"advancedMode":{"enabled":true}}}`,
+		`{"assistant":{"advancedMode":{"workspaceRoot":"C:/tmp"}}}`,
+		`{"assistant":{"AdvancedMode":{"enabled":true}}}`,
+	}
+	for _, raw := range payloads {
+		if _, apiErr := f.env.Svc.SettingsUpdateApproved(context.Background(), []byte(raw), ApprovalWaitOptions{Source: "rest", Wait: true}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("expected VALIDATION_ERROR for %s, got %v", raw, apiErr)
+		}
+		assertNoPendingApproval(t, f.broker)
+	}
+	if f.env.Reg.Config().Assistant.AdvancedMode.Enabled {
+		t.Fatal("advancedMode must remain disabled after rejected harness settings_update")
+	}
+
+	// 2. Harness settings_get 脱敏 assistant.advancedMode.workspaceRoot，仅暴露非敏感布尔/摘要字段
+	cfg := f.env.Reg.Config()
+	cfg.Assistant.AdvancedMode.Enabled = true
+	cfg.Assistant.AdvancedMode.WorkspaceRoot = `C:\secret\project\path`
+	f.env.Reg.Reload(&cfg)
+	got, gErr := f.env.Svc.SettingsGet()
+	if gErr != nil {
+		t.Fatalf("SettingsGet: %v", gErr)
+	}
+	gotJSON := jsonMustString(got)
+	if strings.Contains(gotJSON, `secret\project\path`) || strings.Contains(gotJSON, `secret/project/path`) {
+		t.Fatalf("SettingsGet leaked advancedMode.workspaceRoot: %s", gotJSON)
+	}
+	astMap, ok := got["assistant"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected assistant map in SettingsGet, got %#v", got["assistant"])
+	}
+	advMap, ok := astMap["advancedMode"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected assistant.advancedMode map in SettingsGet, got %#v", astMap["advancedMode"])
+	}
+	if advMap["enabled"] != true || advMap["workspaceConfigured"] != true {
+		t.Fatalf("unexpected redacted advancedMode map: %#v", advMap)
+	}
+	if _, leaked := advMap["workspaceRoot"]; leaked {
+		t.Fatalf("workspaceRoot key must be redacted from SettingsGet: %#v", advMap)
+	}
+}

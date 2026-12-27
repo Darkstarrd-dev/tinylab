@@ -489,6 +489,34 @@ type ArchiveConfig struct {
 	TempDir      string `yaml:"tempDir,omitempty" json:"tempDir,omitempty"`
 }
 
+// AssistantAdvancedConfig configures the opt-in Advanced Mode local
+// automation tools (local_read, local_edit, local_write, local_shell).
+// Local-only: cannot be modified via Harness API.
+type AssistantAdvancedConfig struct {
+	// Enabled is the global master switch (default false).
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// WorkspaceRoot restricts local tools to a sandbox root directory; empty
+	// falls back to {configDir}/workspace (physically separated from config.yaml).
+	WorkspaceRoot string `yaml:"workspaceRoot,omitempty" json:"workspaceRoot,omitempty"`
+	// AllowOutsideWorkspace permits paths outside WorkspaceRoot (still subject
+	// to hard-blocked sensitive path rules), default false.
+	AllowOutsideWorkspace bool `yaml:"allowOutsideWorkspace,omitempty" json:"allowOutsideWorkspace,omitempty"`
+	// Shell selects the preferred shell family: "auto" (default) | "powershell" | "bash".
+	Shell string `yaml:"shell,omitempty" json:"shell,omitempty"`
+	// DefaultTimeoutSec sets default per-command timeout in seconds (default 120, 5..600).
+	DefaultTimeoutSec int `yaml:"defaultTimeoutSec,omitempty" json:"defaultTimeoutSec,omitempty"`
+	// MaxTimeoutSec caps requested per-command timeout in seconds (default 600, DefaultTimeoutSec..600).
+	MaxTimeoutSec int `yaml:"maxTimeoutSec,omitempty" json:"maxTimeoutSec,omitempty"`
+	// StallTimeoutSec kills commands that emit no stdout/stderr for N seconds (default 90, 10..300).
+	StallTimeoutSec int `yaml:"stallTimeoutSec,omitempty" json:"stallTimeoutSec,omitempty"`
+	// AutoApproveReadOnlyShell allows strict read-only shell whitelist commands
+	// without confirmation under tiered policy (nil defaults to true).
+	AutoApproveReadOnlyShell *bool `yaml:"autoApproveReadOnlyShell,omitempty" json:"autoApproveReadOnlyShell,omitempty"`
+	// RequireConfirmOnDestructive requires confirmation for RiskDestructive
+	// commands even under auto policy (nil defaults to true).
+	RequireConfirmOnDestructive *bool `yaml:"requireConfirmOnDestructive,omitempty" json:"requireConfirmOnDestructive,omitempty"`
+}
+
 // AssistantConfig configures the intelligent assistant foundation and the
 // sprite animation actions shared by the Demo testbed / future desktop pet.
 // Legacy desktop-pet fields (model/enabled/debug) were removed and are
@@ -502,6 +530,8 @@ type AssistantConfig struct {
 	ApprovalPolicy string `yaml:"approvalPolicy,omitempty" json:"approvalPolicy,omitempty"`
 	// MaxSteps caps agent tool-calling iterations per run (default 16).
 	MaxSteps int `yaml:"maxSteps,omitempty" json:"maxSteps,omitempty"`
+	// AdvancedMode configures opt-in local filesystem & shell automation tools.
+	AdvancedMode AssistantAdvancedConfig `yaml:"advancedMode,omitempty" json:"advancedMode,omitempty"`
 	// Actions and Presets store sprite animation cuts used by the Demo testbed
 	// and future desktop pet rebuild.
 	Actions []AssistantAction `yaml:"actions,omitempty" json:"actions,omitempty"`

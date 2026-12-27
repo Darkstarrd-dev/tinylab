@@ -25,6 +25,10 @@
   var MAX_GIF_BYTES = 4 * 1024 * 1024;
   var MAX_DECODED_IMAGE_BYTES = 5 * 1024 * 1024;
   var MEDIA_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  var OVERLAY_OPACITY_KEY = 'tinylab_pet_chat_overlay_opacity';
+  var ADV_CONFIRMED_KEY = 'tinylab_pet_chat_adv_confirmed';
+  var OVERLAY_MAX_ALPHA = 0.56;
+  var OVERLAY_MAX_BLUR_PX = 6;
 
   var state = {
     open: false,
@@ -37,6 +41,9 @@
     configuredModel: '',
     capabilities: null,
     activeDomains: [],
+    advancedMode: false,
+    advConfirmOverlay: null,
+    overlayOpacity: 100,
     messages: [],
     pendingImages: [],
     running: false,
@@ -56,6 +63,89 @@
     lightboxState: { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0, baseTx: 0, baseTy: 0 },
     listeners: { open: [], close: [] },
   };
+
+  function readStorage(key) {
+    try {
+      var ls = (root && root.localStorage) || (typeof localStorage !== 'undefined' ? localStorage : null);
+      if (!ls || typeof ls.getItem !== 'function') return null;
+      return ls.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeStorage(key, val) {
+    try {
+      var ls = (root && root.localStorage) || (typeof localStorage !== 'undefined' ? localStorage : null);
+      if (!ls || typeof ls.setItem !== 'function') return false;
+      ls.setItem(key, String(val));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function readSessionStorage(key) {
+    try {
+      var ss = (root && root.sessionStorage) || (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+      if (!ss || typeof ss.getItem !== 'function') return null;
+      return ss.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeSessionStorage(key, val) {
+    try {
+      var ss = (root && root.sessionStorage) || (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+      if (!ss || typeof ss.setItem !== 'function') return false;
+      ss.setItem(key, String(val));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function clampOverlayOpacity(raw) {
+    if (raw === null || raw === undefined || raw === '') return 100;
+    var n = Number(raw);
+    if (!isFinite(n) || isNaN(n)) return 100;
+    return Math.max(0, Math.min(100, Math.round(n)));
+  }
+
+  function loadOverlayOpacity() {
+    return clampOverlayOpacity(readStorage(OVERLAY_OPACITY_KEY));
+  }
+
+  function applyOverlayOpacity(rawVal, persist) {
+    var pct = clampOverlayOpacity(rawVal);
+    state.overlayOpacity = pct;
+    if (persist) writeStorage(OVERLAY_OPACITY_KEY, String(pct));
+    var ratio = pct / 100;
+    var alpha = Number((OVERLAY_MAX_ALPHA * ratio).toFixed(4));
+    var blurPx = Number((OVERLAY_MAX_BLUR_PX * ratio).toFixed(2));
+    if (typeof document !== 'undefined') {
+      var overlay = document.getElementById('pet-chat-modal-overlay');
+      if (overlay) {
+        if (overlay.style && typeof overlay.style.setProperty === 'function') {
+          overlay.style.setProperty('--pet-chat-overlay-alpha', String(alpha));
+          overlay.style.setProperty('--pet-chat-overlay-blur', blurPx + 'px');
+        }
+        if (overlay.classList && typeof overlay.classList.toggle === 'function') {
+          overlay.classList.toggle('is-overlay-clear', pct === 0);
+        }
+      }
+      var slider = document.getElementById('pet-chat-opacity-slider');
+      if (slider) {
+        slider.value = String(pct);
+        slider.setAttribute('aria-valuenow', String(pct));
+        slider.setAttribute('aria-valuetext', pct + '%');
+      }
+      var valEl = document.getElementById('pet-chat-opacity-val');
+      if (valEl) valEl.textContent = pct + '%';
+    }
+    return { pct: pct, alpha: alpha, blurPx: blurPx };
+  }
 
   function tr(key, fallback, args) {
     var val = '';
@@ -275,6 +365,12 @@
           '<div class="pet-chat-header-right">' +
             '<button type="button" class="pet-chat-model-pill" id="pet-chat-model-pill">' + esc(tr('petChatAutoModel', 'Auto')) + '</button>' +
             '<button type="button" class="pet-chat-cap-pill" id="pet-chat-cap-pill">' + esc(tr('petChatLoadingCaps', 'Loading…')) + '</button>' +
+            '<button type="button" class="pet-chat-adv-pill is-disabled" id="pet-chat-adv-pill" disabled aria-pressed="false" title="' + escAttr(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant')) + '">' + esc(tr('petChatAdvPill', 'Advanced')) + '</button>' +
+            '<div class="pet-chat-opacity-ctrl" id="pet-chat-opacity-ctrl" title="' + escAttr(tr('petChatOverlayOpacityTip', 'Adjust background overlay opacity & blur')) + '">' +
+              '<svg class="pet-chat-opacity-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>' +
+              '<input type="range" class="pet-chat-opacity-slider" id="pet-chat-opacity-slider" min="0" max="100" step="1" value="100" aria-label="' + escAttr(tr('petChatOverlayOpacityLabel', 'Background overlay opacity')) + '" title="' + escAttr(tr('petChatOverlayOpacityTip', 'Adjust background overlay opacity & blur')) + '">' +
+              '<span class="pet-chat-opacity-val" id="pet-chat-opacity-val">100%</span>' +
+            '</div>' +
             '<button type="button" class="pet-chat-icon-btn" id="pet-chat-close-btn" aria-label="Close">×</button>' +
           '</div>' +
         '</div>' +
@@ -304,6 +400,11 @@
             '<button type="button" class="btn btn-sm" id="pet-chat-nomodel-prov">' + esc(tr('providers', 'Providers')) + '</button>' +
           '</div>' +
         '</div>' +
+        '<div class="pet-chat-adv-banner" id="pet-chat-adv-banner" hidden>' +
+          '<span class="pet-chat-adv-banner-dot" aria-hidden="true"></span>' +
+          '<span class="pet-chat-adv-banner-text" id="pet-chat-adv-banner-text"></span>' +
+          '<button type="button" class="pet-chat-icon-btn pet-chat-adv-banner-close" id="pet-chat-adv-banner-close" title="' + escAttr(tr('petChatAdvActiveTip', 'Advanced Mode active (click to disable)')) + '" aria-label="' + escAttr(tr('petChatAdvActiveTip', 'Disable Advanced Mode')) + '">×</button>' +
+        '</div>' +
         '<div class="pet-chat-footer" id="pet-chat-footer">' +
           '<div class="pet-chat-vision-hint" id="pet-chat-vision-hint" hidden>' +
             esc(tr('petChatVisionHint', 'The selected model may not declare vision capability. You can still send or switch to a multimodal model.')) +
@@ -327,6 +428,7 @@
 
     document.body.appendChild(overlay);
     bindOverlayEvents(overlay);
+    applyOverlayOpacity(loadOverlayOpacity(), false);
     return overlay;
   }
 
@@ -738,8 +840,16 @@
   // ===================== 事件绑定 =====================
 
   function bindOverlayEvents(overlay) {
+    var overlayPressTarget = null;
+    var recordPress = function (e) { overlayPressTarget = e ? e.target : null; };
+    overlay.addEventListener('pointerdown', recordPress, true);
+    overlay.addEventListener('mousedown', recordPress, true);
     overlay.addEventListener('click', function (e) {
-      if (e.target === overlay) closePetChatModal();
+      var pressed = overlayPressTarget;
+      overlayPressTarget = null;
+      if (e && e.target === overlay && (pressed === null || pressed === overlay)) {
+        closePetChatModal();
+      }
     });
 
     var q = function (id) { return document.getElementById(id); };
@@ -752,6 +862,33 @@
     q('pet-chat-new-btn').addEventListener('click', startNewSession);
     q('pet-chat-model-pill').addEventListener('click', openModelSelector);
     q('pet-chat-cap-pill').addEventListener('click', openCapabilitiesOverlay);
+    var advPill = q('pet-chat-adv-pill');
+    if (advPill) advPill.addEventListener('click', toggleAdvancedMode);
+    var advBannerClose = q('pet-chat-adv-banner-close');
+    if (advBannerClose) {
+      advBannerClose.addEventListener('click', function () {
+        if (state.advancedMode) {
+          state.advancedMode = false;
+          updateAdvancedModeUI();
+        }
+      });
+    }
+    var opacityCtrl = q('pet-chat-opacity-ctrl');
+    if (opacityCtrl) {
+      var stopProp = function (e) { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); };
+      opacityCtrl.addEventListener('click', stopProp);
+      opacityCtrl.addEventListener('mousedown', stopProp);
+      opacityCtrl.addEventListener('pointerdown', stopProp);
+    }
+    var opacitySlider = q('pet-chat-opacity-slider');
+    if (opacitySlider) {
+      var onOpacityChange = function (e) {
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+        applyOverlayOpacity(opacitySlider.value, true);
+      };
+      opacitySlider.addEventListener('input', onOpacityChange);
+      opacitySlider.addEventListener('change', onOpacityChange);
+    }
     q('pet-chat-ui-view-btn').addEventListener('click', function () {
       state.uiChangedHint = '';
       updateUIBanner();
@@ -892,9 +1029,10 @@
         var act = actBtn.getAttribute('data-pet-approval-action');
         var runId = actBtn.getAttribute('data-run-id') || '';
         var approvalId = actBtn.getAttribute('data-approval-id') || '';
+        var nonce = actBtn.getAttribute('data-confirm-nonce') || '';
         var box = actBtn.closest('[data-approval-box]');
         var reasonEl = box ? box.querySelector('.pet-chat-approval-reason') : null;
-        submitApproval(runId, approvalId, act === 'approve', reasonEl ? reasonEl.value : '');
+        submitApproval(runId, approvalId, act === 'approve', reasonEl ? reasonEl.value : '', nonce);
       }
     });
   }
@@ -948,8 +1086,145 @@
 
     var sessHint = document.getElementById('pet-chat-session-hint');
     if (sessHint) sessHint.textContent = state.sessionId ? ('#' + state.sessionId.slice(-6)) : '';
+    updateAdvancedModeUI();
     renderPendingThumbs();
     updateVisionHintBar();
+  }
+
+  function isAdvancedAvailable() {
+    return !!(state.capabilities && state.capabilities.advancedModeAvailable);
+  }
+
+  function isAnalysisSession() {
+    return !!(state.attachedContext && state.attachedContext.sourceSessionId);
+  }
+
+  function updateAdvancedModeUI() {
+    var avail = isAdvancedAvailable();
+    var inAnalysis = isAnalysisSession();
+    if (!avail || inAnalysis) {
+      state.advancedMode = false;
+    }
+    if (typeof document === 'undefined') return;
+    var pill = document.getElementById('pet-chat-adv-pill');
+    if (pill) {
+      var canToggle = avail && !inAnalysis;
+      pill.disabled = !canToggle;
+      pill.classList.toggle('is-disabled', !canToggle);
+      pill.classList.toggle('is-active', !!state.advancedMode && canToggle);
+      pill.setAttribute('aria-pressed', (state.advancedMode && canToggle) ? 'true' : 'false');
+      pill.textContent = tr('petChatAdvPill', 'Advanced');
+      if (!avail) {
+        pill.title = tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant');
+      } else if (inAnalysis) {
+        pill.title = tr('petChatAdvBlockedAnalysis', 'Advanced Mode is disabled in session diagnostic chats');
+      } else if (state.advancedMode) {
+        pill.title = tr('petChatAdvActiveTip', 'Advanced Mode active (click to disable)');
+      } else {
+        pill.title = tr('petChatAdvReadyTip', 'Enable Advanced Mode (local workspace files & shell)');
+      }
+    }
+    var banner = document.getElementById('pet-chat-adv-banner');
+    var bannerTxt = document.getElementById('pet-chat-adv-banner-text');
+    if (banner && bannerTxt) {
+      if (state.advancedMode && avail && !inAnalysis) {
+        var caps = state.capabilities || {};
+        var ws = caps.advancedWorkspaceLabel || 'workspace';
+        var sh = caps.advancedModeShell || 'powershell';
+        var pol = caps.harnessReadOnly ? 'read-only' : (caps.defaultPolicy || 'tiered');
+        bannerTxt.textContent = tr(
+          'petChatAdvBannerText',
+          'Advanced Mode active · Workspace: {0} · Shell: {1} · Policy: {2}',
+          [ws, sh, pol]
+        );
+        banner.hidden = false;
+      } else {
+        banner.hidden = true;
+        bannerTxt.textContent = '';
+      }
+    }
+  }
+
+  function closeAdvConfirmOverlay() {
+    if (state.advConfirmOverlay && state.advConfirmOverlay.el && state.advConfirmOverlay.el.parentNode) {
+      state.advConfirmOverlay.el.parentNode.removeChild(state.advConfirmOverlay.el);
+    }
+    state.advConfirmOverlay = null;
+  }
+
+  function openAdvConfirmOverlay() {
+    if (typeof document === 'undefined') return false;
+    closeAdvConfirmOverlay();
+    var caps = state.capabilities || {};
+    var ws = caps.advancedWorkspaceLabel || 'workspace';
+    var sh = caps.advancedModeShell || 'powershell';
+    var ov = document.createElement('div');
+    ov.id = 'pet-chat-adv-confirm-overlay';
+    ov.className = 'pet-chat-adv-confirm-overlay';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', tr('petChatAdvConfirmTitle', 'Enable Advanced Mode?'));
+    ov.innerHTML =
+      '<div class="pet-chat-adv-confirm-card">' +
+        '<div class="pet-chat-adv-confirm-head">' +
+          '<strong>' + esc(tr('petChatAdvConfirmTitle', 'Enable Advanced Mode?')) + '</strong>' +
+          '<button type="button" class="pet-chat-icon-btn" id="pet-chat-adv-confirm-close" aria-label="Close">×</button>' +
+        '</div>' +
+        '<div class="pet-chat-adv-confirm-body">' +
+          '<p>' + esc(tr('petChatAdvConfirmDesc', 'Advanced Mode grants the assistant access to local workspace files (read/edit/write) and shell commands inside the configured sandbox.')) + '</p>' +
+          '<div class="pet-chat-adv-confirm-meta">' +
+            '<span><strong>' + esc(tr('petChatAdvWorkspaceLabel', 'Workspace')) + ':</strong> ' + esc(ws) + '</span>' +
+            '<span><strong>' + esc(tr('petChatAdvShellLabel', 'Shell')) + ':</strong> ' + esc(sh) + '</span>' +
+          '</div>' +
+          '<p class="pet-chat-adv-confirm-warn">' + esc(tr('petChatAdvConfirmWarn', 'Write, edit, and non-read-only shell commands still require your explicit approval in tiered policy, and destructive commands always ask for confirmation.')) + '</p>' +
+        '</div>' +
+        '<div class="pet-chat-adv-confirm-foot">' +
+          '<button type="button" class="btn btn-sm" id="pet-chat-adv-confirm-cancel">' + esc(tr('Cancel', 'Cancel')) + '</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="pet-chat-adv-confirm-ok">' + esc(tr('petChatAdvConfirmOk', 'Enable Advanced Mode')) + '</button>' +
+        '</div>' +
+      '</div>';
+    ov.addEventListener('click', function (e) {
+      if (e.target === ov) closeAdvConfirmOverlay();
+    });
+    document.body.appendChild(ov);
+    var closeBtn = ov.querySelector('#pet-chat-adv-confirm-close');
+    var cancelBtn = ov.querySelector('#pet-chat-adv-confirm-cancel');
+    var okBtn = ov.querySelector('#pet-chat-adv-confirm-ok');
+    if (closeBtn) closeBtn.addEventListener('click', closeAdvConfirmOverlay);
+    if (cancelBtn) cancelBtn.addEventListener('click', closeAdvConfirmOverlay);
+    if (okBtn) {
+      okBtn.addEventListener('click', function () {
+        writeSessionStorage(ADV_CONFIRMED_KEY, '1');
+        state.advancedMode = true;
+        closeAdvConfirmOverlay();
+        updateAdvancedModeUI();
+      });
+    }
+    state.advConfirmOverlay = { el: ov, close: closeAdvConfirmOverlay };
+    return true;
+  }
+
+  function toggleAdvancedMode() {
+    if (!isAdvancedAvailable()) {
+      notifyToast(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant'), 'warning');
+      return false;
+    }
+    if (isAnalysisSession()) {
+      notifyToast(tr('petChatAdvBlockedAnalysis', 'Advanced Mode is disabled in session diagnostic chats'), 'warning');
+      return false;
+    }
+    if (state.advancedMode) {
+      state.advancedMode = false;
+      updateAdvancedModeUI();
+      return false;
+    }
+    if (readSessionStorage(ADV_CONFIRMED_KEY) === '1') {
+      state.advancedMode = true;
+      updateAdvancedModeUI();
+      return true;
+    }
+    openAdvConfirmOverlay();
+    return false;
   }
 
   function updateUIBanner() {
@@ -1070,15 +1345,50 @@
     if (!step || !step.approval) return '';
     var ap = step.approval;
     if (ap.state === 'pending') {
-      return '<div class="pet-chat-approval" data-approval-box="' + escAttr(ap.approvalId) + '">' +
+      var risk = String(ap.risk || step.risk || 'write').toLowerCase();
+      var isDestructive = risk === 'destructive';
+      var riskBadge = '<span class="pet-chat-approval-risk pet-chat-approval-risk-' + escAttr(risk) + '">' + esc(risk.toUpperCase()) + '</span>';
+      var toolName = ap.toolName || step.name || '';
+      var args = (ap.arguments && typeof ap.arguments === 'object') ? ap.arguments : (step.arguments || {});
+      var detailHtml = '';
+      if (toolName === 'local_shell') {
+        var cmd = String(args.command || '');
+        var cwd = String(args.cwd || ap.workspace || '.');
+        detailHtml =
+          '<pre class="pet-chat-approval-cmd"><code>' + esc(cmd) + '</code></pre>' +
+          '<div class="pet-chat-approval-meta"><span>cwd: <code>' + esc(cwd) + '</code></span></div>';
+      } else if (toolName === 'local_edit') {
+        var editPath = String(args.path || '');
+        var editsCount = Array.isArray(args.edits) ? args.edits.length : 0;
+        detailHtml =
+          '<div class="pet-chat-approval-meta">' +
+            '<span>path: <code>' + esc(editPath) + '</code></span>' +
+            (editsCount ? '<span>' + esc(editsCount + ' ' + tr('petChatAdvEditsUnit', 'edit(s)')) + '</span>' : '') +
+          '</div>';
+      } else if (toolName === 'local_write') {
+        var writePath = String(args.path || '');
+        var contentLen = typeof args.content === 'string' ? args.content.length : 0;
+        detailHtml =
+          '<div class="pet-chat-approval-meta">' +
+            '<span>path: <code>' + esc(writePath) + '</code></span>' +
+            '<span>' + esc(formatBytes(contentLen)) + '</span>' +
+          '</div>';
+      }
+      var nonceAttr = ap.uiConfirmNonce ? ' data-confirm-nonce="' + escAttr(ap.uiConfirmNonce) + '"' : '';
+      var reasonHtml = ap.reason ? '<div class="pet-chat-approval-meta pet-chat-approval-reason-note">' + esc(ap.reason) + '</div>' : '';
+      var approveBtnCls = isDestructive ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary';
+      return '<div class="pet-chat-approval' + (isDestructive ? ' pet-chat-approval-destructive' : '') + '" data-approval-box="' + escAttr(ap.approvalId) + '">' +
         '<div class="pet-chat-approval-head">' +
           '<strong>' + esc(tr('petChatApprovalRequired', 'Approval required:')) + '</strong>' +
+          riskBadge +
           '<span>' + esc(ap.summary || step.name) + '</span>' +
         '</div>' +
+        reasonHtml +
+        detailHtml +
         '<div class="pet-chat-approval-controls">' +
           '<input type="text" class="pet-chat-approval-reason" placeholder="' + escAttr(tr('petChatRejectReason', 'Optional reason…')) + '"' + (ap.submitting ? ' disabled' : '') + '>' +
-          '<button type="button" class="btn btn-sm btn-primary" data-pet-approval-action="approve" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatApprove', 'Approve')) + '</button>' +
-          '<button type="button" class="btn btn-sm" data-pet-approval-action="reject" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatReject', 'Reject')) + '</button>' +
+          '<button type="button" class="' + approveBtnCls + '" data-pet-approval-action="approve" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + nonceAttr + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatApprove', 'Approve')) + '</button>' +
+          '<button type="button" class="btn btn-sm" data-pet-approval-action="reject" data-run-id="' + escAttr(ap.runId) + '" data-approval-id="' + escAttr(ap.approvalId) + '"' + nonceAttr + (ap.submitting ? ' disabled' : '') + '>' + esc(tr('petChatReject', 'Reject')) + '</button>' +
         '</div>' +
       '</div>';
     }
@@ -1454,6 +1764,10 @@
           st.approval = {
             approvalId: d.approvalId || '',
             runId: ev.runId || state.activeRunId,
+            toolName: d.toolName || d.name || st.name || '',
+            arguments: d.arguments || st.arguments || {},
+            workspace: d.workspace || '',
+            uiConfirmNonce: d.uiConfirmNonce || '',
             summary: d.summary || d.name || '',
             reason: d.reason || '',
             risk: d.risk || st.risk || 'write',
@@ -1610,6 +1924,9 @@
       model: resolved.model,
       message: text,
     };
+    if (state.advancedMode && isAdvancedAvailable() && !isAnalysisSession()) {
+      payload.advancedMode = true;
+    }
     if (sentImages.length) {
       payload.images = sentImages.map(function (img) {
         return { dataUrl: img.dataUrl, name: img.name };
@@ -1728,23 +2045,29 @@
     updateHeaderUI();
   }
 
-  function submitApproval(runId, approvalId, approved, reason) {
+  function submitApproval(runId, approvalId, approved, reason, nonce) {
     var hitMsgIdx = -1;
+    var resolvedNonce = String(nonce || '').trim();
     for (var i = state.messages.length - 1; i >= 0; i--) {
       var steps = state.messages[i].steps || [];
       for (var j = 0; j < steps.length; j++) {
         if (steps[j].approval && steps[j].approval.approvalId === approvalId) {
           steps[j].approval.submitting = true;
+          if (!resolvedNonce && steps[j].approval.uiConfirmNonce) {
+            resolvedNonce = String(steps[j].approval.uiConfirmNonce).trim();
+          }
           hitMsgIdx = i;
         }
       }
     }
     if (hitMsgIdx >= 0) updateMessageNode(hitMsgIdx, { approvals: true });
     else flushRenderNow(false);
-    return defaultPost('/assistant/runs/' + encodeURIComponent(runId) + '/approvals/' + encodeURIComponent(approvalId), {
+    var body = {
       approved: !!approved,
       reason: String(reason || '').trim(),
-    }).catch(function (err) {
+    };
+    if (resolvedNonce) body.nonce = resolvedNonce;
+    return defaultPost('/assistant/runs/' + encodeURIComponent(runId) + '/approvals/' + encodeURIComponent(approvalId), body).catch(function (err) {
       notifyToast((err && err.message) || String(err), 'error');
     });
   }
@@ -1830,6 +2153,7 @@
 
   function loadSession(id) {
     if (!id) return Promise.resolve(null);
+    closeAdvConfirmOverlay();
     cancelScheduledRender();
     stopRun();
     var myLoadSeq = ++state.loadSeq;
@@ -1854,6 +2178,7 @@
   }
 
   function startNewSession() {
+    closeAdvConfirmOverlay();
     cancelScheduledRender();
     stopRun();
     state.loadSeq++;
@@ -1927,6 +2252,7 @@
         refreshSessions(false);
         return null;
       }
+      closeAdvConfirmOverlay();
       cancelScheduledRender();
       stopRun();
       state.loadSeq++;
@@ -2211,6 +2537,7 @@
     if (!overlay) return false;
     state.open = true;
     overlay.classList.add('show');
+    applyOverlayOpacity(loadOverlayOpacity(), false);
     if (root && root.__petStateSnapshot && root.__petStateSnapshot.config) {
       state.configuredModel = String(root.__petStateSnapshot.config.model || '').trim();
     }
@@ -2233,6 +2560,7 @@
     if (!state.open) return false;
     cancelScheduledRender();
     state.open = false;
+    closeAdvConfirmOverlay();
     closeLightbox();
     closeLogPreviewOverlay();
     closeCapabilitiesOverlay();
@@ -2282,6 +2610,14 @@
     openLogPreviewOverlay: openLogPreviewOverlay,
     closeLogPreviewOverlay: closeLogPreviewOverlay,
     updateInputPlaceholder: updateInputPlaceholder,
+    applyOverlayOpacity: applyOverlayOpacity,
+    loadOverlayOpacity: loadOverlayOpacity,
+    toggleAdvancedMode: toggleAdvancedMode,
+    openAdvConfirmOverlay: openAdvConfirmOverlay,
+    closeAdvConfirmOverlay: closeAdvConfirmOverlay,
+    updateAdvancedModeUI: updateAdvancedModeUI,
+    renderApprovalCard: renderApprovalCard,
+    submitApproval: submitApproval,
     isAllowedImageMime: isAllowedImageMime,
     addPendingImageData: addPendingImageData,
     addPendingImageFiles: addPendingImageFiles,

@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-27，Desktop Pet 富文本渲染与多模态图片交流）：** 落地共享渲染层 `web/static/md-render.js`（GFM 表格 / KaTeX 公式 / FNV-1a+LRU 代码高亮与复制 / 零 XSS 与无 DOMPurify 安全降级，兼容 `index.html` 与 `index-nopg.html` 双变体）；落地后端 `internal/assistant/media.go`（`MediaStore` 四重校验、UUID v4 外置原子落盘 `{configDir}/assistant-media`、`inFlight` 并发安全 GC、OpenAI `image_url` 水合、`StoredMessage` 与 `EventUserMessage`）及 `GET /api/assistant/media/{mediaId}`（防路径穿越、防跨 owner IDOR、`nosniff`+`CSP sandbox`）、`POST /api/assistant/runs` 24 MiB 限流豁免；升级 `pet-chat.{js,css}` 支持 `Ctrl+V` 粘贴/选图/拖拽上传、预览条、压缩、非视觉软提示、独立灯箱（`z-index: 9460`）与流式防闪烁局部更新。
+> **最后核对（2026-12-27，Advanced Mode 与背景透明度控制滑条）：** 新增 `internal/assistant/localtools/` 子包（Pi 4 工具边界 `local_read`/`local_edit`/`local_write`/`local_shell`、工作区沙箱 `PathGuard`、Windows Job Object 进程树强杀 + UTF-8/退出码归一化 + 90s Stall Guard、200 KiB 溢出 `@shell-out/` owner 隔离虚拟引用、命令风险分类与 `AdvancedPolicyWrapper`、子进程环境变量净化与输出脱敏）；强制 `assistant.advancedMode` 默认关闭且 Local-Only，兼容 `harness.readOnly` 与 SessionLog 分析会话降权护栏，审批端点加固 4 层防自审批 `uiConfirmNonce` 守卫；前端 `pet-chat.{js,css}`、`settings_modal.js` 与 `i18n.js` 新增顶栏 `Advanced` 切换胶囊、首次风险确认层（`z-index: 9470`）、工作区状态条、增强审批卡片及紧邻胶囊旁的背景 Overlay 透明度/模糊度控制滑条（`0–100`，`localStorage` 持久化）。
 
 ## 1. 定位与设计原则
 
@@ -54,8 +54,8 @@
 | `/api/assistant/sessions/{id}/analyze` | `POST` | 使用当前选中模型新建隔离诊断会话并挂载源会话脱敏日志上下文（`AttachedSessionLogContextProvider` 随机 8-hex 围栏防注入、强制 `tiered`/`read-only` 且禁用 `AdvancedMode`、不自动发问） |
 | `/api/assistant/runs` | `POST` | 启动多步运行并返回 `text/event-stream` SSE（豁免全局 1 MiB body 限流，独立施加 24 MiB `MaxBytesReader` 返回 413；支持最多 4 张图片 `images[]` 与纯图片消息；豁免 WriteTimeout，20s keepalive），事件类型：`run_start`、`user_message`、`step_start`、`thinking_delta`、`text_delta`、`tool_call_start`、`approval_required`、`approval_resolved`、`tool_call_result`、`domains_updated`、`run_done`、`error` |
 | `/api/assistant/media/{mediaId}` | `GET` | 读取归属当前 `owner.Middleware` 的持久化图片附件（严格 UUID v4 校验、防跨 owner IDOR 返回 404，响应头含白名单 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`、`Cache-Control: private, max-age=3600`） |
-| `/api/assistant/runs/{runId}/approvals/{approvalId}` | `POST` | 提交审批 `{approved: bool, reason?: string}` |
-| `/api/assistant/runs/{runId}/cancel` | `POST` | 中止运行中的 Run |
+| `/api/assistant/runs/{runId}/approvals/{approvalId}` | `POST` | 提交审批 `{approved: bool, reason?: string, nonce?: string}`（4 层防自审批守卫：拒 Bearer、校验同源 Origin、校验 UI session/token、校验 `uiConfirmNonce`） |
+| `/api/assistant/runs/{runId}/cancel` | `POST` | 中止运行中的 Run（按 owner 校验归属） |
 | `/api/assistant/sheet-preview*` / `/sheet-image/{name}` | `POST` / `GET` | 保留的精灵图预览/服务接口（供 Demo 测试台与 Survivor 游戏插件使用） |
 
 ## 6. Desktop Pet 高优先级对话 Modal（`pet-chat.js` / `pet-chat.css`）
@@ -63,7 +63,8 @@
 原 Playground Normal 模式下的 Assistant Mode 已彻底剥离并整合为桌面宠物独立对话 Modal（`#pet-chat-modal-overlay`），在含/不含 `-tags playground` 的全部构建变体中均可独立使用：
 
 - **交互形态**：双击桌面宠物打开/关闭（`230ms` 单双击消抖，拖拽不误触发），右键菜单辅助入口「打开/关闭助手对话」。打开时宠物随机停靠于弹窗四角之一（`top-left` / `top-right` / `bottom-left` / `bottom-right`，严格 clamp 在视口或屏幕工作区边界内），再次双击停靠宠物即可关闭。
-- **层级阶梯**：`#modal-overlay (50) < .pet-context-menu (1200) < #pet-chat-modal-overlay (9300) < .pet-overlay-root.pet-chat-docked (9400) < .pet-chat-caps-overlay (9450) < .pet-chat-log-overlay (9455) < .pet-chat-lightbox (9460) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
+- **层级阶梯**：`#modal-overlay (50) < .pet-context-menu (1200) < #pet-chat-modal-overlay (9300) < .pet-overlay-root.pet-chat-docked (9400) < .pet-chat-caps-overlay (9450) < .pet-chat-log-overlay (9455) < .pet-chat-lightbox (9460) < .pet-chat-adv-confirm-overlay (9470) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
+- **Advanced Mode 与背景 Overlay 透明度控制**：顶栏提供 `Advanced` 切换胶囊（后端默认关闭；未启用或处于 SessionLog 诊断会话时自动置灰禁用；首次开启弹出风险确认层 `z-index: 9470`），开启后输入框上方显示当前工作区与策略横幅，审批卡片针对 `local_shell`/`local_edit`/`local_write` 渲染风险徽标（`WRITE`/`DESTRUCTIVE`）、转义等宽命令代码块、工作目录/路径摘要并透传 `uiConfirmNonce`；紧邻 `Advanced` 胶囊旁提供背景 Overlay 透明度滑条（`0–100`，默认 `100`），通过 `--pet-chat-overlay-alpha`、`--pet-chat-overlay-blur` 与 `.is-overlay-clear` 同步线性调节背景遮罩透明度与模糊度（`0%` 完全透明无模糊，便于观察背后页面自动跳转），状态持久化于 `localStorage`（`tinylab_pet_chat_overlay_opacity`）并阻断事件冒泡避免误关弹窗。
 - **富文本与多模态能力**：顶部模型胶囊双向同步 `PetConfig.Model` 与 `openPetModelPicker`、能力目录弹层、可折叠持久化历史会话侧栏（`GET/DELETE /api/assistant/sessions*`）、共享 `web/static/md-render.js`（GFM 表格 `.tl-table-wrap`、KaTeX 行内/块级公式、`highlight.js`+FNV-1a/LRU 缓存与 `.tl-code-copy` 复制、零 XSS 与无 `DOMPurify` 安全降级，零 Playground 依赖）、流式局部增量更新与滚底保护、思考折叠区、工具步骤卡片、`ui_navigate`/`ui_modal` 切换提示条、内联审批卡片、底部 `Ctrl+V` 粘贴/拖拽/选图入口（白名单 PNG/JPEG/WebP/GIF、限 4 张、离屏缩放压缩、44×44 预览条、非视觉模型软提示、上游报错保留草稿）、气泡缩略图网格与独立灯箱（滚轮 0.5x–6x、左键拖拽平移、`Esc` 优先关闭灯箱）。
 - **SessionLog 完整轨迹、保存与隔离分析（`session_log.go` + `session_log_context.go`）**：默认纯内存有界 LRU（64 会话 / 4 MiB / 256 步，零默认落盘），采集同 Run 去重的系统提示词、TTFT、Provider/KeyName/RequestID、思考、全部元工具/注册工具调用参数与脱敏结果预览、审批耗时与首步错误回滚；会话列表删除按钮旁提供「分析」与「保存」图标按钮——「保存」将完整 Markdown 文档原子落盘至 `{configDir}/session-logs/`，「分析」以当前模型新建诊断会话并挂载防注入围栏日志上下文（仅注入上下文，不自动发问），支持顶部上下文横幅与纯 `textContent` 日志预览弹层（`z-index: 9455`）。
 - **多模态媒体外置持久化（`internal/assistant/media.go`）**：图片经四重校验（张数 ≤ 4、MIME 白名单拒绝 SVG、解码前粗估与单张 ≤ 5 MiB/总 ≤ 16 MiB、文件头魔数一致）后，以 `{uuidv4}.{ext}` 原子写入 `{configDir}/assistant-media`（目录 `0700`/文件 `0600`），会话 JSON 仅保存轻量化 `StoredMessage.Attachments` 引用（解耦 OpenAI wire `LLMMessage.MarshalJSON`）；`SaveBatch` 写盘前预占 `inFlight` 引用计数，配合 `FileSessionStore`/`MemorySessionStore` 的启动加载、消息裁剪、LRU 淘汰与删除钩子执行并发安全孤儿 GC；`ProxyLLMClient` 通过 `buildWireMessages` 水合为 OpenAI `image_url` data URL 数组（缺失媒体优雅降级），`logredact` 仅扫描文本字段。
@@ -87,5 +88,6 @@
 | 新增非 Harness 能力域 | 实现 `ToolProvider`/`ResourceProvider` 并在 `internal/api/router.go` 注册到 `astReg` |
 | 新增暴露策略 / 审批策略 / Hook | `exposure.go` / `policy.go` / `hooks.go` + 本文 §2–§4 |
 | 修改配置字段 | `internal/config/types.go` + `persistence.go` + `internal/api/settings/register.go` + `docs/config-registry-state-architecture.md` |
+| 修改 Advanced Mode 本地工具与管控 | `internal/assistant/localtools/*` + `internal/config/{types,defaults,paths}.go` + `internal/harness/batch3_system.go` + `internal/api/settings/register.go` + `internal/api/assistant/{handler,advanced_mode_test}.go` + `web/static/settings/settings_modal.js` + `web/static/pet/pet-chat.{js,css}` |
 | 修改 Desktop Pet 对话 Modal | `web/static/pet/pet-chat.{js,css}` + `pet-overlay.js` + `pet-window.js` + `pet-engine.js` + `host_pet_window.go` + `web/static/i18n.js` + `web/pet-chat.test.js` + `web/pet-engine-dblclick.test.js` |
 | 修改桌面宠物视觉伴侣 | `internal/pet/*` + `internal/api/pet/*` + `host_pet_window.go`/`host_pet_stub.go` + `web/static/pet/*` + `web/static/pet-window.html` + `web/static/settings/settings_pet.js` + `web/desktop-pet.test.js` + 本文 §7 + `PROJECT_MAP.md` |

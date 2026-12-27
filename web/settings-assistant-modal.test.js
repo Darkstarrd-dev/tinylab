@@ -17,27 +17,45 @@ const vm = require('vm');
 const fieldValues = {
   'settings-modal-assistant-model': 'openai/gpt-4o-mini',
 };
+const fieldChecked = {};
 const apiCalls = [];
+const postCalls = [];
+let lastModalHtml = '';
 const document = {
-  getElementById(id) { return { value: fieldValues[id] !== undefined ? fieldValues[id] : '' }; },
+  getElementById(id) {
+    if (id.startsWith('settings-assistant-adv-') && !(id in fieldValues) && !(id in fieldChecked)) return null;
+    return {
+      get value() { return fieldValues[id] !== undefined ? fieldValues[id] : ''; },
+      set value(v) { fieldValues[id] = v; },
+      get checked() { return !!fieldChecked[id]; },
+      set checked(v) { fieldChecked[id] = !!v; },
+    };
+  },
+  querySelector() { return null; },
 };
 const sandbox = {
   document,
   window: {},
   apiPatch(url, body) { apiCalls.push({ url, body }); return Promise.resolve({ ok: true }); },
+  apiPost(url, body) { postCalls.push({ url, body }); return Promise.resolve({ path: 'C:/Picked/Workspace' }); },
   t(key) { return key; },
   toast() {},
   closeModalOverlay() {},
-  escapeHtml(s) { return s; },
+  escapeHtml(s) { return String(s || ''); },
   renderStepperHtml() { return ''; },
+  renderAssistantActions() {},
   withLoading(btn, fn) { return fn(); },
-  openSettingsModal() {},
+  openSettingsModal(title, body) { lastModalHtml = body || ''; },
+  beginNativePickerLock() { return true; },
+  endNativePickerLock() {},
   requestAnimationFrame() {},
   console,
 };
 vm.createContext(sandbox);
 const SRC = fs.readFileSync(path.join(__dirname, 'static/settings/settings_modal.js'), 'utf8');
 vm.runInContext(SRC, sandbox, { filename: 'settings_modal.js' });
+// Re-bind after vm.runInContext because settings_modal.js declares top-level function openSettingsModal.
+sandbox.openSettingsModal = (title, body) => { lastModalHtml = body || ''; };
 
 if (typeof sandbox.saveAssistantModal !== 'function') {
   console.error('saveAssistantModal not exported by settings_modal.js'); process.exit(1);
@@ -93,6 +111,61 @@ if (typeof sandbox.saveAssistantModal !== 'function') {
     sandbox.window.__assistantActions = [];
     await sandbox.saveAssistantModal();
     assert.deepStrictEqual(apiCalls[0].body.assistant.actions, [], 'empty actions array sent');
+  });
+
+  await check('openAssistantModal renders Advanced Mode section with dir picker and warning color', async () => {
+    lastModalHtml = '';
+    sandbox.window.__settings = {
+      assistant: {
+        model: 'openai/gpt-4o-mini',
+        actions: [],
+        advancedMode: {
+          enabled: true,
+          workspaceRoot: 'C:/Work',
+          shell: 'bash',
+          defaultTimeoutSec: 90,
+          stallTimeoutSec: 60,
+          autoApproveReadOnlyShell: true,
+          requireConfirmOnDestructive: true,
+          allowOutsideWorkspace: false,
+        },
+      },
+    };
+    sandbox.openAssistantModal();
+    assert.ok(lastModalHtml.includes('assistant-section-advanced'), 'advancedMode section rendered');
+    assert.ok(lastModalHtml.includes('settings-assistant-adv-workspace-browse'), 'native dir picker button rendered');
+    assert.ok(lastModalHtml.includes('var(--warning'), 'allowOutsideWorkspace uses warning color');
+  });
+
+  await check('saveAssistantModal PATCHes advancedMode fields and browseAssistantWorkspaceRoot fills path', async () => {
+    apiCalls.length = 0;
+    postCalls.length = 0;
+    fieldChecked['settings-assistant-adv-enabled'] = true;
+    fieldValues['settings-assistant-adv-workspace'] = '  C:/MyProject  ';
+    fieldValues['settings-assistant-adv-shell'] = 'bash';
+    fieldValues['settings-assistant-adv-timeout'] = '150';
+    fieldValues['settings-assistant-adv-stall'] = '45';
+    fieldChecked['settings-assistant-adv-autoro'] = false;
+    fieldChecked['settings-assistant-adv-reqdest'] = true;
+    fieldChecked['settings-assistant-adv-outside'] = true;
+
+    await sandbox.browseAssistantWorkspaceRoot();
+    assert.strictEqual(postCalls.length, 1, 'called /browse');
+    assert.strictEqual(postCalls[0].url, '/browse');
+    assert.strictEqual(fieldValues['settings-assistant-adv-workspace'], 'C:/Picked/Workspace');
+
+    sandbox.window.__assistantActions = [];
+    await sandbox.saveAssistantModal();
+    assert.strictEqual(apiCalls.length, 1);
+    var adv = apiCalls[0].body.assistant.advancedMode;
+    assert.strictEqual(adv.enabled, true);
+    assert.strictEqual(adv.workspaceRoot, 'C:/Picked/Workspace');
+    assert.strictEqual(adv.shell, 'bash');
+    assert.strictEqual(adv.defaultTimeoutSec, 150);
+    assert.strictEqual(adv.stallTimeoutSec, 45);
+    assert.strictEqual(adv.autoApproveReadOnlyShell, false);
+    assert.strictEqual(adv.requireConfirmOnDestructive, true);
+    assert.strictEqual(adv.allowOutsideWorkspace, true);
   });
 
   if (failures) { console.error('\n' + failures + ' check(s) FAILED'); process.exit(1); }

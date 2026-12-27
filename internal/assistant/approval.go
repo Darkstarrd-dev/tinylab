@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -20,16 +21,23 @@ var ErrApprovalNotFound = errors.New("approval request not found or already reso
 
 // ApprovalRequest describes one pending tool invocation awaiting user decision.
 type ApprovalRequest struct {
-	ApprovalID string         `json:"approvalId"`
-	RunID      string         `json:"runId"`
-	CallID     string         `json:"callId"`
-	ToolName   string         `json:"toolName"`
-	Domain     string         `json:"domain"`
-	Risk       RiskLevel      `json:"risk"`
-	Summary    string         `json:"summary"`
-	Reason     string         `json:"reason,omitempty"`
-	Arguments  map[string]any `json:"arguments"`
-	ExpiresAt  int64          `json:"expiresAt"`
+	ApprovalID     string         `json:"approvalId"`
+	RunID          string         `json:"runId"`
+	CallID         string         `json:"callId"`
+	ToolName       string         `json:"toolName"`
+	Domain         string         `json:"domain"`
+	Risk           RiskLevel      `json:"risk"`
+	Summary        string         `json:"summary"`
+	Reason         string         `json:"reason,omitempty"`
+	Arguments      map[string]any `json:"arguments"`
+	ExpiresAt      int64          `json:"expiresAt"`
+	uiConfirmNonce string         // unexported 128-bit hex nonce; never persisted to sessions or logs
+}
+
+// UIConfirmNonce returns the per-approval 128-bit hex confirmation nonce
+// delivered solely over the originating SSE stream.
+func (r ApprovalRequest) UIConfirmNonce() string {
+	return r.uiConfirmNonce
 }
 
 // ApprovalDecision is the user's response to an ApprovalRequest.
@@ -69,12 +77,15 @@ func approvalKey(runID, approvalID string) string {
 	return runID + ":" + approvalID
 }
 
-// Register creates a new pending ApprovalRequest and returns it along with a
-// waiter function. Calling onRegistered before waiting lets callers emit the
-// approval_required SSE event with zero race against fast UI responses.
+// Wait registers a new pending ApprovalRequest and blocks until resolved,
+// canceled, or timed out. Calling onRegistered before waiting lets callers
+// emit the approval_required SSE event with zero race against fast UI responses.
 func (b *ApprovalBroker) Wait(ctx context.Context, req ApprovalRequest, onRegistered func(ApprovalRequest)) (ApprovalDecision, error) {
 	if req.ApprovalID == "" {
 		req.ApprovalID = newRandomID("apr")
+	}
+	if req.uiConfirmNonce == "" {
+		req.uiConfirmNonce = newRandomHex(16) // 128-bit nonce
 	}
 	deadline := time.Now().Add(b.timeout)
 	req.ExpiresAt = deadline.UnixMilli()
@@ -116,7 +127,8 @@ func (b *ApprovalBroker) Wait(ctx context.Context, req ApprovalRequest, onRegist
 	}
 }
 
-// Resolve delivers a user approval/rejection to a waiting agent step.
+// Resolve delivers a user approval/rejection to a waiting agent step without
+// nonce verification (for in-process callers and unit tests).
 func (b *ApprovalBroker) Resolve(runID, approvalID string, dec ApprovalDecision) error {
 	key := approvalKey(runID, approvalID)
 	b.mu.Lock()
@@ -128,6 +140,32 @@ func (b *ApprovalBroker) Resolve(runID, approvalID string, dec ApprovalDecision)
 	if !ok {
 		return ErrApprovalNotFound
 	}
+	select {
+	case pa.ch <- dec:
+	default:
+	}
+	return nil
+}
+
+// ResolveWithNonce verifies the 128-bit uiConfirmNonce in constant time before
+// delivering the approval decision. On nonce mismatch the pending approval
+// remains intact and ErrInvalidApprovalNonce is returned.
+func (b *ApprovalBroker) ResolveWithNonce(runID, approvalID, nonce string, dec ApprovalDecision) error {
+	key := approvalKey(runID, approvalID)
+	b.mu.Lock()
+	pa, ok := b.pending[key]
+	if !ok {
+		b.mu.Unlock()
+		return ErrApprovalNotFound
+	}
+	expected := pa.req.uiConfirmNonce
+	if expected == "" || len(nonce) != len(expected) || subtle.ConstantTimeCompare([]byte(nonce), []byte(expected)) != 1 {
+		b.mu.Unlock()
+		return ErrInvalidApprovalNonce
+	}
+	delete(b.pending, key)
+	b.mu.Unlock()
+
 	select {
 	case pa.ch <- dec:
 	default:
@@ -149,9 +187,13 @@ func (b *ApprovalBroker) PendingForRun(runID string) []ApprovalRequest {
 }
 
 func newRandomID(prefix string) string {
-	var buf [8]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+	return prefix + "-" + newRandomHex(8)
+}
+
+func newRandomHex(nBytes int) string {
+	buf := make([]byte, nBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
-	return prefix + "-" + hex.EncodeToString(buf[:])
+	return hex.EncodeToString(buf)
 }

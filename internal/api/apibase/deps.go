@@ -81,6 +81,9 @@ type Deps struct {
 	// PetSettingsFn is invoked after a pet settings PATCH so the running
 	// desktop pet service & standalone window update immediately.
 	PetSettingsFn func(config.PetConfig)
+	// AssistantSettingsFn is invoked after an assistant settings PATCH so the
+	// running Advanced Mode runtime hot-reloads without restarting TinyLab.
+	AssistantSettingsFn func(config.AssistantConfig)
 }
 
 // ArchiveRunner is the runtime surface the /api/archive handlers consume. It

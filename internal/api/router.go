@@ -53,6 +53,7 @@ import (
 	uibridgeapi "github.com/tinylab/tinylab/internal/api/uibridge"
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/assistant"
+	"github.com/tinylab/tinylab/internal/assistant/localtools"
 	"github.com/tinylab/tinylab/internal/combo"
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/console"
@@ -528,6 +529,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	petHandler := petapi.NewHandler(apiDeps, rt.petService)
 
 	rt.assistantHandler.SetDeps(apiDeps)
+	rt.assistantHandler.SetUISessionValidator(rt.approvalBroker)
 	// Wire the intelligent assistant foundation Engine over the in-process
 	// Harness Service + Proxy Handler. Additional ToolProviders, ContextProviders,
 	// and Hooks can register onto rt.assistantHandler.Engine().
@@ -545,8 +547,9 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		var sessionStore *assistant.FileSessionStore
 		var mediaStore *assistant.MediaStore
 		var exportDir string
+		cfgDir := ""
 		if rt.configPath != "" {
-			cfgDir := filepath.Dir(rt.configPath)
+			cfgDir = filepath.Dir(rt.configPath)
 			sessionStore = assistant.NewFileSessionStore(
 				filepath.Join(cfgDir, "assistant-sessions.json"),
 				assistant.DefaultMaxSessions,
@@ -560,6 +563,11 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			// 绑定后立即执行一次孤儿媒体 GC，清理重启前遗留的无引用文件。
 			sessionStore.SetMediaStore(mediaStore)
 			exportDir = filepath.Join(cfgDir, assistant.SessionLogsDirName)
+		}
+		localRuntime := localtools.NewRuntime(astCfg.AdvancedMode, cfgDir)
+		localRuntime.Cleanup()
+		apiDeps.AssistantSettingsFn = func(nextCfg config.AssistantConfig) {
+			localRuntime.UpdateConfig(nextCfg.AdvancedMode)
 		}
 		llmClient := assistant.NewProxyLLMClient(rt.proxyHandler, "assistant")
 		llmClient.SetMediaStore(mediaStore, rt.logger)
@@ -578,6 +586,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			DefaultStrategy: assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),
 			DefaultPolicy:   assistant.ResolvePolicyEngine(astCfg.ApprovalPolicy),
 			MaxSteps:        astCfg.MaxSteps,
+			AdvancedRuntime: localRuntime,
 			Hooks: []assistant.Hook{
 				assistant.AuditLogHook{Logger: rt.logger},
 				assistant.ResultBudgetHook{MaxBytes: assistant.DefaultMaxToolResultBytes},

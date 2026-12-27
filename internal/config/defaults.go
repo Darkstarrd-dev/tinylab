@@ -136,6 +136,49 @@ func FinalizeGalleryExcludeConfig(g *GalleryExcludeConfig) {
 	}
 }
 
+// FinalizeAssistantConfig normalizes AssistantConfig and its AdvancedMode
+// sub-block, clamping timeout ranges and applying safe nil-pointer defaults.
+func FinalizeAssistantConfig(a *AssistantConfig) {
+	if a == nil {
+		return
+	}
+	adv := &a.AdvancedMode
+	shell := strings.ToLower(strings.TrimSpace(adv.Shell))
+	switch shell {
+	case "powershell", "bash", "auto":
+		adv.Shell = shell
+	default:
+		adv.Shell = "auto"
+	}
+	if adv.DefaultTimeoutSec <= 0 {
+		adv.DefaultTimeoutSec = 120
+	} else if adv.DefaultTimeoutSec < 5 {
+		adv.DefaultTimeoutSec = 5
+	} else if adv.DefaultTimeoutSec > 600 {
+		adv.DefaultTimeoutSec = 600
+	}
+	if adv.MaxTimeoutSec <= 0 {
+		adv.MaxTimeoutSec = 600
+	} else if adv.MaxTimeoutSec < adv.DefaultTimeoutSec {
+		adv.MaxTimeoutSec = adv.DefaultTimeoutSec
+	} else if adv.MaxTimeoutSec > 600 {
+		adv.MaxTimeoutSec = 600
+	}
+	if adv.StallTimeoutSec <= 0 {
+		adv.StallTimeoutSec = 90
+	} else if adv.StallTimeoutSec < 10 {
+		adv.StallTimeoutSec = 10
+	} else if adv.StallTimeoutSec > 300 {
+		adv.StallTimeoutSec = 300
+	}
+	if adv.AutoApproveReadOnlyShell == nil {
+		adv.AutoApproveReadOnlyShell = boolPtr(true)
+	}
+	if adv.RequireConfirmOnDestructive == nil {
+		adv.RequireConfirmOnDestructive = boolPtr(true)
+	}
+}
+
 // finalizeConfig fills in default values for zero-valued fields and normalizes
 // model quota types. raw is the original YAML bytes (used to detect whether
 // enablePlayground was explicitly set in the file).
@@ -413,5 +456,6 @@ func finalizeConfig(cfg *Config, raw []byte) *Config {
 	}
 	FinalizeGalleryExcludeConfig(&cfg.GalleryExclude)
 	FinalizePetConfig(&cfg.Pet)
+	FinalizeAssistantConfig(&cfg.Assistant)
 	return cfg
 }

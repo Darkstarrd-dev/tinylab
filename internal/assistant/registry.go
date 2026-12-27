@@ -44,6 +44,34 @@ func (r *Registry) HarnessReadOnly() bool {
 	return fn()
 }
 
+// WithOverlay returns a lightweight shallow-copied Registry view that includes
+// optional per-run ToolProvider and ContextProvider overlays without mutating
+// the shared base Registry.
+func (r *Registry) WithOverlay(toolProv ToolProvider, ctxProv ContextProvider) *Registry {
+	r.mu.RLock()
+	tp := make([]ToolProvider, len(r.toolProviders), len(r.toolProviders)+1)
+	copy(tp, r.toolProviders)
+	rp := make([]ResourceProvider, len(r.resourceProviders))
+	copy(rp, r.resourceProviders)
+	cp := make([]ContextProvider, len(r.contextProviders), len(r.contextProviders)+1)
+	copy(cp, r.contextProviders)
+	roFn := r.readOnlyFn
+	r.mu.RUnlock()
+
+	if toolProv != nil && strings.TrimSpace(toolProv.ID()) != "" {
+		tp = append(tp, toolProv)
+	}
+	if ctxProv != nil && strings.TrimSpace(ctxProv.ID()) != "" {
+		cp = append(cp, ctxProv)
+	}
+	return &Registry{
+		toolProviders:     tp,
+		resourceProviders: rp,
+		contextProviders:  cp,
+		readOnlyFn:        roFn,
+	}
+}
+
 // RegisterToolProvider adds (or replaces by ID) a ToolProvider.
 func (r *Registry) RegisterToolProvider(p ToolProvider) {
 	if p == nil || strings.TrimSpace(p.ID()) == "" {

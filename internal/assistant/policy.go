@@ -25,9 +25,10 @@ const (
 // PolicyDecision describes whether a capability call may proceed automatically,
 // requires explicit user approval, or is denied.
 type PolicyDecision struct {
-	Action  PolicyAction `json:"action"`
-	Summary string       `json:"summary,omitempty"`
-	Reason  string       `json:"reason,omitempty"`
+	Action        PolicyAction `json:"action"`
+	EffectiveRisk RiskLevel    `json:"effectiveRisk,omitempty"`
+	Summary       string       `json:"summary,omitempty"`
+	Reason        string       `json:"reason,omitempty"`
 }
 
 // PolicyEngine evaluates every capability invocation before execution.

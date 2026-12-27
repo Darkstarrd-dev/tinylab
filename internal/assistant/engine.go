@@ -43,8 +43,15 @@ type EngineOptions struct {
 	DefaultStrategy ExposureStrategy
 	DefaultPolicy   PolicyEngine
 	Approvals       *ApprovalBroker
+	AdvancedRuntime AdvancedRuntime
 	Hooks           []Hook
 	MaxSteps        int
+}
+
+type activeRun struct {
+	cancel    context.CancelFunc
+	ownerID   string
+	sessionID string
 }
 
 // Engine orchestrates multi-step intelligent assistant runs: context assembly,
@@ -61,6 +68,7 @@ type Engine struct {
 	strategy  ExposureStrategy
 	policy    PolicyEngine
 	approvals *ApprovalBroker
+	advanced  AdvancedRuntime
 	maxSteps  int
 
 	hooksMu sync.RWMutex
@@ -70,8 +78,8 @@ type Engine struct {
 	observers   []func(Event)
 
 	runsMu      sync.Mutex
-	activeRuns  map[string]context.CancelFunc // runID -> cancel
-	sessionBusy map[string]string             // sessionID -> runID
+	activeRuns  map[string]activeRun // runID -> activeRun
+	sessionBusy map[string]string    // sessionID -> runID
 }
 
 // NewEngine constructs an Engine with sensible production defaults for omitted
@@ -127,9 +135,10 @@ func NewEngine(opts EngineOptions) *Engine {
 		strategy:    strategy,
 		policy:      policy,
 		approvals:   approvals,
+		advanced:    opts.AdvancedRuntime,
 		maxSteps:    maxSteps,
 		hooks:       append([]Hook(nil), opts.Hooks...),
-		activeRuns:  make(map[string]context.CancelFunc),
+		activeRuns:  make(map[string]activeRun),
 		sessionBusy: make(map[string]string),
 	}
 	// 幂等注册分析会话上下文注入器（Priority=45，位于 CoreInstruction 与 Catalog 之后）。
@@ -389,25 +398,76 @@ func (e *Engine) hooksSnapshot() []Hook {
 
 // Capabilities returns a live CatalogSnapshot for API/UI self-discovery.
 func (e *Engine) Capabilities(ctx context.Context) CatalogSnapshot {
-	return e.reg.CatalogSnapshot(ctx, e.strategy.Name(), e.policy.Name())
+	snap := e.reg.CatalogSnapshot(ctx, e.strategy.Name(), e.policy.Name())
+	if e.advanced != nil && e.advanced.Enabled() {
+		snap.AdvancedModeAvailable = true
+		snap.AdvancedModeShell = e.advanced.EffectiveShell()
+		snap.AdvancedWorkspaceLabel = e.advanced.WorkspaceLabel()
+	}
+	return snap
 }
 
-// CancelRun cancels a currently running assistant turn (including any blocked
-// approval wait or in-flight LLM stream).
+// ValidateAdvancedRun pre-validates an Advanced Mode run request before HTTP
+// SSE 200 headers are committed, returning ErrAdvancedModeDisabled (403) or
+// ErrInvalidWorkspaceDir (400) on failure.
+func (e *Engine) ValidateAdvancedRun(req RunRequest) error {
+	if !req.AdvancedMode {
+		return nil
+	}
+	if req.SessionID != "" {
+		if sess, ok := e.sessions.Get(req.SessionID); ok && sess != nil && sess.AttachedContext != nil {
+			return nil
+		}
+	}
+	if e.advanced == nil || !e.advanced.Enabled() {
+		return ErrAdvancedModeDisabled
+	}
+	_, err := e.advanced.PrepareRun(req.OwnerID, req.SessionID, req.WorkspaceDir, e.policy, e.reg.HarnessReadOnly())
+	return err
+}
+
+// CancelRun cancels a currently running assistant turn (in-process helper).
 func (e *Engine) CancelRun(runID string) error {
+	return e.CancelRunForOwner("", runID)
+}
+
+// CancelRunForOwner cancels a currently running turn after verifying ownerID.
+func (e *Engine) CancelRunForOwner(ownerID, runID string) error {
 	e.runsMu.Lock()
-	cancel, ok := e.activeRuns[runID]
+	ar, ok := e.activeRuns[runID]
 	e.runsMu.Unlock()
 	if !ok {
 		return ErrRunNotFound
 	}
-	cancel()
+	if ar.ownerID != "" && ownerID != "" && ar.ownerID != ownerID {
+		return ErrRunNotFound
+	}
+	ar.cancel()
 	return nil
 }
 
-// ResolveApproval delivers a user approval/rejection decision for a paused run.
+// ResolveApproval delivers a user approval/rejection decision for a paused run
+// (in-process helper without nonce verification).
 func (e *Engine) ResolveApproval(runID, approvalID string, approved bool, reason string) error {
 	return e.approvals.Resolve(runID, approvalID, ApprovalDecision{
+		Approved: approved,
+		Reason:   strings.TrimSpace(reason),
+	})
+}
+
+// ResolveApprovalForOwner verifies run ownerID and 128-bit uiConfirmNonce
+// before delivering the approval decision.
+func (e *Engine) ResolveApprovalForOwner(ownerID, runID, approvalID, nonce string, approved bool, reason string) error {
+	e.runsMu.Lock()
+	ar, ok := e.activeRuns[runID]
+	e.runsMu.Unlock()
+	if !ok {
+		return ErrApprovalNotFound
+	}
+	if ar.ownerID != "" && ownerID != "" && ar.ownerID != ownerID {
+		return ErrApprovalNotFound
+	}
+	return e.approvals.ResolveWithNonce(runID, approvalID, nonce, ApprovalDecision{
 		Approved: approved,
 		Reason:   strings.TrimSpace(reason),
 	})
@@ -464,7 +524,37 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		req.AdvancedMode = false
 		sess.AdvancedMode = false
 	}
+
+	// Per-Run ScopedRegistry: local_* tools are NEVER registered on the shared e.reg.
+	runReg := e.reg
+	workspaceLabel := ""
+	var extraAdvancedTools []LLMToolDef
+	if req.AdvancedMode {
+		if e.advanced == nil || !e.advanced.Enabled() {
+			return nil, ErrAdvancedModeDisabled
+		}
+		harnessRO := e.reg != nil && e.reg.HarnessReadOnly()
+		basePolicy := policy
+		if harnessRO {
+			basePolicy = ResolvePolicyEngine(PolicyReadOnly)
+		}
+		bundle, err := e.advanced.PrepareRun(req.OwnerID, sess.ID, req.WorkspaceDir, basePolicy, harnessRO)
+		if err != nil {
+			return nil, err
+		}
+		runReg = e.reg.WithOverlay(bundle.Provider, bundle.ContextProvider)
+		if bundle.Policy != nil {
+			policy = bundle.Policy
+		}
+		workspaceLabel = bundle.WorkspaceLabel
+		extraAdvancedTools = bundle.ExtraLLMTools
+	}
 	runID := newRandomID("run")
+
+	effectiveOwner := sess.OwnerID
+	if effectiveOwner == "" {
+		effectiveOwner = req.OwnerID
+	}
 
 	runCtx, cancel := context.WithCancel(ctx)
 	e.runsMu.Lock()
@@ -474,7 +564,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		return nil, ErrSessionBusy
 	}
 	e.sessionBusy[sess.ID] = runID
-	e.activeRuns[runID] = cancel
+	e.activeRuns[runID] = activeRun{
+		cancel:    cancel,
+		ownerID:   effectiveOwner,
+		sessionID: sess.ID,
+	}
 	e.runsMu.Unlock()
 
 	defer func() {
@@ -535,14 +629,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		Strategy:     strategy.Name(),
 		Policy:       policy.Name(),
 		AdvancedMode: req.AdvancedMode,
+		WorkspaceDir: workspaceLabel,
 		Status:       "completed",
 		StartedAt:    startedAt,
 	}
 
-	effectiveOwner := sess.OwnerID
-	if effectiveOwner == "" {
-		effectiveOwner = req.OwnerID
-	}
 	if e.logs != nil {
 		e.logs.RecordRunStart(sess.ID, effectiveOwner, RunLogEntry{
 			RunID:           runID,
@@ -608,6 +699,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	sess.Model = req.Model
 	sess.Strategy = strategy.Name()
 	sess.Policy = policy.Name()
+	sess.AdvancedMode = req.AdvancedMode
 	userMsgIdx := len(sess.Messages)
 	sess.Messages = append(sess.Messages, LLMMessage{
 		Role:        "user",
@@ -617,13 +709,15 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	e.sessions.Save(sess)
 	attachmentsSaved = true
 
-	initialCatalog := e.reg.CatalogSnapshot(runCtx, strategy.Name(), policy.Name())
+	initialCatalog := runReg.CatalogSnapshot(runCtx, strategy.Name(), policy.Name())
 	safeEmit(Event{
 		Type: EventRunStart,
 		Data: map[string]any{
 			"model":         req.Model,
 			"strategy":      strategy.Name(),
 			"policy":        policy.Name(),
+			"advancedMode":  req.AdvancedMode,
+			"workspace":     workspaceLabel,
 			"totalTools":    initialCatalog.TotalTools,
 			"activeDomains": sortedDomains(sess.ActiveDomains),
 		},
@@ -648,15 +742,27 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 
 		summary.Steps = step
-		catalog := e.reg.CatalogSnapshot(runCtx, strategy.Name(), policy.Name())
-		sysPrompt := e.buildSystemPrompt(runCtx, ContextBuildInput{
+		catalog := runReg.CatalogSnapshot(runCtx, strategy.Name(), policy.Name())
+		sysPrompt := e.buildSystemPrompt(runCtx, runReg, ContextBuildInput{
 			Session:       sess,
 			Catalog:       catalog,
 			Strategy:      strategy,
 			ActiveDomains: sess.ActiveDomains,
 			Model:         req.Model,
 		})
-		tools := strategy.BuildTools(runCtx, e.reg, sess.ActiveDomains)
+		tools := strategy.BuildTools(runCtx, runReg, sess.ActiveDomains)
+		if req.AdvancedMode && strategy.Name() == StrategyProgressive && len(extraAdvancedTools) > 0 {
+			seen := make(map[string]bool, len(tools))
+			for _, t := range tools {
+				seen[t.Function.Name] = true
+			}
+			for _, lt := range extraAdvancedTools {
+				if !seen[lt.Function.Name] {
+					seen[lt.Function.Name] = true
+					tools = append(tools, lt)
+				}
+			}
+		}
 
 		activeDomains := sortedDomains(sess.ActiveDomains)
 		exposedToolNames := make([]string, len(tools))
@@ -811,7 +917,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			}
 			summary.ToolCalls++
 			args := parseToolArgs(call.Function.Arguments)
-			res, tcLog := e.dispatchToolCall(runCtx, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
+			res, tcLog := e.dispatchToolCall(runCtx, runReg, workspaceLabel, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
 			stepLog.ToolCalls = append(stepLog.ToolCalls, tcLog)
 
 			toolJSON, _ := json.Marshal(sanitizeToolResultForStorage(res))
@@ -834,8 +940,8 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	return summary, nil
 }
 
-func (e *Engine) buildSystemPrompt(ctx context.Context, in ContextBuildInput) string {
-	providers := e.reg.ContextProviders()
+func (e *Engine) buildSystemPrompt(ctx context.Context, reg *Registry, in ContextBuildInput) string {
+	providers := reg.ContextProviders()
 	parts := make([]string, 0, len(providers))
 	for _, p := range providers {
 		sec, err := p.BuildContext(ctx, in)
@@ -852,6 +958,8 @@ func (e *Engine) buildSystemPrompt(ctx context.Context, in ContextBuildInput) st
 // can NEVER bypass PolicyEngine, ApprovalBroker, or Hooks.
 func (e *Engine) dispatchToolCall(
 	ctx context.Context,
+	reg *Registry,
+	workspaceLabel string,
 	sess *Session,
 	runID string,
 	step int,
@@ -864,9 +972,9 @@ func (e *Engine) dispatchToolCall(
 ) (ToolResult, ToolCallLogEntry) {
 	switch name {
 	case MetaToolDiscover:
-		return e.execMetaDiscover(ctx, sess, step, callID, args, emit)
+		return e.execMetaDiscover(ctx, reg, sess, step, callID, args, emit)
 	case MetaToolResource:
-		return e.execMetaReadResource(ctx, step, callID, args, emit)
+		return e.execMetaReadResource(ctx, reg, step, callID, args, emit)
 	case MetaToolInvoke:
 		targetName, _ := args["name"].(string)
 		targetName = strings.TrimSpace(targetName)
@@ -903,19 +1011,19 @@ func (e *Engine) dispatchToolCall(
 		}
 		// Prevent recursive meta-invoke loops.
 		if targetName == MetaToolInvoke || targetName == MetaToolDiscover || targetName == MetaToolResource {
-			res, tcLog := e.dispatchToolCall(ctx, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+			res, tcLog := e.dispatchToolCall(ctx, reg, workspaceLabel, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
 			tcLog.ViaMetaInvoke = true
 			return res, tcLog
 		}
-		res, tcLog := e.executeRegisteredTool(ctx, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+		res, tcLog := e.executeRegisteredTool(ctx, reg, workspaceLabel, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
 		tcLog.ViaMetaInvoke = true
 		return res, tcLog
 	default:
-		return e.executeRegisteredTool(ctx, sess, runID, step, callID, name, args, policy, hooks, emit)
+		return e.executeRegisteredTool(ctx, reg, workspaceLabel, sess, runID, step, callID, name, args, policy, hooks, emit)
 	}
 }
 
-func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, callID string, args map[string]any, emit func(Event)) (ToolResult, ToolCallLogEntry) {
+func (e *Engine) execMetaDiscover(ctx context.Context, reg *Registry, sess *Session, step int, callID string, args map[string]any, emit func(Event)) (ToolResult, ToolCallLogEntry) {
 	start := time.Now()
 	domain, _ := args["domain"].(string)
 	query, _ := args["query"].(string)
@@ -931,7 +1039,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 		},
 	})
 
-	matches := e.reg.SearchTools(ctx, domain, query)
+	matches := reg.SearchTools(ctx, domain, query)
 	activated := []string{}
 	if sess.ActiveDomains == nil {
 		sess.ActiveDomains = map[string]bool{}
@@ -1008,7 +1116,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 	}
 }
 
-func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID string, args map[string]any, emit func(Event)) (ToolResult, ToolCallLogEntry) {
+func (e *Engine) execMetaReadResource(ctx context.Context, reg *Registry, step int, callID string, args map[string]any, emit func(Event)) (ToolResult, ToolCallLogEntry) {
 	start := time.Now()
 	uri, _ := args["uri"].(string)
 	uri = strings.TrimSpace(uri)
@@ -1028,7 +1136,7 @@ func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID stri
 	if uri == "" {
 		res = ToolResult{OK: false, Error: &ToolError{Code: "VALIDATION_ERROR", Message: "uri is required"}}
 	} else {
-		mime, content, err := e.reg.ReadResource(ctx, uri)
+		mime, content, err := reg.ReadResource(ctx, uri)
 		if err != nil {
 			res = ToolResult{OK: false, Error: &ToolError{Code: "RESOURCE_ERROR", Message: err.Error()}}
 		} else {
@@ -1074,6 +1182,8 @@ func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID stri
 
 func (e *Engine) executeRegisteredTool(
 	ctx context.Context,
+	reg *Registry,
+	workspaceLabel string,
 	sess *Session,
 	runID string,
 	step int,
@@ -1084,7 +1194,7 @@ func (e *Engine) executeRegisteredTool(
 	hooks []Hook,
 	emit func(Event),
 ) (ToolResult, ToolCallLogEntry) {
-	spec, _, found := e.reg.LookupTool(ctx, name)
+	spec, _, found := reg.LookupTool(ctx, name)
 	domain := spec.Domain
 	risk := spec.Risk
 	if !found {
@@ -1147,6 +1257,11 @@ func (e *Engine) executeRegisteredTool(
 	// 1. Policy evaluation & interactive approval gate.
 	execCtx := ctx
 	decision := policy.Evaluate(ctx, spec, args)
+	effectiveRisk := decision.EffectiveRisk
+	if effectiveRisk == "" {
+		effectiveRisk = spec.Risk
+	}
+	tcLog.EffectiveRisk = effectiveRisk
 	tcLog.PolicyAction = decision.Action
 	tcLog.PolicyReason = decision.Reason
 	switch decision.Action {
@@ -1181,26 +1296,32 @@ func (e *Engine) executeRegisteredTool(
 			CallID:    callID,
 			ToolName:  name,
 			Domain:    spec.Domain,
-			Risk:      spec.Risk,
+			Risk:      effectiveRisk,
 			Summary:   decision.Summary,
 			Reason:    decision.Reason,
 			Arguments: safeArgs,
 		}, func(req ApprovalRequest) {
 			registeredApprovalID = req.ApprovalID
+			evData := map[string]any{
+				"approvalId":     req.ApprovalID,
+				"callId":         req.CallID,
+				"name":           req.ToolName,
+				"domain":         req.Domain,
+				"risk":           string(req.Risk),
+				"effectiveRisk":  string(effectiveRisk),
+				"summary":        req.Summary,
+				"reason":         req.Reason,
+				"arguments":      sanitizeArgsMap(req.Arguments),
+				"expiresAt":      req.ExpiresAt,
+				"uiConfirmNonce": req.UIConfirmNonce(),
+			}
+			if req.Domain == "local" && workspaceLabel != "" {
+				evData["workspace"] = workspaceLabel
+			}
 			emit(Event{
 				Type: EventApprovalRequired,
 				Step: step,
-				Data: map[string]any{
-					"approvalId": req.ApprovalID,
-					"callId":     req.CallID,
-					"name":       req.ToolName,
-					"domain":     req.Domain,
-					"risk":       string(req.Risk),
-					"summary":    req.Summary,
-					"reason":     req.Reason,
-					"arguments":  sanitizeArgsMap(req.Arguments),
-					"expiresAt":  req.ExpiresAt,
-				},
+				Data: evData,
 			})
 		})
 		approvalWaitMs := time.Since(approvalStart).Milliseconds()
@@ -1289,7 +1410,7 @@ func (e *Engine) executeRegisteredTool(
 	}
 
 	// 3. Execute tool via Registry.
-	res := e.reg.Execute(execCtx, name, args)
+	res := reg.Execute(execCtx, name, args)
 	rawJSON, _ := json.Marshal(res)
 	rawResultBytes := len(rawJSON)
 
