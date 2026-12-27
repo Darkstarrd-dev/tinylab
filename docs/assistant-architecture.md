@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-27，Advanced Mode 与背景透明度控制滑条）：** 新增 `internal/assistant/localtools/` 子包（Pi 4 工具边界 `local_read`/`local_edit`/`local_write`/`local_shell`、工作区沙箱 `PathGuard`、Windows Job Object 进程树强杀 + UTF-8/退出码归一化 + 90s Stall Guard、200 KiB 溢出 `@shell-out/` owner 隔离虚拟引用、命令风险分类与 `AdvancedPolicyWrapper`、子进程环境变量净化与输出脱敏）；强制 `assistant.advancedMode` 默认关闭且 Local-Only，兼容 `harness.readOnly` 与 SessionLog 分析会话降权护栏，审批端点加固 4 层防自审批 `uiConfirmNonce` 守卫；前端 `pet-chat.{js,css}`、`settings_modal.js` 与 `i18n.js` 新增顶栏 `Advanced` 切换胶囊、首次风险确认层（`z-index: 9470`）、工作区状态条、增强审批卡片及紧邻胶囊旁的背景 Overlay 透明度/模糊度控制滑条（`0–100`，`localStorage` 持久化）。
+> **最后核对（2026-12-27，轻量运行时护栏 1–6 项）：** 在 `internal/assistant/` 新增纯 Go 标准库轻量运行时护栏（`guards.go`、`toolclear.go`、`watchdog.go`、`guards_test.go`），覆盖：① 轻量 `repair`（`parseToolArgs` Markdown code fence 剥离 + 状态机安全去尾逗号 + 显式 `INVALID_TOOL_ARGS` 重试报错 + 精确唯一大小写/`-`/`_` 工具名归一化且严格经过策略与审批管线）、② per-Run `repeatcall` 重复调用指纹熔断（剥离易变时间字段，连续 5 次同参同结果即熔断）、③ Wire 层只读 `toolclear`（保留最近 3 条与 `< 1 KiB` 工具结果，总节省 `< 2 KiB` 时跳过，绝不修改 `sess.Messages` 与 `SessionLog`）、④ `reasoningloop` 思考逐字复读检测（32 KiB 窗口、200B 回搜、≥ 4000B 跨度且 ≥ 4 遍即取消 `stepCtx`）、⑤ `watchdog` + `userwait`（首字超时远程 `180s`/本地 `10m`、流式增量空闲超时 `90s`，审批等待期间暂停计时且无 goroutine 泄漏）、⑥ `runaway` 工具参数流退化截断（尾部 16 KiB 周期 `1..256` 短串重复即中断并返回 `ErrRunawayToolArgs`）。同时完整保留既有 SessionLog（`46d6f54`）与 Advanced Mode（`8f4c91e`）全部安全护栏。
 
 ## 1. 定位与设计原则
 
@@ -38,7 +38,18 @@
 
 - `read`（所有 `GET` 工具与元工具）与 `action`（`model_probe`/`model_invoke`/`freehub_claim`/`freehub_claim_all`/`ui_navigate`/`ui_modal`）：默认 `allow` 自动放行。
 - `write`（创建/更新/重排/本地引擎启停）与 `destructive`（所有 `DELETE` 工具）：默认 `require_approval`。
-- 运行中命中 `require_approval` 时，引擎通过 `ApprovalBroker.Wait` 挂起当前步骤并发出 `approval_required` SSE 事件；客户端提交 `POST /api/assistant/runs/{runId}/approvals/{approvalId}` 恢复执行或将拒绝结果回传模型。取消或超时均安全释放，不泄漏 goroutine。
+- 运行中命中 `require_approval` 时，引擎通过 `userWaitTracker.Begin()` 包裹 `ApprovalBroker.Wait` 挂起当前步骤并发出 `approval_required` SSE 事件，确保审批等待期间不触发流静默看门狗；客户端提交 `POST /api/assistant/runs/{runId}/approvals/{approvalId}` 恢复执行或将拒绝结果回传模型。取消或超时均安全释放，不泄漏 goroutine。
+
+## 4.1 轻量运行时护栏（`guards.go` + `toolclear.go` + `watchdog.go`）
+
+面向本地模型（LocalEngine）与免费模型（FreeHub）的 6 项零依赖运行时保护，全链路保持 `sess.Messages`、`SessionLog` 与 Advanced Mode 策略/审批红线不变：
+
+1. **轻量 `repair`（`guards.go` + `engine.go`）**：`parseToolArgs` 支持剥离首尾 Markdown code fence 与跳过字符串字面量的状态机去尾逗号；不可修复的非对象 JSON 不再静默返回 `{}`，而是直接向模型返回 `INVALID_TOOL_ARGS`（`Retryable: true`）且不触发审批与工具执行。工具名未精确命中时仅做当前 Run 可见集合内的大小写与 `-`/`_` 精确唯一归一化，严禁模糊匹配与自动补参，归一化后完整经过 `PolicyEngine.Evaluate` → `ApprovalBroker.Wait` → `BeforeToolCall`。
+2. **`repeatcall` 重复调用熔断（`guards.go` + `engine.go`）**：每 `Engine.Run` 独立实例化 `repeatCallGuard`，对 `(toolName, args, status, normalizedResult)` 生成指纹并递归剥离 `*Ms`/`*At`/`timestamp`/`requestId`/`wallTimeMs`/`durationMs` 等易变字段；连续 `5` 次完全相同即熔断结束 Run，记录错误到 `RunSummary` 与 `SessionLog` 且保留已完成消息。
+3. **`toolclear` Wire 层旧大输出清理（`toolclear.go` + `llm_proxy.go`）**：在 `buildWireMessagesWithBudget` 仅对发往上游 LLM 的消息副本执行只读裁剪，保留最近 `3` 条 `role:"tool"` 与 `< 1024B` 短结果；更早大结果替换为固定无诱导占位 `[Earlier tool result cleared to save context window]`（总节省 `< 2048B` 时原样跳过以保护 KV cache），原 `sess.Messages`、落盘 JSON 与 `SessionLog` 字节级不变。
+4. **`reasoningloop` 思考复读熔断（`guards.go` + `engine.go`）**：`reasoningLoopDetector` 挂载于 `StreamChat` 的 `ThinkingDelta` 回调（32 KiB 尾部窗口、200B 后缀回搜、每 512B 检查一次），检测到总跨度 ≥ 4000B 且重复 ≥ 4 遍的逐字复读时立即取消 `stepCtx` 并返回 `ErrReasoningLoop`。
+5. **`watchdog` + `userwait`（`watchdog.go` + `llm_proxy.go` + `engine.go`）**：`ProxyLLMClient.StreamChat` 采用带空闲计时器的 `select` 接收循环，首字超时远程默认 `180s`（本地模型如 `local/` 放宽至 `10m`）、流式增量空闲超时 `90s`（均支持配置覆盖）；超时取消 `streamCtx` 并等待后台 `ChatCompletions` goroutine 退出确保零泄漏，且在 `userWaitTracker` 活跃期间暂停触发超时。
+6. **`runaway` 参数流退化截断（`guards.go` + `llm_proxy.go`）**：`runawayDetector` 嵌入 `streamAccumulator` 的工具参数增量写入路径，每累计 1024 rune 检查尾部 16 KiB 是否完全由周期 `1..256` 的重复短串构成，命中即取消上游流并返回 `ErrRunawayToolArgs`。
 
 ## 5. HTTP / SSE 协议（`internal/api/assistant/`）
 

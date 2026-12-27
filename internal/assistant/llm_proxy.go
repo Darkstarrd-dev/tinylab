@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tinylab/tinylab/internal/console"
 )
@@ -24,10 +25,13 @@ type ChatProxyHandler interface {
 // ProxyLLMClient executes OpenAI-compatible streaming chat completions with
 // tool-calling directly against TinyLab's in-process proxy.Handler.
 type ProxyLLMClient struct {
-	proxy  ChatProxyHandler
-	source string
-	media  *MediaStore
-	logger *console.Logger
+	proxy              ChatProxyHandler
+	source             string
+	media              *MediaStore
+	logger             *console.Logger
+	watchdogMu         sync.RWMutex
+	watchdog           StreamWatchdogConfig
+	localModelResolver func(string) bool
 }
 
 // NewProxyLLMClient creates an in-process ProxyLLMClient. source defaults to
@@ -43,6 +47,31 @@ func NewProxyLLMClient(proxy ChatProxyHandler, source string) *ProxyLLMClient {
 func (c *ProxyLLMClient) SetMediaStore(media *MediaStore, logger *console.Logger) {
 	c.media = media
 	c.logger = logger
+}
+
+// SetWatchdogConfig configures custom TTFT and inter-chunk idle timeouts for
+// StreamChat (primarily useful in tests or tuned deployments).
+func (c *ProxyLLMClient) SetWatchdogConfig(cfg StreamWatchdogConfig) {
+	c.watchdogMu.Lock()
+	c.watchdog = cfg
+	c.watchdogMu.Unlock()
+}
+
+// SetLocalModelResolver registers an optional routing-aware callback that
+// reports whether a requested model resolves to a local engine (used to relax
+// the TTFT watchdog timeout). When nil, resolveTTFT falls back to prefix rules.
+func (c *ProxyLLMClient) SetLocalModelResolver(fn func(model string) bool) {
+	c.watchdogMu.Lock()
+	c.localModelResolver = fn
+	c.watchdogMu.Unlock()
+}
+
+func (c *ProxyLLMClient) watchdogSnapshot() (StreamWatchdogConfig, func(string) bool) {
+	c.watchdogMu.RLock()
+	cfg := c.watchdog
+	resolver := c.localModelResolver
+	c.watchdogMu.RUnlock()
+	return cfg, resolver
 }
 
 // DefaultMaxHydratedImageBytes 限制单次发往代理的多轮历史图片原始字节总预算（16 MiB，
@@ -61,6 +90,8 @@ func buildWireMessagesWithBudget(msgs []LLMMessage, media *MediaStore, maxBytes 
 	if maxBytes <= 0 {
 		maxBytes = DefaultMaxHydratedImageBytes
 	}
+	// Wire-only read-only clearing of older large tool outputs (never mutates caller msgs).
+	msgs = clearOldToolResults(msgs)
 	type imgSlot struct {
 		msgIdx int
 		attIdx int
@@ -245,7 +276,10 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 		return nil, fmt.Errorf("marshal chat request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://tinylab.assistant/v1/chat/completions", bytes.NewReader(rawReq))
+	streamCtx, streamCancel := context.WithCancel(ctx)
+	defer streamCancel()
+
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, "http://tinylab.assistant/v1/chat/completions", bytes.NewReader(rawReq))
 	if err != nil {
 		return nil, err
 	}
@@ -253,7 +287,7 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("X-TinyLab-Source", c.source)
 
-	rw := newStreamRW(ctx)
+	rw := newStreamRW(streamCtx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -265,33 +299,94 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 	var lineBuf strings.Builder
 	sawSSE := false
 
-	for chunk := range rw.chunks {
-		if ctx.Err() != nil {
-			continue
-		}
-		lineBuf.Write(chunk)
-		text := lineBuf.String()
-		for {
-			idx := strings.IndexByte(text, '\n')
-			if idx < 0 {
-				break
+	wdCfg, localResolver := c.watchdogSnapshot()
+	ttftTimeout := wdCfg.resolveTTFT(req.Model, localResolver)
+	idleTimeout := wdCfg.resolveStreamIdle()
+	userWait := userWaitTrackerFromContext(ctx)
+	gotFirstData := false
+
+	idleTimer := time.NewTimer(ttftTimeout)
+	defer idleTimer.Stop()
+
+	var streamGuardErr error
+streamDone:
+	for {
+		select {
+		case chunk, ok := <-rw.chunks:
+			if !ok {
+				break streamDone
 			}
-			line := strings.TrimSpace(text[:idx])
-			text = text[idx+1:]
-			if strings.HasPrefix(line, "data:") {
-				sawSSE = true
-				data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-				if data == "" || data == "[DONE]" {
-					continue
+			if streamCtx.Err() != nil {
+				continue
+			}
+
+			lineBuf.Write(chunk)
+			text := lineBuf.String()
+			for {
+				idx := strings.IndexByte(text, '\n')
+				if idx < 0 {
+					break
 				}
-				acc.feedSSEJSON([]byte(data))
+				line := strings.TrimSpace(text[:idx])
+				text = text[idx+1:]
+				if strings.HasPrefix(line, "data:") {
+					sawSSE = true
+					data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+					if data == "" || data == "[DONE]" {
+						continue
+					}
+					gotFirstData = true
+					acc.feedSSEJSON([]byte(data))
+					if acc.runawayErr != nil {
+						streamGuardErr = acc.runawayErr
+						streamCancel()
+						break streamDone
+					}
+					if streamCtx.Err() != nil {
+						break streamDone
+					}
+				}
 			}
+			lineBuf.Reset()
+			lineBuf.WriteString(text)
+
+			// SSE comment keep-alives (e.g. ": OPENROUTER PROCESSING") reset the
+			// active timer without prematurely leaving the TTFT phase; only real
+			// data lines transition to the inter-chunk idle timeout.
+			if gotFirstData {
+				resetTimer(idleTimer, idleTimeout)
+			} else {
+				resetTimer(idleTimer, ttftTimeout)
+			}
+
+		case <-idleTimer.C:
+			if userWait != nil && userWait.IsWaiting() {
+				nextWait := idleTimeout
+				if !gotFirstData {
+					nextWait = ttftTimeout
+				}
+				idleTimer.Reset(nextWait)
+				continue
+			}
+			if !gotFirstData {
+				streamGuardErr = fmt.Errorf("%w (%s)", ErrStreamTTFTTimeout, ttftTimeout)
+			} else {
+				streamGuardErr = fmt.Errorf("%w (%s)", ErrStreamIdleTimeout, idleTimeout)
+			}
+			streamCancel()
+			break streamDone
+
+		case <-streamCtx.Done():
+			break streamDone
 		}
-		lineBuf.Reset()
-		lineBuf.WriteString(text)
 	}
+	// Ensure background ChatCompletions exits cleanly without leaking goroutines.
+	streamCancel()
 	<-done
 
+	if streamGuardErr != nil {
+		return nil, streamGuardErr
+	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -303,6 +398,9 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 		if data != "" && data != "[DONE]" {
 			acc.feedSSEJSON([]byte(data))
 		}
+	}
+	if acc.runawayErr != nil {
+		return nil, acc.runawayErr
 	}
 
 	status := rw.status()
@@ -316,6 +414,9 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 		if err := acc.feedNonStreamJSON(rawResp); err != nil {
 			return nil, fmt.Errorf("parse model response: %w", err)
 		}
+		if acc.runawayErr != nil {
+			return nil, acc.runawayErr
+		}
 	}
 
 	out := acc.finalize()
@@ -325,15 +426,26 @@ func (c *ProxyLLMClient) StreamChat(ctx context.Context, req LLMChatRequest, onD
 	return out, nil
 }
 
+func resetTimer(t *time.Timer, d time.Duration) {
+	if !t.Stop() {
+		select {
+		case <-t.C:
+		default:
+		}
+	}
+	t.Reset(d)
+}
+
 // ---------------------------------------------------------------------------
 // SSE / JSON Stream Accumulator (text + reasoning + <think> tags + tool_calls)
 // ---------------------------------------------------------------------------
 
 type partialToolCall struct {
-	id   string
-	typ  string
-	name string
-	args strings.Builder
+	id      string
+	typ     string
+	name    string
+	args    strings.Builder
+	runaway *runawayDetector
 }
 
 type streamAccumulator struct {
@@ -343,6 +455,7 @@ type streamAccumulator struct {
 	finishReason string
 	tools        map[int]*partialToolCall
 	nextToolIdx  int
+	runawayErr   error
 
 	// Inline <think>...</think> splitter state
 	inThinkTag bool
@@ -528,14 +641,14 @@ func (a *streamAccumulator) feedSSEJSON(data []byte) {
 			pt.name += tc.Function.Name
 		}
 		if tc.Function.Arguments != "" {
-			pt.args.WriteString(tc.Function.Arguments)
+			a.appendToolArgs(pt, tc.Function.Arguments)
 		}
 	}
 	// Some upstreams put full message on a single SSE chunk.
 	if ch.Message != nil && len(ch.Message.ToolCalls) > 0 && len(a.tools) == 0 {
 		for i, tc := range ch.Message.ToolCalls {
 			pt := &partialToolCall{id: tc.ID, typ: tc.Type, name: tc.Function.Name}
-			pt.args.WriteString(tc.Function.Arguments)
+			a.appendToolArgs(pt, tc.Function.Arguments)
 			a.tools[i] = pt
 		}
 	}
@@ -571,10 +684,23 @@ func (a *streamAccumulator) feedNonStreamJSON(raw []byte) error {
 	}
 	for i, tc := range ch.Message.ToolCalls {
 		pt := &partialToolCall{id: tc.ID, typ: tc.Type, name: tc.Function.Name}
-		pt.args.WriteString(tc.Function.Arguments)
+		a.appendToolArgs(pt, tc.Function.Arguments)
 		a.tools[i] = pt
 	}
 	return nil
+}
+
+func (a *streamAccumulator) appendToolArgs(pt *partialToolCall, delta string) {
+	if delta == "" {
+		return
+	}
+	pt.args.WriteString(delta)
+	if pt.runaway == nil {
+		pt.runaway = newRunawayDetector()
+	}
+	if tripped, unit := pt.runaway.Feed(delta); tripped && a.runawayErr == nil {
+		a.runawayErr = fmt.Errorf("%w (tool=%q, pattern=%q)", ErrRunawayToolArgs, strings.TrimSpace(pt.name), truncateRunawayUnit(unit, 40))
+	}
 }
 
 func (a *streamAccumulator) finalize() *LLMChatResponse {

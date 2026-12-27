@@ -765,10 +765,11 @@ func BuildFallbackSessionLog(sess *Session) *SessionLog {
 			if len(m.ToolCalls) > 0 {
 				st.ToolCalls = make([]ToolCallLogEntry, 0, len(m.ToolCalls))
 				for _, tc := range m.ToolCalls {
+					parsedArgs, _ := parseToolArgs(tc.Function.Arguments)
 					st.ToolCalls = append(st.ToolCalls, ToolCallLogEntry{
 						CallID:    tc.ID,
 						Name:      tc.Function.Name,
-						Arguments: sanitizeLogArgs(parseToolArgs(tc.Function.Arguments)),
+						Arguments: sanitizeLogArgs(parsedArgs),
 						OK:        true,
 					})
 				}

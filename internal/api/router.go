@@ -571,6 +571,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		}
 		llmClient := assistant.NewProxyLLMClient(rt.proxyHandler, "assistant")
 		llmClient.SetMediaStore(mediaStore, rt.logger)
+		llmClient.SetLocalModelResolver(rt.isLocalEngineModel)
 		var sessStoreIface assistant.SessionStore
 		if sessionStore != nil {
 			sessStoreIface = sessionStore
@@ -846,4 +847,79 @@ func pprofRouter() chi.Router {
 	r.HandleFunc("/mutex", pprof.Handler("mutex").ServeHTTP)
 	r.HandleFunc("/threadcreate", pprof.Handler("threadcreate").ServeHTTP)
 	return r
+}
+
+// isLocalEngineModel reports whether model resolves through TinyLab's routing
+// configuration (QuickSlot, Combo, prefixed local-engine/bound provider, or
+// unprefixed local model) to a local inference engine.
+func (rt *Router) isLocalEngineModel(model string) bool {
+	if rt == nil || rt.reg == nil {
+		return false
+	}
+	return rt.isLocalEngineModelDepth(model, 0, make(map[string]bool))
+}
+
+func (rt *Router) isLocalEngineModelDepth(model string, depth int, visited map[string]bool) bool {
+	m := strings.TrimSpace(model)
+	if m == "" || depth > 4 || visited[m] {
+		return false
+	}
+	visited[m] = true
+
+	isProviderLocal := func(p config.Provider) bool {
+		return p.IsLocalEngine() || (rt.proxyHandler != nil && rt.proxyHandler.IsLocalEngineProvider(p.ID))
+	}
+
+	// 1. QuickSlot -> active target model (fallback to any enabled model if selected is disabled).
+	if qs, ok := rt.reg.GetQuickSlotByName(m); ok && qs != nil && !qs.Disabled && len(qs.Models) > 0 {
+		disabled := make(map[string]bool, len(qs.DisabledModels))
+		for _, dm := range qs.DisabledModels {
+			disabled[dm] = true
+		}
+		idx := qs.SelectedIndex
+		if idx < 0 || idx >= len(qs.Models) {
+			idx = 0
+		}
+		if !disabled[qs.Models[idx]] {
+			return rt.isLocalEngineModelDepth(qs.Models[idx], depth+1, visited)
+		}
+		for _, sub := range qs.Models {
+			if !disabled[sub] && rt.isLocalEngineModelDepth(sub, depth+1, visited) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 2. Combo -> true if any enabled member resolves to a local engine.
+	if c, ok := rt.reg.GetComboByName(m); ok && c != nil && !c.Disabled {
+		disabled := make(map[string]bool, len(c.DisabledModels))
+		for _, dm := range c.DisabledModels {
+			disabled[dm] = true
+		}
+		for _, sub := range c.Models {
+			if !disabled[sub] && rt.isLocalEngineModelDepth(sub, depth+1, visited) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 3. Prefixed provider (e.g. "my-llama/qwen3-8b" with custom prefix).
+	if prefix, _, hasSlash := strings.Cut(m, "/"); hasSlash {
+		if p, ok := rt.reg.GetProviderByPrefix(prefix); ok && p != nil {
+			return isProviderLocal(*p)
+		}
+	}
+
+	// 4. Unprefixed model matched against active local-engine providers.
+	for _, p := range rt.reg.ListProviders() {
+		if !p.IsActive || !isProviderLocal(p) {
+			continue
+		}
+		if _, ok := rt.reg.GetModelByAliasOrID(p.ID, m); ok {
+			return true
+		}
+	}
+	return false
 }

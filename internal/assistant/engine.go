@@ -43,9 +43,11 @@ type EngineOptions struct {
 	DefaultStrategy ExposureStrategy
 	DefaultPolicy   PolicyEngine
 	Approvals       *ApprovalBroker
-	AdvancedRuntime AdvancedRuntime
-	Hooks           []Hook
-	MaxSteps        int
+	AdvancedRuntime    AdvancedRuntime
+	Hooks              []Hook
+	MaxSteps           int
+	MaxRepeatToolCalls int
+	StreamWatchdog     *StreamWatchdogConfig
 }
 
 type activeRun struct {
@@ -67,9 +69,10 @@ type Engine struct {
 	logger    *console.Logger
 	strategy  ExposureStrategy
 	policy    PolicyEngine
-	approvals *ApprovalBroker
-	advanced  AdvancedRuntime
-	maxSteps  int
+	approvals          *ApprovalBroker
+	advanced           AdvancedRuntime
+	maxSteps           int
+	maxRepeatToolCalls int
 
 	hooksMu sync.RWMutex
 	hooks   []Hook
@@ -124,22 +127,32 @@ func NewEngine(opts EngineOptions) *Engine {
 	if maxSteps > MaxAllowedSteps {
 		maxSteps = MaxAllowedSteps
 	}
+	maxRepeat := opts.MaxRepeatToolCalls
+	if maxRepeat <= 0 {
+		maxRepeat = DefaultMaxRepeatToolCalls
+	}
+	if opts.StreamWatchdog != nil && opts.LLM != nil {
+		if wdSetter, ok := opts.LLM.(interface{ SetWatchdogConfig(StreamWatchdogConfig) }); ok {
+			wdSetter.SetWatchdogConfig(*opts.StreamWatchdog)
+		}
+	}
 	eng := &Engine{
-		reg:         reg,
-		llm:         opts.LLM,
-		sessions:    sessions,
-		logs:        logs,
-		exportDir:   strings.TrimSpace(opts.ExportDir),
-		media:       opts.Media,
-		logger:      opts.Logger,
-		strategy:    strategy,
-		policy:      policy,
-		approvals:   approvals,
-		advanced:    opts.AdvancedRuntime,
-		maxSteps:    maxSteps,
-		hooks:       append([]Hook(nil), opts.Hooks...),
-		activeRuns:  make(map[string]activeRun),
-		sessionBusy: make(map[string]string),
+		reg:                reg,
+		llm:                opts.LLM,
+		sessions:           sessions,
+		logs:               logs,
+		exportDir:          strings.TrimSpace(opts.ExportDir),
+		media:              opts.Media,
+		logger:             opts.Logger,
+		strategy:           strategy,
+		policy:             policy,
+		approvals:          approvals,
+		advanced:           opts.AdvancedRuntime,
+		maxSteps:           maxSteps,
+		maxRepeatToolCalls: maxRepeat,
+		hooks:              append([]Hook(nil), opts.Hooks...),
+		activeRuns:         make(map[string]activeRun),
+		sessionBusy:        make(map[string]string),
 	}
 	// 幂等注册分析会话上下文注入器（Priority=45，位于 CoreInstruction 与 Catalog 之后）。
 	reg.RegisterContextProvider(AttachedSessionLogContextProvider{
@@ -556,7 +569,9 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		effectiveOwner = req.OwnerID
 	}
 
-	runCtx, cancel := context.WithCancel(ctx)
+	userWait := &userWaitTracker{}
+	runCtx, cancel := context.WithCancel(withUserWaitTracker(ctx, userWait))
+	repeatGuard := newRepeatCallGuard(e.maxRepeatToolCalls)
 	e.runsMu.Lock()
 	if _, busy := e.sessionBusy[sess.ID]; busy {
 		e.runsMu.Unlock()
@@ -800,10 +815,15 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 		msgs = append(msgs, sess.Messages...)
 
+		stepCtx, stepCancel := context.WithCancel(runCtx)
+		loopDetector := newReasoningLoopDetector()
+		var guardMu sync.Mutex
+		var guardErr error
+
 		var firstDeltaOnce sync.Once
 		var ttftMs int64
 		sawDelta := false
-		resp, err := e.llm.StreamChat(runCtx, LLMChatRequest{
+		resp, err := e.llm.StreamChat(stepCtx, LLMChatRequest{
 			Model:    req.Model,
 			Messages: msgs,
 			Tools:    tools,
@@ -820,12 +840,30 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				})
 			}
 			if d.ThinkingDelta != "" {
+				if loopDetector.Feed(d.ThinkingDelta) {
+					guardMu.Lock()
+					if guardErr == nil {
+						guardErr = ErrReasoningLoop
+					}
+					guardMu.Unlock()
+					stepCancel()
+					return
+				}
 				safeEmit(Event{Type: EventThinkingDelta, Step: step, Data: map[string]any{"delta": d.ThinkingDelta}})
 			}
 			if d.TextDelta != "" {
 				safeEmit(Event{Type: EventTextDelta, Step: step, Data: map[string]any{"delta": d.TextDelta}})
 			}
 		})
+		stepCancel()
+
+		guardMu.Lock()
+		gErr := guardErr
+		guardMu.Unlock()
+		if gErr != nil && runCtx.Err() == nil {
+			err = gErr
+		}
+
 		stepDurMs := time.Since(stepStart).Milliseconds()
 		if stepDurMs < 0 {
 			stepDurMs = 0
@@ -837,7 +875,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			stepLog.TTFTMs = stepDurMs
 		}
 		if err != nil {
-			if errors.Is(err, context.Canceled) || runCtx.Err() != nil {
+			if gErr == nil && (errors.Is(err, context.Canceled) || runCtx.Err() != nil) {
 				stepLog.Error = "run canceled"
 				if e.logs != nil {
 					e.logs.RecordStep(sess.ID, runID, stepLog)
@@ -905,7 +943,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 
 		// Execute requested tool calls sequentially so approvals and state
 		// transitions are clear, deterministic, and easy to inspect.
-		for _, call := range resp.ToolCalls {
+		for idx, call := range resp.ToolCalls {
 			if runCtx.Err() != nil {
 				if e.logs != nil {
 					e.logs.RecordStep(sess.ID, runID, stepLog)
@@ -916,8 +954,57 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				return summary, nil
 			}
 			summary.ToolCalls++
-			args := parseToolArgs(call.Function.Arguments)
-			res, tcLog := e.dispatchToolCall(runCtx, runReg, workspaceLabel, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
+			var res ToolResult
+			var tcLog ToolCallLogEntry
+			var fpArgs map[string]any
+			args, parseErr := parseToolArgs(call.Function.Arguments)
+			if parseErr != nil {
+				res = ToolResult{
+					OK: false,
+					Error: &ToolError{
+						Code:      "INVALID_TOOL_ARGS",
+						Message:   fmt.Sprintf("invalid JSON arguments: %v", parseErr),
+						Retryable: true,
+					},
+				}
+				safeEmit(Event{
+					Type: EventToolCallStart,
+					Step: step,
+					Data: map[string]any{
+						"callId":    call.ID,
+						"name":      call.Function.Name,
+						"domain":    "unknown",
+						"risk":      string(RiskRead),
+						"arguments": map[string]any{},
+					},
+				})
+				safeEmit(Event{
+					Type: EventToolCallResult,
+					Step: step,
+					Data: map[string]any{
+						"callId": call.ID,
+						"name":   call.Function.Name,
+						"ok":     false,
+						"result": sanitizeToolResultForStorage(res),
+					},
+				})
+				rawJSON, _ := json.Marshal(res)
+				tcLog = ToolCallLogEntry{
+					CallID:         call.ID,
+					Name:           call.Function.Name,
+					Domain:         "unknown",
+					Risk:           RiskRead,
+					EffectiveRisk:  RiskRead,
+					OK:             false,
+					RawResultBytes: len(rawJSON),
+					ResultPreview:  buildToolResultPreview(res),
+					Error:          sanitizeToolErrorForLog(res.Error),
+				}
+				fpArgs = map[string]any{"_raw": call.Function.Arguments}
+			} else {
+				res, tcLog = e.dispatchToolCall(runCtx, runReg, userWait, workspaceLabel, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
+				fpArgs = args
+			}
 			stepLog.ToolCalls = append(stepLog.ToolCalls, tcLog)
 
 			toolJSON, _ := json.Marshal(sanitizeToolResultForStorage(res))
@@ -928,6 +1015,44 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				Content:    string(toolJSON),
 			})
 			e.sessions.Save(sess)
+
+			fpName := tcLog.Name
+			if fpName == "" {
+				fpName = call.Function.Name
+			}
+			if tripped, repeatCount := repeatGuard.Record(fpName, fpArgs, res); tripped {
+				// Pair any remaining unexecuted tool_calls in this step with a skipped
+				// tool message so assistant.tool_calls and role:"tool" stay 1:1 on disk.
+				if idx+1 < len(resp.ToolCalls) {
+					skipRes := ToolResult{
+						OK: false,
+						Error: &ToolError{
+							Code:    "RUN_STOPPED",
+							Message: "skipped because run stopped by repeat-call guard",
+						},
+					}
+					skipJSON, _ := json.Marshal(skipRes)
+					for _, skipped := range resp.ToolCalls[idx+1:] {
+						sess.Messages = append(sess.Messages, LLMMessage{
+							Role:       "tool",
+							ToolCallID: skipped.ID,
+							Name:       skipped.Function.Name,
+							Content:    string(skipJSON),
+						})
+					}
+					e.sessions.Save(sess)
+				}
+				errMsg := fmt.Sprintf("repeated identical tool call %q (%d times) with unchanged result; stopping to prevent loop", fpName, repeatCount)
+				stepLog.Error = errMsg
+				if e.logs != nil {
+					e.logs.RecordStep(sess.ID, runID, stepLog)
+				}
+				summary.Status = "error"
+				summary.Error = errMsg
+				safeEmit(Event{Type: EventError, Step: step, Data: map[string]any{"message": errMsg}})
+				safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
+				return summary, errors.New(errMsg)
+			}
 		}
 		if e.logs != nil {
 			e.logs.RecordStep(sess.ID, runID, stepLog)
@@ -959,6 +1084,7 @@ func (e *Engine) buildSystemPrompt(ctx context.Context, reg *Registry, in Contex
 func (e *Engine) dispatchToolCall(
 	ctx context.Context,
 	reg *Registry,
+	userWait *userWaitTracker,
 	workspaceLabel string,
 	sess *Session,
 	runID string,
@@ -970,6 +1096,19 @@ func (e *Engine) dispatchToolCall(
 	hooks []Hook,
 	emit func(Event),
 ) (ToolResult, ToolCallLogEntry) {
+	if name != MetaToolDiscover && name != MetaToolResource && name != MetaToolInvoke {
+		if _, _, exactFound := reg.LookupTool(ctx, name); !exactFound {
+			registered := reg.AllTools(ctx)
+			candidates := make([]string, 0, len(registered)+3)
+			candidates = append(candidates, MetaToolDiscover, MetaToolResource, MetaToolInvoke)
+			for _, t := range registered {
+				candidates = append(candidates, t.Name)
+			}
+			if norm, ok := resolveNormalizedToolName(name, candidates); ok {
+				name = norm
+			}
+		}
+	}
 	switch name {
 	case MetaToolDiscover:
 		return e.execMetaDiscover(ctx, reg, sess, step, callID, args, emit)
@@ -1009,17 +1148,30 @@ func (e *Engine) dispatchToolCall(
 				Error:          sanitizeToolErrorForLog(res.Error),
 			}
 		}
+		if targetName != MetaToolInvoke && targetName != MetaToolDiscover && targetName != MetaToolResource {
+			if _, _, exactFound := reg.LookupTool(ctx, targetName); !exactFound {
+				registered := reg.AllTools(ctx)
+				candidates := make([]string, 0, len(registered)+3)
+				candidates = append(candidates, MetaToolDiscover, MetaToolResource, MetaToolInvoke)
+				for _, t := range registered {
+					candidates = append(candidates, t.Name)
+				}
+				if norm, ok := resolveNormalizedToolName(targetName, candidates); ok {
+					targetName = norm
+				}
+			}
+		}
 		// Prevent recursive meta-invoke loops.
 		if targetName == MetaToolInvoke || targetName == MetaToolDiscover || targetName == MetaToolResource {
-			res, tcLog := e.dispatchToolCall(ctx, reg, workspaceLabel, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+			res, tcLog := e.dispatchToolCall(ctx, reg, userWait, workspaceLabel, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
 			tcLog.ViaMetaInvoke = true
 			return res, tcLog
 		}
-		res, tcLog := e.executeRegisteredTool(ctx, reg, workspaceLabel, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+		res, tcLog := e.executeRegisteredTool(ctx, reg, userWait, workspaceLabel, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
 		tcLog.ViaMetaInvoke = true
 		return res, tcLog
 	default:
-		return e.executeRegisteredTool(ctx, reg, workspaceLabel, sess, runID, step, callID, name, args, policy, hooks, emit)
+		return e.executeRegisteredTool(ctx, reg, userWait, workspaceLabel, sess, runID, step, callID, name, args, policy, hooks, emit)
 	}
 }
 
@@ -1183,6 +1335,7 @@ func (e *Engine) execMetaReadResource(ctx context.Context, reg *Registry, step i
 func (e *Engine) executeRegisteredTool(
 	ctx context.Context,
 	reg *Registry,
+	userWait *userWaitTracker,
 	workspaceLabel string,
 	sess *Session,
 	runID string,
@@ -1291,6 +1444,7 @@ func (e *Engine) executeRegisteredTool(
 	case PolicyRequireApproval:
 		registeredApprovalID := ""
 		approvalStart := time.Now()
+		endWait := userWait.Begin()
 		aprDec, waitErr := e.approvals.Wait(ctx, ApprovalRequest{
 			RunID:     runID,
 			CallID:    callID,
@@ -1324,6 +1478,7 @@ func (e *Engine) executeRegisteredTool(
 				Data: evData,
 			})
 		})
+		endWait()
 		approvalWaitMs := time.Since(approvalStart).Milliseconds()
 		if approvalWaitMs < 0 {
 			approvalWaitMs = 0
@@ -1448,17 +1603,6 @@ func (e *Engine) executeRegisteredTool(
 	return res, tcLog
 }
 
-func parseToolArgs(raw string) map[string]any {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" {
-		return map[string]any{}
-	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(raw), &m); err != nil || m == nil {
-		return map[string]any{}
-	}
-	return m
-}
 
 // sanitizeArgsMap 使用 harness.SanitizeArgsPreview 对工具参数做深度脱敏，
 // 防止明文 apiKey/key/password/token/secret/cookie 进入 SSE 事件或持久化文件。

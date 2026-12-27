@@ -1,3 +1,14 @@
+## 2026-12-27 — Desktop Pet 助手轻量运行时护栏（1–6 项）
+
+- 新增 `internal/assistant/guards.go`、`internal/assistant/toolclear.go`、`internal/assistant/watchdog.go` 与 `internal/assistant/guards_test.go`，并接入 `internal/assistant/engine.go` 与 `internal/assistant/llm_proxy.go`（零新增依赖、零前端改动、严格保留 SessionLog 与 Advanced Mode 全部安全护栏）：
+  1. **轻量 `repair`**：`parseToolArgs` 升级为 `(map[string]any, error)`，支持 Markdown code fence 剥离与跳过字符串字面量的状态机去尾逗号；仍非合法 JSON 对象时返回 `INVALID_TOOL_ARGS`（`Retryable: true`）且不触发审批/执行；工具名未精确命中时仅做当前 Run 可见集合内的大小写与 `-`/`_` 精确唯一归一化，严禁模糊匹配与自动补参，完整经过 `PolicyEngine.Evaluate` → `ApprovalBroker.Wait` → `BeforeToolCall`。
+  2. **`repeatcall`**：每 `Engine.Run` 独立实例化 `repeatCallGuard`，对 `(tool, args, status, normalizedResult)` 生成指纹并递归剥离 `*Ms`/`*At`/`timestamp`/`requestId`/`wallTimeMs`/`durationMs` 等易变字段，连续 5 次相同即熔断结束 Run 并写入 `RunSummary`/`SessionLog`。
+  3. **`toolclear`**：`buildWireMessagesWithBudget` 仅对发往上游 LLM 的 wire 副本执行只读裁剪，保留最近 3 条 `role:"tool"` 与 `< 1024B` 短结果，更早大结果替换为固定占位 `[Earlier tool result cleared to save context window]`（总节省 `< 2048B` 跳过），绝不修改 `sess.Messages`、落盘 JSON 与 `SessionLog`。
+  4. **`reasoningloop`**：`reasoningLoopDetector` 挂载于 `ThinkingDelta` 流回调（32 KiB 窗口、200B 回搜、每 512B 检一次），命中总跨度 ≥ 4000B 且重复 ≥ 4 遍即取消 `stepCtx` 并返回 `ErrReasoningLoop`。
+  5. **`watchdog` + `userwait`**：`ProxyLLMClient.StreamChat` 增加首字超时（远程默认 `180s`、本地模型放宽至 `10m`）与流式增量空闲超时（`90s`），支持配置注入短超时且确保后台 `ChatCompletions` goroutine 退出无泄漏；`ApprovalBroker.Wait` 由 `userWaitTracker` 包裹防审批期间误超时。
+  6. **`runaway`**：`runawayDetector` 嵌入 `streamAccumulator` 的 `tool_calls.arguments` 增量写入路径，每 1024 rune 检查尾部 16 KiB 是否退化为周期 `1..256` 的重复短串，命中即取消流并返回 `ErrRunawayToolArgs`。
+- 同步更新 `docs/assistant-architecture.md`、`PROJECT_MAP.md` 与本变更日志。
+
 ## 2026-12-27 — Desktop Pet 助手 Advanced Mode（Pi 4 工具边界 + Alma 管控）与背景透明度控制滑条
 
 - 新增 `internal/assistant/localtools/` 子包（17 源码文件 + `localtools_test.go`）：精确实现 Pi 4 工具边界（`local_read`/`local_edit`/`local_write`/`local_shell`，`Domain: "local"`、`Source: "local_advanced"`，不额外暴露 `grep`/`find`/`ls`）；内置工作区沙箱 `PathGuard`（`EvalSymlinks` + `filepath.Rel` 防越界与软链逃逸、敏感目录黑名单 `.ssh`/`.gnupg`/`.aws` 等、Windows 保留设备名与 ADS 拦截）、`FileMutationQueue` 按规范路径串行化原子写、跨平台进程树强杀（Windows `CREATE_NO_WINDOW` + Job Object `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `taskkill /T /F`；Unix `Setpgid` + `-pid` SIGTERM/SIGKILL）、PowerShell 优先 `pwsh.exe` 回退 `powershell.exe` + UTF-8 输出头 + 退出码归一化后缀 + 120s/600s 超时与 90s Stall Guard、200 KiB 合并输出溢出落盘与 owner 隔离 `@shell-out/<id>` 虚拟引用、`ClassifyCommand` 分级分类器与 `AdvancedPolicyWrapper`（Catastrophic 硬拦截、`RiskDestructive` 在 `auto` 下默认仍需确认、管道/分号/重定向/命令替换 fail-closed、`harness.readOnly` 联动）、子进程环境变量净化与输出脱敏。

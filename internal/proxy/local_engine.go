@@ -27,6 +27,22 @@ func (h *Handler) localEngineManaged(providerID string) bool {
 	return true
 }
 
+// IsLocalEngineProvider reports whether providerID is currently bound to a
+// managed local engine via LocalEngineBinding.
+func (h *Handler) IsLocalEngineProvider(providerID string) bool {
+	if h == nil || providerID == "" {
+		return false
+	}
+	ensurer := h.getLocalEngineEnsurer()
+	if ensurer == nil {
+		return false
+	}
+	if binding, ok := ensurer.(LocalEngineBinding); ok {
+		return binding.IsLocalEngineProvider(providerID)
+	}
+	return false
+}
+
 // SetLocalEngineModelRecorder installs the optional persistence callback used
 // after successful managed local-engine calls. It is normally called during
 // app composition, before the HTTP server starts serving requests.
