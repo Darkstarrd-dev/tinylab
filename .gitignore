@@ -37,10 +37,13 @@ server.log
 .DS_Store
 Thumbs.db
 
-# Local reference docs
+# Local reference docs & read-only third-party reference repos (./ref/ must never enter git)
 providerinfo.md
 reference/norma-ref/
-ref
+/ref/
+
+# Local git worktrees
+/.worktrees/
 
 NUL
 
@@ -86,3 +89,6 @@ Qwen3.6-27B-DSpark.gguf
 
 # Editor V2 build tool dependencies
 tools/editor-v2/node_modules/
+
+# Exported assistant session logs (runtime output)
+/session-logs/

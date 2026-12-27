@@ -12,7 +12,15 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
+)
+
+var (
+	// ErrSessionNotFound 表示请求的会话不存在。
+	ErrSessionNotFound = errors.New("assistant session not found")
+	// ErrLogExportUnavailable 表示未配置会话日志导出目录（例如无 configPath 的纯内存模式）。
+	ErrLogExportUnavailable = errors.New("session log export directory is not configured")
 )
 
 // RiskLevel classifies the side-effect level of a capability for PolicyEngine.
@@ -267,6 +275,7 @@ type RunRequest struct {
 	DecodedImages []DecodedImage `json:"-"`
 	Strategy      string         `json:"strategy,omitempty"` // optional override: hybrid | full | progressive
 	Policy        string         `json:"policy,omitempty"`   // optional override: tiered | auto | read-only
+	AdvancedMode  bool           `json:"advancedMode,omitempty"`
 	MaxSteps      int            `json:"maxSteps,omitempty"`
 	// OwnerID 由服务端从 owner.Middleware 注入，禁止从客户端 JSON 读取。
 	OwnerID string `json:"-"`
@@ -279,6 +288,7 @@ type RunSummary struct {
 	Model         string    `json:"model"`
 	Strategy      string    `json:"strategy"`
 	Policy        string    `json:"policy"`
+	AdvancedMode  bool      `json:"advancedMode,omitempty"`
 	Status        string    `json:"status"` // completed | max_steps | canceled | error
 	Steps         int       `json:"steps"`
 	ToolCalls     int       `json:"toolCalls"`

@@ -191,6 +191,56 @@
   font-size: 11px;
   color: var(--text-muted);
   margin-top: 2px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.pet-chat-session-badge {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 0 4px;
+  border-radius: 4px;
+  line-height: 1.45;
+}
+.pet-chat-badge-trace {
+  background: rgba(16, 185, 129, 0.16);
+  color: #10b981;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+.pet-chat-badge-diag {
+  background: rgba(99, 102, 241, 0.18);
+  color: var(--accent, #818cf8);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+}
+.pet-chat-session-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.pet-chat-session-act {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 3px 4px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.pet-chat-session-act:hover:not(:disabled) {
+  color: var(--accent, #818cf8);
+  background: rgba(99, 102, 241, 0.14);
+}
+.pet-chat-session-act:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 .pet-chat-session-del {
   appearance: none;
@@ -733,6 +783,83 @@
 }
 .pet-chat-caps-rest { font-size: 11px; color: var(--text-muted); margin-left: auto; }
 .pet-chat-caps-desc { font-size: 11.5px; color: var(--text-secondary); margin-top: 3px; }
+
+/* Attached Session Log Banner */
+.pet-chat-attached-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  background: rgba(99, 102, 241, 0.12);
+  border-bottom: 1px solid rgba(99, 102, 241, 0.3);
+  color: var(--text);
+  flex-shrink: 0;
+}
+.pet-chat-attached-banner[hidden] { display: none; }
+.pet-chat-attached-banner-info {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pet-chat-attached-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Session Log Preview Overlay (z-index: 9455, strictly between caps 9450 and lightbox 9460) */
+.pet-chat-log-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9455;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.pet-chat-log-card {
+  width: min(860px, 94vw);
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--modal-bg, var(--card-bg));
+  border: 1px solid var(--border-strong, var(--glass-border));
+  border-radius: var(--radius-lg, 12px);
+  overflow: hidden;
+}
+.pet-chat-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--glass-border);
+  font-weight: 700;
+}
+.pet-chat-log-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pet-chat-log-pre {
+  margin: 0;
+  padding: 14px;
+  flex: 1;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: rgba(0, 0, 0, 0.22);
+  color: var(--text);
+}
 
 /* No-model warning bar */
 .pet-chat-nomodel-bar {

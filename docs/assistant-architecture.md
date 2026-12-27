@@ -48,7 +48,10 @@
 |---|---|---|
 | `/api/assistant/capabilities` | `GET` | 返回 `CatalogSnapshot`（domains/tools/resources/strategy/policy/harnessReadOnly） |
 | `/api/assistant/sessions` | `GET` / `POST` | 列出 / 创建会话 |
-| `/api/assistant/sessions/{id}` | `GET` / `DELETE` | 读取会话详情 / 重置删除会话 |
+| `/api/assistant/sessions/{id}` | `GET` / `DELETE` | 读取会话详情（含轻量 `attachedContext` 摘要，不含正文） / 重置删除会话（同步清理内存 `SessionLog`） |
+| `/api/assistant/sessions/{id}/log` | `GET` | 读取会话完整步级执行日志（`format=json` 默认或 `format=markdown`；重启后内存为空时自动降级重建并标记 `partial: true`，严格 owner 隔离） |
+| `/api/assistant/sessions/{id}/log/save` | `POST` | 将会话完整日志原子导出至 `{configDir}/session-logs/session-<YYYYMMDD-HHMMSS>-<shortId>.md`，响应仅返回相对路径与字节数，绝不泄露宿主机绝对路径 |
+| `/api/assistant/sessions/{id}/analyze` | `POST` | 使用当前选中模型新建隔离诊断会话并挂载源会话脱敏日志上下文（`AttachedSessionLogContextProvider` 随机 8-hex 围栏防注入、强制 `tiered`/`read-only` 且禁用 `AdvancedMode`、不自动发问） |
 | `/api/assistant/runs` | `POST` | 启动多步运行并返回 `text/event-stream` SSE（豁免全局 1 MiB body 限流，独立施加 24 MiB `MaxBytesReader` 返回 413；支持最多 4 张图片 `images[]` 与纯图片消息；豁免 WriteTimeout，20s keepalive），事件类型：`run_start`、`user_message`、`step_start`、`thinking_delta`、`text_delta`、`tool_call_start`、`approval_required`、`approval_resolved`、`tool_call_result`、`domains_updated`、`run_done`、`error` |
 | `/api/assistant/media/{mediaId}` | `GET` | 读取归属当前 `owner.Middleware` 的持久化图片附件（严格 UUID v4 校验、防跨 owner IDOR 返回 404，响应头含白名单 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`、`Cache-Control: private, max-age=3600`） |
 | `/api/assistant/runs/{runId}/approvals/{approvalId}` | `POST` | 提交审批 `{approved: bool, reason?: string}` |
@@ -60,8 +63,9 @@
 原 Playground Normal 模式下的 Assistant Mode 已彻底剥离并整合为桌面宠物独立对话 Modal（`#pet-chat-modal-overlay`），在含/不含 `-tags playground` 的全部构建变体中均可独立使用：
 
 - **交互形态**：双击桌面宠物打开/关闭（`230ms` 单双击消抖，拖拽不误触发），右键菜单辅助入口「打开/关闭助手对话」。打开时宠物随机停靠于弹窗四角之一（`top-left` / `top-right` / `bottom-left` / `bottom-right`，严格 clamp 在视口或屏幕工作区边界内），再次双击停靠宠物即可关闭。
-- **层级阶梯**：`#modal-overlay (50) < .pet-context-menu (1200) < #pet-chat-modal-overlay (9300) < .pet-overlay-root.pet-chat-docked (9400) < .pet-chat-caps-overlay (9450) < .pet-chat-lightbox (9460) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
+- **层级阶梯**：`#modal-overlay (50) < .pet-context-menu (1200) < #pet-chat-modal-overlay (9300) < .pet-overlay-root.pet-chat-docked (9400) < .pet-chat-caps-overlay (9450) < .pet-chat-log-overlay (9455) < .pet-chat-lightbox (9460) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
 - **富文本与多模态能力**：顶部模型胶囊双向同步 `PetConfig.Model` 与 `openPetModelPicker`、能力目录弹层、可折叠持久化历史会话侧栏（`GET/DELETE /api/assistant/sessions*`）、共享 `web/static/md-render.js`（GFM 表格 `.tl-table-wrap`、KaTeX 行内/块级公式、`highlight.js`+FNV-1a/LRU 缓存与 `.tl-code-copy` 复制、零 XSS 与无 `DOMPurify` 安全降级，零 Playground 依赖）、流式局部增量更新与滚底保护、思考折叠区、工具步骤卡片、`ui_navigate`/`ui_modal` 切换提示条、内联审批卡片、底部 `Ctrl+V` 粘贴/拖拽/选图入口（白名单 PNG/JPEG/WebP/GIF、限 4 张、离屏缩放压缩、44×44 预览条、非视觉模型软提示、上游报错保留草稿）、气泡缩略图网格与独立灯箱（滚轮 0.5x–6x、左键拖拽平移、`Esc` 优先关闭灯箱）。
+- **SessionLog 完整轨迹、保存与隔离分析（`session_log.go` + `session_log_context.go`）**：默认纯内存有界 LRU（64 会话 / 4 MiB / 256 步，零默认落盘），采集同 Run 去重的系统提示词、TTFT、Provider/KeyName/RequestID、思考、全部元工具/注册工具调用参数与脱敏结果预览、审批耗时与首步错误回滚；会话列表删除按钮旁提供「分析」与「保存」图标按钮——「保存」将完整 Markdown 文档原子落盘至 `{configDir}/session-logs/`，「分析」以当前模型新建诊断会话并挂载防注入围栏日志上下文（仅注入上下文，不自动发问），支持顶部上下文横幅与纯 `textContent` 日志预览弹层（`z-index: 9455`）。
 - **多模态媒体外置持久化（`internal/assistant/media.go`）**：图片经四重校验（张数 ≤ 4、MIME 白名单拒绝 SVG、解码前粗估与单张 ≤ 5 MiB/总 ≤ 16 MiB、文件头魔数一致）后，以 `{uuidv4}.{ext}` 原子写入 `{configDir}/assistant-media`（目录 `0700`/文件 `0600`），会话 JSON 仅保存轻量化 `StoredMessage.Attachments` 引用（解耦 OpenAI wire `LLMMessage.MarshalJSON`）；`SaveBatch` 写盘前预占 `inFlight` 引用计数，配合 `FileSessionStore`/`MemorySessionStore` 的启动加载、消息裁剪、LRU 淘汰与删除钩子执行并发安全孤儿 GC；`ProxyLLMClient` 通过 `buildWireMessages` 水合为 OpenAI `image_url` data URL 数组（缺失媒体优雅降级），`logredact` 仅扫描文本字段。
 - **窗外模式联动**：`host_pet_window.go` 通过仅进程内可用的 `uibridge` 命令 `internal.pet_chat.toggle` 切换主控制台对话 Modal，经 `ClientToScreen` + DPI 换算 + `pet.PickChatCornerBounds` 将独立透明宠物小窗移动至弹窗四角之一并保持 `HWND_TOPMOST` / `SWP_NOACTIVATE`。
 

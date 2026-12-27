@@ -541,8 +541,10 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		astReg.RegisterContextProvider(assistant.CatalogContextProvider{})
 
 		astCfg := rt.reg.Config().Assistant
+		logStore := assistant.NewSessionLogStore(assistant.DefaultMaxSessionLogs)
 		var sessionStore *assistant.FileSessionStore
 		var mediaStore *assistant.MediaStore
+		var exportDir string
 		if rt.configPath != "" {
 			cfgDir := filepath.Dir(rt.configPath)
 			sessionStore = assistant.NewFileSessionStore(
@@ -550,12 +552,14 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 				assistant.DefaultMaxSessions,
 				rt.logger,
 			)
+			sessionStore.SetEvictHook(logStore.DeleteMany)
 			mediaStore = assistant.NewMediaStore(
 				filepath.Join(cfgDir, assistant.MediaDirName),
 				rt.logger,
 			)
 			// 绑定后立即执行一次孤儿媒体 GC，清理重启前遗留的无引用文件。
 			sessionStore.SetMediaStore(mediaStore)
+			exportDir = filepath.Join(cfgDir, assistant.SessionLogsDirName)
 		}
 		llmClient := assistant.NewProxyLLMClient(rt.proxyHandler, "assistant")
 		llmClient.SetMediaStore(mediaStore, rt.logger)
@@ -567,6 +571,8 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 			Registry:        astReg,
 			LLM:             llmClient,
 			Sessions:        sessStoreIface,
+			Logs:            logStore,
+			ExportDir:       exportDir,
 			Media:           mediaStore,
 			Logger:          rt.logger,
 			DefaultStrategy: assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),

@@ -1,3 +1,10 @@
+## 2026-12-27 — Desktop Pet 助手 SessionLog（内存执行轨迹、导出与隔离诊断分析）
+
+- 新增 `internal/assistant/session_log.go`（纯内存有界 LRU `SessionLogStore`：64 会话 / 4 MiB / 256 步双水位、同 Run SHA-256 系统提示词去重、敏感信息/nonce/cookie/内联 base64 图片脱敏、重启 `Partial: true` 降级重建、`RenderSessionLogMarkdown` 64 KiB 结构保留截断）与 `internal/assistant/session_log_context.go`（`AttachedSessionLog` + `AttachedSessionLogContextProvider` 随机 8-hex 反提示词注入围栏与闭合标签转义）。
+- 扩展 `internal/assistant/{types,session,engine}.go`：`Session` 增加 `Title`/`AdvancedMode`/`AttachedContext`，`SessionStore` 增加锁外 `SetEvictHook` 联动淘汰与最近 8 个分析会话持久化预算；`Engine.Run` 全链路采集 TTFT、Provider/KeyName/RequestID、3 个元工具与 `ViaMetaInvoke`、审批耗时/结果、截断状态及首步错误回滚保留；新增 `GetSessionLog`/`SaveSessionLog`（原子写 `{configDir}/session-logs/` 且零宿主机绝对路径泄露）与 `CreateAnalysisSession`（强制 `tiered`/`read-only` 且 `AdvancedMode=false`、零 LLM 自动发问）。
+- `internal/api/assistant/{register,handler}.go` 与 `internal/api/router.go` 新增 `GET /api/assistant/sessions/{id}/log`、`POST /api/assistant/sessions/{id}/log/save`、`POST /api/assistant/sessions/{id}/analyze`（全端点严格 owner IDOR 校验），`DELETE /sessions/{id}` 同步清理内存日志；`.gitignore` 新增 `/session-logs/`。
+- 升级 `web/static/pet/pet-chat.{js,css}` 与 `web/static/i18n.js`：会话栏删除按钮旁新增「分析」「保存」按钮与 `TRACE`/`DIAG` 标签、顶部挂载上下文横幅、诊断空态提示、防 XSS 纯 `textContent` 日志预览弹层（`z-index: 9455`，`Esc` 优先关闭预览层）；补齐 `internal/assistant/session_log_test.go`、`internal/api/assistant/handler_test.go` 与 `web/pet-chat.test.js` 单测并同步 `PROJECT_MAP.md` 与 `docs/assistant-architecture.md`。
+
 ## 2026-12-27 — Desktop Pet 富文本渲染与多模态图片交流（红队盲审 2 P0 + 6 P1 + 6 P2 全量闭环）
 
 - [P0-1] `internal/assistant/session.go` 与 `internal/api/assistant/handler.go` 新增 `ListByOwner` 按 `ownerID` 过滤会话列表，`POST /api/assistant/sessions` 校验已存在 `id` 的跨 owner 归属（404）并绑定新建会话 `OwnerID`。

@@ -94,6 +94,11 @@ func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {
 	} else {
 		sessions = eng.Sessions().List()
 	}
+	if logs := eng.Logs(); logs != nil {
+		for i := range sessions {
+			sessions[i].HasFullLog = logs.HasFullLog(reqOwner, sessions[i].ID)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sessions": sessions,
 	})
@@ -117,7 +122,7 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 				apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
 				return
 			}
-			writeJSON(w, http.StatusOK, sessionDetailOf(existing))
+			writeJSON(w, http.StatusOK, sessionDetailOf(eng, reqOwner, existing))
 			return
 		}
 	}
@@ -126,7 +131,7 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 		sess.OwnerID = reqOwner
 	}
 	eng.Sessions().Save(sess)
-	writeJSON(w, http.StatusOK, sessionDetailOf(sess))
+	writeJSON(w, http.StatusOK, sessionDetailOf(eng, reqOwner, sess))
 }
 
 // getSession handles GET /api/assistant/sessions/{id}.
@@ -141,11 +146,12 @@ func (h *Handler) getSession(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	if reqOwner := owner.From(r.Context()); sess.OwnerID != "" && reqOwner != "" && sess.OwnerID != reqOwner {
+	reqOwner := owner.From(r.Context())
+	if sess.OwnerID != "" && reqOwner != "" && sess.OwnerID != reqOwner {
 		apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, sessionDetailOf(sess))
+	writeJSON(w, http.StatusOK, sessionDetailOf(eng, reqOwner, sess))
 }
 
 // deleteSession handles DELETE /api/assistant/sessions/{id}.
@@ -155,35 +161,147 @@ func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	reqOwner := owner.From(r.Context())
 	if existing, found := eng.Sessions().Get(id); found {
-		if reqOwner := owner.From(r.Context()); existing.OwnerID != "" && reqOwner != "" && existing.OwnerID != reqOwner {
+		if existing.OwnerID != "" && reqOwner != "" && existing.OwnerID != reqOwner {
 			apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
 			return
 		}
 	}
 	deleted := eng.Sessions().Delete(id)
+	if logs := eng.Logs(); logs != nil {
+		logs.DeleteForOwner(reqOwner, id)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "deleted": deleted})
 }
 
-func sessionDetailOf(sess *assistant.Session) assistant.SessionDetail {
+// getSessionLog handles GET /api/assistant/sessions/{id}/log.
+func (h *Handler) getSessionLog(w http.ResponseWriter, r *http.Request) {
+	eng, ok := h.requireEngine(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	reqOwner := owner.From(r.Context())
+	slog, err := eng.GetSessionLog(reqOwner, id)
+	if err != nil {
+		if errors.Is(err, assistant.ErrSessionNotFound) || errors.Is(err, assistant.ErrSessionForbidden) {
+			apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+			return
+		}
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to load session log")
+		return
+	}
+	resp := map[string]any{
+		"sessionLog": slog,
+		"partial":    slog.Partial,
+	}
+	fmtParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if fmtParam == "markdown" || fmtParam == "both" {
+		md, _ := assistant.RenderSessionLogMarkdown(slog, assistant.DefaultMaxSessionLogBytes)
+		resp["markdown"] = md
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// saveSessionLog handles POST /api/assistant/sessions/{id}/log/save.
+func (h *Handler) saveSessionLog(w http.ResponseWriter, r *http.Request) {
+	eng, ok := h.requireEngine(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	reqOwner := owner.From(r.Context())
+	info, err := eng.SaveSessionLog(reqOwner, id)
+	if err != nil {
+		switch {
+		case errors.Is(err, assistant.ErrSessionNotFound), errors.Is(err, assistant.ErrSessionForbidden):
+			apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+		case errors.Is(err, assistant.ErrLogExportUnavailable):
+			apibase.WriteAPIError(w, http.StatusServiceUnavailable, "session log export is unavailable")
+		default:
+			apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save session log")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"fileName":     info.FileName,
+		"relativePath": info.RelativePath,
+		"bytes":        info.Bytes,
+		"partial":      info.Partial,
+	})
+}
+
+// analyzeSession handles POST /api/assistant/sessions/{id}/analyze.
+func (h *Handler) analyzeSession(w http.ResponseWriter, r *http.Request) {
+	eng, ok := h.requireEngine(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	reqOwner := owner.From(r.Context())
+	var body struct {
+		Model string `json:"model"`
+	}
+	if r.Body != nil {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			apibase.WriteAPIError(w, http.StatusBadRequest, "failed to read request body")
+			return
+		}
+		if len(strings.TrimSpace(string(raw))) > 0 {
+			if err := json.Unmarshal(raw, &body); err != nil {
+				apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON body")
+				return
+			}
+		}
+	}
+	newSess, err := eng.CreateAnalysisSession(reqOwner, id, strings.TrimSpace(body.Model))
+	if err != nil {
+		if errors.Is(err, assistant.ErrSessionNotFound) || errors.Is(err, assistant.ErrSessionForbidden) {
+			apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+			return
+		}
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to create analysis session")
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionDetailOf(eng, reqOwner, newSess))
+}
+
+func sessionDetailOf(eng *assistant.Engine, reqOwner string, sess *assistant.Session) assistant.SessionDetail {
 	domains := make([]string, 0, len(sess.ActiveDomains))
 	for d, active := range sess.ActiveDomains {
 		if active {
 			domains = append(domains, d)
 		}
 	}
+	attachedSourceID := ""
+	if sess.AttachedContext != nil {
+		attachedSourceID = sess.AttachedContext.SourceSessionID
+	}
+	hasFullLog := false
+	if eng != nil && eng.Logs() != nil {
+		hasFullLog = eng.Logs().HasFullLog(reqOwner, sess.ID)
+	}
 	return assistant.SessionDetail{
 		SessionSummary: assistant.SessionSummary{
-			ID:            sess.ID,
-			Model:         sess.Model,
-			Strategy:      sess.Strategy,
-			Policy:        sess.Policy,
-			MessageCount:  len(sess.Messages),
-			ActiveDomains: domains,
-			CreatedAt:     sess.CreatedAt,
-			UpdatedAt:     sess.UpdatedAt,
+			ID:               sess.ID,
+			Title:            sess.Title,
+			Model:            sess.Model,
+			Strategy:         sess.Strategy,
+			Policy:           sess.Policy,
+			AdvancedMode:     sess.AdvancedMode,
+			HasFullLog:       hasFullLog,
+			AttachedSourceID: attachedSourceID,
+			FirstMessage:     assistant.SessionDisplayFirstMessage(sess),
+			MessageCount:     len(sess.Messages),
+			ActiveDomains:    domains,
+			CreatedAt:        sess.CreatedAt,
+			UpdatedAt:        sess.UpdatedAt,
 		},
-		Messages: assistant.ToStoredMessages(sess.Messages),
+		AttachedContext: sess.AttachedContext.SummaryOnly(),
+		Messages:        assistant.ToStoredMessages(sess.Messages),
 	}
 }
 

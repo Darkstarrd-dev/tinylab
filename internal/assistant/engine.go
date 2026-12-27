@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -34,6 +36,8 @@ type EngineOptions struct {
 	Registry        *Registry
 	LLM             LLMClient
 	Sessions        SessionStore
+	Logs            *SessionLogStore
+	ExportDir       string
 	Media           *MediaStore
 	Logger          *console.Logger
 	DefaultStrategy ExposureStrategy
@@ -50,6 +54,8 @@ type Engine struct {
 	reg       *Registry
 	llm       LLMClient
 	sessions  SessionStore
+	logs      *SessionLogStore
+	exportDir string
 	media     *MediaStore
 	logger    *console.Logger
 	strategy  ExposureStrategy
@@ -84,6 +90,13 @@ func NewEngine(opts EngineOptions) *Engine {
 	if sessions == nil {
 		sessions = NewMemorySessionStore(DefaultMaxSessions)
 	}
+	logs := opts.Logs
+	if logs == nil {
+		logs = NewSessionLogStore(DefaultMaxSessionLogs)
+	}
+	if evictor, ok := sessions.(interface{ SetEvictHook(func([]string)) }); ok {
+		evictor.SetEvictHook(logs.DeleteMany)
+	}
 	strategy := opts.DefaultStrategy
 	if strategy == nil {
 		strategy = HybridExposureStrategy{}
@@ -103,10 +116,12 @@ func NewEngine(opts EngineOptions) *Engine {
 	if maxSteps > MaxAllowedSteps {
 		maxSteps = MaxAllowedSteps
 	}
-	return &Engine{
+	eng := &Engine{
 		reg:         reg,
 		llm:         opts.LLM,
 		sessions:    sessions,
+		logs:        logs,
+		exportDir:   strings.TrimSpace(opts.ExportDir),
 		media:       opts.Media,
 		logger:      opts.Logger,
 		strategy:    strategy,
@@ -117,6 +132,18 @@ func NewEngine(opts EngineOptions) *Engine {
 		activeRuns:  make(map[string]context.CancelFunc),
 		sessionBusy: make(map[string]string),
 	}
+	// 幂等注册分析会话上下文注入器（Priority=45，位于 CoreInstruction 与 Catalog 之后）。
+	reg.RegisterContextProvider(AttachedSessionLogContextProvider{
+		FallbackResolver: func(ownerID, sourceID string) string {
+			srcLog, err := eng.GetSessionLog(ownerID, sourceID)
+			if err != nil || srcLog == nil {
+				return ""
+			}
+			md, _ := RenderSessionLogMarkdown(srcLog, DefaultMaxAttachedLogBytes)
+			return md
+		},
+	})
+	return eng
 }
 
 // Registry returns the capability/resource/context registry for dynamic
@@ -126,8 +153,185 @@ func (e *Engine) Registry() *Registry { return e.reg }
 // Sessions returns the session store.
 func (e *Engine) Sessions() SessionStore { return e.sessions }
 
+// Logs returns the in-memory bounded SessionLogStore.
+func (e *Engine) Logs() *SessionLogStore { return e.logs }
+
 // Media returns the optional MediaStore backing multimodal attachments.
 func (e *Engine) Media() *MediaStore { return e.media }
+
+// GetSessionLog 返回指定会话的完整内存日志；若进程重启内存未命中则由持久化消息重建降级日志。
+func (e *Engine) GetSessionLog(ownerID, sessionID string) (*SessionLog, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return nil, ErrSessionNotFound
+	}
+	sess, sessFound := e.sessions.Get(sessionID)
+	if sessFound && ownerID != "" && sess.OwnerID != "" && sess.OwnerID != ownerID {
+		return nil, ErrSessionForbidden
+	}
+	if e.logs != nil {
+		logEntry, ok, err := e.logs.GetForOwner(ownerID, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if ok && logEntry != nil {
+			return logEntry, nil
+		}
+	}
+	if sessFound && sess != nil {
+		return BuildFallbackSessionLog(sess), nil
+	}
+	return nil, ErrSessionNotFound
+}
+
+// SaveSessionLog 将指定会话日志渲染为 Markdown 并原子写入服务端固定目录 {configDir}/session-logs/。
+func (e *Engine) SaveSessionLog(ownerID, sessionID string) (*SavedSessionLogInfo, error) {
+	if strings.TrimSpace(e.exportDir) == "" {
+		return nil, ErrLogExportUnavailable
+	}
+	slog, err := e.GetSessionLog(ownerID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	md, _ := RenderSessionLogMarkdown(slog, DefaultMaxSessionLogBytes)
+	if err := os.MkdirAll(e.exportDir, 0o700); err != nil {
+		return nil, fmt.Errorf("failed to prepare session-logs directory")
+	}
+
+	base := fmt.Sprintf("session-%s-%s", time.Now().Format("20060102-150405"), shortAlphaNumID(sessionID, 8))
+	fileName := base + ".md"
+	fullPath := filepath.Join(e.exportDir, fileName)
+	for idx := 2; idx <= 99; idx++ {
+		if _, statErr := os.Stat(fullPath); os.IsNotExist(statErr) {
+			break
+		}
+		fileName = fmt.Sprintf("%s-%d.md", base, idx)
+		fullPath = filepath.Join(e.exportDir, fileName)
+	}
+	if err := writeExportFileAtomic(fullPath, []byte(md), 0o600); err != nil {
+		return nil, fmt.Errorf("failed to write session log file")
+	}
+	return &SavedSessionLogInfo{
+		FileName:     fileName,
+		RelativePath: SessionLogsDirName + "/" + fileName,
+		Bytes:        len(md),
+		Partial:      slog.Partial,
+	}, nil
+}
+
+// writeExportFileAtomic 专用于一次性导出文件（如 session-logs/*.md）：
+// 任意步骤失败或 Windows 重命名回退时均彻底清理临时文件，不在导出目录遗留无主 .tmp。
+func writeExportFileAtomic(destPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(destPath)
+	f, err := os.CreateTemp(dir, ".session-log-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleaned := false
+	cleanup := func() {
+		if !cleaned {
+			cleaned = true
+			_ = os.Remove(tmpPath)
+		}
+	}
+	defer cleanup()
+
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		// Windows 目标文件短暂被占用等场景下，回退直接写盘并确保删除临时文件。
+		cleanup()
+		return os.WriteFile(destPath, data, perm)
+	}
+	cleaned = true
+	return nil
+}
+
+// CreateAnalysisSession 基于源会话的完整日志创建一个新的诊断分析会话（不触发任何 LLM 调用）。
+func (e *Engine) CreateAnalysisSession(ownerID, sourceSessionID, targetModel string) (*Session, error) {
+	srcLog, err := e.GetSessionLog(ownerID, sourceSessionID)
+	if err != nil {
+		return nil, err
+	}
+	fullMD, _ := RenderSessionLogMarkdown(srcLog, DefaultMaxSessionLogBytes)
+	attachedMD, truncated := RenderSessionLogMarkdown(srcLog, DefaultMaxAttachedLogBytes)
+
+	sourceTitle := ""
+	sourceModel := ""
+	sourcePolicy := ""
+	if srcSess, ok := e.sessions.Get(sourceSessionID); ok && srcSess != nil {
+		sourceTitle = SessionDisplayFirstMessage(srcSess)
+		sourceModel = srcSess.Model
+		sourcePolicy = srcSess.Policy
+	}
+	if sourceModel == "" && len(srcLog.Runs) > 0 {
+		sourceModel = srcLog.Runs[len(srcLog.Runs)-1].Model
+	}
+	if sourceTitle == "" && len(srcLog.Runs) > 0 {
+		clean := strings.Join(strings.Fields(srcLog.Runs[0].UserMessage), " ")
+		runes := []rune(clean)
+		if len(runes) > maxFirstMessageRunes {
+			sourceTitle = string(runes[:maxFirstMessageRunes]) + "…"
+		} else {
+			sourceTitle = clean
+		}
+	}
+	if sourceTitle == "" {
+		sourceTitle = sourceSessionID
+	}
+
+	totalSteps := 0
+	totalToolCalls := 0
+	for _, r := range srcLog.Runs {
+		totalSteps += len(r.Steps)
+		for _, st := range r.Steps {
+			totalToolCalls += len(st.ToolCalls)
+		}
+	}
+
+	newSess := e.sessions.GetOrCreate("")
+	newSess.OwnerID = ownerID
+	newSess.Model = strings.TrimSpace(targetModel)
+	newSess.Strategy = e.strategy.Name()
+	// 安全护栏 1：挂载不可信历史日志的分析会话强制使用 tiered（若 Harness 只读或源会话为 read-only 则保持 read-only），绝不默认 auto。
+	if (e.reg != nil && e.reg.HarnessReadOnly()) || sourcePolicy == PolicyReadOnly {
+		newSess.Policy = PolicyReadOnly
+	} else {
+		newSess.Policy = PolicyTiered
+	}
+	// 安全护栏 2：强制关闭 AdvancedMode。
+	newSess.AdvancedMode = false
+	newSess.Title = fmt.Sprintf("[Analyze #%s] %s", shortAlphaNumID(sourceSessionID, 6), sourceTitle)
+	newSess.AttachedContext = &AttachedSessionLog{
+		SourceSessionID: sourceSessionID,
+		SourceModel:     sourceModel,
+		SourceTitle:     sourceTitle,
+		AttachedAt:      time.Now(),
+		Partial:         srcLog.Partial,
+		TotalRuns:       len(srcLog.Runs),
+		TotalSteps:      totalSteps,
+		TotalToolCalls:  totalToolCalls,
+		OriginalBytes:   len(fullMD),
+		Truncated:       truncated,
+		Content:         attachedMD,
+	}
+	e.sessions.Save(newSess)
+	return newSess, nil
+}
 
 // OwnsMedia 严格核实 mediaID 是否被属于 ownerID 的某条活跃会话消息引用。
 func (e *Engine) OwnsMedia(ownerID, mediaID string) bool {
@@ -227,10 +431,6 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	if strings.TrimSpace(req.Strategy) != "" {
 		strategy = ResolveExposureStrategy(req.Strategy)
 	}
-	policy := e.policy
-	if strings.TrimSpace(req.Policy) != "" {
-		policy = ResolvePolicyEngine(req.Policy)
-	}
 	maxSteps := e.maxSteps
 	if req.MaxSteps > 0 {
 		maxSteps = req.MaxSteps
@@ -243,6 +443,26 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	// 防跨 owner 劫持已有会话：已绑定 OwnerID 的会话只允许同一 owner 续写。
 	if sess.OwnerID != "" && req.OwnerID != "" && sess.OwnerID != req.OwnerID {
 		return nil, ErrSessionForbidden
+	}
+
+	policy := e.policy
+	if strings.TrimSpace(req.Policy) != "" {
+		policy = ResolvePolicyEngine(req.Policy)
+	} else if strings.TrimSpace(sess.Policy) != "" {
+		policy = ResolvePolicyEngine(sess.Policy)
+	}
+	// 分析会话（挂载不可信历史日志）执行期强制安全护栏：
+	// 1. 若会话为 read-only 或 Harness 只读，锁死为 PolicyReadOnly，禁止任何显式/隐式提权；
+	// 2. 禁止 PolicyAuto（强制回落为 PolicyTiered）；
+	// 3. 强制关闭 AdvancedMode。
+	if sess.AttachedContext != nil {
+		if (e.reg != nil && e.reg.HarnessReadOnly()) || sess.Policy == PolicyReadOnly {
+			policy = ResolvePolicyEngine(PolicyReadOnly)
+		} else if policy.Name() == PolicyAuto {
+			policy = ResolvePolicyEngine(PolicyTiered)
+		}
+		req.AdvancedMode = false
+		sess.AdvancedMode = false
 	}
 	runID := newRandomID("run")
 
@@ -309,13 +529,44 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 
 	startedAt := time.Now()
 	summary := &RunSummary{
-		RunID:     runID,
-		SessionID: sess.ID,
-		Model:     req.Model,
-		Strategy:  strategy.Name(),
-		Policy:    policy.Name(),
-		Status:    "completed",
-		StartedAt: startedAt,
+		RunID:        runID,
+		SessionID:    sess.ID,
+		Model:        req.Model,
+		Strategy:     strategy.Name(),
+		Policy:       policy.Name(),
+		AdvancedMode: req.AdvancedMode,
+		Status:       "completed",
+		StartedAt:    startedAt,
+	}
+
+	effectiveOwner := sess.OwnerID
+	if effectiveOwner == "" {
+		effectiveOwner = req.OwnerID
+	}
+	if e.logs != nil {
+		e.logs.RecordRunStart(sess.ID, effectiveOwner, RunLogEntry{
+			RunID:           runID,
+			Model:           req.Model,
+			Strategy:        strategy.Name(),
+			Policy:          policy.Name(),
+			AdvancedMode:    req.AdvancedMode,
+			UserMessage:     req.Message,
+			AttachmentCount: len(attachments),
+			StartedAt:       startedAt,
+			Status:          "running",
+		})
+	}
+	logEndRecorded := false
+	recordRunEnd := func() {
+		if logEndRecorded || e.logs == nil {
+			return
+		}
+		logEndRecorded = true
+		endAt := summary.EndedAt
+		if endAt.IsZero() {
+			endAt = time.Now()
+		}
+		e.logs.RecordRunEnd(sess.ID, runID, summary.Status, summary.Error, endAt)
 	}
 
 	hooks := e.hooksSnapshot()
@@ -334,6 +585,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			summary.Error = redactedErr
 			summary.EndedAt = time.Now()
 			summary.DurationMs = summary.EndedAt.Sub(startedAt).Milliseconds()
+			recordRunEnd()
 			safeEmit(Event{Type: EventError, Data: map[string]any{"message": redactedErr}})
 			return summary, err
 		}
@@ -342,6 +594,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		summary.EndedAt = time.Now()
 		summary.DurationMs = summary.EndedAt.Sub(startedAt).Milliseconds()
 		summary.ActiveDomains = sortedDomains(sess.ActiveDomains)
+		recordRunEnd()
 		for _, h := range hooks {
 			h.AfterTurn(context.Background(), summary)
 		}
@@ -385,6 +638,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		})
 	}
 
+	lastSysPromptHash := ""
 	for step := 1; step <= maxSteps; step++ {
 		if runCtx.Err() != nil {
 			summary.Status = "canceled"
@@ -404,12 +658,33 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		})
 		tools := strategy.BuildTools(runCtx, e.reg, sess.ActiveDomains)
 
+		activeDomains := sortedDomains(sess.ActiveDomains)
+		exposedToolNames := make([]string, len(tools))
+		for i, t := range tools {
+			exposedToolNames[i] = t.Function.Name
+		}
+		sysHash := hashSystemPrompt(sysPrompt)
+		stepStart := time.Now()
+		stepLog := StepLogEntry{
+			Step:             step,
+			StartedAt:        stepStart,
+			ActiveDomains:    activeDomains,
+			ExposedTools:     exposedToolNames,
+			SystemPromptHash: sysHash,
+		}
+		if sysHash != "" && sysHash == lastSysPromptHash {
+			stepLog.PromptUnchanged = true
+		} else {
+			stepLog.SystemPrompt = sysPrompt
+			lastSysPromptHash = sysHash
+		}
+
 		safeEmit(Event{
 			Type: EventStepStart,
 			Step: step,
 			Data: map[string]any{
 				"exposedTools":  len(tools),
-				"activeDomains": sortedDomains(sess.ActiveDomains),
+				"activeDomains": activeDomains,
 			},
 		})
 
@@ -419,12 +694,25 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 		msgs = append(msgs, sess.Messages...)
 
+		var firstDeltaOnce sync.Once
+		var ttftMs int64
+		sawDelta := false
 		resp, err := e.llm.StreamChat(runCtx, LLMChatRequest{
 			Model:    req.Model,
 			Messages: msgs,
 			Tools:    tools,
 			Stream:   true,
 		}, func(d LLMStreamDelta) {
+			if d.ThinkingDelta != "" || d.TextDelta != "" {
+				firstDeltaOnce.Do(func() {
+					t := time.Since(stepStart).Milliseconds()
+					if t < 0 {
+						t = 0
+					}
+					ttftMs = t
+					sawDelta = true
+				})
+			}
 			if d.ThinkingDelta != "" {
 				safeEmit(Event{Type: EventThinkingDelta, Step: step, Data: map[string]any{"delta": d.ThinkingDelta}})
 			}
@@ -432,8 +720,22 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				safeEmit(Event{Type: EventTextDelta, Step: step, Data: map[string]any{"delta": d.TextDelta}})
 			}
 		})
+		stepDurMs := time.Since(stepStart).Milliseconds()
+		if stepDurMs < 0 {
+			stepDurMs = 0
+		}
+		stepLog.DurationMs = stepDurMs
+		if sawDelta {
+			stepLog.TTFTMs = ttftMs
+		} else {
+			stepLog.TTFTMs = stepDurMs
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) || runCtx.Err() != nil {
+				stepLog.Error = "run canceled"
+				if e.logs != nil {
+					e.logs.RecordStep(sess.ID, runID, stepLog)
+				}
 				summary.Status = "canceled"
 				summary.Error = "run canceled"
 				safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
@@ -445,12 +747,23 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				e.sessions.Save(sess)
 			}
 			redactedErr := logredact.RedactText(err.Error())
+			stepLog.Error = redactedErr
+			if e.logs != nil {
+				e.logs.RecordStep(sess.ID, runID, stepLog)
+			}
 			summary.Status = "error"
 			summary.Error = redactedErr
 			safeEmit(Event{Type: EventError, Step: step, Data: map[string]any{"message": redactedErr}})
 			safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
 			return summary, err
 		}
+
+		stepLog.RequestID = resp.RequestID
+		stepLog.Provider = resp.Provider
+		stepLog.KeyName = resp.KeyName
+		stepLog.FinishReason = resp.FinishReason
+		stepLog.Reasoning = resp.Reasoning
+		stepLog.AssistantText = resp.Content
 
 		if resp.RequestID != "" {
 			summary.RequestID = resp.RequestID
@@ -474,6 +787,9 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 
 		// If the model produced no tool calls, this turn is complete.
 		if len(resp.ToolCalls) == 0 {
+			if e.logs != nil {
+				e.logs.RecordStep(sess.ID, runID, stepLog)
+			}
 			summary.FinalContent = resp.Content
 			summary.FinalReason = resp.Reasoning
 			summary.Status = "completed"
@@ -485,6 +801,9 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		// transitions are clear, deterministic, and easy to inspect.
 		for _, call := range resp.ToolCalls {
 			if runCtx.Err() != nil {
+				if e.logs != nil {
+					e.logs.RecordStep(sess.ID, runID, stepLog)
+				}
 				summary.Status = "canceled"
 				summary.Error = "run canceled"
 				safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
@@ -492,7 +811,8 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			}
 			summary.ToolCalls++
 			args := parseToolArgs(call.Function.Arguments)
-			res := e.dispatchToolCall(runCtx, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
+			res, tcLog := e.dispatchToolCall(runCtx, sess, runID, step, call.ID, call.Function.Name, args, policy, hooks, safeEmit)
+			stepLog.ToolCalls = append(stepLog.ToolCalls, tcLog)
 
 			toolJSON, _ := json.Marshal(sanitizeToolResultForStorage(res))
 			sess.Messages = append(sess.Messages, LLMMessage{
@@ -502,6 +822,9 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				Content:    string(toolJSON),
 			})
 			e.sessions.Save(sess)
+		}
+		if e.logs != nil {
+			e.logs.RecordStep(sess.ID, runID, stepLog)
 		}
 	}
 
@@ -538,7 +861,7 @@ func (e *Engine) dispatchToolCall(
 	policy PolicyEngine,
 	hooks []Hook,
 	emit func(Event),
-) ToolResult {
+) (ToolResult, ToolCallLogEntry) {
 	switch name {
 	case MetaToolDiscover:
 		return e.execMetaDiscover(ctx, sess, step, callID, args, emit)
@@ -564,19 +887,35 @@ func (e *Engine) dispatchToolCall(
 				Type: EventToolCallResult, Step: step,
 				Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": sanitizeToolResultForStorage(res)},
 			})
-			return res
+			rawJSON, _ := json.Marshal(res)
+			return res, ToolCallLogEntry{
+				CallID:         callID,
+				Name:           name,
+				Domain:         "meta",
+				Risk:           RiskRead,
+				EffectiveRisk:  RiskRead,
+				Arguments:      sanitizeLogArgs(args),
+				OK:             false,
+				RawResultBytes: len(rawJSON),
+				ResultPreview:  buildToolResultPreview(res),
+				Error:          sanitizeToolErrorForLog(res.Error),
+			}
 		}
 		// Prevent recursive meta-invoke loops.
 		if targetName == MetaToolInvoke || targetName == MetaToolDiscover || targetName == MetaToolResource {
-			return e.dispatchToolCall(ctx, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+			res, tcLog := e.dispatchToolCall(ctx, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+			tcLog.ViaMetaInvoke = true
+			return res, tcLog
 		}
-		return e.executeRegisteredTool(ctx, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+		res, tcLog := e.executeRegisteredTool(ctx, sess, runID, step, callID, targetName, targetArgs, policy, hooks, emit)
+		tcLog.ViaMetaInvoke = true
+		return res, tcLog
 	default:
 		return e.executeRegisteredTool(ctx, sess, runID, step, callID, name, args, policy, hooks, emit)
 	}
 }
 
-func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, callID string, args map[string]any, emit func(Event)) ToolResult {
+func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, callID string, args map[string]any, emit func(Event)) (ToolResult, ToolCallLogEntry) {
 	start := time.Now()
 	domain, _ := args["domain"].(string)
 	query, _ := args["query"].(string)
@@ -632,6 +971,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 			"inputSchema": m.InputSchema,
 		})
 	}
+	dur := time.Since(start).Milliseconds()
 	res := ToolResult{
 		OK: true,
 		Data: map[string]any{
@@ -640,7 +980,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 			"activeDomains": sortedDomains(sess.ActiveDomains),
 			"tools":         items,
 		},
-		Metadata: map[string]any{"durationMs": time.Since(start).Milliseconds()},
+		Metadata: map[string]any{"durationMs": dur},
 	}
 	emit(Event{
 		Type: EventToolCallResult,
@@ -649,14 +989,26 @@ func (e *Engine) execMetaDiscover(ctx context.Context, sess *Session, step int, 
 			"callId":     callID,
 			"name":       MetaToolDiscover,
 			"ok":         true,
-			"durationMs": time.Since(start).Milliseconds(),
+			"durationMs": dur,
 			"result":     sanitizeToolResultForStorage(res),
 		},
 	})
-	return res
+	rawJSON, _ := json.Marshal(res)
+	return res, ToolCallLogEntry{
+		CallID:         callID,
+		Name:           MetaToolDiscover,
+		Domain:         "meta",
+		Risk:           RiskRead,
+		EffectiveRisk:  RiskRead,
+		Arguments:      sanitizeLogArgs(args),
+		OK:             true,
+		RawResultBytes: len(rawJSON),
+		DurationMs:     dur,
+		ResultPreview:  buildToolResultPreview(res),
+	}
 }
 
-func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID string, args map[string]any, emit func(Event)) ToolResult {
+func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID string, args map[string]any, emit func(Event)) (ToolResult, ToolCallLogEntry) {
 	start := time.Now()
 	uri, _ := args["uri"].(string)
 	uri = strings.TrimSpace(uri)
@@ -704,7 +1056,20 @@ func (e *Engine) execMetaReadResource(ctx context.Context, step int, callID stri
 			"result":     sanitizeToolResultForStorage(res),
 		},
 	})
-	return res
+	rawJSON, _ := json.Marshal(res)
+	return res, ToolCallLogEntry{
+		CallID:         callID,
+		Name:           MetaToolResource,
+		Domain:         "meta",
+		Risk:           RiskRead,
+		EffectiveRisk:  RiskRead,
+		Arguments:      sanitizeLogArgs(args),
+		OK:             res.OK,
+		RawResultBytes: len(rawJSON),
+		DurationMs:     dur,
+		ResultPreview:  buildToolResultPreview(res),
+		Error:          sanitizeToolErrorForLog(res.Error),
+	}
 }
 
 func (e *Engine) executeRegisteredTool(
@@ -718,7 +1083,7 @@ func (e *Engine) executeRegisteredTool(
 	policy PolicyEngine,
 	hooks []Hook,
 	emit func(Event),
-) ToolResult {
+) (ToolResult, ToolCallLogEntry) {
 	spec, _, found := e.reg.LookupTool(ctx, name)
 	domain := spec.Domain
 	risk := spec.Risk
@@ -728,6 +1093,14 @@ func (e *Engine) executeRegisteredTool(
 	}
 
 	safeArgs := sanitizeArgsMap(args)
+	tcLog := ToolCallLogEntry{
+		CallID:        callID,
+		Name:          name,
+		Domain:        domain,
+		Risk:          risk,
+		EffectiveRisk: risk,
+		Arguments:     sanitizeLogArgs(args),
+	}
 	emit(Event{
 		Type: EventToolCallStart,
 		Step: step,
@@ -753,7 +1126,12 @@ func (e *Engine) executeRegisteredTool(
 			Step: step,
 			Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": sanitizeToolResultForStorage(res)},
 		})
-		return res
+		rawJSON, _ := json.Marshal(res)
+		tcLog.OK = false
+		tcLog.RawResultBytes = len(rawJSON)
+		tcLog.ResultPreview = buildToolResultPreview(res)
+		tcLog.Error = sanitizeToolErrorForLog(res.Error)
+		return res, tcLog
 	}
 
 	callCtx := &ToolCallContext{
@@ -769,6 +1147,8 @@ func (e *Engine) executeRegisteredTool(
 	// 1. Policy evaluation & interactive approval gate.
 	execCtx := ctx
 	decision := policy.Evaluate(ctx, spec, args)
+	tcLog.PolicyAction = decision.Action
+	tcLog.PolicyReason = decision.Reason
 	switch decision.Action {
 	case PolicyDeny:
 		res := ToolResult{
@@ -784,10 +1164,18 @@ func (e *Engine) executeRegisteredTool(
 			Step: step,
 			Data: map[string]any{"callId": callID, "name": name, "ok": false, "rejected": true, "result": sanitizeToolResultForStorage(res)},
 		})
-		return res
+		rawJSON, _ := json.Marshal(res)
+		tcLog.OK = false
+		tcLog.Rejected = true
+		tcLog.Truncated = res.Truncated
+		tcLog.RawResultBytes = len(rawJSON)
+		tcLog.ResultPreview = buildToolResultPreview(res)
+		tcLog.Error = sanitizeToolErrorForLog(res.Error)
+		return res, tcLog
 
 	case PolicyRequireApproval:
 		registeredApprovalID := ""
+		approvalStart := time.Now()
 		aprDec, waitErr := e.approvals.Wait(ctx, ApprovalRequest{
 			RunID:     runID,
 			CallID:    callID,
@@ -815,6 +1203,16 @@ func (e *Engine) executeRegisteredTool(
 				},
 			})
 		})
+		approvalWaitMs := time.Since(approvalStart).Milliseconds()
+		if approvalWaitMs < 0 {
+			approvalWaitMs = 0
+		}
+		approvedVal := aprDec.Approved && waitErr == nil
+		tcLog.ApprovalID = registeredApprovalID
+		tcLog.ApprovalApproved = &approvedVal
+		tcLog.ApprovalTimedOut = aprDec.TimedOut
+		tcLog.ApprovalWaitMs = approvalWaitMs
+		tcLog.ApprovalReason = aprDec.Reason
 		emit(Event{
 			Type: EventApprovalResolved,
 			Step: step,
@@ -836,6 +1234,7 @@ func (e *Engine) executeRegisteredTool(
 					reason = "rejected by user"
 				}
 			}
+			tcLog.ApprovalReason = reason
 			res := ToolResult{
 				OK:       false,
 				Rejected: true,
@@ -850,7 +1249,14 @@ func (e *Engine) executeRegisteredTool(
 				Step: step,
 				Data: map[string]any{"callId": callID, "name": name, "ok": false, "rejected": true, "result": safeRes},
 			})
-			return res
+			rawJSON, _ := json.Marshal(res)
+			tcLog.OK = false
+			tcLog.Rejected = true
+			tcLog.Truncated = res.Truncated
+			tcLog.RawResultBytes = len(rawJSON)
+			tcLog.ResultPreview = buildToolResultPreview(res)
+			tcLog.Error = sanitizeToolErrorForLog(res.Error)
+			return res, tcLog
 		}
 		// Assistant 自身已完成用户审批并决定执行工具：为调入 Harness 后端的上下文
 		// 注入进程内绕过标记，避免再次弹出第二道 Harness 审批窗或报 APPROVAL_NO_UI_CLIENT。
@@ -873,12 +1279,19 @@ func (e *Engine) executeRegisteredTool(
 				Step: step,
 				Data: map[string]any{"callId": callID, "name": name, "ok": false, "result": safeRes},
 			})
-			return res
+			rawJSON, _ := json.Marshal(res)
+			tcLog.OK = false
+			tcLog.RawResultBytes = len(rawJSON)
+			tcLog.ResultPreview = buildToolResultPreview(res)
+			tcLog.Error = sanitizeToolErrorForLog(res.Error)
+			return res, tcLog
 		}
 	}
 
 	// 3. Execute tool via Registry.
 	res := e.reg.Execute(execCtx, name, args)
+	rawJSON, _ := json.Marshal(res)
+	rawResultBytes := len(rawJSON)
 
 	// 4. AfterToolCall hooks (e.g. ResultBudgetHook, AuditLogHook).
 	for _, h := range hooks {
@@ -904,7 +1317,14 @@ func (e *Engine) executeRegisteredTool(
 			"result":     sanitizeToolResultForStorage(res),
 		},
 	})
-	return res
+	tcLog.OK = res.OK
+	tcLog.Rejected = res.Rejected
+	tcLog.Truncated = res.Truncated
+	tcLog.RawResultBytes = rawResultBytes
+	tcLog.DurationMs = durMs
+	tcLog.ResultPreview = buildToolResultPreview(res)
+	tcLog.Error = sanitizeToolErrorForLog(res.Error)
+	return res, tcLog
 }
 
 func parseToolArgs(raw string) map[string]any {

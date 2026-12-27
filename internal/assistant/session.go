@@ -25,28 +25,35 @@ const DefaultMaxSessionMessages = 120
 // Session holds the conversation state and activated capability domains for
 // one intelligent assistant conversation.
 type Session struct {
-	ID            string          `json:"id"`
-	OwnerID       string          `json:"ownerId,omitempty"`
-	Model         string          `json:"model,omitempty"`
-	Strategy      string          `json:"strategy,omitempty"`
-	Policy        string          `json:"policy,omitempty"`
-	ActiveDomains map[string]bool `json:"-"`
-	Messages      []LLMMessage    `json:"messages"`
-	CreatedAt     time.Time       `json:"createdAt"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
+	ID              string              `json:"id"`
+	OwnerID         string              `json:"ownerId,omitempty"`
+	Title           string              `json:"title,omitempty"`
+	Model           string              `json:"model,omitempty"`
+	Strategy        string              `json:"strategy,omitempty"`
+	Policy          string              `json:"policy,omitempty"`
+	AdvancedMode    bool                `json:"advancedMode,omitempty"`
+	ActiveDomains   map[string]bool     `json:"-"`
+	Messages        []LLMMessage        `json:"messages"`
+	AttachedContext *AttachedSessionLog `json:"attachedContext,omitempty"`
+	CreatedAt       time.Time           `json:"createdAt"`
+	UpdatedAt       time.Time           `json:"updatedAt"`
 }
 
 // SessionSummary is a lightweight listing view of a Session.
 type SessionSummary struct {
-	ID            string    `json:"id"`
-	Model         string    `json:"model,omitempty"`
-	Strategy      string    `json:"strategy,omitempty"`
-	Policy        string    `json:"policy,omitempty"`
-	FirstMessage  string    `json:"firstMessage,omitempty"`
-	MessageCount  int       `json:"messageCount"`
-	ActiveDomains []string  `json:"activeDomains,omitempty"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID               string    `json:"id"`
+	Title            string    `json:"title,omitempty"`
+	Model            string    `json:"model,omitempty"`
+	Strategy         string    `json:"strategy,omitempty"`
+	Policy           string    `json:"policy,omitempty"`
+	AdvancedMode     bool      `json:"advancedMode,omitempty"`
+	HasFullLog       bool      `json:"hasFullLog,omitempty"`
+	AttachedSourceID string    `json:"attachedSourceId,omitempty"`
+	FirstMessage     string    `json:"firstMessage,omitempty"`
+	MessageCount     int       `json:"messageCount"`
+	ActiveDomains    []string  `json:"activeDomains,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 const maxFirstMessageRunes = 60
@@ -139,7 +146,19 @@ func fromStoredMessages(msgs []StoredMessage) []LLMMessage {
 // SessionDetail is a full read-only snapshot of a Session.
 type SessionDetail struct {
 	SessionSummary
-	Messages []StoredMessage `json:"messages"`
+	AttachedContext *AttachedSessionLog `json:"attachedContext,omitempty"`
+	Messages        []StoredMessage     `json:"messages"`
+}
+
+// SessionDisplayFirstMessage 返回会话列表/详情展示用的首条摘要，空消息的分析会话回退为 Title。
+func SessionDisplayFirstMessage(sess *Session) string {
+	if sess == nil {
+		return ""
+	}
+	if first := extractFirstMessage(sess.Messages); first != "" {
+		return first
+	}
+	return strings.TrimSpace(sess.Title)
 }
 
 // MediaSessionInspector 提供活跃会话媒体引用查询与防跨 owner IDOR 校验接口。
@@ -166,10 +185,11 @@ type SessionStore interface {
 
 // MemorySessionStore stores sessions in memory with bounded LRU capacity.
 type MemorySessionStore struct {
-	mu       sync.RWMutex
-	maxSize  int
-	sessions map[string]*Session
-	media    *MediaStore
+	mu        sync.RWMutex
+	maxSize   int
+	sessions  map[string]*Session
+	media     *MediaStore
+	evictHook func(evictedIDs []string)
 }
 
 // NewMemorySessionStore creates an in-memory SessionStore.
@@ -193,20 +213,30 @@ func (s *MemorySessionStore) SetMediaStore(ms *MediaStore) {
 	}
 }
 
+// SetEvictHook 注册 LRU 淘汰回调；回调严格在释放互斥锁之后执行。
+func (s *MemorySessionStore) SetEvictHook(fn func(evictedIDs []string)) {
+	s.mu.Lock()
+	s.evictHook = fn
+	s.mu.Unlock()
+}
+
 func cloneSession(s *Session) *Session {
 	if s == nil {
 		return nil
 	}
 	cp := &Session{
-		ID:            s.ID,
-		OwnerID:       s.OwnerID,
-		Model:         s.Model,
-		Strategy:      s.Strategy,
-		Policy:        s.Policy,
-		ActiveDomains: make(map[string]bool, len(s.ActiveDomains)),
-		Messages:      make([]LLMMessage, len(s.Messages)),
-		CreatedAt:     s.CreatedAt,
-		UpdatedAt:     s.UpdatedAt,
+		ID:              s.ID,
+		OwnerID:         s.OwnerID,
+		Title:           s.Title,
+		Model:           s.Model,
+		Strategy:        s.Strategy,
+		Policy:          s.Policy,
+		AdvancedMode:    s.AdvancedMode,
+		ActiveDomains:   make(map[string]bool, len(s.ActiveDomains)),
+		Messages:        make([]LLMMessage, len(s.Messages)),
+		AttachedContext: cloneAttachedSessionLog(s.AttachedContext),
+		CreatedAt:       s.CreatedAt,
+		UpdatedAt:       s.UpdatedAt,
 	}
 	for k, v := range s.ActiveDomains {
 		cp.ActiveDomains[k] = v
@@ -283,6 +313,11 @@ func sortedDomains(m map[string]bool) []string {
 
 // GetOrCreate fetches an existing session by ID or initializes a new one.
 func (s *MemorySessionStore) GetOrCreate(id string) *Session {
+	sess, _ := s.getOrCreateWithEvicted(id, true)
+	return sess
+}
+
+func (s *MemorySessionStore) getOrCreateWithEvicted(id string, runHook bool) (*Session, []string) {
 	s.mu.Lock()
 	if id == "" {
 		id = newRandomID("sess")
@@ -290,7 +325,7 @@ func (s *MemorySessionStore) GetOrCreate(id string) *Session {
 	if existing, ok := s.sessions[id]; ok {
 		cp := cloneSession(existing)
 		s.mu.Unlock()
-		return cp
+		return cp, nil
 	}
 	now := time.Now()
 	sess := &Session{
@@ -299,17 +334,24 @@ func (s *MemorySessionStore) GetOrCreate(id string) *Session {
 		CreatedAt:     now,
 		UpdatedAt:     now,
 	}
-	evicted := s.evictIfFullLocked()
+	evictedIDs := s.evictIfFullLocked()
 	s.sessions[id] = cloneSession(sess)
 	var ms *MediaStore
-	if evicted && s.media != nil {
+	if len(evictedIDs) > 0 && s.media != nil {
 		ms = s.media
+	}
+	var hook func([]string)
+	if runHook && len(evictedIDs) > 0 {
+		hook = s.evictHook
 	}
 	s.mu.Unlock()
 	if ms != nil {
 		ms.GCOrphans(s.ReferencedMediaIDs)
 	}
-	return sess
+	if hook != nil {
+		hook(evictedIDs)
+	}
+	return sess, evictedIDs
 }
 
 // Get returns a defensive copy of the session with the given ID.
@@ -325,8 +367,12 @@ func (s *MemorySessionStore) Get(id string) (*Session, bool) {
 
 // Save stores an updated session snapshot, enforcing message history bounds.
 func (s *MemorySessionStore) Save(sess *Session) {
+	_ = s.saveWithEvicted(sess, true)
+}
+
+func (s *MemorySessionStore) saveWithEvicted(sess *Session, runHook bool) []string {
 	if sess == nil || sess.ID == "" {
-		return
+		return nil
 	}
 	s.mu.Lock()
 	cp := cloneSession(sess)
@@ -346,19 +392,27 @@ func (s *MemorySessionStore) Save(sess *Session) {
 		}
 		trimmed = true
 	}
-	evicted := false
+	var evictedIDs []string
 	if _, exists := s.sessions[cp.ID]; !exists {
-		evicted = s.evictIfFullLocked()
+		evictedIDs = s.evictIfFullLocked()
 	}
 	s.sessions[cp.ID] = cp
 	var ms *MediaStore
-	if (trimmed || evicted) && s.media != nil {
+	if (trimmed || len(evictedIDs) > 0) && s.media != nil {
 		ms = s.media
+	}
+	var hook func([]string)
+	if runHook && len(evictedIDs) > 0 {
+		hook = s.evictHook
 	}
 	s.mu.Unlock()
 	if ms != nil {
 		ms.GCOrphans(s.ReferencedMediaIDs)
 	}
+	if hook != nil {
+		hook(evictedIDs)
+	}
+	return evictedIDs
 }
 
 // Delete removes a session by ID.
@@ -391,16 +445,23 @@ func (s *MemorySessionStore) ListByOwner(ownerID string) []SessionSummary {
 		if ownerID != "" && sess.OwnerID != "" && sess.OwnerID != ownerID {
 			continue
 		}
+		attachedSourceID := ""
+		if sess.AttachedContext != nil {
+			attachedSourceID = sess.AttachedContext.SourceSessionID
+		}
 		out = append(out, SessionSummary{
-			ID:            sess.ID,
-			Model:         sess.Model,
-			Strategy:      sess.Strategy,
-			Policy:        sess.Policy,
-			FirstMessage:  extractFirstMessage(sess.Messages),
-			MessageCount:  len(sess.Messages),
-			ActiveDomains: sortedDomains(sess.ActiveDomains),
-			CreatedAt:     sess.CreatedAt,
-			UpdatedAt:     sess.UpdatedAt,
+			ID:               sess.ID,
+			Title:            sess.Title,
+			Model:            sess.Model,
+			Strategy:         sess.Strategy,
+			Policy:           sess.Policy,
+			AdvancedMode:     sess.AdvancedMode,
+			AttachedSourceID: attachedSourceID,
+			FirstMessage:     SessionDisplayFirstMessage(sess),
+			MessageCount:     len(sess.Messages),
+			ActiveDomains:    sortedDomains(sess.ActiveDomains),
+			CreatedAt:        sess.CreatedAt,
+			UpdatedAt:        sess.UpdatedAt,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -409,8 +470,8 @@ func (s *MemorySessionStore) ListByOwner(ownerID string) []SessionSummary {
 	return out
 }
 
-func (s *MemorySessionStore) evictIfFullLocked() bool {
-	evicted := false
+func (s *MemorySessionStore) evictIfFullLocked() []string {
+	var evictedIDs []string
 	for len(s.sessions) >= s.maxSize {
 		var oldestID string
 		var oldest time.Time
@@ -424,22 +485,25 @@ func (s *MemorySessionStore) evictIfFullLocked() bool {
 			break
 		}
 		delete(s.sessions, oldestID)
-		evicted = true
+		evictedIDs = append(evictedIDs, oldestID)
 	}
-	return evicted
+	return evictedIDs
 }
 
-// persistedSessionRecord 是落盘 JSON 的单条会话结构（含 ActiveDomains 与完整 StoredMessage 以支持跨重启恢复附件与推理）。
+// persistedSessionRecord 是落盘 JSON 的单条会话结构（含 ActiveDomains、AttachedContext 与完整 StoredMessage）。
 type persistedSessionRecord struct {
-	ID            string          `json:"id"`
-	OwnerID       string          `json:"ownerId,omitempty"`
-	Model         string          `json:"model,omitempty"`
-	Strategy      string          `json:"strategy,omitempty"`
-	Policy        string          `json:"policy,omitempty"`
-	ActiveDomains []string        `json:"activeDomains,omitempty"`
-	Messages      []StoredMessage `json:"messages"`
-	CreatedAt     time.Time       `json:"createdAt"`
-	UpdatedAt     time.Time       `json:"updatedAt"`
+	ID              string              `json:"id"`
+	OwnerID         string              `json:"ownerId,omitempty"`
+	Title           string              `json:"title,omitempty"`
+	Model           string              `json:"model,omitempty"`
+	Strategy        string              `json:"strategy,omitempty"`
+	Policy          string              `json:"policy,omitempty"`
+	AdvancedMode    bool                `json:"advancedMode,omitempty"`
+	ActiveDomains   []string            `json:"activeDomains,omitempty"`
+	Messages        []StoredMessage     `json:"messages"`
+	AttachedContext *AttachedSessionLog `json:"attachedContext,omitempty"`
+	CreatedAt       time.Time           `json:"createdAt"`
+	UpdatedAt       time.Time           `json:"updatedAt"`
 }
 
 type persistedSessionsFile struct {
@@ -450,12 +514,13 @@ type persistedSessionsFile struct {
 // FileSessionStore 基于原子写 JSON 文件持久化 Assistant 会话历史，
 // 保留最近 maxSize（默认 64）个会话、每会话最多 120 条消息。
 type FileSessionStore struct {
-	mu      sync.RWMutex
-	path    string
-	logger  *console.Logger
-	mem     *MemorySessionStore
-	maxSize int
-	media   *MediaStore
+	mu        sync.RWMutex
+	path      string
+	logger    *console.Logger
+	mem       *MemorySessionStore
+	maxSize   int
+	media     *MediaStore
+	evictHook func(evictedIDs []string)
 }
 
 // NewFileSessionStore 打开或初始化指定路径的持久化会话存储。
@@ -482,6 +547,13 @@ func (f *FileSessionStore) SetMediaStore(ms *MediaStore) {
 	if ms != nil {
 		ms.GCOrphans(f.ReferencedMediaIDs)
 	}
+}
+
+// SetEvictHook 注册 LRU 淘汰回调；回调严格在释放 FileSessionStore.mu 与 MemorySessionStore.mu 之后执行。
+func (f *FileSessionStore) SetEvictHook(fn func(evictedIDs []string)) {
+	f.mu.Lock()
+	f.evictHook = fn
+	f.mu.Unlock()
 }
 
 // ReferencedMediaIDs 返回所有活跃会话引用的 mediaId 集合。
@@ -585,19 +657,22 @@ func (f *FileSessionStore) load() {
 			}
 		}
 		sess := &Session{
-			ID:            rec.ID,
-			OwnerID:       rec.OwnerID,
-			Model:         rec.Model,
-			Strategy:      rec.Strategy,
-			Policy:        rec.Policy,
-			ActiveDomains: doms,
-			Messages:      fromStoredMessages(rec.Messages),
-			CreatedAt:     rec.CreatedAt,
-			UpdatedAt:     rec.UpdatedAt,
+			ID:              rec.ID,
+			OwnerID:         rec.OwnerID,
+			Title:           rec.Title,
+			Model:           rec.Model,
+			Strategy:        rec.Strategy,
+			Policy:          rec.Policy,
+			AdvancedMode:    rec.AdvancedMode,
+			ActiveDomains:   doms,
+			Messages:        fromStoredMessages(rec.Messages),
+			AttachedContext: cloneAttachedSessionLog(rec.AttachedContext),
+			CreatedAt:       rec.CreatedAt,
+			UpdatedAt:       rec.UpdatedAt,
 		}
 		f.mem.mu.Lock()
 		if _, exists := f.mem.sessions[sess.ID]; !exists {
-			f.mem.evictIfFullLocked()
+			_ = f.mem.evictIfFullLocked()
 		}
 		f.mem.sessions[sess.ID] = cloneSession(sess)
 		f.mem.mu.Unlock()
@@ -619,15 +694,18 @@ func (f *FileSessionStore) persistLocked() {
 	records := make([]persistedSessionRecord, 0, len(f.mem.sessions))
 	for _, sess := range f.mem.sessions {
 		records = append(records, persistedSessionRecord{
-			ID:            sess.ID,
-			OwnerID:       sess.OwnerID,
-			Model:         sess.Model,
-			Strategy:      sess.Strategy,
-			Policy:        sess.Policy,
-			ActiveDomains: sortedDomains(sess.ActiveDomains),
-			Messages:      ToStoredMessages(sess.Messages),
-			CreatedAt:     sess.CreatedAt,
-			UpdatedAt:     sess.UpdatedAt,
+			ID:              sess.ID,
+			OwnerID:         sess.OwnerID,
+			Title:           sess.Title,
+			Model:           sess.Model,
+			Strategy:        sess.Strategy,
+			Policy:          sess.Policy,
+			AdvancedMode:    sess.AdvancedMode,
+			ActiveDomains:   sortedDomains(sess.ActiveDomains),
+			Messages:        ToStoredMessages(sess.Messages),
+			AttachedContext: cloneAttachedSessionLog(sess.AttachedContext),
+			CreatedAt:       sess.CreatedAt,
+			UpdatedAt:       sess.UpdatedAt,
 		})
 	}
 	f.mem.mu.RUnlock()
@@ -637,6 +715,20 @@ func (f *FileSessionStore) persistLocked() {
 	})
 	if len(records) > f.maxSize {
 		records = records[:f.maxSize]
+	}
+
+	// 最多为最近 DefaultMaxPersistedAttachedContents（8）个分析会话持久化内联 Content，
+	// 超过水位的旧分析会话在落盘副本中裁剪 Content 并置 ContentEvicted = true。
+	persistedAttached := 0
+	for i := range records {
+		if records[i].AttachedContext == nil || records[i].AttachedContext.Content == "" {
+			continue
+		}
+		persistedAttached++
+		if persistedAttached > DefaultMaxPersistedAttachedContents {
+			records[i].AttachedContext.Content = ""
+			records[i].AttachedContext.ContentEvicted = true
+		}
 	}
 
 	payload, err := json.MarshalIndent(persistedSessionsFile{
@@ -669,22 +761,24 @@ func (f *FileSessionStore) persistLocked() {
 // 避免重启后 assistant-sessions.json 与 assistant-media/ 不一致。
 func (f *FileSessionStore) GetOrCreate(id string) *Session {
 	f.mu.Lock()
-	f.mem.mu.RLock()
-	_, existed := f.mem.sessions[id]
-	wasFull := len(f.mem.sessions) >= f.maxSize
-	f.mem.mu.RUnlock()
-	sess := f.mem.GetOrCreate(id)
-	evicted := !existed && wasFull
-	if evicted {
+	sess, evictedIDs := f.mem.getOrCreateWithEvicted(id, false)
+	if len(evictedIDs) > 0 {
 		f.persistLocked()
 	}
 	var ms *MediaStore
-	if evicted && f.media != nil {
+	if len(evictedIDs) > 0 && f.media != nil {
 		ms = f.media
+	}
+	var hook func([]string)
+	if len(evictedIDs) > 0 {
+		hook = f.evictHook
 	}
 	f.mu.Unlock()
 	if ms != nil {
 		ms.GCOrphans(f.ReferencedMediaIDs)
+	}
+	if hook != nil {
+		hook(evictedIDs)
 	}
 	return sess
 }
@@ -699,12 +793,19 @@ func (f *FileSessionStore) Get(id string) (*Session, bool) {
 // Save stores the updated session in memory and atomically persists to disk.
 func (f *FileSessionStore) Save(sess *Session) {
 	f.mu.Lock()
-	f.mem.Save(sess)
+	evictedIDs := f.mem.saveWithEvicted(sess, false)
 	f.persistLocked()
 	ms := f.media
+	var hook func([]string)
+	if len(evictedIDs) > 0 {
+		hook = f.evictHook
+	}
 	f.mu.Unlock()
 	if ms != nil {
 		ms.GCOrphans(f.ReferencedMediaIDs)
+	}
+	if hook != nil {
+		hook(evictedIDs)
 	}
 }
 

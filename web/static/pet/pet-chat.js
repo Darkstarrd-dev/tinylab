@@ -46,7 +46,12 @@
     loadSeq: 0,
     renderTimer: null,
     uiChangedHint: '',
+    attachedContext: null,
     capsOverlay: null,
+    logOverlay: null,
+    previewSeq: 0,
+    savingLogIds: {},
+    analyzingLogIds: {},
     lightbox: null,
     lightboxState: { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0, baseTx: 0, baseTy: 0 },
     listeners: { open: [], close: [] },
@@ -276,6 +281,12 @@
         '<div class="pet-chat-ui-banner" id="pet-chat-ui-banner" hidden>' +
           '<span id="pet-chat-ui-banner-text"></span>' +
           '<button type="button" class="btn btn-sm" id="pet-chat-ui-view-btn">' + esc(tr('petChatViewPage', 'View Page')) + '</button>' +
+        '</div>' +
+        '<div class="pet-chat-attached-banner" id="pet-chat-attached-ctx-banner" hidden>' +
+          '<div class="pet-chat-attached-banner-info" id="pet-chat-attached-ctx-text"></div>' +
+          '<div class="pet-chat-attached-banner-actions">' +
+            '<button type="button" class="btn btn-sm" id="pet-chat-attached-preview-btn">' + esc(tr('petChatLogPreviewBtn', 'Preview Log')) + '</button>' +
+          '</div>' +
         '</div>' +
         '<div class="pet-chat-body">' +
           '<aside class="pet-chat-sidebar" id="pet-chat-sidebar">' +
@@ -746,6 +757,14 @@
       updateUIBanner();
       closePetChatModal();
     });
+    var previewBtn = q('pet-chat-attached-preview-btn');
+    if (previewBtn) {
+      previewBtn.addEventListener('click', function () {
+        if (state.attachedContext && state.attachedContext.sourceSessionId) {
+          openLogPreviewOverlay(state.attachedContext.sourceSessionId);
+        }
+      });
+    }
     q('pet-chat-nomodel-pick').addEventListener('click', openModelSelector);
     q('pet-chat-nomodel-prov').addEventListener('click', function () {
       closePetChatModal();
@@ -815,6 +834,18 @@
     });
 
     q('pet-chat-session-list').addEventListener('click', function (e) {
+      var analyzeBtn = e.target && e.target.closest ? e.target.closest('[data-pet-analyze-sess]') : null;
+      if (analyzeBtn) {
+        e.stopPropagation();
+        analyzeSession(analyzeBtn.getAttribute('data-pet-analyze-sess'));
+        return;
+      }
+      var saveBtn = e.target && e.target.closest ? e.target.closest('[data-pet-save-sess]') : null;
+      if (saveBtn) {
+        e.stopPropagation();
+        saveSessionLog(saveBtn.getAttribute('data-pet-save-sess'));
+        return;
+      }
       var delBtn = e.target && e.target.closest ? e.target.closest('[data-pet-del-sess]') : null;
       if (delBtn) {
         e.stopPropagation();
@@ -934,6 +965,46 @@
     bar.hidden = false;
   }
 
+  function updateAttachedContextBanner() {
+    if (typeof document === 'undefined') return;
+    var bar = document.getElementById('pet-chat-attached-ctx-banner');
+    var txt = document.getElementById('pet-chat-attached-ctx-text');
+    var btn = document.getElementById('pet-chat-attached-preview-btn');
+    if (!bar || !txt) return;
+    var ac = state.attachedContext;
+    if (!ac || !ac.sourceSessionId) {
+      bar.hidden = true;
+      txt.textContent = '';
+      return;
+    }
+    var shortId = String(ac.sourceSessionId).replace(/[^0-9a-zA-Z]/g, '').slice(-6) || ac.sourceSessionId;
+    var label = tr(
+      'petChatLogAttachedBanner',
+      'Attached session log #{0} (Model: {1} · {2} runs / {3} steps / {4} tools)',
+      [shortId, ac.sourceModel || '-', String(ac.totalRuns || 0), String(ac.totalSteps || 0), String(ac.totalToolCalls || 0)]
+    );
+    if (ac.partial) {
+      label += ' (' + tr('petChatLogPartialBadge', 'Persisted messages only') + ')';
+    }
+    if (ac.contentEvicted) {
+      label += ' (' + tr('petChatLogEvictedBadge', 'Snapshot expired') + ')';
+    }
+    txt.textContent = label;
+    if (btn) btn.textContent = tr('petChatLogPreviewBtn', 'Preview Log');
+    bar.hidden = false;
+  }
+
+  function updateInputPlaceholder() {
+    if (typeof document === 'undefined') return;
+    var input = document.getElementById('pet-chat-input');
+    if (!input) return;
+    if (state.attachedContext && state.attachedContext.sourceSessionId) {
+      input.placeholder = tr('petChatAnalyzePlaceholder', 'Ask anything about the attached session log...');
+    } else {
+      input.placeholder = tr('petChatPlaceholder', 'Ask TinyLab Assistant to inspect, navigate, or operate...');
+    }
+  }
+
   function updateNoModelBar() {
     if (typeof document === 'undefined') return;
     var bar = document.getElementById('pet-chat-nomodel-bar');
@@ -955,6 +1026,9 @@
     }
   }
 
+  var SVG_ANALYZE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/><path d="M11 8v6"/><path d="M8 11h6"/></svg>';
+  var SVG_SAVE = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>';
+
   function renderSessionList() {
     if (typeof document === 'undefined') return;
     var el = document.getElementById('pet-chat-session-list');
@@ -969,12 +1043,25 @@
       var sub = (s.messageCount || 0) + ' ' + tr('petChatMsgUnit', 'msgs');
       var tStr = formatSessionTime(s.updatedAt);
       if (tStr) sub += ' · ' + tStr;
+      var badges = '';
+      if (s.hasFullLog) {
+        badges += '<span class="pet-chat-session-badge pet-chat-badge-trace">' + esc(tr('petChatTraceBadge', 'TRACE')) + '</span>';
+      }
+      if (s.attachedSourceId) {
+        badges += '<span class="pet-chat-session-badge pet-chat-badge-diag">' + esc(tr('petChatDiagBadge', 'DIAG')) + '</span>';
+      }
+      var saving = !!state.savingLogIds[s.id];
+      var analyzing = !!state.analyzingLogIds[s.id];
       return '<div class="pet-chat-session-item' + active + '" data-pet-sess-id="' + escAttr(s.id) + '">' +
         '<div class="pet-chat-session-meta">' +
           '<div class="pet-chat-session-title">' + esc(title) + '</div>' +
-          '<div class="pet-chat-session-sub">' + esc(sub) + '</div>' +
+          '<div class="pet-chat-session-sub"><span>' + esc(sub) + '</span>' + badges + '</div>' +
         '</div>' +
-        '<button type="button" class="pet-chat-session-del" data-pet-del-sess="' + escAttr(s.id) + '" title="' + escAttr(tr('delete', 'Delete')) + '">×</button>' +
+        '<div class="pet-chat-session-actions">' +
+          '<button type="button" class="pet-chat-session-act" data-pet-analyze-sess="' + escAttr(s.id) + '" title="' + escAttr(tr('petChatAnalyzeLog', 'Analyze this session in a new chat')) + '"' + (analyzing ? ' disabled' : '') + '>' + SVG_ANALYZE + '</button>' +
+          '<button type="button" class="pet-chat-session-act" data-pet-save-sess="' + escAttr(s.id) + '" title="' + escAttr(tr('petChatSaveLog', 'Save full session log (.md)')) + '"' + (saving ? ' disabled' : '') + '>' + SVG_SAVE + '</button>' +
+          '<button type="button" class="pet-chat-session-del" data-pet-del-sess="' + escAttr(s.id) + '" title="' + escAttr(tr('delete', 'Delete')) + '">×</button>' +
+        '</div>' +
       '</div>';
     }).join('');
   }
@@ -1132,6 +1219,15 @@
     var stickBottom = forceScrollBottom || isScrolledNearBottom(box);
 
     if (!state.messages.length) {
+      if (state.attachedContext && state.attachedContext.sourceSessionId) {
+        var shortId = String(state.attachedContext.sourceSessionId).replace(/[^0-9a-zA-Z]/g, '').slice(-6) || state.attachedContext.sourceSessionId;
+        box.innerHTML =
+          '<div class="pet-chat-empty">' +
+            '<div class="pet-chat-empty-title">' + esc(tr('petChatAnalyzeWelcomeTitle', 'Session Diagnostic Mode')) + '</div>' +
+            '<div class="pet-chat-empty-sub">' + esc(tr('petChatAnalyzeWelcomeSub', 'The full execution log from session #{0} is attached in context. Type your analysis question below — nothing is sent automatically.', [shortId])) + '</div>' +
+          '</div>';
+        return;
+      }
       var totalTools = state.capabilities ? (state.capabilities.totalTools || 0) : '…';
       var domCount = state.capabilities && state.capabilities.domains ? state.capabilities.domains.length : '…';
       var samples = [
@@ -1743,13 +1839,16 @@
       state.sessionId = detail.id || id;
       state.activeDomains = Array.isArray(detail.activeDomains) ? detail.activeDomains.slice() : [];
       state.messages = hydrateMessages(detail.messages);
+      state.attachedContext = detail.attachedContext || null;
       var firstUser = state.messages.find(function (m) { return m.role === 'user' && (m.content || (m.attachments && m.attachments.length)); });
-      state.sessionTitle = firstUser ? (firstUser.content ? firstUser.content.slice(0, 32) : '[Image]') : (detail.model || id);
+      state.sessionTitle = detail.title || (firstUser ? (firstUser.content ? firstUser.content.slice(0, 32) : '[Image]') : (detail.model || id));
       state.uiChangedHint = '';
       renderSessionList();
       renderMessages(true);
       updateHeaderUI();
       updateUIBanner();
+      updateAttachedContextBanner();
+      updateInputPlaceholder();
       return detail;
     }).catch(function () { return null; });
   }
@@ -1762,12 +1861,15 @@
     state.sessionTitle = '';
     state.activeDomains = [];
     state.messages = [];
+    state.attachedContext = null;
     clearPendingImages();
     state.uiChangedHint = '';
     renderSessionList();
     renderMessages(true);
     updateHeaderUI();
     updateUIBanner();
+    updateAttachedContextBanner();
+    updateInputPlaceholder();
     var input = typeof document !== 'undefined' ? document.getElementById('pet-chat-input') : null;
     if (input) input.focus();
   }
@@ -1783,6 +1885,149 @@
       }
       return true;
     }).catch(function () { return false; });
+  }
+
+  function saveSessionLog(id) {
+    if (!id || state.savingLogIds[id]) return Promise.resolve(null);
+    state.savingLogIds[id] = true;
+    renderSessionList();
+    return defaultPost('/assistant/sessions/' + encodeURIComponent(id) + '/log/save', {}).then(function (res) {
+      if (!res || res.error) {
+        notifyToast((res && res.error) || 'Failed to save session log', 'error');
+        return null;
+      }
+      var msg = res.partial
+        ? tr('petChatLogSavedPartial', 'Session log saved to {0} (reconstructed from persisted messages)', [res.relativePath || res.fileName || '']) 
+        : tr('petChatLogSaved', 'Session log saved to {0}', [res.relativePath || res.fileName || '']);
+      notifyToast(msg, 'success');
+      return res;
+    }).catch(function (err) {
+      notifyToast((err && err.message) || String(err), 'error');
+      return null;
+    }).then(function (val) {
+      delete state.savingLogIds[id];
+      renderSessionList();
+      return val;
+    });
+  }
+
+  function analyzeSession(id) {
+    if (!id || state.analyzingLogIds[id]) return Promise.resolve(null);
+    state.analyzingLogIds[id] = true;
+    renderSessionList();
+    var myLoadSeq = state.loadSeq;
+    var cur = resolveCurrentModel().model || '';
+    return defaultPost('/assistant/sessions/' + encodeURIComponent(id) + '/analyze', { model: cur }).then(function (detail) {
+      if (!detail || detail.error || !detail.id) {
+        notifyToast((detail && detail.error) || 'Failed to create analysis session', 'error');
+        return null;
+      }
+      if (myLoadSeq !== state.loadSeq) {
+        // 请求在途期间用户已切换其他会话，仅刷新列表，不覆盖当前活跃视图。
+        refreshSessions(false);
+        return null;
+      }
+      cancelScheduledRender();
+      stopRun();
+      state.loadSeq++;
+      state.sessionId = detail.id;
+      state.sessionTitle = detail.title || detail.firstMessage || detail.id;
+      state.messages = [];
+      state.activeDomains = [];
+      state.attachedContext = detail.attachedContext || null;
+      clearPendingImages();
+      state.uiChangedHint = '';
+      updateHeaderUI();
+      updateUIBanner();
+      updateAttachedContextBanner();
+      updateInputPlaceholder();
+      renderMessages(true);
+      refreshSessions(false);
+      var input = typeof document !== 'undefined' ? document.getElementById('pet-chat-input') : null;
+      if (input && typeof input.focus === 'function') input.focus();
+      return detail;
+    }).catch(function (err) {
+      notifyToast((err && err.message) || String(err), 'error');
+      return null;
+    }).then(function (val) {
+      delete state.analyzingLogIds[id];
+      renderSessionList();
+      return val;
+    });
+  }
+
+  function closeLogPreviewOverlay() {
+    state.previewSeq++;
+    if (state.logOverlay && state.logOverlay.parentNode) {
+      state.logOverlay.parentNode.removeChild(state.logOverlay);
+    }
+    state.logOverlay = null;
+  }
+
+  function openLogPreviewOverlay(sourceSessionId) {
+    if (typeof document === 'undefined' || !sourceSessionId) return Promise.resolve(null);
+    closeLogPreviewOverlay();
+    var myPreviewSeq = state.previewSeq;
+    return defaultGet('/assistant/sessions/' + encodeURIComponent(sourceSessionId) + '/log?format=markdown').then(function (res) {
+      if (myPreviewSeq !== state.previewSeq || !state.open) {
+        return null;
+      }
+      if (!res || res.error) {
+        notifyToast((res && res.error) || 'Session log unavailable', 'warning');
+        return null;
+      }
+      if (state.logOverlay && state.logOverlay.parentNode) {
+        state.logOverlay.parentNode.removeChild(state.logOverlay);
+        state.logOverlay = null;
+      }
+      var md = typeof res.markdown === 'string' ? res.markdown : JSON.stringify(res.sessionLog || {}, null, 2);
+      var ov = document.createElement('div');
+      ov.className = 'pet-chat-log-overlay';
+      ov.id = 'pet-chat-log-overlay';
+
+      var card = document.createElement('div');
+      card.className = 'pet-chat-log-card';
+
+      var head = document.createElement('div');
+      head.className = 'pet-chat-log-head';
+      var titleSpan = document.createElement('span');
+      titleSpan.textContent = tr('petChatLogPreviewTitle', 'Session Execution Log Preview');
+      var actions = document.createElement('div');
+      actions.className = 'pet-chat-log-actions';
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn btn-sm';
+      copyBtn.textContent = tr('petChatCopyCode', 'Copy');
+      copyBtn.addEventListener('click', function () { copyTextToClipboard(md, copyBtn); });
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'pet-chat-icon-btn';
+      closeBtn.id = 'pet-chat-log-close';
+      closeBtn.textContent = '×';
+      closeBtn.addEventListener('click', closeLogPreviewOverlay);
+      actions.appendChild(copyBtn);
+      actions.appendChild(closeBtn);
+      head.appendChild(titleSpan);
+      head.appendChild(actions);
+
+      var pre = document.createElement('pre');
+      pre.className = 'pet-chat-log-pre';
+      // 严禁将原始日志放入 innerHTML，始终使用 textContent 从根源杜绝 XSS
+      pre.textContent = md;
+
+      card.appendChild(head);
+      card.appendChild(pre);
+      ov.appendChild(card);
+      ov.addEventListener('click', function (e) {
+        if (e.target === ov) closeLogPreviewOverlay();
+      });
+      document.body.appendChild(ov);
+      state.logOverlay = ov;
+      return ov;
+    }).catch(function (err) {
+      notifyToast((err && err.message) || String(err), 'error');
+      return null;
+    });
   }
 
   function refreshModelsAndCapabilities() {
@@ -1897,17 +2142,29 @@
     });
   }
 
-  // 捕获阶段 Escape 处理：model picker / 右键菜单 > 灯箱 > capabilities > 对话 Modal
+  // 捕获阶段 Escape 处理：model picker / 右键菜单 > Wave 2 advConfirm > 灯箱 > 日志预览 > capabilities > 对话 Modal
   function handleGlobalEscape(e) {
     if (!e || e.key !== 'Escape' || !state.open) return false;
     if (typeof document !== 'undefined' && document.querySelector) {
       if (document.querySelector('.pet-model-picker-overlay')) return false;
       if (document.querySelector('.pet-context-menu')) return false;
     }
+    if (state.advConfirmOverlay && typeof state.advConfirmOverlay.close === 'function') {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      state.advConfirmOverlay.close();
+      return true;
+    }
     if (state.lightbox) {
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
       closeLightbox();
+      return true;
+    }
+    if (state.logOverlay) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      closeLogPreviewOverlay();
       return true;
     }
     if (state.capsOverlay) {
@@ -1959,6 +2216,8 @@
     }
     updateHeaderUI();
     updateUIBanner();
+    updateAttachedContextBanner();
+    updateInputPlaceholder();
     renderMessages(true);
     refreshModelsAndCapabilities();
     refreshSessions(true);
@@ -1975,6 +2234,7 @@
     cancelScheduledRender();
     state.open = false;
     closeLightbox();
+    closeLogPreviewOverlay();
     closeCapabilitiesOverlay();
     if (typeof document !== 'undefined') {
       var overlay = document.getElementById('pet-chat-modal-overlay');
@@ -2017,6 +2277,11 @@
     loadSession: loadSession,
     startNewSession: startNewSession,
     deleteSession: deleteSession,
+    saveSessionLog: saveSessionLog,
+    analyzeSession: analyzeSession,
+    openLogPreviewOverlay: openLogPreviewOverlay,
+    closeLogPreviewOverlay: closeLogPreviewOverlay,
+    updateInputPlaceholder: updateInputPlaceholder,
     isAllowedImageMime: isAllowedImageMime,
     addPendingImageData: addPendingImageData,
     addPendingImageFiles: addPendingImageFiles,

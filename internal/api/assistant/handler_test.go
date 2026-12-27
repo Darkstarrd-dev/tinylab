@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -197,5 +199,162 @@ func TestRunsSSEAndInteractiveApproval(t *testing.T) {
 	}
 	if finalText.String() != "Created combo demo." {
 		t.Errorf("finalText = %q, want 'Created combo demo.'", finalText.String())
+	}
+}
+
+func TestSessionLogEndpointsAndIDOR(t *testing.T) {
+	exportDir := filepath.Join(t.TempDir(), assistant.SessionLogsDirName)
+	llm := &apiScriptedLLM{
+		steps: []*assistant.LLMChatResponse{
+			{Content: "hello from model", Reasoning: "thinking", FinishReason: "stop"},
+		},
+	}
+	reg := assistant.NewRegistry()
+	hp := assistant.NewHarnessToolProvider(apiFakeHarness{})
+	reg.RegisterToolProvider(hp)
+	reg.RegisterResourceProvider(hp)
+	eng := assistant.NewEngine(assistant.EngineOptions{
+		Registry:  reg,
+		LLM:       llm,
+		Approvals: assistant.NewApprovalBroker(5 * time.Second),
+		ExportDir: exportDir,
+	})
+	h := NewHandler(nil, eng)
+	r := chi.NewRouter()
+	r.Route("/api/assistant", h.Register)
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+
+	jarA, _ := cookiejar.New(nil)
+	clientA := &http.Client{Jar: jarA}
+	jarB, _ := cookiejar.New(nil)
+	clientB := &http.Client{Jar: jarB}
+
+	// Owner A runs a chat turn to generate an in-memory SessionLog
+	runBody, _ := json.Marshal(map[string]any{"model": "test/m1", "message": "hi there"})
+	runResp, err := clientA.Post(srv.URL+"/api/assistant/runs", "application/json", bytes.NewReader(runBody))
+	if err != nil || runResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /runs failed: err=%v resp=%v", err, runResp)
+	}
+	var sessionID string
+	sc := bufio.NewScanner(runResp.Body)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var ev assistant.Event
+		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev) == nil && ev.SessionID != "" {
+			sessionID = ev.SessionID
+		}
+	}
+	runResp.Body.Close()
+	if sessionID == "" {
+		t.Fatal("failed to capture sessionId from SSE")
+	}
+
+	// 1. GET /sessions/{id}/log (JSON & Markdown)
+	logJSONResp, err := clientA.Get(srv.URL + "/api/assistant/sessions/" + sessionID + "/log")
+	if err != nil || logJSONResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /log json failed: err=%v resp=%v", err, logJSONResp)
+	}
+	var gotEnv struct {
+		SessionLog assistant.SessionLog `json:"sessionLog"`
+		Partial    bool                 `json:"partial"`
+	}
+	if err := json.NewDecoder(logJSONResp.Body).Decode(&gotEnv); err != nil {
+		t.Fatalf("decode log json: %v", err)
+	}
+	logJSONResp.Body.Close()
+	if gotEnv.SessionLog.SessionID != sessionID || len(gotEnv.SessionLog.Runs) != 1 || gotEnv.Partial {
+		t.Errorf("unexpected json log: %+v", gotEnv)
+	}
+
+	logMDResp, err := clientA.Get(srv.URL + "/api/assistant/sessions/" + sessionID + "/log?format=markdown")
+	if err != nil || logMDResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /log markdown failed: err=%v resp=%v", err, logMDResp)
+	}
+	var gotMD struct {
+		Markdown string `json:"markdown"`
+		Partial  bool   `json:"partial"`
+	}
+	if err := json.NewDecoder(logMDResp.Body).Decode(&gotMD); err != nil {
+		t.Fatalf("decode log markdown json: %v", err)
+	}
+	logMDResp.Body.Close()
+	if !strings.HasPrefix(gotMD.Markdown, "---\n") {
+		t.Errorf("expected markdown frontmatter, got %q", gotMD.Markdown[:min(40, len(gotMD.Markdown))])
+	}
+
+	// 2. POST /sessions/{id}/log/save (atomic write, zero host absolute path leak)
+	saveResp, err := clientA.Post(srv.URL+"/api/assistant/sessions/"+sessionID+"/log/save", "application/json", nil)
+	if err != nil || saveResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /log/save failed: err=%v resp=%v", err, saveResp)
+	}
+	var saved assistant.SavedSessionLogInfo
+	if err := json.NewDecoder(saveResp.Body).Decode(&saved); err != nil {
+		t.Fatalf("decode save info: %v", err)
+	}
+	saveResp.Body.Close()
+	if !strings.HasPrefix(saved.RelativePath, assistant.SessionLogsDirName+"/") || strings.Contains(saved.RelativePath, exportDir) {
+		t.Errorf("invalid saved relativePath: %+v", saved)
+	}
+	if _, err := os.Stat(filepath.Join(exportDir, saved.FileName)); err != nil {
+		t.Errorf("expected exported file on disk: %v", err)
+	}
+
+	// 3. POST /sessions/{id}/analyze (uses requested model, zero LLM calls, SummaryOnly without content)
+	callsBefore := llm.calls
+	anResp, err := clientA.Post(srv.URL+"/api/assistant/sessions/"+sessionID+"/analyze", "application/json", strings.NewReader(`{"model":"custom/diag-model"}`))
+	if err != nil || anResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /analyze failed: err=%v resp=%v", err, anResp)
+	}
+	var diagDetail assistant.SessionDetail
+	if err := json.NewDecoder(anResp.Body).Decode(&diagDetail); err != nil {
+		t.Fatalf("decode analyze detail: %v", err)
+	}
+	anResp.Body.Close()
+	if diagDetail.Model != "custom/diag-model" {
+		t.Errorf("diag model = %q, want custom/diag-model", diagDetail.Model)
+	}
+	if diagDetail.AttachedContext == nil || diagDetail.AttachedContext.SourceSessionID != sessionID {
+		t.Fatalf("missing attachedContext: %+v", diagDetail.AttachedContext)
+	}
+	if diagDetail.AttachedContext.Content != "" {
+		t.Error("SessionDetail API must return SummaryOnly without raw content")
+	}
+	if llm.calls != callsBefore {
+		t.Errorf("POST /analyze must not call LLM: before=%d after=%d", callsBefore, llm.calls)
+	}
+
+	// 4. Cross-owner IDOR checks: Owner B must receive 404 on all 3 endpoints
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/api/assistant/sessions/" + sessionID + "/log"},
+		{http.MethodPost, "/api/assistant/sessions/" + sessionID + "/log/save"},
+		{http.MethodPost, "/api/assistant/sessions/" + sessionID + "/analyze"},
+	} {
+		req, _ := http.NewRequest(tc.method, srv.URL+tc.path, nil)
+		resp, err := clientB.Do(req)
+		if err != nil {
+			t.Fatalf("owner B %s %s error: %v", tc.method, tc.path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Errorf("owner B %s %s status = %d, want 404", tc.method, tc.path, resp.StatusCode)
+		}
+	}
+
+	// 5. DELETE /sessions/{id} clears in-memory SessionLog
+	delReq, _ := http.NewRequest(http.MethodDelete, srv.URL+"/api/assistant/sessions/"+sessionID, nil)
+	delResp, err := clientA.Do(delReq)
+	if err != nil || delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE /sessions/{id} failed: err=%v resp=%v", err, delResp)
+	}
+	delResp.Body.Close()
+	if eng.Logs().HasFullLog("", sessionID) {
+		t.Error("expected in-memory SessionLog to be deleted on DELETE /sessions/{id}")
 	}
 }

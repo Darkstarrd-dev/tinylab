@@ -73,6 +73,7 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
   const zChat = getZ(chatCSS, /\.pet-chat-modal-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-modal-overlay');
   const zDocked = getZ(mainCSS, /\.pet-overlay-root\.pet-chat-docked\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-overlay-root.pet-chat-docked');
   const zCaps = getZ(chatCSS, /\.pet-chat-caps-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-caps-overlay');
+  const zLog = getZ(chatCSS, /\.pet-chat-log-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-log-overlay');
   const zLightbox = getZ(chatCSS, /\.pet-chat-lightbox\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-lightbox');
   const zPicker = getZ(settingsCSS, /\.pet-model-picker-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-model-picker-overlay');
   const zLogin = getZ(settingsCSS, /\.login-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.login-overlay');
@@ -80,7 +81,8 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
   assert.ok(zChat > 50, 'chat modal must sit above #modal-overlay (50)');
   assert.ok(zDocked > zChat, 'docked pet must sit above chat modal so double-click can close it');
   assert.ok(zCaps > zDocked, 'caps overlay must sit above docked pet');
-  assert.ok(zLightbox > zCaps, 'lightbox must sit above chat modal, docked pet, and caps overlay');
+  assert.ok(zLog > zCaps, 'log overlay must sit above caps overlay');
+  assert.ok(zLightbox > zLog, 'lightbox must sit above log overlay');
   assert.ok(zPicker > zLightbox, 'model picker must sit above lightbox');
   assert.ok(zPicker < zLogin, 'all pet overlays must stay strictly below #login-overlay (9999)');
 });
@@ -556,8 +558,208 @@ test('pet-chat image paste, limits, SVG rejection, image-only send, history atta
   assert.equal(approvalsSlot.innerHTML, '<input class="pet-chat-approval-reason" value="typing">', 'approvals slot must stay untouched');
 
   // [P2-2] stopRun 收口 streaming 消息为 complete
-  st.running = true;
+  st.running = true
   chat.stopRun();
   assert.equal(st.messages[0].status, 'complete');
   assert.equal(st.running, false);
+});
+
+test('pet-chat session log save, analyze, preview XSS safety, Escape priority, and async race guards', async () => {
+  const apiCalls = [];
+  const toasts = [];
+  const elements = {};
+  const createdNodes = [];
+  const makeNode = (tag, id) => {
+    const node = {
+      tagName: (tag || 'div').toUpperCase(),
+      id: id || '',
+      hidden: true,
+      innerHTML: '',
+      textContent: '',
+      placeholder: '',
+      style: { display: 'none' },
+      className: '',
+      children: [],
+      parentNode: null,
+      classList: { toggle() {}, add() {}, remove() {} },
+      focus() { this._focused = true; },
+      addEventListener() {},
+      appendChild(child) { this.children.push(child); child.parentNode = this; return child; },
+      removeChild(child) {
+        const idx = this.children.indexOf(child);
+        if (idx >= 0) this.children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      remove() {
+        if (this.parentNode && typeof this.parentNode.removeChild === 'function') {
+          this.parentNode.removeChild(this);
+        }
+        this._removed = true;
+      },
+    };
+    createdNodes.push(node);
+    return node;
+  };
+  elements['pet-chat-attached-ctx-banner'] = makeNode('div', 'pet-chat-attached-ctx-banner');
+  elements['pet-chat-attached-ctx-text'] = makeNode('span', 'pet-chat-attached-ctx-text');
+  elements['pet-chat-attached-preview-btn'] = makeNode('button', 'pet-chat-attached-preview-btn');
+  elements['pet-chat-input'] = makeNode('textarea', 'pet-chat-input');
+  elements['pet-chat-messages'] = makeNode('div', 'pet-chat-messages');
+  elements['pet-chat-sessions'] = makeNode('div', 'pet-chat-sessions');
+  const mockBody = makeNode('body', 'body');
+
+  let resolveSave;
+  const previewResolvers = [];
+  let resolveSlowAnalyze;
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    document: {
+      body: mockBody,
+      createElement: (tag) => makeNode(tag, ''),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+    },
+    toast: (msg, type) => toasts.push({ msg, type }),
+    apiGet: (url) => {
+      apiCalls.push({ method: 'GET', url });
+      if (url === '/assistant/sessions') return Promise.resolve({ sessions: [] });
+      if (url.includes('/log?format=markdown')) {
+        if (url.includes('race-')) {
+          return new Promise((resolve) => { previewResolvers.push({ url, resolve }); });
+        }
+        return Promise.resolve({ markdown: '---\nsessionId: src-1\n---\n<img src=x onerror=alert(1)>', partial: false });
+      }
+      return Promise.resolve({});
+    },
+    apiPost: (url, body) => {
+      apiCalls.push({ method: 'POST', url, body });
+      if (url.endsWith('/log/save')) {
+        return new Promise((resolve) => { resolveSave = resolve; });
+      }
+      if (url.includes('slow-src') && url.endsWith('/analyze')) {
+        return new Promise((resolve) => { resolveSlowAnalyze = resolve; });
+      }
+      if (url.endsWith('/analyze')) {
+        return Promise.resolve({
+          id: 'diag-sess-1',
+          model: body.model,
+          strategy: 'progressive',
+          policy: 'tiered',
+          title: '[Analyze #src-1] Old Chat',
+          messages: [],
+          attachedContext: {
+            sourceSessionId: 'src-1',
+            sourceModel: 'alpha/old',
+            sourceTitle: 'Old Chat',
+            totalRuns: 2,
+            totalSteps: 4,
+            totalToolCalls: 3,
+            partial: false,
+            truncated: false,
+          },
+        });
+      }
+      return Promise.resolve({});
+    },
+    fetch: async (url) => {
+      apiCalls.push({ method: 'FETCH', url });
+      return { ok: true, json: async () => ({}) };
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.open = true;
+  st.configuredModel = 'beta/gpt-5';
+
+  // 1. saveSessionLog debounce (double click fires only 1 POST)
+  const pSave1 = chat.saveSessionLog('src-1');
+  const pSave2 = chat.saveSessionLog('src-1');
+  const saveCalls = apiCalls.filter((c) => c.url.endsWith('/sessions/src-1/log/save'));
+  assert.equal(saveCalls.length, 1, 'concurrent saveSessionLog clicks must be debounced');
+  resolveSave({ fileName: 'session-2026-src-1.md', relativePath: 'session-logs/session-2026-src-1.md', bytes: 123, partial: false });
+  await Promise.all([pSave1, pSave2]);
+  assert.ok(toasts.some((t) => t.type === 'success' && t.msg.includes('session-logs/session-2026-src-1.md')));
+
+  // 2. analyzeSession uses current configuredModel, switches session, sets banner & placeholder, zero /runs calls
+  await chat.analyzeSession('src-1');
+  const analyzeCall = apiCalls.find((c) => c.url.endsWith('/sessions/src-1/analyze'));
+  assert.ok(analyzeCall, 'expected POST /analyze call');
+  assert.equal(analyzeCall.body.model, 'beta/gpt-5');
+  assert.equal(st.sessionId, 'diag-sess-1');
+  assert.equal(st.attachedContext.sourceSessionId, 'src-1');
+  assert.equal(elements['pet-chat-attached-ctx-banner'].hidden, false);
+  assert.ok(
+    elements['pet-chat-attached-ctx-text'].textContent.includes('src1') &&
+    elements['pet-chat-attached-ctx-text'].textContent.includes('alpha/old'),
+    'banner text should include source session short id and model summary'
+  );
+  assert.ok(elements['pet-chat-input'].placeholder.length > 0);
+  assert.equal(apiCalls.filter((c) => c.url.includes('/runs')).length, 0, 'analyzeSession must never auto-send /runs');
+
+  // 3. startNewSession clears attachedContext and restores default placeholder
+  const diagPlaceholder = elements['pet-chat-input'].placeholder;
+  chat.startNewSession();
+  assert.equal(st.attachedContext, null);
+  assert.equal(elements['pet-chat-attached-ctx-banner'].hidden, true);
+  assert.notEqual(elements['pet-chat-input'].placeholder, diagPlaceholder);
+
+  // 4. openLogPreviewOverlay renders raw markdown via textContent (zero innerHTML XSS) & Escape removes logOverlay first
+  await chat.openLogPreviewOverlay('src-1');
+  assert.ok(st.logOverlay, 'expected st.logOverlay to be truthy');
+  assert.equal(mockBody.children.length, 1, 'expected logOverlay mounted in body');
+  const preNode = createdNodes.find((n) => n.tagName === 'PRE');
+  assert.ok(preNode, 'expected <pre> element for log preview');
+  assert.equal(preNode.innerHTML, '', 'log preview must never assign innerHTML');
+  assert.ok(preNode.textContent.includes('<img src=x onerror=alert(1)>'));
+
+  let prevented = false;
+  const handled = chat.handleGlobalEscape({ key: 'Escape', preventDefault() { prevented = true; } });
+  assert.equal(handled, true);
+  assert.equal(prevented, true);
+  assert.equal(st.logOverlay, null, 'Escape must close logOverlay first');
+  assert.equal(mockBody.children.length, 0, 'Escape must remove logOverlay from body');
+  assert.equal(st.open, true, 'chat modal must stay open when Escape closes logOverlay');
+
+  // 5. Async race guard: rapid openLogPreviewOverlay calls must ignore stale earlier response & never mount when closed
+  const pPrev1 = chat.openLogPreviewOverlay('race-1');
+  const pPrev2 = chat.openLogPreviewOverlay('race-2');
+  assert.equal(previewResolvers.length, 2);
+  previewResolvers[1].resolve({ markdown: 'second-preview', partial: false });
+  await pPrev2;
+  assert.equal(mockBody.children.length, 1);
+  previewResolvers[0].resolve({ markdown: 'stale-first-preview', partial: false });
+  await pPrev1;
+  assert.equal(mockBody.children.length, 1, 'stale preview must not mount second orphan overlay');
+  chat.closeLogPreviewOverlay();
+  assert.equal(mockBody.children.length, 0);
+
+  // If modal closes while preview is in flight, response must not mount overlay
+  const pPrev3 = chat.openLogPreviewOverlay('race-3');
+  st.open = false;
+  previewResolvers[2].resolve({ markdown: 'late-after-close', partial: false });
+  await pPrev3;
+  assert.equal(st.logOverlay, null);
+  assert.equal(mockBody.children.length, 0);
+  st.open = true;
+
+  // 6. Async race guard: analyzeSession must not overwrite active view if user switched sessions in flight
+  const pSlowAnalyze = chat.analyzeSession('slow-src');
+  chat.startNewSession(); // bumps loadSeq
+  st.sessionId = 'user-switched-sess';
+  resolveSlowAnalyze({
+    id: 'late-diag-sess',
+    model: 'beta/gpt-5',
+    title: 'Late Diag',
+    messages: [],
+    attachedContext: { sourceSessionId: 'slow-src', sourceTitle: 'Slow' },
+  });
+  await pSlowAnalyze;
+  assert.equal(st.sessionId, 'user-switched-sess', 'stale analyzeSession response must not overwrite switched session');
 });
