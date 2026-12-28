@@ -7,6 +7,8 @@
    < .pet-chat-log-overlay (9455)
    < .pet-chat-lightbox (9460)
    < .pet-chat-adv-confirm-overlay (9470)
+   < .pet-chat-yolo-confirm-overlay (9472)
+   < .pet-chat-secret-confirm-overlay (9475)
    < .pet-model-picker-overlay (9500)
    < .pet-context-menu.pet-chat-docked-menu (9600)
    < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)
@@ -148,6 +150,55 @@
   cursor: not-allowed;
 }
 
+/* YOLO Mode Capsule Toggle */
+.pet-chat-yolo-pill {
+  appearance: none;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg, rgba(255, 255, 255, 0.04));
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.pet-chat-yolo-pill:hover:not(.is-disabled) {
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #ef4444;
+}
+.pet-chat-yolo-pill.is-active {
+  border-color: rgba(239, 68, 68, 0.78);
+  background: rgba(239, 68, 68, 0.16);
+  color: #ef4444;
+}
+.pet-chat-yolo-pill.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Simple Mode Icon-Only Toggle */
+.pet-chat-simple-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 7px;
+  color: var(--text-secondary);
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+.pet-chat-simple-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.pet-chat-simple-btn.is-active {
+  border-color: var(--accent);
+  background: var(--accent-glow, rgba(99, 102, 241, 0.16));
+  color: var(--accent);
+}
+
 /* Background Overlay Opacity Slider (adjacent to Advanced pill) */
 .pet-chat-opacity-ctrl {
   display: inline-flex;
@@ -213,6 +264,34 @@
   margin-left: auto;
   flex-shrink: 0;
   color: #f59e0b;
+}
+
+/* Active YOLO Mode Status Banner above Composer */
+.pet-chat-yolo-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+  border-top: 1px solid rgba(239, 68, 68, 0.35);
+  flex-shrink: 0;
+}
+.pet-chat-yolo-banner[hidden] { display: none; }
+.pet-chat-yolo-banner-dot { font-size: 11px; line-height: 1; }
+.pet-chat-yolo-banner-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pet-chat-yolo-banner-close {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: #ef4444;
 }
 
 /* UI Switch Banner */
@@ -434,6 +513,20 @@
 .pet-chat-body-slot:empty,
 .pet-chat-meta-slot:empty { display: none; }
 .pet-chat-approvals-slot { display: flex; flex-direction: column; gap: 6px; }
+.pet-chat-simple-working { display: none; color: var(--text-secondary); font-style: italic; }
+
+/* Simple Mode: UI-only toggle showing collapsible thinking and replies, hiding tool calls/details */
+.pet-chat-dialog.is-simple-mode .pet-chat-steps-slot,
+.pet-chat-dialog.is-simple-mode .pet-chat-meta-slot,
+.pet-chat-dialog.is-simple-mode .pet-chat-ui-banner,
+.pet-chat-dialog.is-simple-mode .pet-chat-approval-approved,
+.pet-chat-dialog.is-simple-mode .pet-chat-approval-rejected,
+.pet-chat-dialog.is-simple-mode .pet-chat-approval-timed_out {
+  display: none;
+}
+.pet-chat-dialog.is-simple-mode .pet-chat-simple-working {
+  display: block;
+}
 .pet-chat-bubble {
   padding: 10px 14px;
   border-radius: var(--radius-lg, 12px);
@@ -907,7 +1000,54 @@
   color: #f59e0b;
   margin-bottom: 0 !important;
 }
-.pet-chat-adv-confirm-actions {
+.pet-chat-adv-confirm-actions,
+.pet-chat-adv-confirm-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--glass-border);
+}
+
+/* First-Use YOLO Mode Risk Confirmation Overlay (z-index: 9472) */
+.pet-chat-yolo-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9472;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.58);
+}
+.pet-chat-yolo-confirm-card {
+  width: min(480px, 92vw);
+  background: var(--modal-bg, var(--card-bg));
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  border-radius: var(--radius-lg, 12px);
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+.pet-chat-yolo-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--glass-border);
+  font-size: 14px;
+}
+.pet-chat-yolo-confirm-body {
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.pet-chat-yolo-confirm-body p { margin: 0 0 10px; }
+.pet-chat-yolo-confirm-warn {
+  color: #ef4444;
+  margin-bottom: 0 !important;
+}
+.pet-chat-yolo-confirm-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

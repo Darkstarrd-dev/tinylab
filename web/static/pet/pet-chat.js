@@ -27,6 +27,8 @@
   var MEDIA_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   var OVERLAY_OPACITY_KEY = 'tinylab_pet_chat_overlay_opacity';
   var ADV_CONFIRMED_KEY = 'tinylab_pet_chat_adv_confirmed';
+  var YOLO_CONFIRMED_KEY = 'tinylab_pet_chat_yolo_confirmed';
+  var SIMPLE_MODE_KEY = 'tinylab_pet_chat_simple_mode';
   var OVERLAY_MAX_ALPHA = 0.56;
   var OVERLAY_MAX_BLUR_PX = 6;
 
@@ -43,6 +45,9 @@
     activeDomains: [],
     advancedMode: false,
     advConfirmOverlay: null,
+    yoloMode: false,
+    yoloConfirmOverlay: null,
+    simpleMode: false,
     secretConfirmOverlay: null,
     plaintextSecretsConfirmed: false,
     overlayOpacity: 100,
@@ -54,6 +59,9 @@
     runSeq: 0,
     loadSeq: 0,
     renderTimer: null,
+    uiRefreshTimer: null,
+    uiRefreshInFlight: false,
+    pendingUIRefreshScopes: {},
     uiChangedHint: '',
     attachedContext: null,
     capsOverlay: null,
@@ -283,7 +291,17 @@
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {}),
-    }).then(function (r) { return r.json(); });
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (data) {
+        if (!r.ok) {
+          var errMsg = (data && (typeof data.error === 'string' ? data.error : (data.error && data.error.message))) || ('HTTP ' + r.status);
+          var err = new Error(errMsg);
+          err.status = r.status;
+          throw err;
+        }
+        return data;
+      });
+    });
   }
 
   function defaultPatch(path, body) {
@@ -372,6 +390,10 @@
             '<button type="button" class="pet-chat-model-pill" id="pet-chat-model-pill">' + esc(tr('petChatAutoModel', 'Auto')) + '</button>' +
             '<button type="button" class="pet-chat-cap-pill" id="pet-chat-cap-pill">' + esc(tr('petChatLoadingCaps', 'Loading…')) + '</button>' +
             '<button type="button" class="pet-chat-adv-pill is-disabled" id="pet-chat-adv-pill" disabled aria-pressed="false" title="' + escAttr(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant')) + '">' + esc(tr('petChatAdvPill', 'Advanced')) + '</button>' +
+            '<button type="button" class="pet-chat-yolo-pill" id="pet-chat-yolo-pill" aria-pressed="false" title="' + escAttr(tr('petChatYoloReadyTip', 'Enable YOLO Mode (auto-approve all operations requiring confirmation)')) + '">' + esc(tr('petChatYoloPill', 'YOLO')) + '</button>' +
+            '<button type="button" class="pet-chat-icon-btn pet-chat-simple-btn" id="pet-chat-simple-btn" aria-pressed="false" aria-label="' + escAttr(tr('petChatSimpleOffTip', 'Simple Mode (Off): click to show only collapsible thinking and replies, hiding tool calls')) + '" title="' + escAttr(tr('petChatSimpleOffTip', 'Simple Mode (Off): click to show only collapsible thinking and replies, hiding tool calls')) + '">' +
+              '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="14" x2="13" y2="14"/></svg>' +
+            '</button>' +
             '<div class="pet-chat-opacity-ctrl" id="pet-chat-opacity-ctrl" title="' + escAttr(tr('petChatOverlayOpacityTip', 'Adjust background overlay opacity & blur')) + '">' +
               '<svg class="pet-chat-opacity-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></svg>' +
               '<input type="range" class="pet-chat-opacity-slider" id="pet-chat-opacity-slider" min="0" max="100" step="1" value="100" aria-label="' + escAttr(tr('petChatOverlayOpacityLabel', 'Background overlay opacity')) + '" title="' + escAttr(tr('petChatOverlayOpacityTip', 'Adjust background overlay opacity & blur')) + '">' +
@@ -411,6 +433,11 @@
           '<span class="pet-chat-adv-banner-text" id="pet-chat-adv-banner-text"></span>' +
           '<button type="button" class="pet-chat-icon-btn pet-chat-adv-banner-close" id="pet-chat-adv-banner-close" title="' + escAttr(tr('petChatAdvActiveTip', 'Advanced Mode active (click to disable)')) + '" aria-label="' + escAttr(tr('petChatAdvActiveTip', 'Disable Advanced Mode')) + '">×</button>' +
         '</div>' +
+        '<div class="pet-chat-yolo-banner" id="pet-chat-yolo-banner" hidden>' +
+          '<span class="pet-chat-yolo-banner-dot" aria-hidden="true">⚡</span>' +
+          '<span class="pet-chat-yolo-banner-text" id="pet-chat-yolo-banner-text"></span>' +
+          '<button type="button" class="pet-chat-icon-btn pet-chat-yolo-banner-close" id="pet-chat-yolo-banner-close" title="' + escAttr(tr('petChatYoloActiveTip', 'YOLO Mode active — all approvals execute automatically (click to disable)')) + '" aria-label="' + escAttr(tr('petChatYoloActiveTip', 'Disable YOLO Mode')) + '">×</button>' +
+        '</div>' +
         '<div class="pet-chat-footer" id="pet-chat-footer">' +
           '<div class="pet-chat-vision-hint" id="pet-chat-vision-hint" hidden>' +
             esc(tr('petChatVisionHint', 'The selected model may not declare vision capability. You can still send or switch to a multimodal model.')) +
@@ -435,6 +462,8 @@
     document.body.appendChild(overlay);
     bindOverlayEvents(overlay);
     applyOverlayOpacity(loadOverlayOpacity(), false);
+    applySimpleMode(loadSimpleMode(), false);
+    updateYoloModeUI();
     return overlay;
   }
 
@@ -879,6 +908,19 @@
         }
       });
     }
+    var yoloPill = q('pet-chat-yolo-pill');
+    if (yoloPill) yoloPill.addEventListener('click', toggleYoloMode);
+    var yoloBannerClose = q('pet-chat-yolo-banner-close');
+    if (yoloBannerClose) {
+      yoloBannerClose.addEventListener('click', function () {
+        if (state.yoloMode) {
+          state.yoloMode = false;
+          updateYoloModeUI();
+        }
+      });
+    }
+    var simpleBtn = q('pet-chat-simple-btn');
+    if (simpleBtn) simpleBtn.addEventListener('click', toggleSimpleMode);
     var opacityCtrl = q('pet-chat-opacity-ctrl');
     if (opacityCtrl) {
       var stopProp = function (e) { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); };
@@ -1093,6 +1135,8 @@
     var sessHint = document.getElementById('pet-chat-session-hint');
     if (sessHint) sessHint.textContent = state.sessionId ? ('#' + state.sessionId.slice(-6)) : '';
     updateAdvancedModeUI();
+    updateYoloModeUI();
+    applySimpleMode(state.simpleMode, false);
     renderPendingThumbs();
     updateVisionHintBar();
   }
@@ -1185,7 +1229,7 @@
           '<p class="pet-chat-adv-confirm-warn">' + esc(tr('petChatAdvConfirmWarn', 'Write, edit, and non-read-only shell commands still require your explicit approval in tiered policy, and destructive commands always ask for confirmation.')) + '</p>' +
         '</div>' +
         '<div class="pet-chat-adv-confirm-foot">' +
-          '<button type="button" class="btn btn-sm" id="pet-chat-adv-confirm-cancel">' + esc(tr('Cancel', 'Cancel')) + '</button>' +
+          '<button type="button" class="btn btn-sm" id="pet-chat-adv-confirm-cancel">' + esc(tr('cancel', 'Cancel')) + '</button>' +
           '<button type="button" class="btn btn-sm btn-primary" id="pet-chat-adv-confirm-ok">' + esc(tr('petChatAdvConfirmOk', 'Enable Advanced Mode')) + '</button>' +
         '</div>' +
       '</div>';
@@ -1231,6 +1275,391 @@
     }
     openAdvConfirmOverlay();
     return false;
+  }
+
+  // ===================== YOLO 模式（自动批准执行 + 首次风险提示） =====================
+
+  function isHarnessReadOnly() {
+    return !!(state.capabilities && state.capabilities.harnessReadOnly);
+  }
+
+  function isYoloBlocked() {
+    return isAnalysisSession() || isHarnessReadOnly();
+  }
+
+  function updateYoloModeUI() {
+    var inAnalysis = isAnalysisSession();
+    var readOnly = isHarnessReadOnly();
+    var canToggle = !inAnalysis && !readOnly;
+    if (!canToggle) {
+      state.yoloMode = false;
+    }
+    if (typeof document === 'undefined') return;
+    var pill = document.getElementById('pet-chat-yolo-pill');
+    if (pill) {
+      pill.disabled = !canToggle;
+      pill.classList.toggle('is-disabled', !canToggle);
+      pill.classList.toggle('is-active', !!state.yoloMode && canToggle);
+      pill.setAttribute('aria-pressed', (state.yoloMode && canToggle) ? 'true' : 'false');
+      pill.textContent = tr('petChatYoloPill', 'YOLO');
+      if (inAnalysis) {
+        pill.title = tr('petChatYoloBlockedAnalysis', 'YOLO Mode is disabled in session diagnostic chats');
+      } else if (readOnly) {
+        pill.title = tr('petChatYoloBlockedReadOnly', 'YOLO Mode is disabled while Harness Read-Only mode is active');
+      } else if (state.yoloMode) {
+        pill.title = tr('petChatYoloActiveTip', 'YOLO Mode active — all approvals execute automatically (click to disable)');
+      } else {
+        pill.title = tr('petChatYoloReadyTip', 'Enable YOLO Mode (auto-approve all operations requiring confirmation)');
+      }
+    }
+    var banner = document.getElementById('pet-chat-yolo-banner');
+    var bannerTxt = document.getElementById('pet-chat-yolo-banner-text');
+    if (banner && bannerTxt) {
+      if (state.yoloMode && canToggle) {
+        bannerTxt.textContent = tr('petChatYoloBannerText', 'YOLO Mode active · All operations requiring approval will execute automatically');
+        banner.hidden = false;
+      } else {
+        banner.hidden = true;
+        bannerTxt.textContent = '';
+      }
+    }
+  }
+
+  function closeYoloConfirmOverlay() {
+    if (state.yoloConfirmOverlay && state.yoloConfirmOverlay.el && state.yoloConfirmOverlay.el.parentNode) {
+      state.yoloConfirmOverlay.el.parentNode.removeChild(state.yoloConfirmOverlay.el);
+    }
+    state.yoloConfirmOverlay = null;
+  }
+
+  function autoApprovePendingApprovals() {
+    if (!state.yoloMode || isYoloBlocked()) return 0;
+    var count = 0;
+    var reason = tr('petChatYoloAutoApprovedReason', 'Auto-approved by YOLO mode');
+    for (var i = 0; i < state.messages.length; i++) {
+      var steps = state.messages[i] && state.messages[i].steps;
+      if (!Array.isArray(steps)) continue;
+      for (var j = 0; j < steps.length; j++) {
+        var ap = steps[j] && steps[j].approval;
+        if (ap && ap.state === 'pending' && !ap.submitting && ap.approvalId && ap.runId) {
+          count++;
+          submitApproval(ap.runId, ap.approvalId, true, reason, ap.uiConfirmNonce);
+        }
+      }
+    }
+    return count;
+  }
+
+  function openYoloConfirmOverlay() {
+    if (typeof document === 'undefined' || isYoloBlocked()) return false;
+    closeYoloConfirmOverlay();
+    var ov = document.createElement('div');
+    ov.id = 'pet-chat-yolo-confirm-overlay';
+    ov.className = 'pet-chat-yolo-confirm-overlay';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', tr('petChatYoloConfirmTitle', 'Enable YOLO Mode?'));
+    ov.innerHTML =
+      '<div class="pet-chat-yolo-confirm-card">' +
+        '<div class="pet-chat-yolo-confirm-head">' +
+          '<strong>' + esc(tr('petChatYoloConfirmTitle', 'Enable YOLO Mode?')) + '</strong>' +
+          '<button type="button" class="pet-chat-icon-btn" id="pet-chat-yolo-confirm-close" aria-label="Close">×</button>' +
+        '</div>' +
+        '<div class="pet-chat-yolo-confirm-body">' +
+          '<p>' + esc(tr('petChatYoloConfirmDesc', 'When YOLO Mode is enabled, every operation that normally requires your approval (including creating, modifying, or deleting providers, combos, settings, and local file or shell actions) will be automatically approved and executed without prompting.')) + '</p>' +
+          '<p class="pet-chat-yolo-confirm-warn">' + esc(tr('petChatYoloConfirmWarn', 'Risk warning: Automated changes may modify or delete configurations and local files immediately. Enable only if you accept this risk. You can turn it off at any time.')) + '</p>' +
+        '</div>' +
+        '<div class="pet-chat-yolo-confirm-actions">' +
+          '<button type="button" class="btn btn-sm" id="pet-chat-yolo-confirm-cancel">' + esc(tr('cancel', 'Cancel')) + '</button>' +
+          '<button type="button" class="btn btn-sm btn-danger" id="pet-chat-yolo-confirm-ok">' + esc(tr('petChatYoloConfirmOk', 'Accept Risk & Enable YOLO')) + '</button>' +
+        '</div>' +
+      '</div>';
+    var yoloPressTarget = null;
+    var recordYoloPress = function (e) { yoloPressTarget = e ? e.target : null; };
+    ov.addEventListener('pointerdown', recordYoloPress, true);
+    ov.addEventListener('mousedown', recordYoloPress, true);
+    ov.addEventListener('click', function (e) {
+      var pressed = yoloPressTarget;
+      yoloPressTarget = null;
+      if (e && e.target === ov && (pressed === null || pressed === ov)) closeYoloConfirmOverlay();
+    });
+    document.body.appendChild(ov);
+    var closeBtn = ov.querySelector('#pet-chat-yolo-confirm-close');
+    var cancelBtn = ov.querySelector('#pet-chat-yolo-confirm-cancel');
+    var okBtn = ov.querySelector('#pet-chat-yolo-confirm-ok');
+    if (closeBtn) closeBtn.addEventListener('click', closeYoloConfirmOverlay);
+    if (cancelBtn) cancelBtn.addEventListener('click', closeYoloConfirmOverlay);
+    if (okBtn) {
+      okBtn.addEventListener('click', function () {
+        if (isYoloBlocked()) {
+          closeYoloConfirmOverlay();
+          updateYoloModeUI();
+          return;
+        }
+        writeSessionStorage(YOLO_CONFIRMED_KEY, '1');
+        state.yoloMode = true;
+        closeYoloConfirmOverlay();
+        updateYoloModeUI();
+        autoApprovePendingApprovals();
+      });
+    }
+    state.yoloConfirmOverlay = { el: ov, close: closeYoloConfirmOverlay };
+    return true;
+  }
+
+  function toggleYoloMode() {
+    if (isAnalysisSession()) {
+      notifyToast(tr('petChatYoloBlockedAnalysis', 'YOLO Mode is disabled in session diagnostic chats'), 'warning');
+      return false;
+    }
+    if (isHarnessReadOnly()) {
+      notifyToast(tr('petChatYoloBlockedReadOnly', 'YOLO Mode is disabled while Harness Read-Only mode is active'), 'warning');
+      return false;
+    }
+    if (state.yoloMode) {
+      state.yoloMode = false;
+      updateYoloModeUI();
+      return false;
+    }
+    if (readSessionStorage(YOLO_CONFIRMED_KEY) === '1') {
+      state.yoloMode = true;
+      updateYoloModeUI();
+      autoApprovePendingApprovals();
+      return true;
+    }
+    openYoloConfirmOverlay();
+    return false;
+  }
+
+  // ===================== 简易模式（仅界面隐藏工具调用，保留可折叠思考与回复） =====================
+
+  function loadSimpleMode() {
+    return readStorage(SIMPLE_MODE_KEY) === '1';
+  }
+
+  function applySimpleMode(enabled, persist) {
+    var on = !!enabled;
+    state.simpleMode = on;
+    if (persist) writeStorage(SIMPLE_MODE_KEY, on ? '1' : '0');
+    if (typeof document !== 'undefined') {
+      var dlg = document.getElementById('pet-chat-dialog');
+      if (dlg && dlg.classList && typeof dlg.classList.toggle === 'function') {
+        dlg.classList.toggle('is-simple-mode', on);
+      }
+      var btn = document.getElementById('pet-chat-simple-btn');
+      if (btn) {
+        if (btn.classList && typeof btn.classList.toggle === 'function') {
+          btn.classList.toggle('is-active', on);
+        }
+        if (typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+        var tip = on
+          ? tr('petChatSimpleOnTip', 'Simple Mode (On): showing only collapsible thinking and replies — click to show full details')
+          : tr('petChatSimpleOffTip', 'Simple Mode (Off): click to show only collapsible thinking and replies, hiding tool calls');
+        btn.title = tip;
+        if (typeof btn.setAttribute === 'function') {
+          btn.setAttribute('aria-label', tip);
+        }
+      }
+    }
+    return on;
+  }
+
+  function toggleSimpleMode() {
+    return applySimpleMode(!state.simpleMode, true);
+  }
+
+  // ===================== 变更类工具完成后自动刷新底层主界面 =====================
+
+  var MUTATING_UI_TOOL_SCOPES = {
+    provider_create: ['providers', 'endpoint', 'quickslots', 'models'],
+    provider_update: ['providers', 'endpoint', 'quickslots', 'models'],
+    provider_delete: ['providers', 'endpoint', 'quickslots', 'models'],
+    provider_reorder: ['providers', 'endpoint'],
+    provider_bind_local_engine: ['providers', 'endpoint', 'models'],
+    key_add: ['providers', 'endpoint'],
+    key_update: ['providers', 'endpoint'],
+    key_delete: ['providers', 'endpoint'],
+    key_activate: ['providers', 'endpoint'],
+    model_upsert: ['providers', 'endpoint', 'quickslots', 'models'],
+    model_delete: ['providers', 'endpoint', 'quickslots', 'models'],
+    combo_create: ['combos', 'endpoint', 'quickslots', 'models'],
+    combo_update: ['combos', 'endpoint', 'quickslots', 'models'],
+    combo_delete: ['combos', 'endpoint', 'quickslots', 'models'],
+    combo_reorder: ['combos', 'endpoint'],
+    combo_cleanup: ['combos', 'endpoint', 'quickslots', 'models'],
+    quickslot_create: ['endpoint', 'quickslots', 'models'],
+    quickslot_update: ['endpoint', 'quickslots', 'models'],
+    quickslot_delete: ['endpoint', 'quickslots', 'models'],
+    quickslot_reorder: ['endpoint', 'quickslots'],
+    quickslot_select: ['endpoint', 'quickslots'],
+    quickslot_cleanup: ['endpoint', 'quickslots', 'models'],
+    quickslot_preset_apply: ['endpoint', 'quickslots', 'models'],
+    quickslot_preset_save: ['endpoint', 'quickslots'],
+    quickslot_preset_delete: ['endpoint', 'quickslots'],
+    settings_update: ['endpoint', 'providers', 'quickslots', 'models'],
+    auth_password_configure: ['endpoint'],
+    system_reload: ['endpoint', 'providers', 'combos', 'quickslots', 'models'],
+    engine_upsert: ['endpoint', 'providers', 'models'],
+    engine_delete: ['endpoint', 'providers', 'models'],
+    engine_set_enabled: ['endpoint', 'providers', 'models'],
+    engine_start: ['endpoint', 'providers', 'models'],
+    engine_stop: ['endpoint', 'providers', 'models'],
+    engine_stop_all: ['endpoint', 'providers', 'models'],
+    freehub_claim: ['providers', 'endpoint', 'monitor'],
+    freehub_claim_all: ['providers', 'endpoint', 'monitor'],
+    monitor_clear_usage: ['monitor'],
+    monitor_reset_quota: ['monitor'],
+    trace_clear: ['monitor'],
+    console_logs_clear: ['monitor'],
+  };
+
+  var MUTATING_UI_DOMAIN_SCOPES = {
+    providers: ['providers', 'endpoint', 'quickslots', 'models'],
+    combos: ['combos', 'endpoint', 'quickslots', 'models'],
+    quickslots: ['endpoint', 'quickslots', 'models'],
+    settings: ['endpoint', 'providers', 'quickslots', 'models'],
+    local_engine: ['endpoint', 'providers', 'models'],
+    freehub: ['providers', 'endpoint', 'monitor'],
+    monitor: ['monitor'],
+  };
+
+  function isFreeHubViewActive() {
+    if (root && root.__jethubActive) return true;
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function' && document.getElementById('free-hub-root')) {
+      return true;
+    }
+    return false;
+  }
+
+  // 优先依据 #page-content 当前真实挂载的视图 DOM 判定所在页面，
+  // 避免从 Settings 进入 Provider 详情页或原位挂载 Free Hub 时被 .nav-item.active 误判。
+  function getActiveMainPage() {
+    if (isFreeHubViewActive()) return 'free-hub';
+    if (typeof document !== 'undefined') {
+      var container = typeof document.getElementById === 'function' ? document.getElementById('page-content') : null;
+      var scope = (container && typeof container.querySelector === 'function') ? container : document;
+      if (scope && typeof scope.querySelector === 'function') {
+        if (scope.querySelector('.provider-detail')) return 'provider-detail';
+        if (scope.querySelector('.settings-layout')) return 'endpoint';
+        if (scope.querySelector('.usage-header')) return 'monitor';
+      }
+      if (typeof document.getElementById === 'function') {
+        if (document.getElementById('provider-list')) return 'providers';
+        if (document.getElementById('combo-list')) return 'combos';
+        if (document.getElementById('quota-tbody')) return 'monitor';
+      }
+      if (typeof document.querySelector === 'function') {
+        var nav = document.querySelector('.nav-item.active');
+        if (nav) {
+          var pg = (nav.dataset && nav.dataset.page) || (typeof nav.getAttribute === 'function' ? nav.getAttribute('data-page') : '');
+          if (pg) return pg;
+        }
+      }
+    }
+    if (root && typeof root.currentPage === 'string' && root.currentPage) {
+      return root.currentPage;
+    }
+    return '';
+  }
+
+  function resolveUIRefreshScopes(toolName, domain, risk) {
+    var name = String(toolName || '').trim();
+    if (name && Object.prototype.hasOwnProperty.call(MUTATING_UI_TOOL_SCOPES, name)) {
+      return MUTATING_UI_TOOL_SCOPES[name];
+    }
+    var rk = String(risk || '').toLowerCase();
+    if (rk === 'write' || rk === 'destructive') {
+      var dom = String(domain || '').trim();
+      if (dom && Object.prototype.hasOwnProperty.call(MUTATING_UI_DOMAIN_SCOPES, dom)) {
+        return MUTATING_UI_DOMAIN_SCOPES[dom];
+      }
+    }
+    return null;
+  }
+
+  function flushBackgroundUIRefresh() {
+    if (state.uiRefreshTimer) {
+      clearTimeout(state.uiRefreshTimer);
+      state.uiRefreshTimer = null;
+    }
+    if (state.uiRefreshInFlight) return false;
+    var scopes = state.pendingUIRefreshScopes || {};
+    state.pendingUIRefreshScopes = {};
+    if (!Object.keys(scopes).length) return false;
+
+    var refreshed = false;
+    if (scopes.quickslots && root && typeof root.renderHeaderQuickSlots === 'function') {
+      try { root.renderHeaderQuickSlots(); refreshed = true; } catch (_) {}
+    }
+    if (scopes.models) {
+      refreshModelsAndCapabilities();
+    }
+    var renderPromise = null;
+    var wasProviderDetail = false;
+    var deletedProvider = !!scopes.providerDeleted;
+    var container = (typeof document !== 'undefined' && typeof document.getElementById === 'function') ? document.getElementById('page-content') : null;
+    if (container) {
+      var activePage = getActiveMainPage();
+      if (activePage === 'free-hub') {
+        // Free Hub 原位挂载在 Settings 区域内，禁止用 renderEndpoint 覆盖其 DOM 或破坏 __jethubActive 状态。
+      } else if (activePage === 'provider-detail' && scopes.providers && root && typeof root.renderProviders === 'function') {
+        wasProviderDetail = true;
+        try { renderPromise = root.renderProviders(container); refreshed = true; } catch (_) {}
+      } else if (activePage === 'endpoint' && scopes.endpoint && root && typeof root.renderEndpoint === 'function') {
+        try { renderPromise = root.renderEndpoint(container); refreshed = true; } catch (_) {}
+      } else if (activePage === 'providers' && scopes.providers && root && typeof root.renderProviders === 'function') {
+        try { renderPromise = root.renderProviders(container); refreshed = true; } catch (_) {}
+      } else if (activePage === 'combos' && scopes.combos && root && typeof root.renderCombos === 'function') {
+        try { renderPromise = root.renderCombos(container); refreshed = true; } catch (_) {}
+      } else if (activePage === 'monitor' && scopes.monitor && root && typeof root.renderUsage === 'function') {
+        try {
+          if (typeof root.stopUsageRefresh === 'function') root.stopUsageRefresh();
+          if (typeof root.closeConsoleStream === 'function') root.closeConsoleStream();
+          renderPromise = root.renderUsage(container);
+          refreshed = true;
+        } catch (_) {}
+      }
+    }
+    var finishRefresh = function () {
+      state.uiRefreshInFlight = false;
+      // 若原本位于 Provider 详情页且当前查看的 Provider 已被删除（重绘后已无 .provider-detail），清理 currentProviderId 并回到列表。
+      if (wasProviderDetail && deletedProvider && container && root && typeof root.backToProviderList === 'function') {
+        var stillDetail = typeof container.querySelector === 'function' ? !!container.querySelector('.provider-detail') : false;
+        if (!stillDetail) {
+          try { root.backToProviderList(); } catch (_) {}
+        }
+      }
+      if (Object.keys(state.pendingUIRefreshScopes || {}).length) {
+        flushBackgroundUIRefresh();
+      }
+    };
+    if (renderPromise && typeof renderPromise.then === 'function') {
+      state.uiRefreshInFlight = true;
+      renderPromise.then(finishRefresh, finishRefresh);
+    } else {
+      finishRefresh();
+    }
+    return refreshed;
+  }
+
+  function refreshBackgroundUIForTool(toolName, domain, risk) {
+    var list = resolveUIRefreshScopes(toolName, domain, risk);
+    if (!list || !list.length) return false;
+    for (var i = 0; i < list.length; i++) {
+      state.pendingUIRefreshScopes[list[i]] = true;
+    }
+    if (String(toolName || '').trim() === 'provider_delete') {
+      state.pendingUIRefreshScopes.providerDeleted = true;
+    }
+    if (state.uiRefreshInFlight) return true;
+    if (state.uiRefreshTimer) clearTimeout(state.uiRefreshTimer);
+    state.uiRefreshTimer = setTimeout(function () {
+      state.uiRefreshTimer = null;
+      flushBackgroundUIRefresh();
+    }, 120);
+    return true;
   }
 
   // ===================== 密钥/凭据前端检测、展示脱敏与确认弹窗 =====================
@@ -1368,7 +1797,7 @@
           '<p class="pet-chat-secret-confirm-warn">' + esc(tr('petChatSecretConfirmWarn', 'Risk warning: If executed via a cloud/remote model service, sending plaintext credentials may expose your secret. Proceed only if you understand and accept this risk.')) + '</p>' +
         '</div>' +
         '<div class="pet-chat-secret-confirm-actions">' +
-          '<button type="button" class="btn btn-sm" id="pet-chat-secret-confirm-cancel">' + esc(tr('Cancel', 'Cancel')) + '</button>' +
+          '<button type="button" class="btn btn-sm" id="pet-chat-secret-confirm-cancel">' + esc(tr('cancel', 'Cancel')) + '</button>' +
           '<button type="button" class="btn btn-sm" id="pet-chat-secret-confirm-redacted">' + esc(tr('petChatSecretSendRedacted', 'Send Redacted Only')) + '</button>' +
           '<button type="button" class="btn btn-sm btn-primary" id="pet-chat-secret-confirm-ok">' + esc(tr('petChatSecretConfirmOk', 'Accept Risk & Allow Secret')) + '</button>' +
         '</div>' +
@@ -1641,9 +2070,29 @@
     return cards.join('');
   }
 
+  function hasPendingApproval(m) {
+    if (!m || !Array.isArray(m.steps)) return false;
+    for (var i = 0; i < m.steps.length; i++) {
+      var ap = m.steps[i] && m.steps[i].approval;
+      if (ap && ap.state === 'pending') return true;
+    }
+    return false;
+  }
+
+  function hasRunningStep(m) {
+    if (!m || !Array.isArray(m.steps)) return false;
+    for (var i = 0; i < m.steps.length; i++) {
+      if (m.steps[i] && m.steps[i].status === 'running') return true;
+    }
+    return false;
+  }
+
   function buildBodyHTML(m) {
-    if (m.status === 'loading' && !m.content && !m.thinking && (!m.steps || !m.steps.length)) {
+    if (m.status === 'loading' && !m.content && !m.error && !m.thinking && (!m.steps || !m.steps.length)) {
       return '<div class="pet-chat-bubble">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
+    }
+    if (m.status === 'streaming' && !m.content && !m.error && !hasPendingApproval(m) && hasRunningStep(m)) {
+      return '<div class="pet-chat-bubble pet-chat-simple-working">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
     }
     if (m.content || m.error) {
       var body = m.content ? renderSafeMarkdown(redactTextForDisplay(m.content)) : '';
@@ -1925,7 +2374,7 @@
           result: null,
           durationMs: null,
         });
-        updateMessageNode(msgIdx, { steps: true, meta: true });
+        updateMessageNode(msgIdx, { steps: true, body: true, meta: true });
         break;
       case 'approval_required': {
         var st = findStep(msg, d.callId);
@@ -1945,7 +2394,18 @@
             submitting: false,
           };
         }
-        updateMessageNode(msgIdx, { steps: true, approvals: true });
+        if (state.yoloMode && !isYoloBlocked() && st && st.approval && st.approval.approvalId && st.approval.runId) {
+          updateMessageNode(msgIdx, { steps: true, body: true });
+          submitApproval(
+            st.approval.runId,
+            st.approval.approvalId,
+            true,
+            tr('petChatYoloAutoApprovedReason', 'Auto-approved by YOLO mode'),
+            st.approval.uiConfirmNonce
+          );
+        } else {
+          updateMessageNode(msgIdx, { steps: true, approvals: true, body: true });
+        }
         break;
       }
       case 'approval_resolved': {
@@ -1956,7 +2416,7 @@
           st2.approval.decisionReason = d.reason || '';
           st2.status = d.approved ? 'running' : 'rejected';
         }
-        updateMessageNode(msgIdx, { steps: true, approvals: true });
+        updateMessageNode(msgIdx, { steps: true, approvals: true, body: true });
         break;
       }
       case 'tool_call_result': {
@@ -1970,8 +2430,11 @@
             state.uiChangedHint = tr('petChatUISwitchedBanner', 'Underlying page or modal changed. Double-click the pet or click View Page.');
             updateUIBanner();
           }
+          if (d.ok) {
+            refreshBackgroundUIForTool(st3.name, st3.domain, st3.risk);
+          }
         }
-        updateMessageNode(msgIdx, { steps: true, meta: true });
+        updateMessageNode(msgIdx, { steps: true, body: true, meta: true });
         break;
       }
       case 'domains_updated':
@@ -2244,28 +2707,59 @@
 
   function submitApproval(runId, approvalId, approved, reason, nonce) {
     var hitMsgIdx = -1;
+    var matchedApprovals = [];
+    var foundAny = false;
     var resolvedNonce = String(nonce || '').trim();
     for (var i = state.messages.length - 1; i >= 0; i--) {
       var steps = state.messages[i].steps || [];
       for (var j = 0; j < steps.length; j++) {
-        if (steps[j].approval && steps[j].approval.approvalId === approvalId) {
-          steps[j].approval.submitting = true;
-          if (!resolvedNonce && steps[j].approval.uiConfirmNonce) {
-            resolvedNonce = String(steps[j].approval.uiConfirmNonce).trim();
+        var ap = steps[j] && steps[j].approval;
+        if (ap && ap.approvalId === approvalId) {
+          foundAny = true;
+          if (ap.state !== 'pending' || ap.submitting) continue;
+          ap.submitting = true;
+          matchedApprovals.push(ap);
+          if (!resolvedNonce && ap.uiConfirmNonce) {
+            resolvedNonce = String(ap.uiConfirmNonce).trim();
           }
           hitMsgIdx = i;
         }
       }
     }
+    if (foundAny && !matchedApprovals.length) {
+      return Promise.resolve(null);
+    }
     if (hitMsgIdx >= 0) updateMessageNode(hitMsgIdx, { approvals: true });
     else flushRenderNow(false);
+    var unlockPending = function () {
+      var changed = false;
+      for (var k = 0; k < matchedApprovals.length; k++) {
+        if (matchedApprovals[k].state === 'pending' && matchedApprovals[k].submitting) {
+          matchedApprovals[k].submitting = false;
+          changed = true;
+        }
+      }
+      if (changed) {
+        if (hitMsgIdx >= 0) updateMessageNode(hitMsgIdx, { approvals: true });
+        else flushRenderNow(false);
+      }
+    };
     var body = {
       approved: !!approved,
       reason: String(reason || '').trim(),
     };
     if (resolvedNonce) body.nonce = resolvedNonce;
-    return defaultPost('/assistant/runs/' + encodeURIComponent(runId) + '/approvals/' + encodeURIComponent(approvalId), body).catch(function (err) {
+    return defaultPost('/assistant/runs/' + encodeURIComponent(runId) + '/approvals/' + encodeURIComponent(approvalId), body).then(function (res) {
+      if (res && res.error) {
+        unlockPending();
+        var errMsg = typeof res.error === 'string' ? res.error : (res.error.message || 'Approval failed');
+        notifyToast(errMsg, 'error');
+      }
+      return res;
+    }).catch(function (err) {
+      unlockPending();
       notifyToast((err && err.message) || String(err), 'error');
+      return null;
     });
   }
 
@@ -2351,7 +2845,9 @@
   function loadSession(id) {
     if (!id) return Promise.resolve(null);
     closeAdvConfirmOverlay();
+    closeYoloConfirmOverlay();
     closeSecretConfirmOverlay();
+    state.yoloMode = false;
     state.plaintextSecretsConfirmed = false;
     cancelScheduledRender();
     stopRun();
@@ -2378,7 +2874,9 @@
 
   function startNewSession() {
     closeAdvConfirmOverlay();
+    closeYoloConfirmOverlay();
     closeSecretConfirmOverlay();
+    state.yoloMode = false;
     state.plaintextSecretsConfirmed = false;
     cancelScheduledRender();
     stopRun();
@@ -2454,7 +2952,9 @@
         return null;
       }
       closeAdvConfirmOverlay();
+      closeYoloConfirmOverlay();
       closeSecretConfirmOverlay();
+      state.yoloMode = false;
       state.plaintextSecretsConfirmed = false;
       cancelScheduledRender();
       stopRun();
@@ -2674,7 +3174,7 @@
     });
   }
 
-  // 捕获阶段 Escape 处理：model picker / 右键菜单 > secretConfirm > Wave 2 advConfirm > 灯箱 > 日志预览 > capabilities > 对话 Modal
+  // 捕获阶段 Escape 处理：model picker / 右键菜单 > secretConfirm > yoloConfirm > Wave 2 advConfirm > 灯箱 > 日志预览 > capabilities > 对话 Modal
   function handleGlobalEscape(e) {
     if (!e || e.key !== 'Escape' || !state.open) return false;
     if (typeof document !== 'undefined' && document.querySelector) {
@@ -2685,6 +3185,12 @@
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
       state.secretConfirmOverlay.close();
+      return true;
+    }
+    if (state.yoloConfirmOverlay && typeof state.yoloConfirmOverlay.close === 'function') {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      state.yoloConfirmOverlay.close();
       return true;
     }
     if (state.advConfirmOverlay && typeof state.advConfirmOverlay.close === 'function') {
@@ -2750,6 +3256,7 @@
     state.open = true;
     overlay.classList.add('show');
     applyOverlayOpacity(loadOverlayOpacity(), false);
+    applySimpleMode(loadSimpleMode(), false);
     if (root && root.__petStateSnapshot && root.__petStateSnapshot.config) {
       state.configuredModel = String(root.__petStateSnapshot.config.model || '').trim();
     }
@@ -2773,6 +3280,7 @@
     cancelScheduledRender();
     state.open = false;
     closeSecretConfirmOverlay();
+    closeYoloConfirmOverlay();
     closeAdvConfirmOverlay();
     closeLightbox();
     closeLogPreviewOverlay();
@@ -2829,6 +3337,17 @@
     openAdvConfirmOverlay: openAdvConfirmOverlay,
     closeAdvConfirmOverlay: closeAdvConfirmOverlay,
     updateAdvancedModeUI: updateAdvancedModeUI,
+    toggleYoloMode: toggleYoloMode,
+    openYoloConfirmOverlay: openYoloConfirmOverlay,
+    closeYoloConfirmOverlay: closeYoloConfirmOverlay,
+    updateYoloModeUI: updateYoloModeUI,
+    autoApprovePendingApprovals: autoApprovePendingApprovals,
+    toggleSimpleMode: toggleSimpleMode,
+    applySimpleMode: applySimpleMode,
+    loadSimpleMode: loadSimpleMode,
+    refreshBackgroundUIForTool: refreshBackgroundUIForTool,
+    flushBackgroundUIRefresh: flushBackgroundUIRefresh,
+    getActiveMainPage: getActiveMainPage,
     redactTextForDisplay: redactTextForDisplay,
     hasSensitiveSecrets: hasSensitiveSecrets,
     openSecretConfirmOverlay: openSecretConfirmOverlay,

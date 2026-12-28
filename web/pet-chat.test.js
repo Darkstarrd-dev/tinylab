@@ -1267,3 +1267,680 @@ test('pet-chat secret input prompts once for risk confirmation, keeps UI redacte
   assert.ok(st.secretConfirmOverlay, 'new session must prompt again before allowing plaintext secrets');
   assert.equal(fetchCalls.length, 3);
 });
+
+test('YOLO mode prompts risk once per session, auto-approves pending and incoming approvals, and toggles off cleanly', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const chatCSS = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.css'), 'utf8');
+
+  // Verify z-index ordering: advConfirm (9470) < yoloConfirm (9472) < secretConfirm (9475)
+  const zAdv = Number(chatCSS.match(/\.pet-chat-adv-confirm-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)[1]);
+  const zYolo = Number(chatCSS.match(/\.pet-chat-yolo-confirm-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)[1]);
+  const zSecret = Number(chatCSS.match(/\.pet-chat-secret-confirm-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)[1]);
+  assert.ok(zAdv < zYolo && zYolo < zSecret, `expected ${zAdv} < ${zYolo} < ${zSecret}`);
+
+  const makeEl = (id) => {
+    const listeners = {};
+    const attrs = {};
+    const classes = new Set();
+    const el = {
+      id: id || '',
+      className: '',
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      title: '',
+      innerHTML: '',
+      style: { setProperty() {} },
+      parentNode: null,
+      children: [],
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, f) { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] || null; },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      dispatch(ev, arg) { (listeners[ev] || []).forEach((fn) => fn(arg || { target: el, preventDefault() {}, stopPropagation() {} })); },
+      appendChild(child) { child.parentNode = el; el.children.push(child); return child; },
+      removeChild(child) { el.children = el.children.filter((c) => c !== child); child.parentNode = null; },
+      querySelector(sel) {
+        if (sel.startsWith('#')) {
+          const cid = sel.slice(1);
+          if (!el._sub) el._sub = {};
+          if (!el._sub[cid]) el._sub[cid] = makeEl(cid);
+          return el._sub[cid];
+        }
+        return null;
+      },
+    };
+    return el;
+  };
+
+  const els = {
+    'pet-chat-yolo-pill': makeEl('pet-chat-yolo-pill'),
+    'pet-chat-yolo-banner': makeEl('pet-chat-yolo-banner'),
+    'pet-chat-yolo-banner-text': makeEl('pet-chat-yolo-banner-text'),
+    'pet-chat-messages': makeEl('pet-chat-messages'),
+  };
+  const body = makeEl('body');
+  const ssStore = new Map();
+  const postCalls = [];
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    document: {
+      body,
+      getElementById: (id) => els[id] || null,
+      createElement: () => makeEl(''),
+      addEventListener() {},
+      querySelector: () => null,
+    },
+    sessionStorage: {
+      getItem: (k) => (ssStore.has(k) ? ssStore.get(k) : null),
+      setItem: (k, v) => ssStore.set(k, String(v)),
+    },
+    apiPost: (url, reqBody) => {
+      postCalls.push({ url, body: reqBody });
+      return Promise.resolve({ ok: true });
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.open = true;
+
+  // Seed an existing pending approval before enabling YOLO
+  st.messages = [{
+    role: 'assistant',
+    content: '',
+    thinking: '',
+    status: 'streaming',
+    steps: [{
+      callId: 'c-prev',
+      name: 'provider_create',
+      status: 'awaiting_approval',
+      approval: {
+        approvalId: 'apr-prev',
+        runId: 'run-prev',
+        uiConfirmNonce: 'nonce-prev',
+        state: 'pending',
+        submitting: false,
+      },
+    }],
+  }];
+
+  // 1. First toggle opens risk confirmation overlay and does NOT enable yet
+  assert.equal(chat.toggleYoloMode(), false);
+  assert.equal(st.yoloMode, false);
+  assert.ok(st.yoloConfirmOverlay, 'first YOLO toggle must open risk warning overlay');
+  assert.equal(postCalls.length, 0);
+
+  // 2. Confirming enables YOLO, persists session confirmation, and auto-approves existing pending approval
+  const okBtn = st.yoloConfirmOverlay.el.querySelector('#pet-chat-yolo-confirm-ok');
+  okBtn.dispatch('click');
+  assert.equal(st.yoloMode, true);
+  assert.equal(st.yoloConfirmOverlay, null);
+  assert.equal(ssStore.get('tinylab_pet_chat_yolo_confirmed'), '1');
+  assert.equal(els['pet-chat-yolo-pill'].classList.contains('is-active'), true);
+  assert.equal(els['pet-chat-yolo-banner'].hidden, false);
+  assert.equal(postCalls.length, 1, 'enabling YOLO must auto-approve existing pending approval');
+  assert.equal(postCalls[0].url, '/assistant/runs/run-prev/approvals/apr-prev');
+  assert.equal(postCalls[0].body.approved, true);
+  assert.equal(postCalls[0].body.nonce, 'nonce-prev');
+
+  // 3. Incoming approval_required SSE event while YOLO is ON auto-submits approval immediately
+  const emit = (ev) => chat.consumeSSEFrame('event: ' + ev.type + '\ndata: ' + JSON.stringify(ev), 0);
+  emit({ type: 'tool_call_start', runId: 'run-2', data: { callId: 'c-2', name: 'provider_delete', domain: 'providers', risk: 'destructive', arguments: { id: 'p1' } } });
+  emit({ type: 'approval_required', runId: 'run-2', data: { callId: 'c-2', approvalId: 'apr-2', summary: 'Delete provider', risk: 'destructive', uiConfirmNonce: 'nonce-2' } });
+  assert.equal(postCalls.length, 2, 'YOLO mode must auto-approve incoming approval_required events');
+  assert.equal(postCalls[1].url, '/assistant/runs/run-2/approvals/apr-2');
+  assert.equal(postCalls[1].body.approved, true);
+  assert.equal(postCalls[1].body.nonce, 'nonce-2');
+
+  // 4. Turning OFF and ON again in the same session does NOT prompt risk confirmation again
+  assert.equal(chat.toggleYoloMode(), false);
+  assert.equal(st.yoloMode, false);
+  assert.equal(els['pet-chat-yolo-banner'].hidden, true);
+  assert.equal(chat.toggleYoloMode(), true);
+  assert.equal(st.yoloMode, true);
+  assert.equal(st.yoloConfirmOverlay, null, 'second enable in same session must not re-prompt risk overlay');
+});
+
+test('Simple mode is icon-only with hint, toggles dialog class and localStorage without losing tool data', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const chatCSS = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.css'), 'utf8');
+
+  // CSS hides steps, meta, ui-banner, and resolved approvals in simple mode while keeping thinking and body visible
+  assert.ok(chatCSS.includes('.pet-chat-dialog.is-simple-mode .pet-chat-steps-slot'), 'CSS must hide tool steps in simple mode');
+  assert.ok(chatCSS.includes('.pet-chat-dialog.is-simple-mode .pet-chat-meta-slot'), 'CSS must hide meta slot in simple mode');
+  assert.ok(!chatCSS.includes('.pet-chat-dialog.is-simple-mode .pet-chat-thinking-slot'), 'CSS must NOT hide collapsible thinking in simple mode');
+  assert.ok(!chatCSS.includes('.pet-chat-dialog.is-simple-mode .pet-chat-body-slot'), 'CSS must NOT hide reply body in simple mode');
+
+  // Header markup has icon-only simple mode button (SVG only, no visible text) with title hint
+  const btnMatch = src.match(/id="pet-chat-simple-btn"[\s\S]*?<\/button>/);
+  assert.ok(btnMatch, 'pet-chat-simple-btn markup must exist');
+  assert.ok(btnMatch[0].includes('<svg'), 'simple mode toggle must render an SVG icon');
+  assert.ok(btnMatch[0].includes('title='), 'simple mode toggle must expose details via title hint');
+
+  const classes = { dlg: new Set(), btn: new Set() };
+  const attrs = {};
+  const dlgEl = {
+    classList: {
+      toggle(c, f) { const on = f === undefined ? !classes.dlg.has(c) : !!f; if (on) classes.dlg.add(c); else classes.dlg.delete(c); return on; },
+      contains(c) { return classes.dlg.has(c); },
+    },
+  };
+  const btnEl = {
+    title: '',
+    classList: {
+      toggle(c, f) { const on = f === undefined ? !classes.btn.has(c) : !!f; if (on) classes.btn.add(c); else classes.btn.delete(c); return on; },
+      contains(c) { return classes.btn.has(c); },
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+  };
+  const lsStore = new Map();
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    document: {
+      getElementById: (id) => (id === 'pet-chat-dialog' ? dlgEl : (id === 'pet-chat-simple-btn' ? btnEl : null)),
+      addEventListener() {},
+    },
+    localStorage: {
+      getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+      setItem: (k, v) => lsStore.set(k, String(v)),
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.messages = [{ role: 'assistant', thinking: 'step 1', content: 'done', steps: [{ callId: 'c1', name: 'provider_create', status: 'ok' }] }];
+
+  assert.equal(chat.loadSimpleMode(), false);
+  assert.equal(chat.toggleSimpleMode(), true);
+  assert.equal(st.simpleMode, true);
+  assert.equal(dlgEl.classList.contains('is-simple-mode'), true);
+  assert.equal(btnEl.classList.contains('is-active'), true);
+  assert.equal(attrs['aria-pressed'], 'true');
+  assert.ok(btnEl.title.length > 0, 'simple mode ON must set descriptive hint');
+  assert.equal(lsStore.get('tinylab_pet_chat_simple_mode'), '1');
+  assert.equal(st.messages[0].steps.length, 1, 'simple mode must preserve underlying tool steps in state');
+
+  assert.equal(chat.toggleSimpleMode(), false);
+  assert.equal(st.simpleMode, false);
+  assert.equal(dlgEl.classList.contains('is-simple-mode'), false);
+  assert.equal(btnEl.classList.contains('is-active'), false);
+  assert.equal(attrs['aria-pressed'], 'false');
+  assert.equal(lsStore.get('tinylab_pet_chat_simple_mode'), '0');
+});
+
+test('pet-chat auto-refreshes active main UI page from real DOM, handles provider-detail/Free Hub/monitor, and coalesces concurrent renders', async () => {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const calls = [];
+  let activeDom = {
+    navPage: 'providers',
+    providerDetail: false,
+    settingsLayout: false,
+    usageHeader: false,
+    providerList: true,
+    comboList: false,
+    quotaTbody: false,
+    freeHubRoot: false,
+  };
+  let nextRenderProvidersPromise = null;
+  const pageContainer = {
+    id: 'page-content',
+    querySelector: (sel) => {
+      if (sel === '.provider-detail') return activeDom.providerDetail ? { className: 'provider-detail' } : null;
+      if (sel === '.settings-layout') return activeDom.settingsLayout ? { className: 'settings-layout' } : null;
+      if (sel === '.usage-header') return activeDom.usageHeader ? { className: 'usage-header' } : null;
+      return null;
+    },
+  };
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout: () => {},
+    encodeURIComponent,
+    __jethubActive: false,
+    renderProviders: (c) => {
+      calls.push(['renderProviders', c]);
+      if (nextRenderProvidersPromise) {
+        const p = nextRenderProvidersPromise;
+        nextRenderProvidersPromise = null;
+        return p;
+      }
+      return undefined;
+    },
+    renderEndpoint: (c) => calls.push(['renderEndpoint', c]),
+    renderCombos: (c) => calls.push(['renderCombos', c]),
+    renderUsage: (c) => calls.push(['renderUsage', c]),
+    stopUsageRefresh: () => calls.push(['stopUsageRefresh']),
+    closeConsoleStream: () => calls.push(['closeConsoleStream']),
+    backToProviderList: () => calls.push(['backToProviderList']),
+    renderHeaderQuickSlots: () => calls.push(['renderHeaderQuickSlots']),
+    apiGet: () => Promise.resolve({ models: [], quickslots: [] }),
+    document: {
+      getElementById: (id) => {
+        if (id === 'page-content') return pageContainer;
+        if (id === 'provider-list') return activeDom.providerList ? { id } : null;
+        if (id === 'combo-list') return activeDom.comboList ? { id } : null;
+        if (id === 'quota-tbody') return activeDom.quotaTbody ? { id } : null;
+        if (id === 'free-hub-root') return activeDom.freeHubRoot ? { id } : null;
+        return null;
+      },
+      addEventListener() {},
+      querySelector: (sel) => {
+        if (sel === '.nav-item.active') return { dataset: { page: activeDom.navPage }, getAttribute: () => activeDom.navPage };
+        return null;
+      },
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.messages = [{ role: 'assistant', content: '', thinking: '', steps: [], status: 'streaming' }];
+
+  const emit = (ev) => chat.consumeSSEFrame('event: ' + ev.type + '\ndata: ' + JSON.stringify(ev), 0);
+
+  // 1. Read-only provider_list must NOT trigger page refresh
+  emit({ type: 'tool_call_start', data: { callId: 'c0', name: 'provider_list', domain: 'providers', risk: 'read' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c0', ok: true, result: { ok: true } } });
+  assert.equal(calls.length, 0, 'read-only tool must not refresh main UI');
+
+  // 2. Failed provider_create must NOT trigger page refresh
+  emit({ type: 'tool_call_start', data: { callId: 'c1', name: 'provider_create', domain: 'providers', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c1', ok: false, result: { ok: false } } });
+  assert.equal(calls.length, 0, 'failed mutating tool must not refresh main UI');
+
+  // 3. Successful provider_create on #provider-list triggers renderProviders + renderHeaderQuickSlots
+  emit({ type: 'tool_call_start', data: { callId: 'c2', name: 'provider_create', domain: 'providers', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c2', ok: true, result: { ok: true } } });
+  assert.ok(calls.some((c) => c[0] === 'renderProviders' && c[1] === pageContainer), 'must refresh providers page');
+  assert.ok(calls.some((c) => c[0] === 'renderHeaderQuickSlots'), 'must refresh header quickslots');
+
+  // 4. Settings (.settings-layout) refreshes on provider_create and auth_password_configure
+  calls.length = 0;
+  activeDom = { navPage: 'endpoint', providerDetail: false, settingsLayout: true, usageHeader: false, providerList: false, comboList: false, quotaTbody: false, freeHubRoot: false };
+  emit({ type: 'tool_call_start', data: { callId: 'c3', name: 'auth_password_configure', domain: 'settings', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c3', ok: true, result: { ok: true } } });
+  assert.ok(calls.some((c) => c[0] === 'renderEndpoint' && c[1] === pageContainer), 'auth_password_configure must refresh endpoint/settings page');
+
+  // 5. From Settings (.nav-item.active = endpoint) into Provider detail (.provider-detail): must call renderProviders, NOT renderEndpoint
+  calls.length = 0;
+  activeDom = { navPage: 'endpoint', providerDetail: true, settingsLayout: false, usageHeader: false, providerList: false, comboList: false, quotaTbody: false, freeHubRoot: false };
+  assert.equal(chat.getActiveMainPage(), 'provider-detail');
+  emit({ type: 'tool_call_start', data: { callId: 'c4', name: 'key_add', domain: 'providers', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c4', ok: true, result: { ok: true } } });
+  assert.ok(calls.some((c) => c[0] === 'renderProviders'), 'provider-detail must refresh via renderProviders');
+  assert.ok(!calls.some((c) => c[0] === 'renderEndpoint'), 'provider-detail must NOT be kicked back to renderEndpoint');
+
+  // 6. Deleting current Provider while on .provider-detail calls backToProviderList() if detail disappears after render
+  calls.length = 0;
+  let resolveDeleteRender;
+  nextRenderProvidersPromise = new Promise((r) => { resolveDeleteRender = r; });
+  emit({ type: 'tool_call_start', data: { callId: 'c5', name: 'provider_delete', domain: 'providers', risk: 'destructive' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c5', ok: true, result: { ok: true } } });
+  activeDom.providerDetail = false;
+  resolveDeleteRender();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(calls.some((c) => c[0] === 'backToProviderList'), 'deleting active detail provider must call backToProviderList()');
+
+  // 7. Free Hub mounted inside Settings must NOT be overwritten by renderEndpoint
+  calls.length = 0;
+  sb.__jethubActive = true;
+  activeDom = { navPage: 'endpoint', providerDetail: false, settingsLayout: true, usageHeader: false, providerList: false, comboList: false, quotaTbody: false, freeHubRoot: true };
+  assert.equal(chat.getActiveMainPage(), 'free-hub');
+  emit({ type: 'tool_call_start', data: { callId: 'c6', name: 'freehub_claim', domain: 'freehub', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c6', ok: true, result: { ok: true } } });
+  assert.ok(!calls.some((c) => c[0] === 'renderEndpoint'), 'Free Hub view must not be overwritten by renderEndpoint');
+  sb.__jethubActive = false;
+
+  // 8. Monitor page cleans up timers/streams before calling renderUsage
+  calls.length = 0;
+  activeDom = { navPage: 'monitor', providerDetail: false, settingsLayout: false, usageHeader: true, providerList: false, comboList: false, quotaTbody: true, freeHubRoot: false };
+  emit({ type: 'tool_call_start', data: { callId: 'c7', name: 'monitor_clear_usage', domain: 'monitor', risk: 'destructive' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c7', ok: true, result: { ok: true } } });
+  const callNames = calls.map((c) => c[0]);
+  assert.ok(callNames.includes('stopUsageRefresh') && callNames.includes('closeConsoleStream') && callNames.includes('renderUsage'));
+  assert.ok(callNames.indexOf('stopUsageRefresh') < callNames.indexOf('renderUsage'), 'stopUsageRefresh must run before renderUsage');
+  assert.ok(callNames.indexOf('closeConsoleStream') < callNames.indexOf('renderUsage'), 'closeConsoleStream must run before renderUsage');
+
+  // 9. Single-flight coalescing merges concurrent tool completions while renderProviders Promise is in-flight
+  calls.length = 0;
+  activeDom = { navPage: 'providers', providerDetail: false, settingsLayout: false, usageHeader: false, providerList: true, comboList: false, quotaTbody: false, freeHubRoot: false };
+  let resolveFirst;
+  nextRenderProvidersPromise = new Promise((r) => { resolveFirst = r; });
+  emit({ type: 'tool_call_start', data: { callId: 'c8', name: 'provider_create', domain: 'providers', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c8', ok: true, result: { ok: true } } });
+  assert.equal(calls.filter((c) => c[0] === 'renderProviders').length, 1);
+  // Two more mutations finish while first render is still in-flight
+  emit({ type: 'tool_call_start', data: { callId: 'c9', name: 'key_add', domain: 'providers', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c9', ok: true, result: { ok: true } } });
+  emit({ type: 'tool_call_start', data: { callId: 'c10', name: 'model_upsert', domain: 'providers', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c10', ok: true, result: { ok: true } } });
+  assert.equal(calls.filter((c) => c[0] === 'renderProviders').length, 1, 'must not overlap concurrent renderProviders calls');
+  resolveFirst();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.filter((c) => c[0] === 'renderProviders').length, 2, 'coalesced pending scopes must flush exactly once after in-flight finishes');
+
+  // 10. Successful combo_create on #combo-list triggers renderCombos
+  calls.length = 0;
+  activeDom = { navPage: 'combos', providerDetail: false, settingsLayout: false, usageHeader: false, providerList: false, comboList: true, quotaTbody: false, freeHubRoot: false };
+  emit({ type: 'tool_call_start', data: { callId: 'c11', name: 'combo_create', domain: 'combos', risk: 'write' } });
+  emit({ type: 'tool_call_result', data: { callId: 'c11', ok: true, result: { ok: true } } });
+  assert.ok(calls.some((c) => c[0] === 'renderCombos' && c[1] === pageContainer), 'must refresh combos page');
+});
+
+test('submitApproval unlocks buttons on rejection/error, deduplicates in-flight calls, and fetch fallback rejects non-2xx', async () => {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const toasts = [];
+  let postMode = 'reject';
+  let postCount = 0;
+  let resolveSlow;
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    toast: (msg, kind) => toasts.push({ msg, kind }),
+    apiPost: () => {
+      postCount++;
+      if (postMode === 'reject') return Promise.reject(new Error('HTTP 403 forbidden'));
+      if (postMode === 'apiError') return Promise.resolve({ error: 'invalid nonce' });
+      if (postMode === 'slow') return new Promise((r) => { resolveSlow = r; });
+      return Promise.resolve({ ok: true });
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+
+  const seedPending = () => {
+    st.messages = [{
+      role: 'assistant',
+      content: '',
+      thinking: '',
+      status: 'streaming',
+      steps: [{
+        callId: 'c1',
+        name: 'provider_delete',
+        status: 'awaiting_approval',
+        approval: {
+          approvalId: 'apr-1',
+          runId: 'run-1',
+          uiConfirmNonce: 'n1',
+          state: 'pending',
+          submitting: false,
+        },
+      }],
+    }];
+  };
+
+  // 1. Rejection resets ap.submitting = false so user can manually retry
+  seedPending();
+  await chat.submitApproval('run-1', 'apr-1', true, '', 'n1');
+  assert.equal(st.messages[0].steps[0].approval.submitting, false, 'rejected submitApproval must unlock submitting');
+  assert.equal(toasts.length, 1);
+
+  // 2. Resolved { error } resets ap.submitting = false
+  postMode = 'apiError';
+  await chat.submitApproval('run-1', 'apr-1', true, '', 'n1');
+  assert.equal(st.messages[0].steps[0].approval.submitting, false, 'error response must unlock submitting');
+  assert.equal(toasts.length, 2);
+
+  // 3. Idempotent guard prevents duplicate POST while submitting is true
+  postMode = 'slow';
+  postCount = 0;
+  const p1 = chat.submitApproval('run-1', 'apr-1', true, '', 'n1');
+  assert.equal(st.messages[0].steps[0].approval.submitting, true);
+  await chat.submitApproval('run-1', 'apr-1', true, '', 'n1');
+  assert.equal(postCount, 1, 'duplicate submitApproval while in-flight must be ignored');
+  resolveSlow({ ok: true });
+  await p1;
+
+  // 4. Fetch fallback (no root.apiPost) rejects on non-2xx and unlocks submitting
+  const toasts2 = [];
+  const sb2 = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    toast: (msg, kind) => toasts2.push({ msg, kind }),
+    fetch: () => Promise.resolve({
+      ok: false,
+      status: 403,
+      json: () => Promise.resolve({ error: 'session expired' }),
+    }),
+  };
+  sb2.window = sb2;
+  sb2.globalThis = sb2;
+  vm.createContext(sb2);
+  vm.runInContext(src, sb2, { filename: 'pet-chat.js' });
+  const chat2 = sb2.PetChat;
+  const st2 = chat2.getState();
+  st2.messages = [{
+    role: 'assistant',
+    content: '',
+    thinking: '',
+    status: 'streaming',
+    steps: [{
+      callId: 'c1',
+      name: 'provider_delete',
+      status: 'awaiting_approval',
+      approval: { approvalId: 'apr-f', runId: 'run-f', uiConfirmNonce: 'nf', state: 'pending', submitting: false },
+    }],
+  }];
+  await chat2.submitApproval('run-f', 'apr-f', true, '', 'nf');
+  assert.equal(st2.messages[0].steps[0].approval.submitting, false, 'non-2xx fetch fallback must reject and unlock submitting');
+  assert.ok(toasts2.some((t) => t.msg.includes('session expired')), 'non-2xx error message must surface in toast');
+});
+
+test('YOLO mode is blocked in analysis/read-only sessions, resets on session switch, and obeys Esc & backdrop cancel rules', async () => {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const makeEl = (id) => {
+    const listeners = {};
+    const attrs = {};
+    const classes = new Set();
+    const el = {
+      id: id || '',
+      className: '',
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      title: '',
+      innerHTML: '',
+      style: { setProperty() {} },
+      parentNode: null,
+      children: [],
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, f) { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+        contains(c) { return classes.has(c); },
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] || null; },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      dispatch(ev, arg) { (listeners[ev] || []).forEach((fn) => fn(arg || { target: el, preventDefault() {}, stopPropagation() {} })); },
+      appendChild(child) { child.parentNode = el; el.children.push(child); return child; },
+      removeChild(child) { el.children = el.children.filter((c) => c !== child); child.parentNode = null; },
+      querySelector(sel) {
+        if (sel.startsWith('#')) {
+          const cid = sel.slice(1);
+          if (!el._sub) el._sub = {};
+          if (!el._sub[cid]) el._sub[cid] = makeEl(cid);
+          return el._sub[cid];
+        }
+        return null;
+      },
+    };
+    return el;
+  };
+
+  const els = {
+    'pet-chat-yolo-pill': makeEl('pet-chat-yolo-pill'),
+    'pet-chat-yolo-banner': makeEl('pet-chat-yolo-banner'),
+    'pet-chat-yolo-banner-text': makeEl('pet-chat-yolo-banner-text'),
+    'pet-chat-messages': makeEl('pet-chat-messages'),
+  };
+  const body = makeEl('body');
+  const ssStore = new Map();
+  const postCalls = [];
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    document: {
+      body,
+      getElementById: (id) => els[id] || null,
+      createElement: () => makeEl(''),
+      addEventListener() {},
+      querySelector: () => null,
+    },
+    sessionStorage: {
+      getItem: (k) => (ssStore.has(k) ? ssStore.get(k) : null),
+      setItem: (k, v) => ssStore.set(k, String(v)),
+    },
+    apiGet: (url) => Promise.resolve({ id: 'sess-next', messages: [] }),
+    apiPost: (url, reqBody) => {
+      postCalls.push({ url, body: reqBody });
+      return Promise.resolve({ ok: true });
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.open = true;
+
+  // 1. Canceling YOLO confirm overlay via backdrop does NOT enable YOLO or write sessionStorage
+  chat.toggleYoloMode();
+  assert.ok(st.yoloConfirmOverlay);
+  const ov = st.yoloConfirmOverlay.el;
+  ov.dispatch('pointerdown', { target: ov });
+  ov.dispatch('click', { target: ov });
+  assert.equal(st.yoloConfirmOverlay, null);
+  assert.equal(st.yoloMode, false);
+  assert.equal(ssStore.has('tinylab_pet_chat_yolo_confirmed'), false);
+
+  // 2. Esc priority: secretConfirm > yoloConfirm > advConfirm > dialog
+  chat.openAdvConfirmOverlay();
+  chat.openYoloConfirmOverlay(() => {});
+  chat.openSecretConfirmOverlay('test/model', () => {});
+  assert.ok(st.secretConfirmOverlay && st.yoloConfirmOverlay && st.advConfirmOverlay);
+  const escEv = () => ({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  chat.handleGlobalEscape(escEv());
+  assert.equal(st.secretConfirmOverlay, null);
+  assert.ok(st.yoloConfirmOverlay && st.advConfirmOverlay && st.open);
+  chat.handleGlobalEscape(escEv());
+  assert.equal(st.yoloConfirmOverlay, null);
+  assert.ok(st.advConfirmOverlay && st.open);
+  chat.handleGlobalEscape(escEv());
+  assert.equal(st.advConfirmOverlay, null);
+  assert.equal(st.open, true);
+
+  // 3. Analysis session (attachedContext) disables YOLO and blocks auto-approval
+  st.attachedContext = { sourceSessionId: 'log-1' };
+  chat.updateYoloModeUI();
+  assert.equal(els['pet-chat-yolo-pill'].disabled, true);
+  assert.equal(els['pet-chat-yolo-pill'].classList.contains('is-disabled'), true);
+  assert.equal(chat.toggleYoloMode(), false);
+  assert.equal(st.yoloConfirmOverlay, null, 'analysis session must not open YOLO confirm overlay');
+  st.yoloMode = true; // even if forced in state
+  st.messages = [{ role: 'assistant', content: '', thinking: '', steps: [], status: 'streaming' }];
+  const emit = (ev) => chat.consumeSSEFrame('event: ' + ev.type + '\ndata: ' + JSON.stringify(ev), 0);
+  emit({ type: 'tool_call_start', runId: 'r-an', data: { callId: 'c-an', name: 'provider_delete', risk: 'destructive' } });
+  emit({ type: 'approval_required', runId: 'r-an', data: { callId: 'c-an', approvalId: 'apr-an', summary: 'Delete', risk: 'destructive', uiConfirmNonce: 'n-an' } });
+  assert.equal(postCalls.length, 0, 'analysis session must never auto-approve');
+
+  // 4. Read-only harness disables YOLO
+  st.attachedContext = null;
+  st.capabilities = { harnessReadOnly: true };
+  chat.updateYoloModeUI();
+  assert.equal(els['pet-chat-yolo-pill'].disabled, true);
+  assert.equal(chat.toggleYoloMode(), false);
+
+  // 5. Normal session: enabling YOLO then switching/starting session resets yoloMode = false
+  st.capabilities = { harnessReadOnly: false };
+  ssStore.set('tinylab_pet_chat_yolo_confirmed', '1');
+  assert.equal(chat.toggleYoloMode(), true);
+  assert.equal(st.yoloMode, true);
+  chat.startNewSession();
+  assert.equal(st.yoloMode, false, 'startNewSession must reset yoloMode');
+  assert.equal(chat.toggleYoloMode(), true);
+  await chat.loadSession('sess-next');
+  assert.equal(st.yoloMode, false, 'loadSession must reset yoloMode');
+});
+
+test('Simple mode working indicator shows alongside thinking/running tools and yields to pending approval cards', () => {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const slots = {
+    '.pet-chat-thinking-slot': { innerHTML: '' },
+    '.pet-chat-steps-slot': { innerHTML: '' },
+    '.pet-chat-approvals-slot': { innerHTML: '' },
+    '.pet-chat-body-slot': { innerHTML: '' },
+    '.pet-chat-meta-slot': { innerHTML: '' },
+  };
+  const msgEl = {
+    querySelector: (sel) => slots[sel] || null,
+  };
+  const msgList = {
+    scrollTop: 0,
+    scrollHeight: 100,
+    clientHeight: 100,
+    querySelector: (sel) => (sel === '[data-pet-msg-idx="0"]' ? msgEl : null),
+  };
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    document: {
+      getElementById: (id) => (id === 'pet-chat-messages' ? msgList : null),
+      addEventListener() {},
+      querySelector: () => null,
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.messages = [{ role: 'assistant', content: '', thinking: '', steps: [], status: 'streaming' }];
+
+  const emit = (ev) => chat.consumeSSEFrame('event: ' + ev.type + '\ndata: ' + JSON.stringify(ev), 0);
+
+  // 1. Thinking + running tool step shows .pet-chat-simple-working even when thinking is non-empty
+  emit({ type: 'thinking_delta', data: { delta: 'Planning...' } });
+  emit({ type: 'tool_call_start', runId: 'r1', data: { callId: 'c1', name: 'provider_create', risk: 'write' } });
+  chat.updateAssistantSlots(0, { body: true, approvals: true });
+  assert.ok(slots['.pet-chat-body-slot'].innerHTML.includes('pet-chat-simple-working'), 'must show working indicator while tool runs alongside thinking');
+
+  // 2. When approval_required arrives (YOLO OFF), pending approval card renders and working indicator hides
+  emit({ type: 'approval_required', runId: 'r1', data: { callId: 'c1', approvalId: 'a1', summary: 'Create provider', risk: 'write', uiConfirmNonce: 'n1' } });
+  assert.ok(!slots['.pet-chat-body-slot'].innerHTML.includes('pet-chat-simple-working'), 'must hide working indicator while approval is pending');
+  assert.ok(slots['.pet-chat-approvals-slot'].innerHTML.includes('class="pet-chat-approval'), 'pending approval card must remain visible');
+
+  // 3. After approval_resolved (approved), tool resumes and working indicator returns
+  emit({ type: 'approval_resolved', runId: 'r1', data: { callId: 'c1', approvalId: 'a1', approved: true } });
+  assert.ok(slots['.pet-chat-body-slot'].innerHTML.includes('pet-chat-simple-working'), 'working indicator must resume after approval is resolved');
+
+  // 4. Once reply text arrives, body shows text instead of working indicator
+  emit({ type: 'text_delta', data: { delta: 'Provider created.' } });
+  chat.updateAssistantSlots(0, { body: true });
+  assert.ok(!slots['.pet-chat-body-slot'].innerHTML.includes('pet-chat-simple-working'));
+  assert.ok(slots['.pet-chat-body-slot'].innerHTML.includes('Provider created.'));
+});
