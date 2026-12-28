@@ -968,9 +968,16 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		}
 		w.WriteHeader(resp.StatusCode)
 		streamStart := time.Now()
+		var inflightID int64
+		if sel != nil && h.Inflight != nil && resp.StatusCode < 400 {
+			inflightID = h.Inflight.Register(sel.Provider.ID, sel.Key.ID)
+			defer h.Inflight.Unregister(inflightID)
+		}
+		var lastSSEPush time.Time
+		firstChunkDone := false
 		cw := newCappedBodyBuffer(maxCapturedBodyBytes)
 		sb := sse.NewSSELineBuffer(0, 0)
-		var inputTokens, outputTokens, contentCharsTotal, reasoningCharsTotal atomic.Int64
+		var inputTokens, outputTokens, upstreamReasoningTokens, contentCharsTotal, reasoningCharsTotal atomic.Int64
 		var reasoningEncrypted atomic.Bool
 		var firstContentMs atomic.Int64
 		var lastChatChunkMs int64
@@ -980,7 +987,7 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 			ticker := time.NewTicker(250 * time.Millisecond)
 			defer ticker.Stop()
 			var lastPush time.Time
-			var lastIn, lastOut, lastRes int64
+			var lastIn, lastOut, lastRes, lastCt int64
 			for {
 				select {
 				case <-done:
@@ -991,22 +998,26 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 					}
 					it := inputTokens.Load()
 					ot := outputTokens.Load()
+					ur := upstreamReasoningTokens.Load()
 					cc := contentCharsTotal.Load()
 					rc := reasoningCharsTotal.Load()
-					effRes := applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
+					effRes := int(ur)
+					if effRes <= 0 {
+						effRes = applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
+					}
 					effCt := int(cc / 4)
 					eff := int(ot)
 					if eff == 0 && splitOutputTotal(effRes, effCt) > 0 {
 						eff = splitOutputTotal(effRes, effCt)
 					}
-					if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes {
+					if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes && int64(effCt) == lastCt {
 						continue
 					}
 					if time.Since(lastPush) < 200*time.Millisecond {
 						continue
 					}
 					lastPush = time.Now()
-					lastIn, lastOut, lastRes = it, int64(eff), int64(effRes)
+					lastIn, lastOut, lastRes, lastCt = it, int64(eff), int64(effRes), int64(effCt)
 					inForTracker := -1
 					if it > 0 {
 						inForTracker = int(it)
@@ -1016,6 +1027,53 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 				}
 			}
 		}()
+
+		processSSELine := func(line string) (int, int) {
+			t := strings.TrimSpace(line)
+			if !strings.HasPrefix(t, "data:") {
+				return 0, 0
+			}
+			payload := strings.TrimSpace(t[5:])
+			if payload == "" || payload == "[DONE]" {
+				return 0, 0
+			}
+			pb := []byte(payload)
+			if at.entryFormat == combo.EntryFormatAnthropic {
+				if ain, aout, ok := parseAnthropicSSEUsage(pb); ok {
+					if ain > 0 {
+						inputTokens.Store(int64(ain))
+					}
+					if aout > 0 {
+						outputTokens.Store(int64(aout))
+					}
+				}
+			} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
+				if in > 0 {
+					inputTokens.Store(int64(in))
+				}
+				if out > 0 {
+					outputTokens.Store(int64(out))
+				}
+			}
+			if rt := util.ExtractReasoningTokens(pb); rt > 0 {
+				upstreamReasoningTokens.Store(int64(rt))
+			}
+			if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
+				reasoningEncrypted.Store(true)
+			}
+			ct, res := countContentSplit(pb, time.Now().UnixMilli(), &lastChatChunkMs)
+			if ct > 0 || res > 0 {
+				contentCharsTotal.Add(int64(ct))
+				reasoningCharsTotal.Add(int64(res))
+				if firstContentMs.Load() == 0 {
+					firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
+				}
+			}
+			if h.debugMode() && at.reqID != "" && at.entryFormat == combo.EntryFormatOpenAI {
+				h.parseAndBroadcastChunk(at.reqID, line, sb)
+			}
+			return ct, res
+		}
 
 		buf := make([]byte, 32*1024)
 		fw := flushWriter{w: w}
@@ -1031,45 +1089,26 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 					break
 				}
 				if resp.StatusCode < 400 {
-					if lines, ferr := sb.Feed(chunk); ferr == nil {
-						for _, line := range lines {
-							t := strings.TrimSpace(line)
-							if !strings.HasPrefix(t, "data:") {
-								continue
-							}
-							payload := strings.TrimSpace(t[5:])
-							if payload == "" || payload == "[DONE]" {
-								continue
-							}
-							pb := []byte(payload)
-							if at.entryFormat == combo.EntryFormatAnthropic {
-								if ain, aout, ok := parseAnthropicSSEUsage(pb); ok {
-									if ain > 0 {
-										inputTokens.Store(int64(ain))
-									}
-									if aout > 0 {
-										outputTokens.Store(int64(aout))
-									}
-								}
-							} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
-								if in > 0 {
-									inputTokens.Store(int64(in))
-								}
-								if out > 0 {
-									outputTokens.Store(int64(out))
-								}
-							}
-							if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
-								reasoningEncrypted.Store(true)
-							}
-							ct, res := countContentSplit(pb, time.Now().UnixMilli(), &lastChatChunkMs)
-							if ct > 0 || res > 0 {
-								contentCharsTotal.Add(int64(ct))
-								reasoningCharsTotal.Add(int64(res))
-								if firstContentMs.Load() == 0 {
-									firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
-								}
-							}
+					var batchChars int
+					lines, ferr := sb.Feed(chunk)
+					if ferr != nil {
+						h.logger.Warn("%s SSE line buffer warning: %v", decisionPrefix, ferr)
+					}
+					for _, line := range lines {
+						ct, res := processSSELine(line)
+						batchChars += ct + res
+					}
+					if inflightID != 0 {
+						if !firstChunkDone {
+							h.Inflight.SetFirstChunk(inflightID)
+							firstChunkDone = true
+						}
+						if batchChars > 0 {
+							h.Inflight.AddBytes(inflightID, batchChars)
+						}
+						if time.Since(lastSSEPush) > 1500*time.Millisecond {
+							h.InflightUpdates.Signal()
+							lastSSEPush = time.Now()
 						}
 					}
 					if now := time.Now(); now.Sub(lastRefresh) >= time.Second {
@@ -1081,6 +1120,11 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 			if rerr != nil {
 				if rerr != io.EOF {
 					copyErr = rerr
+				}
+				if resp.StatusCode < 400 {
+					if rem := sb.Remaining(); rem != "" {
+						processSSELine(rem)
+					}
 				}
 				break
 			}
@@ -1102,11 +1146,17 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		if cw.Truncated() {
 			captured = marshalTruncatedBody(captured, cw.Total())
 		}
-		finalRes := applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
+		finalRes := int(upstreamReasoningTokens.Load())
+		if finalRes <= 0 {
+			finalRes = applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
+		}
 		finalCt := int(contentCharsTotal.Load() / 4)
 		finalOut := int(outputTokens.Load())
 		if finalOut == 0 && splitOutputTotal(finalRes, finalCt) > 0 {
 			finalOut = splitOutputTotal(finalRes, finalCt)
+		}
+		if finalOut > 0 && upstreamReasoningTokens.Load() > 0 && finalOut >= finalRes {
+			finalCt = finalOut - finalRes
 		}
 		recordedTTFT := ttftMs
 		if resp.StatusCode >= 400 {

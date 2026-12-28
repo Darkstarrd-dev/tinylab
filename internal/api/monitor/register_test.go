@@ -116,4 +116,39 @@ func TestMonitor_InflightSortedBeforeLimitSlicing(t *testing.T) {
 	if len(pgResp.Entries) != 2 || pgResp.Entries[0].ID != "inf-pg" {
 		t.Fatalf("expected inf-pg first in /monitor/playground, got %+v", pgResp.Entries)
 	}
+
+	// Register an in-flight assistant entry: must be excluded from /monitor and included in /monitor/playground.
+	ph.EntryTracker.Register(usage.Entry{
+		ID:        "inf-assist",
+		Timestamp: now.Add(4 * time.Second),
+		Provider:  "Prov",
+		Model:     "m1",
+		Status:    "processing",
+		Source:    "assistant",
+	})
+	rrMain := httptest.NewRecorder()
+	r.ServeHTTP(rrMain, httptest.NewRequest(http.MethodGet, "/monitor?limit=10", nil))
+	var mainResp struct {
+		Entries []usage.Entry `json:"entries"`
+	}
+	if err := json.Unmarshal(rrMain.Body.Bytes(), &mainResp); err != nil {
+		t.Fatalf("decode main monitor response: %v", err)
+	}
+	for _, e := range mainResp.Entries {
+		if e.ID == "inf-assist" {
+			t.Fatal("assistant in-flight entry leaked into /monitor")
+		}
+	}
+
+	rrPG2 := httptest.NewRecorder()
+	r.ServeHTTP(rrPG2, httptest.NewRequest(http.MethodGet, "/monitor/playground?limit=10", nil))
+	var pgResp2 struct {
+		Entries []usage.Entry `json:"entries"`
+	}
+	if err := json.Unmarshal(rrPG2.Body.Bytes(), &pgResp2); err != nil {
+		t.Fatalf("decode playground monitor response 2: %v", err)
+	}
+	if len(pgResp2.Entries) == 0 || pgResp2.Entries[0].ID != "inf-assist" {
+		t.Fatalf("expected inf-assist first in /monitor/playground, got %+v", pgResp2.Entries)
+	}
 }

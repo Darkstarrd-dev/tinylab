@@ -255,11 +255,17 @@ function showUsageEntryInfoWithData(e, opts) {
     currentInfoModalReasoningEl = document.getElementById('streaming-reasoning-text');
     currentInfoModalAssistantEl = document.getElementById('streaming-assistant-text');
     currentInfoModalUsageEl = document.getElementById('streaming-usage-text');
+    if (currentInfoModalReasoningEl) currentInfoModalReasoningEl.setAttribute('data-placeholder', '1');
+    if (currentInfoModalUsageEl) currentInfoModalUsageEl.setAttribute('data-placeholder', '1');
     var inflight = inflightEntries[e.id];
     if (inflight) {
-      if (currentInfoModalReasoningEl && infoHasValue(inflight.__streamingReasoning)) currentInfoModalReasoningEl.textContent = inflight.__streamingReasoning;
+      if (currentInfoModalReasoningEl && infoHasValue(inflight.__streamingReasoning)) {
+        currentInfoModalReasoningEl.removeAttribute('data-placeholder');
+        currentInfoModalReasoningEl.textContent = inflight.__streamingReasoning;
+      }
       if (currentInfoModalAssistantEl && infoHasValue(inflight.__streamingAssistant)) currentInfoModalAssistantEl.textContent = inflight.__streamingAssistant;
       if (currentInfoModalUsageEl && infoHasValue(inflight.__streamingUsage)) {
+        currentInfoModalUsageEl.removeAttribute('data-placeholder');
         currentInfoModalUsageEl.textContent = inflight.__streamingUsage;
         var usageSection = document.getElementById('streaming-usage-section');
         if (usageSection) usageSection.style.display = '';

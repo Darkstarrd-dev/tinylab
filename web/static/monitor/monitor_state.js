@@ -170,9 +170,10 @@ function entryMetrics(e, nowMs) {
   var now = nowMs || Date.now();
   var processing = e.status === 'processing';
   var ttftDisplay, ttftFrozen;
+  var hasTTFT = (e.ttftMs != null && e.ttftMs > 0) || !!e.__ttftFrozen;
   if (processing) {
-    if (e.ttftMs && e.ttftMs > 0) {
-      ttftDisplay = formatTTFT(e.ttftMs);
+    if (hasTTFT) {
+      ttftDisplay = formatTTFT(e.ttftMs || 0);
       ttftFrozen = true;
     } else {
       var ttftElapsed = now - new Date(e.timestamp).getTime();
@@ -182,15 +183,15 @@ function entryMetrics(e, nowMs) {
     }
   } else {
     ttftFrozen = true;
-    ttftDisplay = (e.ttftMs && e.ttftMs > 0) ? formatTTFT(e.ttftMs) : '—';
+    ttftDisplay = hasTTFT ? formatTTFT(e.ttftMs || 0) : '—';
   }
   var genStartMs = null;
   var genSrc = '';
   if (e.firstContentMs && e.firstContentMs > 0) {
     genStartMs = e.firstContentMs;
     genSrc = 'fcm';
-  } else if (e.ttftMs && e.ttftMs > 0 && e.timestamp) {
-    genStartMs = new Date(e.timestamp).getTime() + e.ttftMs;
+  } else if (hasTTFT && e.timestamp) {
+    genStartMs = new Date(e.timestamp).getTime() + (e.ttftMs || 0);
     if (isNaN(genStartMs)) genStartMs = null;
     if (genStartMs != null) genSrc = 'ttft';
   }
@@ -201,7 +202,10 @@ function entryMetrics(e, nowMs) {
   var outT = (e.outputTokens || 0);
   var resN = resNum(resT);
   if (outT > 0 && resN + ctT === 0) ctT = outT;
-  var spdBase = resN + ctT > 0 ? resN + ctT : outT;
+  var splitSum = resN + ctT;
+  // Completed entries prefer the authoritative upstream outputTokens when
+  // present; processing entries use the max of live split estimate and outT.
+  var spdBase = (!processing && outT > 0) ? outT : Math.max(splitSum, outT);
   if (processing) {
     if (genStartMs != null) {
       gtMs = now - genStartMs;
@@ -239,6 +243,7 @@ function entryMetrics(e, nowMs) {
 function mergeProcessingEntryFields(existing, incoming) {
   if (!existing || !incoming) return incoming;
   if ((existing.ttftMs || 0) > (incoming.ttftMs || 0)) incoming.ttftMs = existing.ttftMs;
+  if (existing.__ttftFrozen) incoming.__ttftFrozen = true;
   if ((existing.inputTokens || 0) > (incoming.inputTokens || 0)) incoming.inputTokens = existing.inputTokens;
   if ((existing.outputTokens || 0) > (incoming.outputTokens || 0)) incoming.outputTokens = existing.outputTokens;
   var exRes = existing.reasoningTokens, inRes = incoming.reasoningTokens;

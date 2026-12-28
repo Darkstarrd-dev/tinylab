@@ -6,42 +6,145 @@ import (
 	"time"
 )
 
-// sseContentLength extracts the unescaped character length of incremental
-// text fields from an SSE data payload. It matches OpenAI-style
-// "content":"..." (choices[].delta.content, incl. translated responses
-// chunks), Anthropic-style "text":"..." (content_block_delta delta.text),
-// Responses-style top-level "delta":"..." (response.output_text.delta), and
-// tool-call argument deltas "arguments":"..." (choices[].delta.tool_calls[].
-// function.arguments — pure-toolcall streams carry all post-reasoning output
-// here with content:null, so arguments count as CT, not RES). A single
-// payload carries at most one of the markers, so the max of all scans is
-// returned. Byte search instead of full JSON parsing keeps per-chunk
-// overhead minimal. Returns 0 if no field is found.
-// NOTE: reasoning/thinking incremental fields are NOT counted here — use
-// sseReasoningLength for the RES split so the Recent RES/CT columns stay
-// provider-segregated.
-func sseContentLength(payload []byte) int {
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+// sseJSONStringFieldLen finds all JSON object properties matching key whose
+// value is a string (allowing arbitrary JSON whitespace around ':'), and
+// returns the maximum unescaped character length among them. Byte scanning
+// keeps per-chunk overhead minimal while supporting both compact JSON
+// (`"key":"..."`) and spaced/pretty JSON (`"key": "..."`, e.g. Python
+// json.dumps used by local inference servers).
+func sseJSONStringFieldLen(payload []byte, key string) int {
+	needle := make([]byte, 0, len(key)+2)
+	needle = append(needle, '"')
+	needle = append(needle, key...)
+	needle = append(needle, '"')
+
 	maxLen := 0
-	for _, marker := range []string{`"content":"`, `"text":"`, `"delta":"`, `"arguments":"`} {
-		idx := bytes.Index(payload, []byte(marker))
-		if idx < 0 {
+	offset := 0
+	for offset < len(payload) {
+		rel := bytes.Index(payload[offset:], needle)
+		if rel < 0 {
+			break
+		}
+		keyStart := offset + rel
+		i := keyStart + len(needle)
+		offset = i
+		// Ensure this match is a JSON object key (preceded by '{' or ',' ignoring whitespace).
+		p := keyStart - 1
+		for p >= 0 && isJSONSpace(payload[p]) {
+			p--
+		}
+		if p >= 0 && payload[p] != '{' && payload[p] != ',' {
 			continue
 		}
-		i := idx + len(marker)
+		for i < len(payload) && isJSONSpace(payload[i]) {
+			i++
+		}
+		if i >= len(payload) || payload[i] != ':' {
+			continue
+		}
+		i++
+		for i < len(payload) && isJSONSpace(payload[i]) {
+			i++
+		}
+		if i >= len(payload) || payload[i] != '"' {
+			continue
+		}
+		i++ // skip opening quote
 		length := 0
+		closed := false
 		for i < len(payload) {
 			if payload[i] == '\\' {
+				if i+5 < len(payload) && payload[i+1] == 'u' {
+					// Count \uXXXX (6 ASCII bytes, e.g. Python ensure_ascii CJK) as 3 bytes to match UTF-8.
+					i += 6
+					length += 3
+					continue
+				}
 				i += 2
 				length++
 				continue
 			}
 			if payload[i] == '"' {
+				closed = true
+				offset = i + 1
 				break
 			}
 			length++
 			i++
 		}
-		if length > maxLen {
+		if closed && length > maxLen {
+			maxLen = length
+		}
+	}
+	return maxLen
+}
+
+// sseJSONStringFieldValue returns the first raw (unquoted) string value for
+// key in payload, allowing arbitrary JSON whitespace around ':'.
+func sseJSONStringFieldValue(payload []byte, key string) ([]byte, bool) {
+	needle := make([]byte, 0, len(key)+2)
+	needle = append(needle, '"')
+	needle = append(needle, key...)
+	needle = append(needle, '"')
+
+	offset := 0
+	for offset < len(payload) {
+		rel := bytes.Index(payload[offset:], needle)
+		if rel < 0 {
+			break
+		}
+		i := offset + rel + len(needle)
+		offset = i
+		for i < len(payload) && isJSONSpace(payload[i]) {
+			i++
+		}
+		if i >= len(payload) || payload[i] != ':' {
+			continue
+		}
+		i++
+		for i < len(payload) && isJSONSpace(payload[i]) {
+			i++
+		}
+		if i >= len(payload) || payload[i] != '"' {
+			continue
+		}
+		start := i + 1
+		j := start
+		for j < len(payload) {
+			if payload[j] == '\\' {
+				j += 2
+				continue
+			}
+			if payload[j] == '"' {
+				return payload[start:j], true
+			}
+			j++
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
+// sseContentLength extracts the unescaped character length of incremental
+// text fields from an SSE data payload. It matches OpenAI-style
+// "content":"..." (choices[].delta.content, incl. translated responses
+// chunks), Anthropic-style "text":"..." (content_block_delta delta.text) and
+// "partial_json":"..." (input_json_delta), Responses-style top-level
+// "delta":"..." (response.output_text.delta), and tool-call argument deltas
+// "arguments":"..." (choices[].delta.tool_calls[].function.arguments).
+// Whitespace around ':' is tolerated so Python/pretty-printed SSE servers
+// count identically to compact JSON servers.
+// NOTE: reasoning/thinking incremental fields are NOT counted here — use
+// sseReasoningLength for the RES split so the Recent RES/CT columns stay
+// provider-segregated.
+func sseContentLength(payload []byte) int {
+	maxLen := 0
+	for _, key := range []string{"content", "text", "delta", "arguments", "partial_json"} {
+		if length := sseJSONStringFieldLen(payload, key); length > maxLen {
 			maxLen = length
 		}
 	}
@@ -50,33 +153,13 @@ func sseContentLength(payload []byte) int {
 
 // sseReasoningLength extracts the unescaped character length of incremental
 // reasoning/thinking fields from an SSE data payload. It matches
-// "reasoning_content":"..." (OpenAI-compatible reasoning models incl.
-// llama.cpp), "reasoning":"..." (generic providers), and
-// "reasoning_text":"..." (Responses reasoning summaries). Kept separate from
-// sseContentLength so RES/CT stay segregated end to end. Returns 0 when no
-// reasoning field is present.
+// "reasoning_content", "reasoning", "reasoning_text", "thinking", and
+// "thought" with arbitrary JSON whitespace around ':'. Kept separate from
+// sseContentLength so RES/CT stay segregated end to end.
 func sseReasoningLength(payload []byte) int {
 	maxLen := 0
-	for _, marker := range []string{`"reasoning_content":"`, `"reasoning":"`, `"reasoning_text":"`, `"thinking":"`} {
-		idx := bytes.Index(payload, []byte(marker))
-		if idx < 0 {
-			continue
-		}
-		i := idx + len(marker)
-		length := 0
-		for i < len(payload) {
-			if payload[i] == '\\' {
-				i += 2
-				length++
-				continue
-			}
-			if payload[i] == '"' {
-				break
-			}
-			length++
-			i++
-		}
-		if length > maxLen {
+	for _, key := range []string{"reasoning_content", "reasoning", "reasoning_text", "thinking", "thought"} {
+		if length := sseJSONStringFieldLen(payload, key); length > maxLen {
 			maxLen = length
 		}
 	}
@@ -103,7 +186,20 @@ func isTranslatedChatPayload(payload []byte) bool {
 // isNativeResponsesPayload reports whether payload is a native Responses
 // protocol event row (the suppressed source in a mixed stream).
 func isNativeResponsesPayload(payload []byte) bool {
-	return bytes.Contains(payload, []byte(`"type":"response.`))
+	if v, ok := sseJSONStringFieldValue(payload, "type"); ok {
+		return bytes.HasPrefix(v, []byte("response."))
+	}
+	return false
+}
+
+// isResponsesReasoningDeltaEvent reports whether a native Responses payload is
+// an incremental reasoning/thinking delta event (e.g.
+// response.reasoning_summary_text.delta, response.reasoning_text.delta).
+func isResponsesReasoningDeltaEvent(payload []byte) bool {
+	if v, ok := sseJSONStringFieldValue(payload, "type"); ok {
+		return bytes.HasPrefix(v, []byte("response.reasoning")) && bytes.HasSuffix(v, []byte(".delta"))
+	}
+	return false
 }
 
 // countContentSplit applies the translated-first rule and returns the
@@ -125,11 +221,23 @@ func countContentSplit(payload []byte, nowUnixMilli int64, lastChatUnixMilli *in
 		if !isResponsesDeltaEvent(payload) {
 			return 0, 0
 		}
+		// Responses reasoning deltas carry text in top-level "delta":"..." —
+		// route them to RES instead of CT.
+		if isResponsesReasoningDeltaEvent(payload) {
+			res := sseReasoningLength(payload)
+			if deltaLen := sseContentLength(payload); deltaLen > res {
+				res = deltaLen
+			}
+			return 0, res
+		}
 	}
-	// Gemini thinking parts carry `"thought":true` alongside `"text":"..."`.
-	// Route their text length to RES instead of CT so thinking does not inflate
-	// the content column.
-	if bytes.Contains(payload, []byte(`"thought":true`)) || bytes.Contains(payload, []byte(`"thought": true`)) {
+	// Gemini thinking parts carry `"thought": true` (with optional whitespace)
+	// alongside `"text": "..."`. Parse parts when present so a single chunk
+	// mixing a thinking part and a normal answer part splits into RES and CT.
+	if sseHasThoughtTrue(payload) {
+		if ct, res, ok := splitGeminiPartsLen(payload); ok {
+			return ct, res
+		}
 		res := sseReasoningLength(payload)
 		if textLen := sseContentLength(payload); textLen > res {
 			res = textLen
@@ -139,12 +247,81 @@ func countContentSplit(payload []byte, nowUnixMilli int64, lastChatUnixMilli *in
 	return sseContentLength(payload), sseReasoningLength(payload)
 }
 
+func sseHasThoughtTrue(payload []byte) bool {
+	needle := []byte(`"thought"`)
+	offset := 0
+	for offset < len(payload) {
+		rel := bytes.Index(payload[offset:], needle)
+		if rel < 0 {
+			return false
+		}
+		keyStart := offset + rel
+		i := keyStart + len(needle)
+		offset = i
+		p := keyStart - 1
+		for p >= 0 && isJSONSpace(payload[p]) {
+			p--
+		}
+		if p >= 0 && payload[p] != '{' && payload[p] != ',' {
+			continue
+		}
+		for i < len(payload) && isJSONSpace(payload[i]) {
+			i++
+		}
+		if i >= len(payload) || payload[i] != ':' {
+			continue
+		}
+		i++
+		for i < len(payload) && isJSONSpace(payload[i]) {
+			i++
+		}
+		if bytes.HasPrefix(payload[i:], []byte("true")) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitGeminiPartsLen(payload []byte) (ct, res int, ok bool) {
+	var doc struct {
+		Candidates []struct {
+			Content struct {
+				Parts []struct {
+					Text    string `json:"text"`
+					Thought any    `json:"thought"`
+				} `json:"parts"`
+			} `json:"content"`
+		} `json:"candidates"`
+	}
+	if err := json.Unmarshal(payload, &doc); err != nil || len(doc.Candidates) == 0 {
+		return 0, 0, false
+	}
+	hasParts := false
+	for _, c := range doc.Candidates {
+		for _, p := range c.Content.Parts {
+			hasParts = true
+			if isThought, isBool := p.Thought.(bool); isBool && isThought {
+				res += len(p.Text)
+			} else if thoughtStr, isStr := p.Thought.(string); isStr && thoughtStr != "" {
+				res += len(thoughtStr)
+				ct += len(p.Text)
+			} else {
+				ct += len(p.Text)
+			}
+		}
+	}
+	return ct, res, hasParts
+}
+
 // isResponsesDeltaEvent reports whether a native Responses payload is an
 // incremental delta event. Terminal echoes (response.output_item.done,
 // response.output_text.done, response.completed, ...) carry the accumulated
 // full text, so counting them duplicates the deltas (CT roughly doubles and
 // the derived SPD inflates). Only *.delta rows are countable.
 func isResponsesDeltaEvent(payload []byte) bool {
+	if v, ok := sseJSONStringFieldValue(payload, "type"); ok {
+		return bytes.HasSuffix(v, []byte(".delta"))
+	}
 	return bytes.Contains(payload, []byte(`.delta"`))
 }
 
@@ -160,13 +337,8 @@ const reasoningEncryptedSentinel = -1
 // the RES column from 0 to the "enc" sentinel so "no reasoning" and "hidden
 // reasoning" stay distinguishable. Empty or null values do not count.
 func sseHasEncryptedReasoning(payload []byte) bool {
-	const marker = `"encrypted_content":"`
-	idx := bytes.Index(payload, []byte(marker))
-	if idx < 0 {
-		return false
-	}
-	i := idx + len(marker)
-	return i < len(payload) && payload[i] != '"'
+	v, ok := sseJSONStringFieldValue(payload, "encrypted_content")
+	return ok && len(v) > 0
 }
 
 // splitOutputTotal is the aggregate output for RES+CT estimates. The

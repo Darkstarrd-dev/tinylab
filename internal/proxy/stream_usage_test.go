@@ -360,3 +360,60 @@ func TestStreamResponse_EncryptedReasoningSentinel(t *testing.T) {
 		t.Errorf("expected OutputTokens=%d to equal CT (enc normalizes to 0), got %d", e.ContentTokens, e.OutputTokens)
 	}
 }
+
+func TestSSESplit_SpacedJSONAndResponsesReasoning(t *testing.T) {
+	spacedReason := []byte(`{"choices": [{"delta": {"reasoning_content": "thinking step one"}}]}`)
+	if got := sseReasoningLength(spacedReason); got != len("thinking step one") {
+		t.Errorf("spaced reasoning_content: got %d, want %d", got, len("thinking step one"))
+	}
+	if got := sseContentLength(spacedReason); got != 0 {
+		t.Errorf("spaced reasoning_content must not leak to content: got %d", got)
+	}
+
+	spacedThinking := []byte(`{"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "deep thought"}}`)
+	if got := sseReasoningLength(spacedThinking); got != len("deep thought") {
+		t.Errorf("spaced thinking: got %d, want %d", got, len("deep thought"))
+	}
+
+	spacedThought := []byte(`{"candidates": [{"content": {"parts": [{"thought": "gemini thought"}]}}]}`)
+	if got := sseReasoningLength(spacedThought); got != len("gemini thought") {
+		t.Errorf("spaced thought: got %d, want %d", got, len("gemini thought"))
+	}
+
+	spacedContent := []byte(`{"choices": [{"delta": {"content": "hello world"}}]}`)
+	if got := sseContentLength(spacedContent); got != len("hello world") {
+		t.Errorf("spaced content: got %d, want %d", got, len("hello world"))
+	}
+
+	partialJSON := []byte(`{"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": "{\"a\":1}"}}`)
+	if got := sseContentLength(partialJSON); got == 0 {
+		t.Errorf("partial_json must count toward content length, got 0")
+	}
+
+	spacedEnc := []byte(`{"type": "response.output_item.done", "item": {"type": "reasoning", "encrypted_content": "Q-PaDgFM"}}`)
+	if !sseHasEncryptedReasoning(spacedEnc) {
+		t.Errorf("spaced encrypted_content must be detected")
+	}
+
+	var last int64
+	respReasonDelta := []byte(`{"type": "response.reasoning_summary_text.delta", "delta": "thinking summary"}`)
+	if ct, res := countContentSplit(respReasonDelta, 1000, &last); ct != 0 || res != len("thinking summary") {
+		t.Errorf("response.reasoning_summary_text.delta: got ct=%d res=%d, want 0,%d", ct, res, len("thinking summary"))
+	}
+	respTextDelta := []byte(`{"type": "response.output_text.delta", "delta": "final text"}`)
+	if ct, res := countContentSplit(respTextDelta, 2000, &last); ct != len("final text") || res != 0 {
+		t.Errorf("response.output_text.delta: got ct=%d res=%d, want %d,0", ct, res, len("final text"))
+	}
+
+	// Python ensure_ascii \uXXXX should count 3 bytes per escaped rune (matching UTF-8), not 5.
+	unicodeReason := []byte(`{"choices": [{"delta": {"reasoning_content": "\u4f60\u597d"}}]}`)
+	if got := sseReasoningLength(unicodeReason); got != 6 {
+		t.Errorf("unicode escaped reasoning_content: got %d, want 6", got)
+	}
+
+	// Gemini multi-part chunk mixing thought:true (with space before colon) and answer text.
+	geminiMixed := []byte(`{"candidates": [{"content": {"parts": [{"thought" : true, "text": "think part"}, {"text": "answer part"}]}}]}`)
+	if ct, res := countContentSplit(geminiMixed, 3000, &last); ct != len("answer part") || res != len("think part") {
+		t.Errorf("gemini mixed parts: got ct=%d res=%d, want %d,%d", ct, res, len("answer part"), len("think part"))
+	}
+}

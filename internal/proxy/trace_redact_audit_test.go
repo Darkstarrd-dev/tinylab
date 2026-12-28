@@ -299,3 +299,102 @@ func TestPinnedFinalize_LocalEngineStreamMetrics(t *testing.T) {
 		t.Fatalf("Decision = %q, want local-engine prefix", e.Decision)
 	}
 }
+
+func TestPinnedFinalize_LocalEngineSpacedJSONAndRemainingLine(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl, _ := w.(http.Flusher)
+		chunks := []string{
+			`data: {"choices": [{"delta": {"reasoning_content": "step one thinking with spaces"}}]}`,
+			`data: {"choices": [{"delta": {"content": "final answer text with spaces"}}]}`,
+		}
+		for _, c := range chunks {
+			_, _ = w.Write([]byte(c + "\n\n"))
+			if fl != nil {
+				fl.Flush()
+			}
+		}
+		// Final usage line without trailing newline to verify sb.Remaining() handling.
+		_, _ = w.Write([]byte(`data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 42, "completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 12}}}`))
+		if fl != nil {
+			fl.Flush()
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.Provider{{
+		ID:       "localengine",
+		Name:     "Local Engine",
+		Prefix:   "localengine",
+		BaseURL:  upstream.URL,
+		APIType:  "openai-compatible",
+		IsActive: true,
+		Models:   []config.ModelDef{{ID: "qwen-test"}},
+	}}
+	reg := registry.New(cfg)
+	sel := rotation.New(reg, &cfg.Rotation)
+	cr := combo.New(reg)
+	rb := usage.New(20)
+	qt := usage.NewQuotaTracker()
+	h := New(reg, sel, cr, rb, qt, console.New(50), 10)
+	h.SetLocalEngineEnsurer(&fakeLocalEngineEnsurer{managed: map[string]bool{"localengine": true}})
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewBufferString(`{"model":"localengine/qwen-test","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	h.ChatCompletions(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("localengine spaced stream status = %d: %s", rr.Code, rr.Body.String())
+	}
+	reqID := rr.Header().Get("X-TinyLab-Request-Id")
+	e, ok := findEntryByID(rb, reqID)
+	if !ok {
+		t.Fatalf("usage entry missing for localengine spaced stream %s", reqID)
+	}
+	if e.InputTokens != 42 || e.OutputTokens != 20 {
+		t.Fatalf("localengine spaced stream tokens = in:%d out:%d, want 42/20", e.InputTokens, e.OutputTokens)
+	}
+	if e.ReasoningTokens != 12 {
+		t.Fatalf("localengine spaced stream RES = %d, want 12 (from upstream reasoning_tokens)", e.ReasoningTokens)
+	}
+	if e.ContentTokens != 8 {
+		t.Fatalf("localengine spaced stream CT = %d, want 8 (output 20 - reasoning 12)", e.ContentTokens)
+	}
+}
+
+func TestSweepStaleEntries_AssistantRoutesToPgUsage(t *testing.T) {
+	cfg := config.DefaultConfig()
+	reg := registry.New(cfg)
+	rb := usage.New(20)
+	pgRB := usage.New(20)
+	qt := usage.NewQuotaTracker()
+	h := New(reg, nil, nil, rb, qt, console.New(50), 10)
+	h.SetPgUsage(pgRB)
+
+	h.EntryTracker.Register(usage.Entry{
+		ID:        "stale-assist-1",
+		Timestamp: time.Now().Add(-15 * time.Minute),
+		Provider:  "Prov",
+		Model:     "m1",
+		Status:    "processing",
+		Source:    "assistant",
+	})
+	h.EntryTracker.mu.Lock()
+	h.EntryTracker.lastActive["stale-assist-1"] = time.Now().Add(-15 * time.Minute)
+	h.EntryTracker.mu.Unlock()
+
+	h.SweepStaleEntries(10 * time.Minute)
+
+	if _, ok := findEntryByID(rb, "stale-assist-1"); ok {
+		t.Fatal("stale assistant entry leaked into main usage ring")
+	}
+	e, ok := findEntryByID(pgRB, "stale-assist-1")
+	if !ok {
+		t.Fatal("stale assistant entry missing from pgUsage ring")
+	}
+	if e.Status != "error" || e.Error != "timeout" {
+		t.Fatalf("swept assistant entry status/error = %q/%q, want error/timeout", e.Status, e.Error)
+	}
+}

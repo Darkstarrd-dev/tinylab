@@ -335,6 +335,7 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	// Recent Requests OUT column, mirroring streamResponse (stream.go).
 	var inputTokens atomic.Int64
 	var outputTokens atomic.Int64
+	var upstreamReasoningTokens atomic.Int64
 	var contentCharsTotal atomic.Int64
 	// reasoningCharsTotal is the RES split; contentCharsTotal stays CT-only.
 	var reasoningCharsTotal atomic.Int64
@@ -352,7 +353,7 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
 		var lastPush time.Time
-		var lastIn, lastOut, lastRes int64
+		var lastIn, lastOut, lastRes, lastCt int64
 		for {
 			select {
 			case <-done:
@@ -363,6 +364,7 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 				}
 				it := inputTokens.Load()
 				ot := outputTokens.Load()
+				ur := upstreamReasoningTokens.Load()
 				// Live split estimates, same caliber as stream.go: upstream
 				// usage chunks may arrive only at stream end (or never).
 				cc := contentCharsTotal.Load()
@@ -370,20 +372,23 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 				// Same enc-sentinel contract as stream.go: opaque reasoning
 				// with no plaintext counterpart carries -1, normalized to 0
 				// in all output/speed math.
-				effRes := applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
+				effRes := int(ur)
+				if effRes <= 0 {
+					effRes = applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
+				}
 				effCt := int(cc / 4)
 				eff := int(ot)
 				if eff == 0 && splitOutputTotal(effRes, effCt) > 0 {
 					eff = splitOutputTotal(effRes, effCt)
 				}
-				if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes {
+				if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes && int64(effCt) == lastCt {
 					continue
 				}
 				if time.Since(lastPush) < 200*time.Millisecond {
 					continue
 				}
 				lastPush = time.Now()
-				lastIn, lastOut, lastRes = it, int64(eff), int64(effRes)
+				lastIn, lastOut, lastRes, lastCt = it, int64(eff), int64(effRes), int64(effCt)
 				inForTracker := -1
 				if it > 0 {
 					inForTracker = int(it)
@@ -417,18 +422,18 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 				streamAborted = true
 				break
 			}
-			for _, line := range lines {
+			processLine := func(line string) {
 				t := strings.TrimSpace(line)
 				if !strings.HasPrefix(t, "data:") {
-					continue
+					return
 				}
 				payload := strings.TrimSpace(t[5:])
 				if payload == "" || payload == "[DONE]" {
-					continue
+					return
 				}
 				var ev map[string]any
 				if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-					continue
+					return
 				}
 				if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
 					reasoningEncrypted.Store(true)
@@ -464,6 +469,12 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 						outputTokens.Store(int64(out))
 					}
 				}
+				if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+					upstreamReasoningTokens.Store(int64(rt))
+				}
+			}
+			for _, line := range lines {
+				processLine(line)
 			}
 			if now := time.Now(); now.Sub(lastEntryRefresh) >= time.Second {
 				h.EntryTracker.Refresh(reqID)
@@ -474,6 +485,48 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 			break
 		}
 		if err != nil {
+			if err == io.EOF {
+				if rem := sb.Remaining(); rem != "" {
+					t := strings.TrimSpace(rem)
+					if strings.HasPrefix(t, "data:") {
+						payload := strings.TrimSpace(t[5:])
+						if payload != "" && payload != "[DONE]" {
+							var ev map[string]any
+							if uerr := json.Unmarshal([]byte(payload), &ev); uerr == nil {
+								if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
+									reasoningEncrypted.Store(true)
+								}
+								for _, c := range conv.OnEvent(ev) {
+									writeChunk(c)
+									if n := sseContentLength(c); n > 0 {
+										contentCharsTotal.Add(int64(n))
+									}
+									if n := sseReasoningLength(c); n > 0 {
+										reasoningCharsTotal.Add(int64(n))
+									}
+								}
+								if conv.usageInput > 0 {
+									inputTokens.Store(int64(conv.usageInput))
+								}
+								if conv.usageOutput > 0 {
+									outputTokens.Store(int64(conv.usageOutput))
+								}
+								if in, out := util.ExtractTokens([]byte(payload)); in > 0 || out > 0 {
+									if in > 0 {
+										inputTokens.Store(int64(in))
+									}
+									if out > 0 {
+										outputTokens.Store(int64(out))
+									}
+								}
+								if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+									upstreamReasoningTokens.Store(int64(rt))
+								}
+							}
+						}
+					}
+				}
+			}
 			var ite *StreamIdleTimeoutError
 			if errors.As(err, &ite) {
 				streamIdleTimeoutErr = ite
@@ -534,12 +587,18 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	// then aggregate. No usage chunk all stream long must not record OUT=0.
 	// Same enc-sentinel contract as stream.go: encrypted reasoning with no
 	// plaintext counterpart records -1 instead of 0.
-	finalRes := applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
+	finalRes := int(upstreamReasoningTokens.Load())
+	if finalRes <= 0 {
+		finalRes = applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
+	}
 	finalCt := int(contentCharsTotal.Load() / 4)
 	finalOut := int(outputTokens.Load())
 	if finalOut == 0 && splitOutputTotal(finalRes, finalCt) > 0 {
 		finalOut = splitOutputTotal(finalRes, finalCt)
 		outputTokens.Store(int64(finalOut))
+	}
+	if finalOut > 0 && upstreamReasoningTokens.Load() > 0 && finalOut >= finalRes {
+		finalCt = finalOut - finalRes
 	}
 	h.logger.Info("\U0001f4ca [stream] %s | in=%d | out=%d | conn=%s (responses→chat)", sel.Provider.Name, inputTokens.Load(), outputTokens.Load(), sel.KeyName)
 	h.logger.Info("\U0001f300 [STREAM] %s | %s | %dms | %d (responses→chat)", sel.Provider.Name, model, totalLatencyMs, resp.StatusCode)

@@ -86,7 +86,7 @@ func (h *Handler) getUsage(w http.ResponseWriter, r *http.Request) {
 	var inflightEntries []internalusage.Entry
 	if h.d.ProxyHandler != nil && h.d.ProxyHandler.EntryTracker != nil {
 		for _, e := range h.d.ProxyHandler.EntryTracker.All() {
-			if e.Source != "playground" {
+			if e.Source != "playground" && e.Source != "assistant" {
 				inflightEntries = append(inflightEntries, e)
 			}
 		}
@@ -145,7 +145,7 @@ func (h *Handler) getPlaygroundUsage(w http.ResponseWriter, r *http.Request) {
 	var inflightEntries []internalusage.Entry
 	if h.d.ProxyHandler != nil && h.d.ProxyHandler.EntryTracker != nil {
 		for _, e := range h.d.ProxyHandler.EntryTracker.All() {
-			if e.Source == "playground" {
+			if e.Source == "playground" || e.Source == "assistant" {
 				inflightEntries = append(inflightEntries, e)
 			}
 		}
@@ -293,7 +293,7 @@ func (h *Handler) getQuotas(w http.ResponseWriter, r *http.Request) {
 	// table stays empty until the first request finishes.
 	if h.d.ProxyHandler != nil && h.d.ProxyHandler.EntryTracker != nil {
 		for _, entry := range h.d.ProxyHandler.EntryTracker.All() {
-			if entry.Source == "playground" || entry.Provider == "" || entry.Model == "" {
+			if entry.Source == "playground" || entry.Source == "assistant" || entry.Provider == "" || entry.Model == "" {
 				continue
 			}
 			key := entry.Provider + "/" + entry.Model

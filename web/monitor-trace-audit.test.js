@@ -41,6 +41,7 @@ function makeFakeElement(id) {
     },
     setAttribute: (k, v) => { attrs[k] = String(v); },
     getAttribute: (k) => attrs[k] || null,
+    removeAttribute: (k) => { delete attrs[k]; },
     focus: () => {},
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -302,6 +303,102 @@ async function run() {
     assert.strictEqual(delegatedArgs.id, 'pg-1');
     assert.strictEqual(delegatedArgs.opts.preferTrace, true);
     assert.strictEqual(delegatedArgs.opts.lightweight.provider, 'P1');
+  });
+
+  // 7. monitor_state.js & monitor_io.js: 0ms TTFT freeze, terminal SPD, assistant filter, placeholder replace
+  await test('monitor_state.js & monitor_io.js handle 0ms TTFT, thinking SPD, assistant filter, and placeholder replace', async () => {
+    const stateCtx = {
+      Date,
+      Math,
+      Number,
+      String,
+      Object,
+      Array,
+      isNaN,
+      addEventListener: () => {},
+      formatLatency: (ms) => `${ms}ms`,
+    };
+    stateCtx.window = stateCtx;
+    vm.createContext(stateCtx);
+    vm.runInContext(read('web/static/monitor/monitor_state.js'), stateCtx);
+
+    const oldTs = new Date(Date.now() - 5000).toISOString();
+    const frozen = stateCtx.entryMetrics({ status: 'processing', ttftMs: 0, __ttftFrozen: true, timestamp: oldTs, reasoningTokens: 40, contentTokens: 0, outputTokens: 0 });
+    assert.strictEqual(frozen.ttft, '00.0', '0ms TTFT with __ttftFrozen must stay frozen at 00.0');
+    assert.ok(frozen.spd && frozen.spd !== '—', 'thinking-phase reasoningTokens must produce live speed');
+
+    const completed = stateCtx.entryMetrics({ status: 'success', latencyMs: 2000, ttftMs: 0, outputTokens: 100, reasoningTokens: 60, contentTokens: 60 });
+    assert.strictEqual(completed.spd, '50.0 tok/s', 'completed SPD must prefer authoritative outputTokens (100) over split sum (120)');
+
+    let inlineRefreshes = 0;
+    const reasonEl = makeFakeElement('streaming-reasoning-text');
+    reasonEl.textContent = 'Waiting for reasoning...';
+    reasonEl.setAttribute('data-placeholder', '1');
+    const usageSection = makeFakeElement('streaming-usage-section');
+    usageSection.style.display = 'none';
+    const usageEl = makeFakeElement('streaming-usage-text');
+    usageEl.textContent = 'Waiting...';
+    usageEl.setAttribute('data-placeholder', '1');
+
+    const ioCtx = {
+      Date,
+      Math,
+      Number,
+      String,
+      Object,
+      Array,
+      isNaN,
+      JSON,
+      console,
+      document: {
+        getElementById: (id) => {
+          if (id === 'streaming-usage-section') return usageSection;
+          return null;
+        },
+        querySelector: () => null,
+      },
+      MAX_PROCESSING_MS: 600000,
+      MAX_PRESERVED_TERMINAL: 50,
+      lastUsageEntries: [{ id: 'r1', provider: 'Local', model: 'qwen', status: 'processing', ttftMs: 0, timestamp: oldTs }],
+      inflightEntries: { r1: { id: 'r1', status: 'processing', ttftMs: 0, timestamp: oldTs } },
+      currentInfoModalRequestId: 'r1',
+      currentInfoModalReasoningEl: reasonEl,
+      currentInfoModalAssistantEl: null,
+      currentInfoModalUsageEl: usageEl,
+      currentInfoModalStreamingDone: false,
+      usageDebugMode: true,
+      sanitizeId: (s) => String(s || ''),
+      formatTTFT: stateCtx.formatTTFT,
+      mergeProcessingEntryFields: stateCtx.mergeProcessingEntryFields,
+      sortEntriesByTimeDesc: () => {},
+      updateRecentRequestsInline: () => { inlineRefreshes++; },
+      renderRecentRequests: () => {},
+      updateStatCardsIncremental: () => {},
+      schedulePendingUpdate: () => {},
+      formatLatency: (ms) => `${ms}ms`,
+    };
+    ioCtx.window = ioCtx;
+    vm.createContext(ioCtx);
+    vm.runInContext(read('web/static/monitor/monitor_io.js'), ioCtx);
+
+    ioCtx.handleRequestStart({ id: 'assist-1', source: 'assistant', provider: 'P', model: 'm' });
+    assert.ok(!ioCtx.lastUsageEntries.some(e => e.id === 'assist-1'), 'assistant source must be ignored in main monitor');
+
+    ioCtx.handleRequestTTFT('r1', { ttftMs: 0 });
+    assert.strictEqual(ioCtx.lastUsageEntries[0].__ttftFrozen, true, 'handleRequestTTFT must accept 0ms and freeze TTFT');
+
+    // REST poll merge after completion must preserve __ttftFrozen so 00.0 does not revert to —.
+    ioCtx.mergeUsageEntries([{ id: 'r1', provider: 'Local', model: 'qwen', status: 'success', ttftMs: 0, latencyMs: 1200, outputTokens: 20, timestamp: oldTs }]);
+    assert.strictEqual(ioCtx.lastUsageEntries[0].__ttftFrozen, true, 'mergeUsageEntries must preserve __ttftFrozen on terminal entries');
+    assert.strictEqual(stateCtx.entryMetrics(ioCtx.lastUsageEntries[0]).ttft, '00.0', 'completed 0ms TTFT entry must keep rendering 00.0 after REST merge');
+
+    ioCtx.handleRequestChunk('r1', 'reasoning', 'think1');
+    assert.strictEqual(reasonEl.textContent, 'think1', 'first reasoning chunk must replace placeholder instead of concatenating');
+    assert.strictEqual(reasonEl.getAttribute('data-placeholder'), null, 'placeholder attribute must be removed after first chunk');
+
+    ioCtx.handleRequestChunk('r1', 'usage', 'input_tokens=10');
+    assert.strictEqual(usageSection.style.display, '', 'usage chunk must unhide #streaming-usage-section');
+    assert.ok(usageEl.textContent.includes('input_tokens=10'), 'usage chunk must render usage text');
   });
 
   console.log(`\nmonitor-trace-audit.test.js: all ${passed} checks passed`);

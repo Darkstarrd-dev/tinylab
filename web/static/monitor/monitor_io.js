@@ -23,6 +23,7 @@ function mergeUsageEntries(apiEntries) {
       if (existing.__streamingReasoning) e.__streamingReasoning = existing.__streamingReasoning;
       if (existing.__streamingAssistant) e.__streamingAssistant = existing.__streamingAssistant;
       if (existing.__streamingUsage) e.__streamingUsage = existing.__streamingUsage;
+      if (existing.__ttftFrozen) e.__ttftFrozen = true;
       // Monotonic guard: REST snapshots of a processing entry may carry
       // older counters than the SSE-driven live values (ttft/tokens arrive
       // via request-ttft/request-tokens between polls). Shared with the
@@ -171,16 +172,17 @@ function applyUsageSSEHandlers(es) {
 
 function handleRequestStart(entry) {
   if (!entry) return;
-  // 排除 Playground 来源：Playground 请求由其独立列表展示，不进 Recent Requests
-  if (entry.source === 'playground') return;
+  // 排除 Playground / Assistant 来源：由独立列表展示，不进 Recent Requests
+  if (entry.source === 'playground' || entry.source === 'assistant') return;
   if (!entry.id) entry.id = 'inflight-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
-  // 去重：如果 ID 已在 inflight 中，仅更新不做重复插入
+  // 去重：如果 ID 已在 inflight 中，更新内存并刷新 DOM（如重试切换 Key）
   if (inflightEntries[entry.id]) {
     inflightEntries[entry.id] = entry;
     var found2 = lastUsageEntries.findIndex(function(x) { return x.id === entry.id; });
     if (found2 >= 0 && lastUsageEntries[found2].status === 'processing') {
       lastUsageEntries[found2] = entry;
     }
+    updateRecentRequestsInline(lastUsageEntries);
     return;
   }
   inflightEntries[entry.id] = entry;
@@ -199,12 +201,13 @@ function handleRequestStart(entry) {
 
 function handleRequestDone(id, status, entry) {
   if (!id) return;
-  // 排除 Playground 来源（entry 可能为 undefined，需判空）
-  if (entry && entry.source === 'playground') return;
+  // 排除 Playground / Assistant 来源（entry 可能为 undefined，需判空）
+  if (entry && (entry.source === 'playground' || entry.source === 'assistant')) return;
   var inflightEntry = inflightEntries[id];
   if (!inflightEntry && !entry) return;
   var completeEntry = entry || inflightEntry;
   if (inflightEntry) {
+    if (inflightEntry.__ttftFrozen) completeEntry.__ttftFrozen = true;
     completeEntry.__streamingReasoning = inflightEntry.__streamingReasoning || '';
     completeEntry.__streamingAssistant = inflightEntry.__streamingAssistant || '';
     completeEntry.__streamingUsage = inflightEntry.__streamingUsage || '';
@@ -288,23 +291,32 @@ function handleRequestChunk(id, section, delta) {
     targetEl = currentInfoModalAssistantEl;
   } else if (section === 'usage') {
     targetEl = currentInfoModalUsageEl;
+    var usageSec = document.getElementById('streaming-usage-section');
+    if (usageSec) usageSec.style.display = '';
   }
   if (!targetEl) return;
+  if (targetEl.getAttribute && targetEl.getAttribute('data-placeholder') === '1') {
+    targetEl.removeAttribute('data-placeholder');
+    targetEl.textContent = delta || '';
+    return;
+  }
   var text = targetEl.textContent || '';
   targetEl.textContent = text + (delta || '');
 }
 
 function handleRequestTTFT(id, entry) {
   if (!id || !entry) return;
-  var ttftMs = entry.ttftMs || 0;
-  if (ttftMs <= 0) return;
+  if (typeof entry.ttftMs !== 'number' || isNaN(entry.ttftMs) || entry.ttftMs < 0) return;
+  var ttftMs = entry.ttftMs;
   var inflight = inflightEntries[id];
   if (inflight) {
     inflight.ttftMs = ttftMs;
+    inflight.__ttftFrozen = true;
   }
   var found = lastUsageEntries.findIndex(function(x) { return x.id === id; });
   if (found >= 0 && lastUsageEntries[found].status === 'processing') {
     lastUsageEntries[found].ttftMs = ttftMs;
+    lastUsageEntries[found].__ttftFrozen = true;
   }
   var row = document.querySelector('tr[data-id="' + sanitizeId(id) + '"]');
   if (row) {
@@ -405,7 +417,7 @@ function handleRequestTokens(id, entry) {
       if (isNaN(gtMs) || gtMs < 0) gtMs = 0;
       var spdCell = row.querySelector('.speed-cell');
       var spdResN = (typeof resNum === 'function') ? resNum(res) : (res < 0 ? 0 : res);
-      var spdBase = spdResN + ct > 0 ? spdResN + ct : output;
+      var spdBase = Math.max(spdResN + ct, output);
       if (spdCell) spdCell.textContent = formatGenSpeed(spdBase, gtMs);
     }
   }

@@ -30,7 +30,7 @@ function renderUsageRow(e, sessionKey, hidden) {
   var inSession = sessionKey !== undefined;
   var sessionAttr = inSession ? ' data-session="' + escapeHtml(sessionKey) + '" class="session-row' + (hidden ? ' session-row-hidden' : '') + '"' : '';
   var firstCellClass = inSession ? 'status-col-cell session-row-indented' : 'status-col-cell';
-  return '<tr data-status="' + e.status + '"' + tsAttr + ttftAttr + genAttr + outAttr + idAttr + sessionAttr + '>\
+  return '<tr data-status="' + escapeHtml(e.status || '') + '"' + tsAttr + ttftAttr + genAttr + outAttr + idAttr + sessionAttr + '>\
     <td class="' + firstCellClass + '">' + statusInner + '</td>\
     <td>' + new Date(e.timestamp).toLocaleTimeString() + '</td>\
     <td data-tooltip="' + escapeHtml(e.provider || '') + '">' + escapeHtml(provPrefix) + '</td>\

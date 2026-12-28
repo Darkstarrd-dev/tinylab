@@ -90,6 +90,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	// read cadence (see the goroutine below).
 	var inputTokens atomic.Int64
 	var outputTokens atomic.Int64
+	var upstreamReasoningTokens atomic.Int64
 	var contentCharsTotal atomic.Int64
 	// reasoningCharsTotal accumulates RES-split chars (reasoning_content et
 	// al); contentCharsTotal stays CT-only. Live RES/CT estimates derive
@@ -120,7 +121,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 		ticker := time.NewTicker(250 * time.Millisecond)
 		defer ticker.Stop()
 		var lastPush time.Time
-		var lastIn, lastOut, lastRes int64
+		var lastIn, lastOut, lastRes, lastCt int64
 		for {
 			select {
 			case <-done:
@@ -131,6 +132,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 				}
 				it := inputTokens.Load()
 				ot := outputTokens.Load()
+				ur := upstreamReasoningTokens.Load()
 				cc := contentCharsTotal.Load()
 				rc := reasoningCharsTotal.Load()
 				// Live split estimates: upstream usage may arrive only at
@@ -139,20 +141,23 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 				// Encrypted (opaque) reasoning is uncountable: with no
 				// plaintext counterpart RES carries the enc sentinel (-1),
 				// normalized to 0 in all output/speed math.
-				effRes := applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
+				effRes := int(ur)
+				if effRes <= 0 {
+					effRes = applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
+				}
 				effCt := int(cc / 4)
 				eff := int(ot)
 				if eff == 0 && splitOutputTotal(effRes, effCt) > 0 {
 					eff = splitOutputTotal(effRes, effCt)
 				}
-				if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes {
+				if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes && int64(effCt) == lastCt {
 					continue
 				}
 				if time.Since(lastPush) < 200*time.Millisecond {
 					continue
 				}
 				lastPush = time.Now()
-				lastIn, lastOut, lastRes = it, int64(eff), int64(effRes)
+				lastIn, lastOut, lastRes, lastCt = it, int64(eff), int64(effRes), int64(effCt)
 				inForTracker := -1
 				if it > 0 {
 					inForTracker = int(it)
@@ -291,6 +296,9 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 									outputTokens.Store(int64(out))
 								}
 							}
+							if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+								upstreamReasoningTokens.Store(int64(rt))
+							}
 							if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
 								h.sigCache.Put(id, sig)
 							}
@@ -372,6 +380,9 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 								outputTokens.Store(int64(out))
 							}
 						}
+						if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+							upstreamReasoningTokens.Store(int64(rt))
+						}
 						if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
 							h.sigCache.Put(id, sig)
 						}
@@ -403,8 +414,8 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					h.Inflight.SetFirstChunk(inflightID)
 					firstChunkDone = true
 				}
-				if contentChars > 0 {
-					h.Inflight.AddBytes(inflightID, contentChars)
+				if totalChars := contentChars + reasoningChars; totalChars > 0 {
+					h.Inflight.AddBytes(inflightID, totalChars)
 				}
 				if time.Since(lastSSEPush) > 1500*time.Millisecond {
 					h.InflightUpdates.Signal()
@@ -493,6 +504,9 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 								outputTokens.Store(int64(out))
 							}
 						}
+						if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+							upstreamReasoningTokens.Store(int64(rt))
+						}
 						if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
 							h.sigCache.Put(id, sig)
 						}
@@ -577,10 +591,16 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	// segregated when only raw chars were observed.
 	// Encrypted reasoning with no plaintext counterpart records the enc
 	// sentinel (-1) instead of 0; normalized to 0 in aggregate/speed math.
-	finalRes := applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
+	finalRes := int(upstreamReasoningTokens.Load())
+	if finalRes <= 0 {
+		finalRes = applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
+	}
 	finalCt := int(contentCharsTotal.Load() / 4)
 	if outputTokens.Load() == 0 && splitOutputTotal(finalRes, finalCt) > 0 {
 		outputTokens.Store(int64(splitOutputTotal(finalRes, finalCt)))
+	}
+	if ot := int(outputTokens.Load()); ot > 0 && upstreamReasoningTokens.Load() > 0 && ot >= finalRes {
+		finalCt = ot - finalRes
 	}
 	h.recordUsage(reqID, sel.Provider.Name, model, sel, status, totalLatencyMs, latencyMs, int(inputTokens.Load()), int(outputTokens.Load()), errMsg, reqBody, sseBody, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, streamDecision, "", finalRes, finalCt)
 }

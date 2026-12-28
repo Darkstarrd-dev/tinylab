@@ -59,6 +59,45 @@ func ExtractTokens(body []byte) (int, int) {
 	return 0, 0
 }
 
+// ExtractReasoningTokens extracts upstream-reported reasoning/thinking token
+// counts from a JSON response or SSE usage payload across OpenAI Chat
+// (completion_tokens_details.reasoning_tokens), OpenAI Responses
+// (output_tokens_details.reasoning_tokens), direct usage.reasoning_tokens, and
+// Google Gemini (usageMetadata.thoughtsTokenCount / thoughts_token_count).
+func ExtractReasoningTokens(body []byte) int {
+	var resp map[string]any
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return 0
+	}
+	candidates := []map[string]any{resp}
+	if sub, ok := resp["response"].(map[string]any); ok {
+		candidates = append(candidates, sub)
+	}
+	for _, c := range candidates {
+		if usage, ok := c["usage"].(map[string]any); ok {
+			if details, ok := usage["completion_tokens_details"].(map[string]any); ok {
+				if v := tokenVal(details, "reasoning_tokens"); v > 0 {
+					return int(v)
+				}
+			}
+			if details, ok := usage["output_tokens_details"].(map[string]any); ok {
+				if v := tokenVal(details, "reasoning_tokens"); v > 0 {
+					return int(v)
+				}
+			}
+			if v := tokenVal(usage, "reasoning_tokens", "thinking_tokens"); v > 0 {
+				return int(v)
+			}
+		}
+		if um, ok := c["usageMetadata"].(map[string]any); ok {
+			if v := tokenVal(um, "thoughtsTokenCount", "thoughts_token_count"); v > 0 {
+				return int(v)
+			}
+		}
+	}
+	return 0
+}
+
 // tokenVal extracts the first non-zero float64 value for the given keys.
 func tokenVal(m map[string]any, keys ...string) float64 {
 	for _, k := range keys {

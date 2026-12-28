@@ -588,7 +588,7 @@ func (h *Handler) SweepStaleEntries(maxAge time.Duration) int {
 		e.Error = "timeout"
 		e.Decision = "stale processing entry swept (timeout)"
 		e.LatencyMs = time.Since(e.Timestamp).Milliseconds()
-		if e.Source == "playground" && h.pgUsage != nil {
+		if (e.Source == "playground" || e.Source == "assistant") && h.pgUsage != nil {
 			h.pgUsage.Add(e)
 		} else if h.usage != nil {
 			h.usage.Add(e)

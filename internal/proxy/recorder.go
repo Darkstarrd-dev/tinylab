@@ -136,9 +136,15 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 	if len(split) > 1 {
 		contentTokens = split[1]
 	}
+	entryTS := time.Now()
+	if h.EntryTracker != nil && id != "" {
+		if inflight, ok := h.EntryTracker.Get(id); ok && !inflight.Timestamp.IsZero() {
+			entryTS = inflight.Timestamp
+		}
+	}
 	entry := usage.Entry{
 		ID:              id,
-		Timestamp:       time.Now(),
+		Timestamp:       entryTS,
 		Provider:        sel.Provider.Name,
 		ProviderID:      sel.Provider.ID,
 		Model:           model,
