@@ -61,10 +61,21 @@ window.cleanupGallery = function() {
   stopAutoplay();
   // Watch-time counters are page-scoped: leaving the Gallery resets them.
   resetPlayTime();
-  // 中止在途视频头部预热与元数据请求，并释放当前 <video> 连接与文件句柄
+  // 中止在途图片/缩略图/预加载/导入缓冲/排除哈希/视频头部预热与元数据请求，释放 HTTP/1.1 连接槽
   try {
+    if (typeof cancelAllThumbs === 'function') cancelAllThumbs();
+    if (typeof cancelMainImageLoad === 'function') cancelMainImageLoad();
+    if (typeof cancelImagePreload === 'function') cancelImagePreload();
+    if (typeof cancelProgressiveImportFlush === 'function') cancelProgressiveImportFlush();
+    if (typeof cancelExcludeCheck === 'function') cancelExcludeCheck();
+    if (typeof hideImageStatus === 'function') hideImageStatus();
+    if (galleryState._markAdvanceTimer) {
+      clearTimeout(galleryState._markAdvanceTimer);
+      galleryState._markAdvanceTimer = null;
+    }
     if (typeof cancelVideoPreload === 'function') cancelVideoPreload();
     if (typeof cancelMetaRequests === 'function') cancelMetaRequests();
+    if (typeof clearMetaCache === 'function') clearMetaCache();
     var vidEl = document.getElementById('gallery-main-video');
     if (typeof resetVideoElement === 'function') {
       resetVideoElement(vidEl);

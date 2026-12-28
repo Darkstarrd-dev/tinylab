@@ -11,6 +11,7 @@ package gallery
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -209,11 +210,25 @@ type galleryFsEntry struct {
 	Kind string `json:"kind"` // "image", "video", or "zip"
 }
 
+const maxGalleryScanFiles = 50000
+
 // listGalleryFiles walks dir recursively and returns gallery-supported files
-// with paths relative to dir (never absolute).
-func listGalleryFiles(dir string) []galleryFsEntry {
+// with paths relative to dir (never absolute). It honors ctx cancellation every
+// 256 visited entries and caps output at maxFiles (returning truncated=true).
+func listGalleryFiles(ctx context.Context, dir string, maxFiles int) ([]galleryFsEntry, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var out []galleryFsEntry
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	truncated := false
+	visited := 0
+	walkErr := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		visited++
+		if visited&255 == 0 {
+			if cErr := ctx.Err(); cErr != nil {
+				return cErr
+			}
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -239,6 +254,11 @@ func listGalleryFiles(dir string) []galleryFsEntry {
 			return nil
 		}
 
+		if maxFiles > 0 && len(out) >= maxFiles {
+			truncated = true
+			return fs.SkipAll
+		}
+
 		var size int64
 		if info, e := d.Info(); e == nil {
 			size = info.Size()
@@ -251,7 +271,10 @@ func listGalleryFiles(dir string) []galleryFsEntry {
 		})
 		return nil
 	})
-	return out
+	if walkErr != nil {
+		return nil, false, walkErr
+	}
+	return out, truncated, nil
 }
 
 // galleryOpenDir shows a native directory picker, registers the picked
@@ -282,11 +305,22 @@ func (h *Handler) galleryOpenDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files := listGalleryFiles(g.Path)
-	h.d.Logger.Info("gallery: opened dir, %d supported files (grant %s)", len(files), g.ID)
+	files, truncated, err := listGalleryFiles(r.Context(), g.Path, maxGalleryScanFiles)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "scan directory failed: "+err.Error())
+		return
+	}
+	h.d.Logger.Info("gallery: opened dir, %d supported files (grant %s, truncated=%v)", len(files), g.ID, truncated)
 
+	resp := map[string]any{"grantId": g.ID, "files": files}
+	if truncated {
+		resp["truncated"] = true
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"grantId": g.ID, "files": files})
+	json.NewEncoder(w).Encode(resp)
 }
 
 // galleryListDir returns the recursive file listing for a granted directory.
@@ -312,9 +346,20 @@ func (h *Handler) galleryListDir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files := listGalleryFiles(root)
+	files, truncated, err := listGalleryFiles(r.Context(), root, maxGalleryScanFiles)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "scan directory failed: "+err.Error())
+		return
+	}
+	resp := map[string]any{"grantId": req.GrantID, "files": files}
+	if truncated {
+		resp["truncated"] = true
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"grantId": req.GrantID, "files": files})
+	json.NewEncoder(w).Encode(resp)
 }
 
 // galleryServeFile serves a file by assetId, sourceId+entryPath, or

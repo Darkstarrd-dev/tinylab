@@ -42,14 +42,14 @@ function renderMetaSidebar(paneIsVideo) {
     var item = isVidPane ? galleryState.videoItems[galleryState.videoIndex] : galleryState.items[galleryState.index];
     if (!item) return;
     var key = _metaCacheKey(item);
-    if (Object.prototype.hasOwnProperty.call(galleryState.metaCache, key)) {
-      sidebar.innerHTML = formatMetadataForOverlay(galleryState.metaCache[key]);
+    if (_metaCacheHas(key)) {
+      sidebar.innerHTML = formatMetadataForOverlay(_metaCacheGet(key));
       return;
     }
     sidebar.textContent = T('gmMetaLoading') || 'Loading metadata...';
     readItemMetadata(item, isVidPane ? 'video' : 'image').then(function(meta) {
       if (meta === _META_ABORTED) return;
-      galleryState.metaCache[key] = meta;
+      _metaCacheSet(key, meta);
       if (!galleryState.metaOverlayEnabled) return;
       var cur = isVidPane ? galleryState.videoItems[galleryState.videoIndex] : galleryState.items[galleryState.index];
       if (cur !== item) return;
@@ -59,11 +59,62 @@ function renderMetaSidebar(paneIsVideo) {
   });
 }
 
-// _metaCacheKey — stable per-item cache key. Items carry no plain `url`
-// field, so fall back to the media URL / path / name (in that order).
+// _metaCacheKey — 稳定标识键：复用非 blob: 的受控 HTTP URL，不以易失效的 blob: URL 为主键。
 function _metaCacheKey(item) {
   if (!item) return '';
-  return item.url || item.mainURL || item.path || item.name || '';
+  if (item.url && String(item.url).indexOf('blob:') !== 0) {
+    return String(item.url);
+  }
+  if (item.mainURL && String(item.mainURL).indexOf('blob:') !== 0) {
+    return String(item.mainURL);
+  }
+  if (item.kind === 'backend' && item.grantId) {
+    return '/api/gallery/file?grantId=' + encodeURIComponent(item.grantId) +
+      (item.rel ? '&rel=' + encodeURIComponent(item.rel) : '');
+  }
+  if (item.sourceId) {
+    return 's:' + item.sourceId + ':' + (item.zipPath || item.entryPath || item.path || '');
+  }
+  if (item.sessionId) {
+    return 'z:' + item.sessionId + ':' + (item.zipPath || item.entryPath || item.path || '');
+  }
+  if (item.assetId) {
+    return 'a:' + item.assetId;
+  }
+  return 'p:' + (item.path || item.name || '') + ':' + (item.size || 0);
+}
+
+function _metaCacheHas(key) {
+  return !!(key && galleryState.metaCache && Object.prototype.hasOwnProperty.call(galleryState.metaCache, key));
+}
+
+function _metaCacheGet(key) {
+  if (!_metaCacheHas(key)) return undefined;
+  var order = galleryState._metaCacheOrder || (galleryState._metaCacheOrder = []);
+  var pos = order.indexOf(key);
+  if (pos >= 0) order.splice(pos, 1);
+  order.push(key);
+  return galleryState.metaCache[key];
+}
+
+function _metaCacheSet(key, val) {
+  if (!key) return;
+  if (!galleryState.metaCache) galleryState.metaCache = {};
+  var order = galleryState._metaCacheOrder || (galleryState._metaCacheOrder = []);
+  var pos = order.indexOf(key);
+  if (pos >= 0) order.splice(pos, 1);
+  order.push(key);
+  galleryState.metaCache[key] = val;
+  var cap = (typeof META_CACHE_MAX === 'number' && META_CACHE_MAX > 0) ? META_CACHE_MAX : 200;
+  while (order.length > cap) {
+    var oldest = order.shift();
+    delete galleryState.metaCache[oldest];
+  }
+}
+
+function clearMetaCache() {
+  galleryState.metaCache = {};
+  if (galleryState._metaCacheOrder) galleryState._metaCacheOrder.length = 0;
 }
 
 // ---------- metadata read pipeline --------------------------------
@@ -89,6 +140,54 @@ function _isMP4ContainerExt(name) {
   return /\.(mp4|m4v|mov)$/i.test(String(name));
 }
 
+function _isPNGExt(name) {
+  if (!name) return false;
+  return /\.png$/i.test(String(name));
+}
+
+function _pngBufferReachedBodyOrEnd(arrayBuffer) {
+  var dv = new DataView(arrayBuffer);
+  if (arrayBuffer.byteLength < 8) return false;
+  var sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+  for (var i = 0; i < 8; i++) if (dv.getUint8(i) !== sig[i]) return true; // non-PNG: stop probing
+  var pos = 8;
+  while (pos + 8 <= arrayBuffer.byteLength) {
+    var len = dv.getUint32(pos);
+    var type = String.fromCharCode(dv.getUint8(pos + 4), dv.getUint8(pos + 5), dv.getUint8(pos + 6), dv.getUint8(pos + 7));
+    if (type === 'IDAT' || type === 'IEND') return true;
+    if (pos + 12 + len > arrayBuffer.byteLength) return false;
+    pos += 12 + len;
+  }
+  return false;
+}
+
+function _readStreamedPNGMetadata(url, signal) {
+  var SMALL = 256 * 1024;
+  var LARGE = 2 * 1024 * 1024;
+  return fetch(url, {
+    headers: { Range: 'bytes=0-' + (SMALL - 1) },
+    signal: signal
+  }).then(function(r) {
+    if (!r || !r.ok) return null;
+    return r.arrayBuffer().then(function(buf) {
+      if (signal && signal.aborted) return null;
+      var texts = readPNGTextChunks(buf);
+      if (texts) return texts;
+      if (buf.byteLength < SMALL || _pngBufferReachedBodyOrEnd(buf)) return null;
+      return fetch(url, {
+        headers: { Range: 'bytes=0-' + (LARGE - 1) },
+        signal: signal
+      }).then(function(r2) {
+        if (!r2 || !r2.ok) return null;
+        return r2.arrayBuffer().then(function(buf2) {
+          if (signal && signal.aborted) return null;
+          return readPNGTextChunks(buf2);
+        });
+      });
+    });
+  });
+}
+
 function readItemMetadata(item, side) {
   var nameOrPath = (item && (item.name || item.path)) || '';
   var isVid = (typeof isVideoExt === 'function') && isVideoExt(nameOrPath);
@@ -102,15 +201,22 @@ function readItemMetadata(item, side) {
   _metaAbortCtrls[slot] = ctrl;
   var sig = ctrl ? ctrl.signal : undefined;
 
+  // 按槽位与扩展名在发任何网络/文件读取之前直接短路：
+  // - 图片侧仅支持 PNG tEXt 解析（覆盖 ZIP/FS/backend 的 .webp/.gif/.jpg/.avif 等，杜绝整图下载）；
+  // - 视频侧仅支持 MP4/M4V/MOV moov 解析（覆盖所有来源的 .webm/.ogv/.gif/.webp）。
+  if (slot === 'image' && !_isPNGExt(nameOrPath)) {
+    return Promise.resolve(null);
+  }
+  if (slot === 'video' && !_isMP4ContainerExt(nameOrPath)) {
+    return Promise.resolve(null);
+  }
+
   // For backend-streamed videos, NEVER fetch the entire file into a Blob.
-  // 仅对 MP4/M4V/MOV 容器执行有界头/尾 2 MiB Range 探测；WebM/OGV/GIF/WebP 直接返回 null。
+  // 仅对 MP4/M4V/MOV 容器执行有界头/尾 2 MiB Range 探测。
   var streamURL = (item && item.mainURL && String(item.mainURL).indexOf('/api/gallery/file') === 0)
     ? item.mainURL
     : ((item && item.kind === 'backend' && typeof getVideoStreamURL === 'function') ? getVideoStreamURL(item) : null);
-  if (isVid && streamURL) {
-    if (!_isMP4ContainerExt(nameOrPath)) {
-      return Promise.resolve(null);
-    }
+  if (slot === 'video' && streamURL) {
     return _readStreamedMP4Metadata(streamURL, sig).then(function(texts) {
       if (sig && sig.aborted) return _META_ABORTED;
       return _extractPromptMeta(texts);
@@ -120,8 +226,26 @@ function readItemMetadata(item, side) {
     });
   }
 
+  // 后端 PNG 图片使用有界 Range 读取（256 KiB -> 按需 2 MiB），杜绝整图 20 MiB 下载。
+  if (slot === 'image') {
+    var pngDirectURL = (item && item.kind === 'backend' && typeof getImageDirectURL === 'function')
+      ? getImageDirectURL(item)
+      : ((item && item.kind === 'backend' && item.grantId)
+        ? ('/api/gallery/file?grantId=' + encodeURIComponent(item.grantId) + (item.rel ? '&rel=' + encodeURIComponent(item.rel) : ''))
+        : null);
+    if (pngDirectURL) {
+      return _readStreamedPNGMetadata(pngDirectURL, sig).then(function(texts) {
+        if (sig && sig.aborted) return _META_ABORTED;
+        return _extractPromptMeta(texts);
+      }).catch(function(err) {
+        if ((sig && sig.aborted) || (err && err.name === 'AbortError')) return _META_ABORTED;
+        return null;
+      });
+    }
+  }
+
   return new Promise(function(resolve) {
-    var blobPromise = (typeof getItemBlob === 'function') ? getItemBlob(item) : Promise.resolve(null);
+    var blobPromise = (typeof getItemBlob === 'function') ? getItemBlob(item, sig) : Promise.resolve(null);
     Promise.resolve(blobPromise).then(function(blob) {
       if (sig && sig.aborted) return _META_ABORTED;
       if (!blob && item && item.mainURL) {
@@ -637,6 +761,9 @@ function _comfyNodeList(meta) {
 // Escape behavior (modal close / shutdown confirm).
 function onMetaOverlayKeyDown(e) {
   if (e.key !== 'Escape') return;
+  // 仅当 Gallery 页面当前存活于文档树中时才拦截 Escape，防止离开 Gallery 后跨页吞键。
+  var layout = document.getElementById('gallery-layout');
+  if (!layout || layout.isConnected === false) return;
   if (typeof topOpenModal === 'function' && topOpenModal()) return; // modals win
   if (!galleryState.metaOverlayEnabled) return;
   e.preventDefault();

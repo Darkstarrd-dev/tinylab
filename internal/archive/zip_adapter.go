@@ -398,6 +398,30 @@ func strictReplacementKeys(replacements map[string][]byte, b Budget) (map[string
 	return strict, nil
 }
 
+// BuildZIPPathIndex 打开 ZIP 归档一次性构建规范路径到条目索引的只读映射，
+// 并立即关闭文件句柄（保证 Windows 零句柄占用），供高频单条读取 O(1) 定位。
+func BuildZIPPathIndex(src Source, b Budget) (map[string]int, error) {
+	if src.Format != FormatZIP {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, src.Format)
+	}
+	zr, cleanup, err := openZIP(src, b)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	idx := make(map[string]int, len(zr.File))
+	for i, f := range zr.File {
+		entryPath, pErr := StrictArchivePath(decodeZipName(f.Name))
+		if pErr != nil {
+			continue
+		}
+		if _, exists := idx[entryPath]; !exists {
+			idx[entryPath] = i
+		}
+	}
+	return idx, nil
+}
+
 // contentTypeForExt returns the HTTP content-type for a file based on its
 // extension. Unsupported extensions fall back to "application/octet-stream".
 func contentTypeForExt(name string) string {
@@ -414,6 +438,8 @@ func contentTypeForExt(name string) string {
 		return "image/gif"
 	case ".tiff", ".tif":
 		return "image/tiff"
+	case ".avif":
+		return "image/avif"
 	default:
 		return "application/octet-stream"
 	}

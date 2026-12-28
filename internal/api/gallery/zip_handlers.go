@@ -3,6 +3,7 @@ package gallery
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
@@ -47,6 +49,7 @@ func (h *Handler) galleryListZip(w http.ResponseWriter, r *http.Request) {
 	case h.uploadSem <- struct{}{}:
 		defer func() { <-h.uploadSem }()
 	default:
+		w.Header().Set("Retry-After", "1")
 		apibase.WriteAPIError(w, http.StatusTooManyRequests, "too many concurrent zip uploads")
 		return
 	}
@@ -102,14 +105,31 @@ func (h *Handler) galleryGetZipEntry(w http.ResponseWriter, r *http.Request) {
 		entryPath = unescaped
 	}
 
-	data, ok := h.sessions.get(owner.From(r.Context()), sessionID)
+	idx, ver, ok, idxErr := h.sessions.getIndex(owner.From(r.Context()), sessionID)
 	if !ok {
 		apibase.WriteAPIError(w, http.StatusNotFound, "zip session not found")
 		return
 	}
+	if idxErr != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "failed to read zip index: "+idxErr.Error())
+		return
+	}
 
-	reader := bytes.NewReader(data)
-	entry, contentType, err := gallerylib.GetZipEntry(reader, int64(len(data)), entryPath)
+	if !idx.HasEntry(entryPath) {
+		apibase.WriteAPIError(w, http.StatusNotFound, "entry not found")
+		return
+	}
+
+	pathHash := sha256.Sum256([]byte(entryPath))
+	etag := fmt.Sprintf("\"zip-%s-v%d-%x\"", sessionID, ver, pathHash[:6])
+	if r.Header.Get("If-None-Match") == etag {
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	entry, contentType, err := idx.GetEntry(entryPath)
 	if err != nil {
 		if gallerylib.IsNotFound(err) {
 			apibase.WriteAPIError(w, http.StatusNotFound, "entry not found")
@@ -119,8 +139,10 @@ func (h *Handler) galleryGetZipEntry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(entry)))
 	w.Write(entry)
 }
 
@@ -292,12 +314,13 @@ func (h *Handler) galleryZipFromPath(w http.ResponseWriter, r *http.Request) {
 // galleryZipWriteback writes the current session zip bytes back to the
 // granted on-disk zip (write operation). Called after zip entry deletions to
 // persist changes.
-// POST /api/gallery/zip-writeback { "sessionId": "...", "grantId": "..." }
+// POST /api/gallery/zip-writeback { "sessionId": "...", "grantId": "...", "rel": "..." }
 func (h *Handler) galleryZipWriteback(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		SessionID string `json:"sessionId"`
 		Path      string `json:"path"` // legacy: rejected
 		GrantID   string `json:"grantId"`
+		Rel       string `json:"rel"` // optional: zip inside a directory grant
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.SessionID == "" {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "missing sessionId")
@@ -308,7 +331,13 @@ func (h *Handler) galleryZipWriteback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerID := owner.From(r.Context())
-	target, err := h.grants.Resolve(ownerID, req.GrantID, pathgrant.OpWrite)
+	var target string
+	var err error
+	if req.Rel != "" {
+		target, err = h.grants.ResolveChild(ownerID, req.GrantID, req.Rel, pathgrant.OpWrite)
+	} else {
+		target, err = h.grants.Resolve(ownerID, req.GrantID, pathgrant.OpWrite)
+	}
 	if err != nil {
 		apibase.WriteAPIError(w, http.StatusForbidden, "write grant denied or expired; re-open the folder")
 		return

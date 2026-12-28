@@ -4,7 +4,9 @@ package gallery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -21,11 +23,12 @@ import (
 	"github.com/tinylab/tinylab/internal/owner"
 	"github.com/tinylab/tinylab/internal/pathgrant"
 
-	// Register all image format decoders so image.Decode works for PNG/GIF/WebP/BMP/TIFF.
+	// Register all image format decoders so image.Decode works for JPEG/PNG/GIF/WebP/BMP/TIFF.
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/tiff"
 	_ "golang.org/x/image/webp"
 	_ "image/gif"
+	_ "image/jpeg"
 	_ "image/png"
 )
 
@@ -83,6 +86,12 @@ type Handler struct {
 	// entryCache 为 sourceId+entryPath 的 Range 请求提供有界 LRU 字节缓存，
 	// 避免拖动归档内视频/动图时每次 Range 重复全量解压。
 	entryCache *archiveEntryCache
+	// thumbSem 限制服务端缩略图并发解码数；thumbCache 为有界 LRU 缩略图缓存。
+	thumbSem   chan struct{}
+	thumbCache *thumbCache
+
+	gcMu     sync.Mutex
+	lastGCAt time.Time
 
 	assetsOnce sync.Once
 	assets     *archive.TempStore
@@ -116,6 +125,8 @@ func NewHandler(d *apibase.Deps) *Handler {
 		tempFiles:    newTempRegistry(),
 		excludeStore: excludeStore,
 		entryCache:   newArchiveEntryCache(),
+		thumbSem:     make(chan struct{}, thumbConcurrencyLimit()),
+		thumbCache:   newThumbCache(),
 	}
 }
 
@@ -166,6 +177,7 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/list-dir", h.galleryListDir)
 	r.Get("/file", h.galleryServeFile)
 	r.Head("/file", h.galleryServeFile)
+	r.Get("/thumb", h.galleryThumb)
 	r.Post("/open-folder", h.galleryOpenFolder)
 	r.Delete("/fs", h.galleryDeleteFs)
 	r.Post("/zip-from-path", h.galleryZipFromPath)
@@ -192,24 +204,54 @@ func (h *Handler) Register(r chi.Router) {
 
 func (h *Handler) galleryClear(w http.ResponseWriter, r *http.Request) {
 	ownerID := owner.From(r.Context())
-	if h.sessions != nil {
-		h.sessions.clearOwner(ownerID)
+	scope := "all"
+	if r.Body != nil {
+		var req struct {
+			Scope string `json:"scope"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err == nil {
+			switch req.Scope {
+			case "image", "video", "all":
+				scope = req.Scope
+			}
+		}
 	}
-	if h.entryCache != nil {
-		h.entryCache.clearOwner(ownerID)
+
+	if scope == "image" || scope == "all" {
+		if h.sessions != nil {
+			h.sessions.clearOwner(ownerID)
+		}
+		if h.thumbCache != nil {
+			h.thumbCache.clearOwner(ownerID)
+		}
+	}
+	if scope == "video" || scope == "all" {
+		if h.entryCache != nil {
+			h.entryCache.clearOwner(ownerID)
+		}
 	}
 	if h.tempFiles != nil {
 		h.tempFiles.sweep(time.Now())
 	}
 	if h.d != nil && h.d.Logger != nil {
-		h.d.Logger.Info("gallery: cleared all sessions & released memory for owner %s", ownerID)
+		h.d.Logger.Info("gallery: cleared scope=%s & released memory for owner %s", scope, ownerID)
 	}
-	// Trigger runtime garbage collection and return physical memory to OS
-	go func() {
-		time.Sleep(100 * time.Millisecond)
-		runtime.GC()
-		debug.FreeOSMemory()
-	}()
+	// Trigger runtime garbage collection with 2s debounce to prevent repeated STW pauses.
+	shouldGC := false
+	now := time.Now()
+	h.gcMu.Lock()
+	if now.Sub(h.lastGCAt) >= 2*time.Second {
+		h.lastGCAt = now
+		shouldGC = true
+	}
+	h.gcMu.Unlock()
+	if shouldGC {
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			runtime.GC()
+			debug.FreeOSMemory()
+		}()
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"ok":true}`))

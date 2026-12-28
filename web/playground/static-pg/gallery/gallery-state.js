@@ -17,6 +17,9 @@ var ANIMATED_IMG_EXTS = ['gif', 'webp'];
 var AUTOPLAY_INTERVALS = [1000, 2000, 3000, 5000, 10000, 15000, 30000, 60000, 120000]; // ms
 var AUTOPLAY_LABELS = ['1s', '2s', '3s', '5s', '10s', '15s', '30s', '60s', '120s'];
 var THUMB_SIZE = 300;
+var MAIN_BLOB_LRU_MAX = 24;
+var THUMB_BLOB_LRU_MAX = 240;
+var META_CACHE_MAX = 200;
 
 function isVideoExt(name) {
   if (!name) return false;
@@ -246,18 +249,30 @@ function showMsg(text, targetPaneId) {
     var pane = document.getElementById(targetPaneId);
     if (pane) el = pane.querySelector('#gallery-toolbar-msg');
   }
+  if (!el && typeof _paneEl === 'function') {
+    el = _paneEl(isVidActive, '#gallery-toolbar-msg');
+  }
   if (!el && isVidActive) {
     var vidPane = document.getElementById('gallery-pane-video');
     if (vidPane) el = vidPane.querySelector('#gallery-toolbar-msg');
+  }
+  if (!el) {
+    var imgPane = document.getElementById('gallery-pane-image');
+    if (imgPane) el = imgPane.querySelector('#gallery-toolbar-msg');
   }
   if (!el) el = document.getElementById('gallery-toolbar-msg');
   if (!el) return;
 
   el.textContent = text || '';
   el.style.display = text ? '' : 'none';
-  if (showMsg._timer) clearTimeout(showMsg._timer);
+  // 定时器挂在目标元素自身，分屏模式下左右窗格提示互不覆盖取消。
+  if (el._msgTimer) {
+    clearTimeout(el._msgTimer);
+    el._msgTimer = null;
+  }
   if (text) {
-    showMsg._timer = setTimeout(function() {
+    el._msgTimer = setTimeout(function() {
+      el._msgTimer = null;
       el.textContent = '';
       el.style.display = 'none';
     }, 3000);
@@ -305,8 +320,14 @@ var galleryState = {
   // Metadata sidebar (gallery-meta.js)
   metaOverlayEnabled: false,  // toggle button ON/OFF
   metaCache: {},              // per-item metadata cache (key: _metaCacheKey(item))
+  _metaCacheOrder: [],        // bounded LRU key order for metaCache
 
   objectURLs: [],
+  _mainBlobLRU: [],           // bounded LRU of items holding mainURL blob: URLs
+  _thumbBlobLRU: [],          // bounded LRU of items holding thumbURL blob: URLs
+  _imgLoadSeq: 0,             // monotonic counter guarding async image render
+  _activeThumbEl: null,       // cached active thumbnail element for O(1) toggle
+  _activeImgTreeNode: null,   // cached active image tree node for O(1) toggle
   thumbObserver: null,
   container: null,
   treeOpen: false,
@@ -416,44 +437,146 @@ function trackURL(url) {
   return url;
 }
 
+function _revokeBlobURL(url) {
+  if (!url || String(url).indexOf('blob:') !== 0) return;
+  if (typeof FsApi !== 'undefined' && FsApi.BlobTracker && typeof FsApi.BlobTracker.revoke === 'function') {
+    FsApi.BlobTracker.revoke(url);
+  } else if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function touchMainBlobLRU(item) {
+  if (!item || !item.mainURL || String(item.mainURL).indexOf('blob:') !== 0) return;
+  var lru = galleryState._mainBlobLRU || (galleryState._mainBlobLRU = []);
+  var pos = lru.indexOf(item);
+  if (pos >= 0) lru.splice(pos, 1);
+  lru.push(item);
+
+  var activeItem = (galleryState.items && galleryState.index >= 0) ? galleryState.items[galleryState.index] : null;
+  var guard = lru.length;
+  while (lru.length > MAIN_BLOB_LRU_MAX && guard-- > 0) {
+    var evictIdx = -1;
+    for (var i = 0; i < lru.length; i++) {
+      if (lru[i] !== activeItem && lru[i] !== item) {
+        evictIdx = i;
+        break;
+      }
+    }
+    if (evictIdx < 0) break;
+    var evicted = lru.splice(evictIdx, 1)[0];
+    if (evicted && evicted.mainURL && String(evicted.mainURL).indexOf('blob:') === 0) {
+      _revokeBlobURL(evicted.mainURL);
+      evicted.mainURL = null;
+    }
+  }
+}
+
+function touchThumbBlobLRU(item) {
+  if (!item || !item.thumbURL || String(item.thumbURL).indexOf('blob:') !== 0) return;
+  var lru = galleryState._thumbBlobLRU || (galleryState._thumbBlobLRU = []);
+  var pos = lru.indexOf(item);
+  if (pos >= 0) lru.splice(pos, 1);
+  lru.push(item);
+
+  if (lru.length <= THUMB_BLOB_LRU_MAX) return;
+  var folderSet = null;
+  if (galleryState.currentFolderIndices && galleryState.currentFolderIndices.length && galleryState.items) {
+    folderSet = new Set();
+    for (var fi = 0; fi < galleryState.currentFolderIndices.length; fi++) {
+      var fit = galleryState.items[galleryState.currentFolderIndices[fi]];
+      if (fit) folderSet.add(fit);
+    }
+  }
+  var activeItem = (galleryState.items && galleryState.index >= 0) ? galleryState.items[galleryState.index] : null;
+  var guard = lru.length;
+  while (lru.length > THUMB_BLOB_LRU_MAX && guard-- > 0) {
+    var evictIdx = -1;
+    // 优先淘汰不在当前目录中的旧缩略图
+    if (folderSet) {
+      for (var i = 0; i < lru.length; i++) {
+        if (lru[i] !== item && lru[i] !== activeItem && !folderSet.has(lru[i])) {
+          evictIdx = i;
+          break;
+        }
+      }
+    }
+    // 若全在当前目录中，则淘汰最早项（保护当前活跃项与刚写入项）
+    if (evictIdx < 0) {
+      for (var j = 0; j < lru.length; j++) {
+        if (lru[j] !== item && lru[j] !== activeItem) {
+          evictIdx = j;
+          break;
+        }
+      }
+    }
+    if (evictIdx < 0) break;
+    var evicted = lru.splice(evictIdx, 1)[0];
+    if (evicted) {
+      if (evicted.thumbURL && String(evicted.thumbURL).indexOf('blob:') === 0) {
+        _revokeBlobURL(evicted.thumbURL);
+      }
+      evicted.thumbURL = null;
+      evicted.thumbReady = false;
+      evicted._thumbLoading = false;
+      if (evicted.thumbImgEl && typeof evicted.thumbImgEl.removeAttribute === 'function') {
+        evicted.thumbImgEl.removeAttribute('src');
+      }
+    }
+  }
+}
+
 function clearObjectURLs() {
   if (galleryState.objectURLs && galleryState.objectURLs.length) {
     for (var i = 0; i < galleryState.objectURLs.length; i++) {
       var url = galleryState.objectURLs[i];
-      if (url) FsApi.BlobTracker.revoke(url);
+      if (url) _revokeBlobURL(url);
     }
     galleryState.objectURLs.length = 0;
   }
-  // Revoke and null out all item-level blob URLs to prevent stale references
+  // Revoke and null out all item-level blob URLs to prevent stale references,
+  // and reset thumbReady/_thumbLoading so returning to the Gallery reloads thumbs.
   var allItems = (galleryState.rawItems || []).concat(galleryState.items || [], galleryState.videoItems || []);
   for (var i = 0; i < allItems.length; i++) {
     var item = allItems[i];
     if (item) {
-      if (item.mainURL && item.mainURL.indexOf('blob:') === 0) {
-        FsApi.BlobTracker.revoke(item.mainURL);
+      if (item.mainURL && String(item.mainURL).indexOf('blob:') === 0) {
+        _revokeBlobURL(item.mainURL);
+        item.mainURL = null;
+      } else if (item.mainURL && item.kind !== 'backend' && !item.assetId) {
+        item.mainURL = null;
       }
-      item.mainURL = null;
-      if (item.thumbURL && item.thumbURL.indexOf('blob:') === 0) {
-        FsApi.BlobTracker.revoke(item.thumbURL);
+      if (item.thumbURL && String(item.thumbURL).indexOf('blob:') === 0) {
+        _revokeBlobURL(item.thumbURL);
       }
       item.thumbURL = null;
+      item.thumbReady = false;
+      item._thumbLoading = false;
     }
   }
+  if (galleryState._mainBlobLRU) galleryState._mainBlobLRU.length = 0;
+  if (galleryState._thumbBlobLRU) galleryState._thumbBlobLRU.length = 0;
   galleryState.mainURL = null;
 }
 
 function setMainURL(item, url) {
-  if (item.mainURL && item.mainURL.startsWith('blob:')) {
-    FsApi.BlobTracker.revoke(item.mainURL);
+  if (item.mainURL && String(item.mainURL).indexOf('blob:') === 0 && item.mainURL !== url) {
+    _revokeBlobURL(item.mainURL);
   }
   item.mainURL = url;
+  if (url && String(url).indexOf('blob:') === 0) {
+    touchMainBlobLRU(item);
+  }
 }
 
 function setThumbURL(item, url) {
-  if (item.thumbURL && item.thumbURL.startsWith('blob:')) {
-    FsApi.BlobTracker.revoke(item.thumbURL);
+  if (item.thumbURL && String(item.thumbURL).indexOf('blob:') === 0 && item.thumbURL !== url) {
+    _revokeBlobURL(item.thumbURL);
   }
   item.thumbURL = url;
+  if (url && String(url).indexOf('blob:') === 0) {
+    touchThumbBlobLRU(item);
+  }
 }
 
 function getVolumeIcon(volPct, isMuted) {

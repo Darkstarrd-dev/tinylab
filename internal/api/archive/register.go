@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,6 +50,7 @@ type sourceEntry struct {
 	src       archive.Source
 	refID     string // TempStore asset id (release target)
 	manifest  archive.Manifest
+	zipIndex  map[string]int // lazy O(1) path -> zip entry index cache (zero open file handles)
 	createdAt time.Time
 }
 
@@ -62,13 +65,22 @@ type Handler struct {
 	// concurrent writeback to the same source is rejected (plan §8.3:
 	// "冲突时拒绝第二个并发写回").
 	replacing map[string]bool
+	// extExtractSem 限制非 ZIP（7z/RAR 外部工具）同时解压的并发数，防止并发请求
+	// 拉起过多外部子进程耗尽 CPU 与磁盘 I/O。
+	extExtractSem chan struct{}
 }
 
 // NewHandler creates the archive handler. runner may be nil when the archive
 // temp store could not be created at startup; every endpoint then reports a
 // diagnostic 503 instead of panicking.
 func NewHandler(d *apibase.Deps, runner apibase.ArchiveRunner) *Handler {
-	return &Handler{d: d, runner: runner, sources: make(map[string]*sourceEntry), replacing: make(map[string]bool)}
+	return &Handler{
+		d:             d,
+		runner:        runner,
+		sources:       make(map[string]*sourceEntry),
+		replacing:     make(map[string]bool),
+		extExtractSem: make(chan struct{}, 2),
+	}
 }
 
 // Register registers the archive routes. They are mounted outside the generic
@@ -245,22 +257,96 @@ func (h *Handler) getSourceEntry(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	entryPath := chi.URLParam(r, "*")
-	se := h.sourceFor(owner.From(r.Context()), id)
-	if se == nil {
+	ownerID := owner.From(r.Context())
+
+	h.mu.Lock()
+	se := h.sources[id]
+	if se != nil && time.Since(se.createdAt) > h.runner.Store().TTL() {
+		delete(h.sources, id)
+		se = nil
+	}
+	if se == nil || se.owner != ownerID {
+		h.mu.Unlock()
 		h.writeError(w, http.StatusNotFound, "archive.not-found", "source not found or expired")
 		return
 	}
+	src := se.src
+	refID := se.refID
+	zipIdx := se.zipIndex
+	manifestEntries := se.manifest.Entries
+	h.mu.Unlock()
 
-	data, ctype, err := h.runner.ReadEntry(r.Context(), se.src, entryPath, archive.DefaultBudget())
+	pathHash := sha256.Sum256([]byte(entryPath))
+	etag := fmt.Sprintf("W/\"arch-%s-%s-%x\"", id, refID, pathHash[:6])
+
+	readIdent := entryPath
+	entryExists := false
+	if src.Format == archive.FormatZIP {
+		if n, pErr := strconv.Atoi(entryPath); pErr == nil {
+			entryExists = n >= 0 && n < len(manifestEntries)
+		} else if clean, vErr := archive.StrictArchivePath(entryPath); vErr == nil {
+			if zipIdx == nil {
+				if built, bErr := archive.BuildZIPPathIndex(src, archive.DefaultBudget()); bErr == nil {
+					zipIdx = built
+					h.mu.Lock()
+					if cur := h.sources[id]; cur != nil && cur.refID == refID && cur.zipIndex == nil {
+						cur.zipIndex = built
+					}
+					h.mu.Unlock()
+				}
+			}
+			if zipIdx != nil {
+				if idx, ok := zipIdx[clean]; ok {
+					readIdent = strconv.Itoa(idx)
+					entryExists = true
+				}
+			}
+		}
+	} else {
+		if n, pErr := strconv.Atoi(entryPath); pErr == nil {
+			entryExists = n >= 0 && n < len(manifestEntries)
+		} else if clean, vErr := archive.StrictArchivePath(entryPath); vErr == nil {
+			for _, me := range manifestEntries {
+				if !me.IsDir && me.Path == clean {
+					entryExists = true
+					break
+				}
+			}
+		}
+	}
+
+	// 仅在确认条目存在时响应 304，绝不对缺失或非法条目返回 304 或下发缓存头。
+	if entryExists && r.Header.Get("If-None-Match") == etag {
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Set("ETag", etag)
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+
+	if src.Format != archive.FormatZIP && h.extExtractSem != nil {
+		select {
+		case h.extExtractSem <- struct{}{}:
+			defer func() { <-h.extExtractSem }()
+		case <-r.Context().Done():
+			return
+		}
+	}
+
+	data, ctype, err := h.runner.ReadEntry(r.Context(), src, readIdent, archive.DefaultBudget())
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
 		h.writeRunError(w, err)
 		return
 	}
 	if ctype == "" {
 		ctype = mimeForName(entryPath)
 	}
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("ETag", etag)
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(data)))
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.Write(data)
 }
 
@@ -521,6 +607,7 @@ func (h *Handler) zipReplace(w http.ResponseWriter, r *http.Request) {
 		cur.src = newSrc
 		cur.refID = newRef.ID
 		cur.manifest = newManifest
+		cur.zipIndex = nil
 		h.mu.Unlock()
 		_ = h.runner.Store().Release(ownerID, oldRef) // idempotent; old file removed
 	} else {
@@ -670,6 +757,8 @@ func mimeForName(name string) string {
 		return "image/bmp"
 	case ".tif", ".tiff":
 		return "image/tiff"
+	case ".avif":
+		return "image/avif"
 	case ".mp4":
 		return "video/mp4"
 	case ".webm":
@@ -731,7 +820,7 @@ func newSourceID() (string, error) {
 // kindForName classifies an asset for the MediaAsset.kind field.
 func kindForName(name string) string {
 	switch strings.ToLower(filepath.Ext(name)) {
-	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".svg":
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".svg":
 		return "image"
 	case ".mp4", ".webm", ".mkv", ".mov", ".avi":
 		return "video"

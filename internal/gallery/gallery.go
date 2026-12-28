@@ -21,6 +21,7 @@ var SupportedExts = map[string]bool{
 	"gif":  true,
 	"tiff": true,
 	"tif":  true,
+	"avif": true,
 }
 
 // IsSupportedExt reports whether the file name's extension is an image format

@@ -295,6 +295,9 @@ func (h *Handler) galleryCheckExcludeHashes(w http.ResponseWriter, r *http.Reque
 
 	switch {
 	case req.SessionID != "":
+		if r.Context().Err() != nil {
+			return
+		}
 		data, ok := h.sessions.get(ownerID, req.SessionID)
 		if !ok {
 			apibase.WriteAPIError(w, http.StatusNotFound, "zip session not found")
@@ -319,6 +322,9 @@ func (h *Handler) galleryCheckExcludeHashes(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if src.Format == archive.FormatZIP && src.Path != "" {
+			if r.Context().Err() != nil {
+				return
+			}
 			f, err := os.Open(src.Path)
 			if err != nil {
 				apibase.WriteAPIError(w, http.StatusNotFound, "archive source unavailable")
@@ -351,6 +357,9 @@ func (h *Handler) galleryCheckExcludeHashes(w http.ResponseWriter, r *http.Reque
 			}
 			seen := make(map[string]bool, len(req.Entries))
 			for _, entryPath := range req.Entries {
+				if r.Context().Err() != nil {
+					return
+				}
 				if entryPath == "" || seen[entryPath] {
 					continue
 				}
@@ -379,6 +388,9 @@ func (h *Handler) galleryCheckExcludeHashes(w http.ResponseWriter, r *http.Reque
 		}
 		seen := make(map[string]bool, len(req.Rels))
 		for _, rel := range req.Rels {
+			if r.Context().Err() != nil {
+				return
+			}
 			if seen[rel] {
 				continue
 			}

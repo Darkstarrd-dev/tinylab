@@ -5,6 +5,42 @@
 
 var _excludeLoadPromise = null;
 var _excludeCheckInFlight = {}; // dirKey -> { sig: string, promise: Promise }
+var _excludeAbortCtrl = null;
+var _excludeAbortDir = null;
+
+function cancelExcludeCheck() {
+  if (_excludeAbortCtrl) {
+    try { _excludeAbortCtrl.abort(); } catch (e) {}
+    _excludeAbortCtrl = null;
+    _excludeAbortDir = null;
+  }
+  _excludeCheckInFlight = {};
+}
+
+function _applyIncrementalExcludeBadge(items) {
+  if (!items || !items.length) return;
+  var badgeText = (typeof T === 'function' ? T('galleryExcludeBadge') : '') || 'EXC';
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    if (!it || !it.thumbDivEl) continue;
+    var div = it.thumbDivEl;
+    if (div.classList) div.classList.toggle('thumb-excluded-hash', !!it._excludedByHash);
+    if (it._excludedByHash) {
+      if (div.querySelector && !div.querySelector('.thumb-exclude-badge') && typeof document !== 'undefined' && document.createElement) {
+        var badge = document.createElement('span');
+        badge.className = 'thumb-exclude-badge';
+        badge.textContent = badgeText;
+        div.appendChild(badge);
+      }
+    } else if (div.querySelector) {
+      var old = div.querySelector('.thumb-exclude-badge');
+      if (old && old.remove) old.remove();
+    }
+  }
+  if (galleryState.items && galleryState.index >= 0 && galleryState.index < galleryState.items.length) {
+    updateExcludeIndicator(galleryState.items[galleryState.index]);
+  }
+}
 
 function _excludeDefaultConfig() {
   return { enabled: true, scope: 'tail', count: 10 };
@@ -294,8 +330,20 @@ async function checkExcludeForDir(dirKey) {
     return _excludeCheckInFlight[dirKey].promise;
   }
 
+  // 切换到新目录时立即取消上一个目录的在途哈希检查，防止旧目录晚到打断当前视图。
+  if (_excludeAbortCtrl && _excludeAbortDir !== dirKey) {
+    try { _excludeAbortCtrl.abort(); } catch (e) {}
+    _excludeAbortCtrl = null;
+    _excludeAbortDir = null;
+  }
+  var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+  _excludeAbortCtrl = ctrl;
+  _excludeAbortDir = dirKey;
+  var sigObj = ctrl ? ctrl.signal : undefined;
+
   var p = (async function() {
     try {
+      if (sigObj && sigObj.aborted) return;
       if (ex.count === 0) {
         for (var c = 0; c < ordered.length; c++) {
           ordered[c]._excludedByHash = false;
@@ -306,8 +354,10 @@ async function checkExcludeForDir(dirKey) {
       }
 
       var target = getPackExcludeSlice(dirKey, cfg);
-      // Clear previous marks across this pack before applying new slice results.
+      // 记录变更前标记，以便判断关闭模式下是否有状态变化。
+      var prevExcludedFlags = [];
       for (var m = 0; m < ordered.length; m++) {
+        prevExcludedFlags.push(!!ordered[m]._excludedByHash);
         ordered[m]._excludedByHash = false;
         ordered[m]._excludedHash = '';
       }
@@ -354,19 +404,23 @@ async function checkExcludeForDir(dirKey) {
       var anyMatched = false;
 
       async function _postCheck(body) {
+        if (sigObj && sigObj.aborted) return null;
         var res = await fetch('/api/gallery/exclude-hashes/check', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body)
+          body: JSON.stringify(body),
+          signal: sigObj
         });
         if (!res.ok) return null;
         return res.json();
       }
 
       for (var srcId in zipSrcGroups) {
+        if (sigObj && sigObj.aborted) return;
         if (!Object.prototype.hasOwnProperty.call(zipSrcGroups, srcId)) continue;
         var sg = zipSrcGroups[srcId];
         var sData = await _postCheck({ sourceId: srcId, entries: sg.entries });
+        if (sigObj && sigObj.aborted) return;
         if (sData && Array.isArray(sData.matched)) {
           for (var si = 0; si < sData.matched.length; si++) {
             var ep = sData.matched[si];
@@ -382,22 +436,27 @@ async function checkExcludeForDir(dirKey) {
       }
 
       for (var sid in zipSessGroups) {
+        if (sigObj && sigObj.aborted) return;
         if (!Object.prototype.hasOwnProperty.call(zipSessGroups, sid)) continue;
         var zg = zipSessGroups[sid];
         var zRes = await fetch('/api/gallery/exclude-hashes/check', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sessionId: sid, entries: zg.entries })
+          body: JSON.stringify({ sessionId: sid, entries: zg.entries }),
+          signal: sigObj
         });
+        if (sigObj && sigObj.aborted) return;
         var zData = null;
         if (zRes.status === 404 && zg.sample && typeof rehydrateZipSession === 'function') {
           var freshSid = await rehydrateZipSession(zg.sample);
+          if (sigObj && sigObj.aborted) return;
           if (freshSid) {
             zData = await _postCheck({ sessionId: freshSid, entries: zg.entries });
           }
         } else if (zRes.ok) {
           zData = await zRes.json();
         }
+        if (sigObj && sigObj.aborted) return;
         if (zData && Array.isArray(zData.matched)) {
           for (var zi = 0; zi < zData.matched.length; zi++) {
             var zp2 = zData.matched[zi];
@@ -413,9 +472,11 @@ async function checkExcludeForDir(dirKey) {
       }
 
       for (var gid in grantGroups) {
+        if (sigObj && sigObj.aborted) return;
         if (!Object.prototype.hasOwnProperty.call(grantGroups, gid)) continue;
         var gg = grantGroups[gid];
         var gData = await _postCheck({ grantId: gid, rels: gg.rels });
+        if (sigObj && sigObj.aborted) return;
         if (gData && Array.isArray(gData.matched)) {
           for (var gi = 0; gi < gData.matched.length; gi++) {
             var rel2 = gData.matched[gi];
@@ -434,12 +495,14 @@ async function checkExcludeForDir(dirKey) {
         var candidatesByHash = {};
         var hashesToCheck = [];
         for (var li = 0; li < localItems.length; li++) {
+          if (sigObj && sigObj.aborted) return;
           var lit = localItems[li];
           var fObj = null;
           try {
             if (lit.file) fObj = lit.file;
-            else if (typeof getItemBlob === 'function') fObj = await getItemBlob(lit);
+            else if (typeof getItemBlob === 'function') fObj = await getItemBlob(lit, sigObj);
           } catch (e) { fObj = null; }
+          if (sigObj && sigObj.aborted) return;
           if (!fObj) continue;
           if (typeof fObj.size === 'number' && fObj.size > 0) lit.size = fObj.size;
           if (!ex.hasUnsized && fObj.size > 0 && !ex.sizes[String(fObj.size)]) {
@@ -447,6 +510,7 @@ async function checkExcludeForDir(dirKey) {
           }
           try {
             var hHex = await _sha256HexFromBlob(fObj);
+            if (sigObj && sigObj.aborted) return;
             if (!hHex) continue;
             if (!candidatesByHash[hHex]) {
               candidatesByHash[hHex] = [];
@@ -455,8 +519,9 @@ async function checkExcludeForDir(dirKey) {
             candidatesByHash[hHex].push(lit);
           } catch (e2) {}
         }
-        if (hashesToCheck.length) {
+        if (hashesToCheck.length && !(sigObj && sigObj.aborted)) {
           var lData = await _postCheck({ hashes: hashesToCheck });
+          if (sigObj && sigObj.aborted) return;
           if (lData && Array.isArray(lData.matched)) {
             for (var lm = 0; lm < lData.matched.length; lm++) {
               var mh = lData.matched[lm];
@@ -471,15 +536,38 @@ async function checkExcludeForDir(dirKey) {
         }
       }
 
+      if (sigObj && sigObj.aborted) return;
       ex.checkedPacks[dirKey] = { sig: sig };
-      if (anyMatched || !ex.config.enabled) {
-        applyExcludeProjection();
+
+      var anyChanged = anyMatched;
+      if (!anyChanged) {
+        for (var cf = 0; cf < ordered.length; cf++) {
+          if (!!ordered[cf]._excludedByHash !== prevExcludedFlags[cf]) {
+            anyChanged = true;
+            break;
+          }
+        }
+      }
+      if (anyMatched) {
+        if (ex.config && ex.config.enabled) {
+          applyExcludeProjection();
+        } else {
+          // 关闭模式下仅增量更新命中项的缩略图徽标与指示器，绝不触发全量重排/重绘。
+          _applyIncrementalExcludeBadge(ordered);
+        }
+      } else if (anyChanged && ex.config && !ex.config.enabled) {
+        _applyIncrementalExcludeBadge(ordered);
       }
     } catch (err) {
+      if ((sigObj && sigObj.aborted) || (err && err.name === 'AbortError')) return;
       console.warn('checkExcludeForDir failed:', err);
     } finally {
       if (_excludeCheckInFlight[dirKey] && _excludeCheckInFlight[dirKey].sig === sig) {
         delete _excludeCheckInFlight[dirKey];
+      }
+      if (_excludeAbortCtrl === ctrl) {
+        _excludeAbortCtrl = null;
+        _excludeAbortDir = null;
       }
     }
   })();
@@ -531,7 +619,7 @@ function applyExcludeProjection() {
   if (typeof updateDirStructure === 'function') updateDirStructure();
   if (typeof updateCurrentFolderItems === 'function') updateCurrentFolderItems(newIdx);
   if (typeof renderThumbnails === 'function') renderThumbnails();
-  if (typeof renderTreePanel === 'function') renderTreePanel();
+  if (typeof renderTreePanel === 'function') renderTreePanel('image');
 
   if (next.length === 0) {
     if (typeof renderActive === 'function') renderActive(-1);

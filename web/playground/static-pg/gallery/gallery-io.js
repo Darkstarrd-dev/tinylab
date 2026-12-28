@@ -3,9 +3,20 @@
 'use strict';
 
 // ---------- item accessors ---------------------------------------
-function getItemBlob(item) {
+function _makeAbortError() {
+  var err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function _isAbortError(err) {
+  return !!(err && err.name === 'AbortError');
+}
+
+function getItemBlob(item, signal) {
   if (!item) return Promise.resolve(null);
-  if (typeof item.getBlob === 'function') return Promise.resolve(item.getBlob());
+  if (signal && signal.aborted) return Promise.reject(_makeAbortError());
+  if (typeof item.getBlob === 'function') return Promise.resolve(item.getBlob(signal));
   try {
     if (item.kind === 'fs' && item.handle) {
       return item.handle.getFile();
@@ -14,7 +25,7 @@ function getItemBlob(item) {
       return Promise.resolve(item.file);
     }
     if (item.kind === 'zip') {
-      return getZipEntryBlob(item);
+      return getZipEntryBlob(item, signal);
     }
   } catch (e) {
     return Promise.reject(e);
@@ -37,20 +48,32 @@ function _isArchiveImageExt(name) {
 // (sourceId, registered through POST /api/archive/sources) read through the
 // /api/archive entries endpoint, re-registering the source on a 404 (TTL
 // expiry). Legacy session items keep the in-memory gallery zip session URL.
-function getZipEntryBlob(item) {
+function getZipEntryBlob(item, signal) {
+  if (signal && signal.aborted) return Promise.reject(_makeAbortError());
   var zPath = item.zipPath || item.entryPath || item.path || '';
   var identifier = zPath.split('/').map(encodeURIComponent).join('/');
+  var fetchOpts = signal ? { signal: signal } : undefined;
   if (item.sourceId) {
     var aurl = '/api/archive/sources/' + encodeURIComponent(item.sourceId) + '/entries/' + identifier;
-    return fetch(aurl).then(function(r) {
+    return fetch(aurl, fetchOpts).then(function(r) {
       if (r.ok) return r.blob();
-      if (r.status !== 404) throw new Error('archive entry http ' + r.status);
+      if (r.status !== 404) {
+        var e1 = new Error('archive entry http ' + r.status);
+        e1.status = r.status;
+        throw e1;
+      }
+      if (signal && signal.aborted) throw _makeAbortError();
       // Source expired (TTL) — re-register from the pack's source and retry.
       return rehydrateZipSession(item).then(function(newSourceId) {
+        if (signal && signal.aborted) throw _makeAbortError();
         if (!newSourceId) throw new Error('archive source rehydrate failed');
         var nurl = '/api/archive/sources/' + encodeURIComponent(item.sourceId) + '/entries/' + identifier;
-        return fetch(nurl).then(function(r2) {
-          if (!r2.ok) throw new Error('archive entry http ' + r2.status);
+        return fetch(nurl, fetchOpts).then(function(r2) {
+          if (!r2.ok) {
+            var e2 = new Error('archive entry http ' + r2.status);
+            e2.status = r2.status;
+            throw e2;
+          }
           return r2.blob();
         });
       });
@@ -58,15 +81,25 @@ function getZipEntryBlob(item) {
   }
   var sid = item.sessionId || galleryState.zipSessionId;
   var url = '/api/gallery/zip/' + encodeURIComponent(sid) + '/' + identifier;
-  return fetch(url).then(function(r) {
+  return fetch(url, fetchOpts).then(function(r) {
     if (r.ok) return r.blob();
-    if (r.status !== 404) throw new Error('zip entry http ' + r.status);
+    if (r.status !== 404) {
+      var e3 = new Error('zip entry http ' + r.status);
+      e3.status = r.status;
+      throw e3;
+    }
+    if (signal && signal.aborted) throw _makeAbortError();
     // Session evicted by LRU — rehydrate from the pack's source and retry once.
     return rehydrateZipSession(item).then(function(newSid) {
+      if (signal && signal.aborted) throw _makeAbortError();
       if (!newSid) throw new Error('zip session rehydrate failed');
       var nurl = '/api/gallery/zip/' + encodeURIComponent(item.sessionId) + '/' + identifier;
-      return fetch(nurl).then(function(r2) {
-        if (!r2.ok) throw new Error('zip entry http ' + r2.status);
+      return fetch(nurl, fetchOpts).then(function(r2) {
+        if (!r2.ok) {
+          var e4 = new Error('zip entry http ' + r2.status);
+          e4.status = r2.status;
+          throw e4;
+        }
         return r2.blob();
       });
     });
@@ -139,12 +172,18 @@ function rehydrateZipSession(item) {
         }
         if (!zblob) return null;
         var zbuf = await zblob.arrayBuffer();
-        var zres = await fetch('/api/gallery/zip', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/zip' },
-          body: zbuf
-        });
-        if (!zres.ok) return null;
+        var backoffs = [500, 1200];
+        var zres = null;
+        for (var attempt = 0; attempt <= backoffs.length; attempt++) {
+          zres = await fetch('/api/gallery/zip', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/zip' },
+            body: zbuf
+          });
+          if (zres.status !== 429 || attempt === backoffs.length) break;
+          await new Promise(function(r) { setTimeout(r, backoffs[attempt]); });
+        }
+        if (!zres || !zres.ok) return null;
         var zd = await zres.json();
         newId = zd.sessionId;
       }
@@ -199,79 +238,327 @@ function getVideoStreamURL(item) {
   return null;
 }
 
-async function ensureMainSrc(item) {
-  if (!item) return;
-  try {
-    if (item.mainURL) return;
-    // Video fast path: prefer direct streaming URL (Range-capable ServeFile)
-    // over blob fetch. This makes next/prev switches hit the browser's media
-    // streaming pipeline instead of downloading the whole file into a blob.
-    var _isVid = false;
-    try { _isVid = isVideoExt(item.name || item.path || ''); } catch (e) {}
-    if (_isVid) {
-      var direct = getVideoStreamURL(item);
-      if (direct) {
-        item.mainURL = direct; // mainURL = '/api/gallery/file?grantId='
-        return;
-      }
-      // Plain File videos (drag/drop/paste, no grant): create blob URL
-      // synchronously from the already-held File object. This avoids the
-      // extra async tick that previously made every switch pay a blob copy.
-      if (item.file && typeof item.file.size === 'number' && item.file.size > 0) {
-        setMainURL(item, trackURL(FsApi.BlobTracker.create(item.file)));
-        // Warm adjacent already — main switching path now sync.
-        return;
-      }
-      // FS handle videos without grant: File still retrievable via handle.
-      // Fall through to getItemBlob which will handle handle.getFile().
+// getImageDirectURL 返回支持直连 HTTP 缓存的受控图片 URL（跳过 JS Blob 中转），
+// 仅用于非 TIFF 的 backend 授权文件或 assetId 资产。
+function getImageDirectURL(item) {
+  if (!item || isTiff(item.name || item.path || '')) return null;
+  if (item.kind === 'backend' && item.grantId) {
+    var direct = '/api/gallery/file?grantId=' + encodeURIComponent(item.grantId);
+    if (item.rel) direct += '&rel=' + encodeURIComponent(item.rel);
+    if (item._cacheBust) direct += '&_v=' + encodeURIComponent(String(item._cacheBust));
+    return direct;
+  }
+  if (item.assetId && item.url) {
+    var u = String(item.url);
+    if (item._cacheBust) u += (u.indexOf('?') >= 0 ? '&' : '?') + '_v=' + encodeURIComponent(String(item._cacheBust));
+    return u;
+  }
+  return null;
+}
+
+function _createBlobURL(blob) {
+  if (typeof FsApi !== 'undefined' && FsApi.BlobTracker && typeof FsApi.BlobTracker.create === 'function') {
+    return FsApi.BlobTracker.create(blob);
+  }
+  return URL.createObjectURL(blob);
+}
+
+async function ensureMainSrc(item, signal) {
+  if (!item) return null;
+  if (signal && signal.aborted) throw _makeAbortError();
+  if (item.mainURL) {
+    if (String(item.mainURL).indexOf('blob:') === 0 && typeof touchMainBlobLRU === 'function') {
+      touchMainBlobLRU(item);
     }
-    var blob;
-    if (isTiff(item.name)) {
-      blob = await getItemBlob(item);
-      if (!blob) return;
-      var conv = await fetch('/api/gallery/tiff', {
-        method: 'POST',
-        body: blob
-      });
-      if (!conv.ok) throw new Error('tiff http ' + conv.status);
-      blob = await conv.blob();
-    } else {
-      blob = await getItemBlob(item);
+    return item.mainURL;
+  }
+  // Video fast path: prefer direct streaming URL (Range-capable ServeFile)
+  // over blob fetch. This makes next/prev switches hit the browser's media
+  // streaming pipeline instead of downloading the whole file into a blob.
+  var _isVid = false;
+  try { _isVid = isVideoExt(item.name || item.path || ''); } catch (e) {}
+  if (_isVid) {
+    var direct = getVideoStreamURL(item);
+    if (direct) {
+      item.mainURL = direct; // mainURL = '/api/gallery/file?grantId='
+      return direct;
     }
-    if (!blob) return;
-    setMainURL(item, trackURL(FsApi.BlobTracker.create(blob)));
-  } catch (e) {
-    console.warn('ensureMainSrc failed:', e);
+    // Plain File videos (drag/drop/paste, no grant): create blob URL
+    // synchronously from the already-held File object. This avoids the
+    // extra async tick that previously made every switch pay a blob copy.
+    if (item.file && typeof item.file.size === 'number' && item.file.size > 0) {
+      var vUrl = _createBlobURL(item.file);
+      setMainURL(item, vUrl);
+      return vUrl;
+    }
+    // FS handle videos without grant: File still retrievable via handle.
+    // Fall through to getItemBlob which will handle handle.getFile().
+  } else {
+    // 非 TIFF 后端图片直连 HTTP 缓存，零 JS Blob 内存复制
+    var directImg = getImageDirectURL(item);
+    if (directImg) {
+      item.mainURL = directImg;
+      return directImg;
+    }
+    // 非 TIFF 本地 plain File 同步建受控 LRU Blob URL
+    if (item.kind === 'plain' && item.file && !isTiff(item.name)) {
+      if (typeof item.file.size === 'number' && item.file.size > 0) item.size = item.file.size;
+      var pUrl = _createBlobURL(item.file);
+      setMainURL(item, pUrl);
+      return pUrl;
+    }
+  }
+
+  var blob;
+  if (isTiff(item.name)) {
+    blob = await getItemBlob(item, signal);
+    if (signal && signal.aborted) throw _makeAbortError();
+    if (!blob) return null;
+    if (typeof blob.size === 'number' && blob.size > 0) item.size = blob.size;
+    var conv = await fetch('/api/gallery/tiff', {
+      method: 'POST',
+      body: blob,
+      signal: signal
+    });
+    if (!conv.ok) {
+      var terr = new Error('tiff http ' + conv.status);
+      terr.status = conv.status;
+      throw terr;
+    }
+    blob = await conv.blob();
+  } else {
+    blob = await getItemBlob(item, signal);
+  }
+  if (signal && signal.aborted) throw _makeAbortError();
+  if (!blob) return null;
+  if ((!item.size || item.size <= 0) && typeof blob.size === 'number' && blob.size > 0) {
+    item.size = blob.size;
+  }
+  var blobUrl = _createBlobURL(blob);
+  setMainURL(item, blobUrl);
+  return blobUrl;
+}
+
+// ---------- bounded thumbnail scheduler -----------------------------
+// 严守 HTTP/1.1 同源 6 连接池预算：缩略图稳态并发上限 2，且主图加载中让路。
+var THUMB_CONCURRENCY = 2;
+var _thumbQueue = [];
+var _thumbActive = 0;
+var _thumbAbortCtrl = null;
+var _thumbPausedForMain = false;
+var _thumbPauseTimer = null;
+
+function pauseThumbsForMain() {
+  _thumbPausedForMain = true;
+  if (_thumbPauseTimer) clearTimeout(_thumbPauseTimer);
+  // 600ms 兜底自动恢复，确保主图异常时不会永久饿死缩略图队列。
+  _thumbPauseTimer = setTimeout(function() {
+    _thumbPauseTimer = null;
+    _thumbPausedForMain = false;
+    _drainThumbQueue();
+  }, 600);
+}
+
+function resumeThumbsForMain() {
+  if (_thumbPauseTimer) {
+    clearTimeout(_thumbPauseTimer);
+    _thumbPauseTimer = null;
+  }
+  if (_thumbPausedForMain) {
+    _thumbPausedForMain = false;
+    _drainThumbQueue();
   }
 }
-async function ensureThumb(item) {
-  if (!item || item.thumbReady) return;
+
+function cancelAllThumbs() {
+  if (_thumbPauseTimer) {
+    clearTimeout(_thumbPauseTimer);
+    _thumbPauseTimer = null;
+  }
+  _thumbPausedForMain = false;
+  while (_thumbQueue.length) {
+    var job = _thumbQueue.pop();
+    if (job && job.item) {
+      job.item._thumbLoading = false;
+      if (job.item.thumbDivEl && job.item.thumbDivEl.classList) {
+        job.item.thumbDivEl.classList.remove('loading');
+      }
+    }
+    if (job && typeof job.resolve === 'function') job.resolve();
+  }
+  if (_thumbAbortCtrl) {
+    try { _thumbAbortCtrl.abort(); } catch (e) {}
+    _thumbAbortCtrl = null;
+  }
+}
+
+function _buildThumbBackendURL(item) {
+  if (!item) return null;
+  var sz = THUMB_SIZE || 300;
+  if (item.kind === 'backend' && item.grantId) {
+    var u = '/api/gallery/thumb?grantId=' + encodeURIComponent(item.grantId);
+    if (item.rel) u += '&rel=' + encodeURIComponent(item.rel);
+    u += '&size=' + sz;
+    if (item._cacheBust) u += '&_v=' + encodeURIComponent(String(item._cacheBust));
+    return u;
+  }
+  if (item.kind === 'zip') {
+    var zp = item.zipPath || item.entryPath || '';
+    if (!zp) return null;
+    if (item.sourceId) {
+      return '/api/gallery/thumb?sourceId=' + encodeURIComponent(item.sourceId) +
+        '&entryPath=' + encodeURIComponent(zp) + '&size=' + sz;
+    }
+    var sid = item.sessionId || galleryState.zipSessionId;
+    if (sid) {
+      return '/api/gallery/thumb?sessionId=' + encodeURIComponent(sid) +
+        '&zipPath=' + encodeURIComponent(zp) + '&size=' + sz;
+    }
+  }
+  if (item.assetId) {
+    return '/api/gallery/thumb?assetId=' + encodeURIComponent(item.assetId) + '&size=' + sz;
+  }
+  return null;
+}
+
+async function _generateLocalThumbURL(item, signal) {
+  var blob = await getItemBlob(item, signal);
+  if (signal && signal.aborted) throw _makeAbortError();
+  if (!blob) return null;
+  if (isTiff(item.name)) {
+    var conv = await fetch('/api/gallery/tiff', {
+      method: 'POST',
+      body: blob,
+      signal: signal
+    });
+    if (!conv.ok) throw new Error('tiff thumb http ' + conv.status);
+    blob = await conv.blob();
+    if (signal && signal.aborted) throw _makeAbortError();
+  }
   try {
-    var blob = await getItemBlob(item);
-    if (!blob) return;
-    var url;
-    try {
+    if (typeof createImageBitmap === 'function' && typeof OffscreenCanvas === 'function') {
       var bitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
-      var maxDim = THUMB_SIZE;
-      var scale = Math.min(maxDim / bitmap.width, maxDim / bitmap.height);
-      var w = Math.round(bitmap.width * scale);
-      var h = Math.round(bitmap.height * scale);
+      var maxDim = THUMB_SIZE || 300;
+      var scale = Math.min(1, Math.min(maxDim / bitmap.width, maxDim / bitmap.height));
+      var w = Math.max(1, Math.round(bitmap.width * scale));
+      var h = Math.max(1, Math.round(bitmap.height * scale));
       var canvas = new OffscreenCanvas(w, h);
       var ctx = canvas.getContext('2d');
       ctx.drawImage(bitmap, 0, 0, w, h);
-      bitmap.close && bitmap.close();
+      if (bitmap.close) bitmap.close();
       var tblob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.8 });
-      url = trackURL(FsApi.BlobTracker.create(tblob));
-    } catch (e) {
-      url = trackURL(FsApi.BlobTracker.create(blob));
+      if (signal && signal.aborted) throw _makeAbortError();
+      return _createBlobURL(tblob);
     }
-    setThumbURL(item, url);
-    item.thumbReady = true;
-    var imgEl = item.thumbImgEl;
-    if (imgEl) imgEl.src = url;
   } catch (e) {
-    console.warn('ensureThumb failed:', e);
+    if (_isAbortError(e) || (signal && signal.aborted)) throw _makeAbortError();
   }
+  return _createBlobURL(blob);
+}
+
+async function _loadSingleThumb(item, signal) {
+  if (signal && signal.aborted) throw _makeAbortError();
+  var url = null;
+  var backendUrl = _buildThumbBackendURL(item);
+  if (backendUrl) {
+    var res = await fetch(backendUrl, signal ? { signal: signal } : undefined);
+    if (res.status === 404 && item.kind === 'zip') {
+      if (signal && signal.aborted) throw _makeAbortError();
+      var newId = await rehydrateZipSession(item);
+      if (signal && signal.aborted) throw _makeAbortError();
+      if (newId) {
+        var retryUrl = _buildThumbBackendURL(item);
+        if (retryUrl) {
+          res = await fetch(retryUrl, signal ? { signal: signal } : undefined);
+        }
+      }
+    }
+    if (res.status === 415) {
+      // 后端不支持解码的格式（如 AVIF），平滑降级到浏览器原生解码
+      url = await _generateLocalThumbURL(item, signal);
+    } else if (res.ok) {
+      var tblob = await res.blob();
+      if (signal && signal.aborted) throw _makeAbortError();
+      url = _createBlobURL(tblob);
+    } else {
+      throw new Error('thumb http ' + res.status);
+    }
+  } else {
+    url = await _generateLocalThumbURL(item, signal);
+  }
+  if (!url) return;
+  if (signal && signal.aborted) {
+    _revokeBlobURL(url);
+    throw _makeAbortError();
+  }
+  setThumbURL(item, url);
+  item.thumbReady = true;
+  if (item.thumbDivEl && item.thumbDivEl.classList) {
+    item.thumbDivEl.classList.remove('loading');
+    item.thumbDivEl.classList.remove('error');
+  }
+  var imgEl = item.thumbImgEl;
+  if (imgEl && imgEl.isConnected !== false) {
+    imgEl.src = url;
+  }
+}
+
+function _drainThumbQueue() {
+  if (_thumbPausedForMain) return;
+  while (_thumbActive < THUMB_CONCURRENCY && _thumbQueue.length > 0) {
+    // LIFO 出队：大目录快速滚到底部时优先加载最新进入视口的缩略图。
+    var job = _thumbQueue.pop();
+    if (!job || !job.item) {
+      if (job && typeof job.resolve === 'function') job.resolve();
+      continue;
+    }
+    var item = job.item;
+    // 已经就绪或缩略图 DOM 已脱离文档流时直接跳过，避免浪费连接槽
+    if (item.thumbReady || (item.thumbDivEl && item.thumbDivEl.isConnected === false)) {
+      item._thumbLoading = false;
+      if (item.thumbDivEl && item.thumbDivEl.classList) item.thumbDivEl.classList.remove('loading');
+      job.resolve();
+      continue;
+    }
+    if (!_thumbAbortCtrl && typeof AbortController === 'function') {
+      _thumbAbortCtrl = new AbortController();
+    }
+    var sig = _thumbAbortCtrl ? _thumbAbortCtrl.signal : undefined;
+    _thumbActive++;
+    (function(curJob, curItem, curSig) {
+      _loadSingleThumb(curItem, curSig).then(function() {
+        curItem._thumbLoading = false;
+      }, function(err) {
+        curItem._thumbLoading = false;
+        if (curItem.thumbDivEl && curItem.thumbDivEl.classList) {
+          curItem.thumbDivEl.classList.remove('loading');
+          if (!_isAbortError(err) && !(curSig && curSig.aborted)) {
+            curItem.thumbDivEl.classList.add('error');
+          }
+        }
+        if (!_isAbortError(err) && !(curSig && curSig.aborted)) {
+          console.warn('ensureThumb failed:', err);
+        }
+      }).finally(function() {
+        _thumbActive--;
+        curJob.resolve();
+        _drainThumbQueue();
+      });
+    })(job, item, sig);
+  }
+}
+
+function ensureThumb(item) {
+  if (!item || item.thumbReady || item._thumbLoading) return Promise.resolve();
+  item._thumbLoading = true;
+  if (item.thumbDivEl && item.thumbDivEl.classList) {
+    item.thumbDivEl.classList.remove('error');
+    item.thumbDivEl.classList.add('loading');
+  }
+  return new Promise(function(resolve) {
+    _thumbQueue.push({ item: item, resolve: resolve });
+    _drainThumbQueue();
+  });
 }
 
 // ---------- filesystem traversal ---------------------------------
@@ -392,23 +679,46 @@ async function loadNextZipChunk() {
 }
 
 function appendNewItems(newItems) {
+  if (!newItems || !newItems.length) return;
   sortItems(newItems);
+  var curItem = (galleryState.index >= 0 && galleryState.index < galleryState.items.length)
+    ? galleryState.items[galleryState.index] : null;
+  var prevDir = galleryState.curDirPath;
   if (typeof syncRawItemsAppend === 'function') {
     galleryState.items = syncRawItemsAppend(newItems);
   } else {
     galleryState.items = galleryState.items.concat(newItems);
   }
-  updateDirStructure();
-  renderThumbnails();
-  if (galleryState.index >= 0 && galleryState.index < galleryState.items.length) {
-    renderActive(galleryState.index);
+  if (curItem) {
+    var nextIdx = galleryState.items.indexOf(curItem);
+    if (nextIdx >= 0) galleryState.index = nextIdx;
   }
-  if (galleryState.curDirPath && typeof checkExcludeForDir === 'function') {
+  updateDirStructure();
+  var affectsCurDir = false;
+  if (prevDir) {
     for (var ni = 0; ni < newItems.length; ni++) {
-      if (getDirPath(newItems[ni].path) === galleryState.curDirPath) {
-        checkExcludeForDir(galleryState.curDirPath);
+      if (getDirPath(newItems[ni].path) === prevDir) {
+        affectsCurDir = true;
         break;
       }
+    }
+  }
+  if (galleryState.index < 0 && galleryState.items.length > 0) {
+    setActive(0);
+  } else if (affectsCurDir) {
+    // 仅当新项落在当前目录时更新缩略图与计数，不重复触发 renderActive 闪烁主图
+    updateCurrentFolderItems(galleryState.index);
+    renderThumbnails();
+    var info = document.getElementById('gallery-info');
+    if (info && galleryState.currentFolderIndices) {
+      var subIdx = (galleryState.currentSubIndex >= 0) ? (galleryState.currentSubIndex + 1) : 0;
+      var countStr = subIdx + ' / ' + galleryState.currentFolderIndices.length;
+      var prevText = info.textContent || '';
+      var pipePos = prevText.indexOf('|');
+      info.textContent = pipePos >= 0 ? (countStr + ' ' + prevText.slice(pipePos)) : countStr;
+    }
+    if (typeof checkExcludeForDir === 'function') {
+      checkExcludeForDir(prevDir);
     }
   }
 }
@@ -433,7 +743,7 @@ function appendProgressiveItems(newItems) {
 // manifest latency; later batches wait at most PROGRESSIVE_FLUSH_MS. Callers
 // MUST flushProgressiveItems() when their import loop finishes so buffered
 // items land before the import promise resolves.
-var PROGRESSIVE_FLUSH_MS = 120;
+var PROGRESSIVE_FLUSH_MS = 250;
 var _pgBuffer = [];
 var _pgTimer = null;
 function queueProgressiveItems(newItems) {
@@ -456,11 +766,17 @@ function flushProgressiveItems() {
   appendProgressiveItems(batch);
 }
 
+function cancelProgressiveImportFlush() {
+  if (_pgTimer) {
+    clearTimeout(_pgTimer);
+    _pgTimer = null;
+  }
+  _pgBuffer = [];
+}
+
 // processZipFilesProgressive registers dropped/pasted archive blobs with the
-// backend using bounded concurrency and appends each pack's items as soon as
-// its manifest arrives, instead of blocking the whole import on every
-// upload. The cap of 6 preserves the LRU working-set constraint documented
-// in processCollectedEntries (session eviction protection).
+// backend using bounded concurrency (2, matching backend uploadSem) and appends
+// each pack's items as soon as its manifest arrives.
 async function processZipFilesProgressive(zipEntries) {
   if (!zipEntries || !zipEntries.length) return;
   zipEntries.sort(function(a, b) {
@@ -468,7 +784,7 @@ async function processZipFilesProgressive(zipEntries) {
     var bn = (b.file && b.file.name) || '';
     return an.localeCompare(bn, undefined, { numeric: true, sensitivity: 'base' });
   });
-  await runWithConcurrency(zipEntries, 6, function(zf) {
+  await runWithConcurrency(zipEntries, 2, function(zf) {
     var packItems = [];
     return addArchive(zf.file, packItems, zf.zipFileHandle || null)
       .then(function() { queueProgressiveItems(packItems); });
@@ -507,14 +823,8 @@ function pushZipPackItems(zData, displayName, grantId, zipRel, out) {
 }
 
 // processBackendZipsProgressive expands on-disk archive grants with bounded
-// concurrency, appending each pack's items to the gallery as soon as its
-// manifest is ready so the tree grows incrementally instead of appearing all
-// at once after the slowest pack.
-// Concurrency 12: unlike FSAA-dropped packs (processZipFilesProgressive, cap
-// 6) nothing is uploaded here — zip-from-path sessions reference on-disk
-// files, so an LRU-evicted session rehydrates by re-reading the same cheap
-// disk op. The higher cap only shortens manifest wall time.
-var BACKEND_ZIP_CONCURRENCY = 12;
+// concurrency (3, keeping within the HTTP/1.1 4-slot budget while SSE holds 2).
+var BACKEND_ZIP_CONCURRENCY = 3;
 async function processBackendZipsProgressive(zipJobs) {
   if (!zipJobs || !zipJobs.length) return;
   await runWithConcurrency(zipJobs, BACKEND_ZIP_CONCURRENCY, function(zj) {
@@ -793,13 +1103,13 @@ function appendItems(out) {
     galleryState.items = galleryState.items.concat(out);
   }
   updateDirStructure();
-  renderThumbnails();
   if (galleryState.index >= 0 && galleryState.index < galleryState.items.length) {
+    updateCurrentFolderItems(galleryState.index);
+    renderThumbnails();
     renderActive(galleryState.index);
   } else if (galleryState.items.length) {
     setActive(0);
   }
-  renderTreePanel();
 }
 
 function appendVideoItems(outVid) {
@@ -1120,6 +1430,22 @@ async function onDrop(e) {
 }
 
 async function onPaste(e) {
+  // 焦点位于输入框/文本域/可编辑元素时，若是纯文本粘贴（或无文件），放行默认行为，
+  // 绝不调 /api/gallery/paste-paths 干扰正常文本输入。
+  var ae = document.activeElement;
+  var tag = ae ? ae.tagName : '';
+  var isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || !!(ae && ae.isContentEditable);
+  if (isEditable) {
+    var clip = e && e.clipboardData;
+    var hasClipboardFile = false;
+    if (clip && clip.items) {
+      for (var ci = 0; ci < clip.items.length; ci++) {
+        if (clip.items[ci].kind === 'file') { hasClipboardFile = true; break; }
+      }
+    }
+    if (!hasClipboardFile) return;
+  }
+
   // 1. 优先尝试调后端 paste-paths 读取 Windows 系统剪贴板 (CF_HDROP) 路径
   try {
     var cpRes = await fetch('/api/gallery/paste-paths', { method: 'POST' });
@@ -1303,9 +1629,9 @@ async function onOpenDirBackend() {
         kind: 'backend',
         grantId: grantId,
         rel: f.rel,
-        getBlob: function(gid, rel) { return function() {
-          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel)).then(function(r) {
-            if (!r.ok) throw new Error('file http ' + r.status);
+        getBlob: function(gid, rel) { return function(sig) {
+          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel), sig ? { signal: sig } : undefined).then(function(r) {
+            if (!r.ok) { var er = new Error('file http ' + r.status); er.status = r.status; throw er; }
             return r.blob();
           });
         }; }(grantId, f.rel),
@@ -1318,9 +1644,9 @@ async function onOpenDirBackend() {
         kind: 'backend',
         grantId: grantId,
         rel: f.rel,
-        getBlob: function(gid, rel) { return function() {
-          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel)).then(function(r) {
-            if (!r.ok) throw new Error('file http ' + r.status);
+        getBlob: function(gid, rel) { return function(sig) {
+          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel), sig ? { signal: sig } : undefined).then(function(r) {
+            if (!r.ok) { var er = new Error('file http ' + r.status); er.status = r.status; throw er; }
             return r.blob();
           });
         }; }(grantId, f.rel),
@@ -1373,9 +1699,9 @@ async function loadBackendGrants(grants) {
       var item = {
         name: name, path: name, kind: 'backend',
         grantId: grantId, rel: '',
-        getBlob: function(gid) { return function() {
-          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid)).then(function(r) {
-            if (!r.ok) throw new Error('file http ' + r.status);
+        getBlob: function(gid) { return function(sig) {
+          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid), sig ? { signal: sig } : undefined).then(function(r) {
+            if (!r.ok) { var er = new Error('file http ' + r.status); er.status = r.status; throw er; }
             return r.blob();
           });
         }; }(grantId),
@@ -1405,9 +1731,9 @@ function processBackendFileList(files, grantId, out, outVid, zipJobs) {
       outVid.push({
         name: f.name, path: f.rel, kind: 'backend',
         grantId: grantId, rel: f.rel,
-        getBlob: function(gid, rel) { return function() {
-          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel)).then(function(r) {
-            if (!r.ok) throw new Error('file http ' + r.status);
+        getBlob: function(gid, rel) { return function(sig) {
+          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel), sig ? { signal: sig } : undefined).then(function(r) {
+            if (!r.ok) { var er = new Error('file http ' + r.status); er.status = r.status; throw er; }
             return r.blob();
           });
         }; }(grantId, f.rel),
@@ -1417,9 +1743,9 @@ function processBackendFileList(files, grantId, out, outVid, zipJobs) {
       out.push({
         name: f.name, path: f.rel, kind: 'backend',
         grantId: grantId, rel: f.rel,
-        getBlob: function(gid, rel) { return function() {
-          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel)).then(function(r) {
-            if (!r.ok) throw new Error('file http ' + r.status);
+        getBlob: function(gid, rel) { return function(sig) {
+          return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(rel), sig ? { signal: sig } : undefined).then(function(r) {
+            if (!r.ok) { var er = new Error('file http ' + r.status); er.status = r.status; throw er; }
             return r.blob();
           });
         }; }(grantId, f.rel),

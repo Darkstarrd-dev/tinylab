@@ -153,11 +153,16 @@ func Compress(next http.Handler) http.Handler {
 		// keep the browser alive during ~50s upstream generation; brotli/
 		// gzip would buffer that flush so the browser never sees
 		// decompressed body bytes and aborts on its body first-byte timer.
-		// Also bypass compression for Range requests and gallery file streams so
-		// byte-range offsets stay intact, CPU isn't burned compressing video, and
-		// http.ServeFile/ServeContent can keep zero-copy paths.
-		if r.URL.Path == "/v1/images/generations" || r.URL.Path == "/v1/images/edits" ||
-			r.URL.Path == "/api/gallery/file" || r.Header.Get("Range") != "" {
+		// Also bypass compression for Range requests and gallery/archive binary
+		// media endpoints so byte-range offsets stay intact, CPU isn't burned
+		// compressing already-compressed images/video, and http.ServeFile/
+		// ServeContent can keep zero-copy paths.
+		p := r.URL.Path
+		if p == "/v1/images/generations" || p == "/v1/images/edits" ||
+			p == "/api/gallery/file" || p == "/api/gallery/thumb" || p == "/api/gallery/tiff" ||
+			strings.HasPrefix(p, "/api/gallery/zip/") ||
+			(strings.HasPrefix(p, "/api/archive/sources/") && strings.Contains(p, "/entries/")) ||
+			r.Header.Get("Range") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -36,6 +36,7 @@ function _galMatchLocal(binding, e) {
 }
 
 function stopAutoplay() {
+  var wasRunning = !!galleryState.autoplayTimer;
   if (galleryState.autoplayTimer) {
     clearInterval(galleryState.autoplayTimer);
     galleryState.autoplayTimer = null;
@@ -50,6 +51,21 @@ function stopAutoplay() {
     btn.innerHTML = GALLERY_ICONS.play;
     btn.setAttribute('data-tooltip', 'Autoplay (' + kAuto + ' / ▶)');
     btn.setAttribute('aria-label', 'Autoplay');
+  }
+  // 仅在停播时按需刷新一次 playTime 排序，避免 Autoplay 每秒重建 DOM 导致滚动复位
+  if (wasRunning && galleryState.items && galleryState.items.length &&
+      galleryState.imageTreeSort && galleryState.imageTreeSort.key === 'playTime') {
+    var curItem = galleryState.items[galleryState.index] || null;
+    if (galleryState.rawItems && galleryState.rawItems.length) sortItems(galleryState.rawItems);
+    sortItems(galleryState.items);
+    if (curItem) {
+      for (var ri = 0; ri < galleryState.items.length; ri++) {
+        if (galleryState.items[ri] === curItem) { galleryState.index = ri; break; }
+      }
+    }
+    if (typeof updateDirStructure === 'function') updateDirStructure();
+    if (typeof updateCurrentFolderItems === 'function') updateCurrentFolderItems(galleryState.index);
+    if (typeof renderThumbnails === 'function') renderThumbnails();
   }
 }
 
@@ -226,9 +242,8 @@ function onFullscreenKey(e) {
   var tag = document.activeElement ? document.activeElement.tagName : '';
   var isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
   if (isInput) {
-    if (Shortcuts.matchEvent('gallery.toggle-fullscreen', e) || Shortcuts.matchEvent('global.toggle-fullscreen', e)) {
-      return;
-    }
+    // 焦点位于输入框时，除 Escape 退出外放行所有按键，防止打字误触发删除/翻页/切屏
+    if (e.key !== 'Escape') return;
   }
   var k = e.key;
   if (Shortcuts.matchEvent('gallery.switch-focus', e) && galleryState.viewMode === 'split') {
@@ -261,7 +276,7 @@ function onFullscreenKey(e) {
   }
   if (_galMatchLocal(GALLERY_LOCAL_SHORTCUTS.deleteMark, e)) {
     e.preventDefault(); e.stopPropagation();
-    if (galleryState.reviewState.reviewMode) {
+    if (galleryState.reviewState.active) {
       toggleReviewItemMark();
     } else {
       deleteItemMark();
@@ -285,6 +300,37 @@ function onFullscreenKey(e) {
     if (Shortcuts.matchEvent('gallery.exclude-hash', e)) {
       e.preventDefault(); e.stopPropagation();
       if (!e.repeat && typeof excludeCurrentImage === 'function') excludeCurrentImage();
+      return;
+    }
+  }
+
+  // 全屏下同步对齐 AI Review 方向键与空格键重定向
+  var isReviewNavFs = galleryState.reviewState.active &&
+    (galleryState.reviewState.status === 'running' || galleryState.reviewState.status === 'completed');
+  if (isReviewNavFs && !isVidActive) {
+    if (k === 'ArrowLeft') {
+      e.preventDefault(); e.stopPropagation();
+      if (typeof window.goReviewPrev === 'function') window.goReviewPrev();
+      return;
+    }
+    if (k === 'ArrowRight') {
+      e.preventDefault(); e.stopPropagation();
+      if (typeof window.goReviewNext === 'function') window.goReviewNext();
+      return;
+    }
+    if (k === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      if (typeof window.goReviewPrevNode === 'function') window.goReviewPrevNode();
+      return;
+    }
+    if (k === 'ArrowDown') {
+      e.preventDefault(); e.stopPropagation();
+      if (typeof window.goReviewNextNode === 'function') window.goReviewNextNode();
+      return;
+    }
+    if (k === ' ' || k === 'Spacebar') {
+      e.preventDefault(); e.stopPropagation();
+      toggleReviewItemMark();
       return;
     }
   }
@@ -725,7 +771,7 @@ async function deleteMarkedFromDisk(marked) {
         if (!zipSrcGroups[it.sourceId]) zipSrcGroups[it.sourceId] = { items: [], handle: it.zipFileHandle || null };
         zipSrcGroups[it.sourceId].items.push(it);
       } else if (it.sessionId) {
-        if (!zipSessGroups[it.sessionId]) zipSessGroups[it.sessionId] = { items: [], handle: it.zipFileHandle, grantId: it.grantId || null };
+        if (!zipSessGroups[it.sessionId]) zipSessGroups[it.sessionId] = { items: [], handle: it.zipFileHandle, grantId: it.grantId || null, zipRel: it.zipRel || '' };
         zipSessGroups[it.sessionId].items.push(it);
       } else {
         plainCount++;
@@ -781,7 +827,7 @@ async function deleteMarkedFromDisk(marked) {
           await fetch('/api/gallery/zip-writeback', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ sessionId: sid, grantId: grp.grantId })
+            body: JSON.stringify({ sessionId: sid, grantId: grp.grantId, rel: grp.zipRel || '' })
           });
         } else if (grp.handle) {
           var writable = await grp.handle.createWritable();
@@ -863,25 +909,32 @@ function itemsInNode(curDir, item, nodeType, packId, rootHandle) {
     return items.filter(function(it) { return it.kind === 'zip' && _packId(it) === packId && it.path.startsWith(curDir + '/'); });
   }
   if (nodeType === 'disk-root') {
-    return items.filter(function(it) { return it.kind === 'fs' && it.rootDirHandle === rootHandle; });
+    return items.filter(function(it) {
+      return (it.kind === 'fs' && rootHandle && it.rootDirHandle === rootHandle) ||
+        (item && item.kind === 'backend' && item.grantId && it.kind === 'backend' && it.grantId === item.grantId);
+    });
   }
   if (nodeType === 'disk-subdir') {
-    return items.filter(function(it) { return it.kind === 'fs' && it.rootDirHandle === rootHandle && (getDirPath(it.path) === curDir || it.path.startsWith(curDir + '/')); });
+    return items.filter(function(it) {
+      var inDir = (getDirPath(it.path) === curDir || (it.path || '').startsWith(curDir + '/'));
+      if (!inDir) return false;
+      return (it.kind === 'fs' && rootHandle && it.rootDirHandle === rootHandle) ||
+        (item && item.kind === 'backend' && item.grantId && it.kind === 'backend' && it.grantId === item.grantId);
+    });
   }
   return [];
 }
 
 // canNodeDiskDelete checks whether the given node type can be deleted from
-// disk (has a zipFileHandle/zipAbsPath or rootDirHandle/rootDirPath).
+// disk (has a zipFileHandle/grantId or rootDirHandle/backend grantId).
 function canNodeDiskDelete(nodeType, item, rootHandle) {
+  if (!item) return false;
   if (nodeType === 'zip-root' || nodeType === 'zip-subdir') {
     return !!(item.zipFileHandle || item.grantId);
   }
   if (nodeType === 'disk-root' || nodeType === 'disk-subdir') {
-    // FSAA handle or backend absolute path
     if (rootHandle && typeof rootHandle.remove === 'function') return true;
-    if (item.rootDirPath) return true;
-    if (item.absPath) return true;
+    if (item.kind === 'backend' && !!item.grantId) return true;
   }
   return false;
 }
@@ -916,11 +969,11 @@ function deleteCurrentVideo() {
   var targetVItem = vItem || item;
   if (!targetVItem) return;
 
-  // Check disk-delete capability: FSAA handle or backend absolute path
+  // Check disk-delete capability: FSAA handle or backend grantId
   var canDiskDelete = false;
   var targetItem = (inItems && item) ? item : vItem;
   if (targetItem) {
-    canDiskDelete = (targetItem.kind === 'backend' && !!targetItem.absPath) ||
+    canDiskDelete = (targetItem.kind === 'backend' && !!targetItem.grantId) ||
                     (targetItem.kind === 'fs' && !!targetItem.handle && typeof targetItem.handle.remove === 'function');
   }
 
@@ -985,7 +1038,7 @@ function _rawNodePredicate(curDir, item, nodeType, packId, rootHandle) {
   }
   if (nodeType === 'disk-root') {
     return function(it) {
-      return it && ((it.kind === 'fs' && it.rootDirHandle === rootHandle) ||
+      return it && ((it.kind === 'fs' && rootHandle && it.rootDirHandle === rootHandle) ||
         (item && item.kind === 'backend' && item.grantId && it.kind === 'backend' && it.grantId === item.grantId));
     };
   }
@@ -994,7 +1047,7 @@ function _rawNodePredicate(curDir, item, nodeType, packId, rootHandle) {
       if (!it) return false;
       var inDir = (getDirPath(it.path) === curDir || (it.path || '').startsWith(curDir + '/'));
       if (!inDir) return false;
-      return (it.kind === 'fs' && it.rootDirHandle === rootHandle) ||
+      return (it.kind === 'fs' && rootHandle && it.rootDirHandle === rootHandle) ||
         (item && item.kind === 'backend' && item.grantId && it.kind === 'backend' && it.grantId === item.grantId);
     };
   }
@@ -1108,7 +1161,7 @@ window.showTreeSelDeletePrompt = function() {
     if (pn.dir === '') return false; // Root spans unrelated grants: list only
     var rep = pn.items[0];
     if (isArchiveName(pn.dir) || rep.kind === 'zip') return !!(rep.zipFileHandle || rep.grantId);
-    return !!(rep.rootDirHandle || rep.rootDirPath);
+    return !!(rep.rootDirHandle || (rep.kind === 'backend' && rep.grantId));
   });
 
   var html = '<div style="text-align:center;padding:8px">' +
@@ -1163,7 +1216,7 @@ window.showTreeSelDeletePrompt = function() {
           } else {
             nodeType = 'disk-subdir';
             rootHandle = rep.rootDirHandle || null;
-            if (!rep.rootDirPath && !rootHandle) continue; // not disk-capable
+            if (!(rep.kind === 'backend' && rep.grantId) && !rootHandle) continue; // not disk-capable
           }
           await deleteNodeFromDisk(nodeType, rep, pn.dir, packId, rootHandle, pn.items);
         }
@@ -1238,12 +1291,13 @@ async function deleteNodeFromDisk(nodeType, item, curDir, packId, rootHandle, no
         }
         if (ok && lastBytes) {
           try {
-            if (item.zipAbsPath) {
-              await fetch('/api/gallery/zip-writeback', {
+            if (item.grantId) {
+              var wbRes = await fetch('/api/gallery/zip-writeback', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sessionId: packId, path: item.zipAbsPath })
+                body: JSON.stringify({ sessionId: packId, grantId: item.grantId, rel: item.zipRel || '' })
               });
+              if (!wbRes.ok) throw new Error('HTTP ' + wbRes.status);
             } else if (item.zipFileHandle) {
               var writable = await item.zipFileHandle.createWritable();
               await writable.write(lastBytes);
@@ -1254,11 +1308,11 @@ async function deleteNodeFromDisk(nodeType, item, curDir, packId, rootHandle, no
       }
     } else if (nodeType === 'disk-root') {
       // Delete the entire top-level directory recursively
-      if (item.rootDirPath) {
+      if (item.kind === 'backend' && item.grantId) {
         var dr = await fetch('/api/gallery/fs', {
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: item.rootDirPath, recursive: true })
+          body: JSON.stringify({ grantId: item.grantId, rel: '', recursive: true })
         });
         if (!dr.ok) throw new Error('HTTP ' + dr.status);
       } else if (rootHandle) {
@@ -1268,12 +1322,11 @@ async function deleteNodeFromDisk(nodeType, item, curDir, packId, rootHandle, no
       }
     } else if (nodeType === 'disk-subdir') {
       // Delete the subdirectory
-      if (item.rootDirPath) {
-        var subPath = item.rootDirPath + '/' + curDir;
+      if (item.kind === 'backend' && item.grantId) {
         var sr = await fetch('/api/gallery/fs', {
           method: 'DELETE',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ path: subPath, recursive: true })
+          body: JSON.stringify({ grantId: item.grantId, rel: curDir, recursive: true })
         });
         if (!sr.ok) throw new Error('HTTP ' + sr.status);
       } else if (rootHandle) {

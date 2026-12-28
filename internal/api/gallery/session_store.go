@@ -7,12 +7,16 @@
 package gallery
 
 import (
+	"bytes"
+	"container/list"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sync"
 	"time"
+
+	gallerylib "github.com/tinylab/tinylab/internal/gallery"
 )
 
 const (
@@ -68,8 +72,12 @@ const (
 // an AI review task is in progress. owner binds the session to the browser
 // session that created it.
 type zipSession struct {
+	id         string
 	owner      string
 	data       []byte
+	version    uint64
+	index      *gallerylib.ZipIndex
+	elem       *list.Element
 	createdAt  time.Time
 	lastAccess time.Time
 	pinCount   int32
@@ -85,7 +93,7 @@ type zipSession struct {
 type gallerySessionStore struct {
 	mu          sync.RWMutex
 	sessions    map[string]*zipSession
-	order       []string // insertion/access order for LRU eviction
+	ll          *list.List // front = LRU (oldest), back = MRU (newest)
 	totalBytes  int64
 	pinnedBytes int64
 
@@ -97,6 +105,7 @@ type gallerySessionStore struct {
 func newGallerySessionStore() *gallerySessionStore {
 	return &gallerySessionStore{
 		sessions:       make(map[string]*zipSession),
+		ll:             list.New(),
 		maxSessions:    galleryMaxSessions,
 		maxBytes:       galleryMaxSessionBytes,
 		maxPinnedBytes: galleryMaxPinnedBytes,
@@ -107,21 +116,28 @@ func newGallerySessionStore() *gallerySessionStore {
 // exceed galleryMaxSessionBytes; the caller surfaces it as 413.
 var errSessionTooLarge = errors.New("zip session exceeds total byte budget")
 
+func (s *gallerySessionStore) ensureInitLocked() {
+	if s.sessions == nil {
+		s.sessions = make(map[string]*zipSession)
+	}
+	if s.ll == nil {
+		s.ll = list.New()
+	}
+}
+
 // expireLocked drops sessions whose TTL elapsed (caller holds mu) and adjusts
 // the byte accounting.
 func (s *gallerySessionStore) expireLocked(now time.Time) {
-	var expired []string
-	for _, id := range s.order {
-		sess, ok := s.sessions[id]
-		if !ok {
-			continue
-		}
-		if now.Sub(sess.lastAccess) > gallerySessionTTL {
-			expired = append(expired, id)
-		}
+	if s.ll == nil {
+		return
 	}
-	for _, id := range expired {
-		s.removeLocked(id)
+	for elem := s.ll.Front(); elem != nil; {
+		next := elem.Next()
+		sess := elem.Value.(*zipSession)
+		if now.Sub(sess.lastAccess) > gallerySessionTTL {
+			s.removeLocked(sess.id)
+		}
+		elem = next
 	}
 }
 
@@ -133,6 +149,7 @@ func (s *gallerySessionStore) expireLocked(now time.Time) {
 func (s *gallerySessionStore) put(owner, sessionID string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.ensureInitLocked()
 
 	s.expireLocked(time.Now())
 	if _, ok := s.sessions[sessionID]; ok {
@@ -142,16 +159,19 @@ func (s *gallerySessionStore) put(owner, sessionID string, data []byte) error {
 		return errSessionTooLarge
 	}
 	now := time.Now()
-	s.sessions[sessionID] = &zipSession{
+	sess := &zipSession{
+		id:         sessionID,
 		owner:      owner,
 		data:       data,
+		version:    1,
 		createdAt:  now,
 		lastAccess: now,
 	}
-	s.order = append(s.order, sessionID)
+	sess.elem = s.ll.PushBack(sess)
+	s.sessions[sessionID] = sess
 	s.totalBytes += int64(len(data))
 
-	for (len(s.order) > s.maxSessions || s.totalBytes > s.maxBytes) && s.evictOneLocked() {
+	for (s.ll.Len() > s.maxSessions || s.totalBytes > s.maxBytes) && s.evictOneLocked() {
 	}
 	return nil
 }
@@ -159,9 +179,10 @@ func (s *gallerySessionStore) put(owner, sessionID string, data []byte) error {
 // evictOneLocked removes the oldest unpinned session (caller holds mu) and
 // reports whether anything was evicted.
 func (s *gallerySessionStore) evictOneLocked() bool {
-	for i, id := range s.order {
-		if sess, ok := s.sessions[id]; ok && sess.pinCount == 0 {
-			s.removeLocked(s.order[i])
+	for elem := s.ll.Front(); elem != nil; elem = elem.Next() {
+		sess := elem.Value.(*zipSession)
+		if sess.pinCount == 0 {
+			s.removeLocked(sess.id)
 			return true
 		}
 	}
@@ -192,7 +213,7 @@ func (s *gallerySessionStore) touch(owner, sessionID string) bool {
 		return false
 	}
 	sess.lastAccess = time.Now()
-	s.bumpLocked(sessionID)
+	s.bumpLocked(sess)
 	return true
 }
 
@@ -213,8 +234,68 @@ func (s *gallerySessionStore) get(owner, sessionID string) ([]byte, bool) {
 		return nil, false
 	}
 	sess.lastAccess = time.Now()
-	s.bumpLocked(sessionID)
+	s.bumpLocked(sess)
 	return sess.data, true
+}
+
+// getIndex 返回对应会话的惰性缓存 ZipIndex、数据版本号与是否存在标志。
+// 首次构建索引在锁外执行，避免阻塞同 store 的其他并发请求。
+func (s *gallerySessionStore) getIndex(owner, sessionID string) (*gallerylib.ZipIndex, uint64, bool, error) {
+	s.mu.Lock()
+	sess, ok := s.sessions[sessionID]
+	if !ok {
+		s.mu.Unlock()
+		return nil, 0, false, nil
+	}
+	if sess.owner != owner {
+		s.mu.Unlock()
+		return nil, 0, false, nil
+	}
+	if time.Since(sess.lastAccess) > gallerySessionTTL {
+		s.removeLocked(sessionID)
+		s.mu.Unlock()
+		return nil, 0, false, nil
+	}
+	sess.lastAccess = time.Now()
+	s.bumpLocked(sess)
+	if sess.index != nil {
+		idx := sess.index
+		ver := sess.version
+		s.mu.Unlock()
+		return idx, ver, true, nil
+	}
+	data := sess.data
+	ver := sess.version
+	s.mu.Unlock()
+
+	idx, err := gallerylib.NewZipIndex(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return nil, ver, true, err
+	}
+
+	s.mu.Lock()
+	if cur, ok := s.sessions[sessionID]; ok && cur == sess && cur.version == ver && cur.index == nil {
+		cur.index = idx
+	}
+	s.mu.Unlock()
+	return idx, ver, true, nil
+}
+
+// versionOf 返回会话当前版本号（不触发解压/索引），用于缩略图缓存命中预检。
+func (s *gallerySessionStore) versionOf(owner, sessionID string) (uint64, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[sessionID]
+	if !ok || sess.owner != owner {
+		return 0, false
+	}
+	if time.Since(sess.lastAccess) > gallerySessionTTL {
+		s.removeLocked(sessionID)
+		return 0, false
+	}
+	sess.lastAccess = time.Now()
+	s.bumpLocked(sess)
+	return sess.version, true
 }
 
 // update replaces the stored zip data for an owner's session and refreshes
@@ -243,8 +324,10 @@ func (s *gallerySessionStore) update(owner, sessionID string, data []byte) (bool
 	}
 	s.totalBytes += int64(len(data)) - int64(len(sess.data))
 	sess.data = data
+	sess.version++
+	sess.index = nil
 	sess.lastAccess = time.Now()
-	s.bumpLocked(sessionID)
+	s.bumpLocked(sess)
 	return true, nil
 }
 
@@ -262,10 +345,16 @@ func (s *gallerySessionStore) remove(owner, sessionID string) {
 func (s *gallerySessionStore) clearOwner(owner string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, id := range append([]string(nil), s.order...) {
-		if sess, ok := s.sessions[id]; ok && (owner == "" || sess.owner == owner) {
-			s.removeLocked(id)
+	if s.ll == nil {
+		return
+	}
+	for elem := s.ll.Front(); elem != nil; {
+		next := elem.Next()
+		sess := elem.Value.(*zipSession)
+		if owner == "" || sess.owner == owner {
+			s.removeLocked(sess.id)
 		}
+		elem = next
 	}
 }
 
@@ -280,11 +369,9 @@ func (s *gallerySessionStore) removeLocked(sessionID string) {
 	if sess.pinCount > 0 {
 		s.pinnedBytes -= int64(len(sess.data))
 	}
-	for i, id := range s.order {
-		if id == sessionID {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			break
-		}
+	if sess.elem != nil && s.ll != nil {
+		s.ll.Remove(sess.elem)
+		sess.elem = nil
 	}
 }
 
@@ -334,15 +421,11 @@ func (s *gallerySessionStore) unpin(owner, sessionID string) bool {
 	return true
 }
 
-// bumpLocked moves sessionID to the most-recently-used position (caller holds mu).
-func (s *gallerySessionStore) bumpLocked(sessionID string) {
-	for i, id := range s.order {
-		if id == sessionID {
-			s.order = append(s.order[:i], s.order[i+1:]...)
-			break
-		}
+// bumpLocked moves sess to the most-recently-used position in O(1) (caller holds mu).
+func (s *gallerySessionStore) bumpLocked(sess *zipSession) {
+	if sess != nil && sess.elem != nil {
+		s.ll.MoveToBack(sess.elem)
 	}
-	s.order = append(s.order, sessionID)
 }
 
 // newGallerySessionID returns a short random hex identifier for a zip session.

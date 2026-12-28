@@ -494,13 +494,15 @@ function _refreshTreeBatchOutputs() {
     var newRel = (sep >= 0 ? j.item.rel.substring(0, sep + 1) : '') + j.outputName;
 
     if (j.item.name === j.outputName) {
-      // 相同格式覆盖：源文件在磁盘上被同名替换，重置该项的 Blob 与缩略图
+      // 相同格式覆盖：源文件在磁盘上被同名替换，递增 _cacheBust 绕过 300s HTTP 强缓存并重置缩略图
       if (j.item.mainURL && j.item.mainURL.indexOf('blob:') === 0 && typeof FsApi !== 'undefined') FsApi.BlobTracker.revoke(j.item.mainURL);
       if (j.item.thumbURL && j.item.thumbURL.indexOf('blob:') === 0 && typeof FsApi !== 'undefined') FsApi.BlobTracker.revoke(j.item.thumbURL);
       j.item.mainURL = null;
       j.item.thumbURL = null;
       j.item.thumbReady = false;
+      j.item._thumbLoading = false;
       j.item.size = 0;
+      j.item._cacheBust = Math.max(Date.now(), (Number(j.item._cacheBust) || 0) + 1);
       if (galleryState.items[galleryState.index] === j.item) curChanged = true;
     } else {
       // 跨格式转换保存：源文件未被删除、仍保存在磁盘上，保留原 item；
@@ -518,7 +520,9 @@ function _refreshTreeBatchOutputs() {
         existing.mainURL = null;
         existing.thumbURL = null;
         existing.thumbReady = false;
+        existing._thumbLoading = false;
         existing.size = 0;
+        existing._cacheBust = Math.max(Date.now(), (Number(existing._cacheBust) || 0) + 1);
       } else {
         var newItem = {
           name: j.outputName,
@@ -531,9 +535,9 @@ function _refreshTreeBatchOutputs() {
           mainURL: null,
           thumbURL: null,
           getBlob: (function(gid, r) {
-            return function() {
-              return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(r)).then(function(res) {
-                if (!res.ok) throw new Error('file http ' + res.status);
+            return function(sig) {
+              return fetch('/api/gallery/file?grantId=' + encodeURIComponent(gid) + '&rel=' + encodeURIComponent(r), sig ? { signal: sig } : undefined).then(function(res) {
+                if (!res.ok) { var er = new Error('file http ' + res.status); er.status = res.status; throw er; }
                 return res.blob();
               });
             };

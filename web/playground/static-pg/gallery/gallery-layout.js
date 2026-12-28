@@ -130,6 +130,16 @@ function _galKey(actionId, fallback) {
   return fallback;
 }
 
+// _paneEl 在指定侧（image/video）的窗格内做局部查询，避免分屏模式下重复 ID 串扰。
+function _paneEl(isVid, selector) {
+  var paneId = isVid ? 'gallery-pane-video' : 'gallery-pane-image';
+  var pane = document.getElementById(paneId);
+  if (pane && typeof pane.querySelector === 'function') {
+    return pane.querySelector(selector);
+  }
+  return document.querySelector(selector);
+}
+
 function buildPanelHTML(type, isSplit) {
   var isVid = (type === 'video');
   var panelId = isVid ? 'gallery-pane-video' : 'gallery-pane-image';
@@ -215,6 +225,7 @@ function buildPanelHTML(type, isSplit) {
     '<div class="gallery-meta-sidebar" id="gallery-meta-sidebar"></div>'
     :
     '<img class="gallery-main-img" id="gallery-main-img" alt="">' +
+    '<div class="gallery-img-status" id="gallery-img-status" style="display:none"></div>' +
     '<div class="gallery-empty" id="gallery-empty" style="display:none">' +
       '<div class="gallery-empty-icon">⬚</div>' +
       '<div class="gallery-empty-hint">' + escapeHtml(T('Drop/Paste/Open') || 'Drop / Paste / Open') + '</div>' +
@@ -228,7 +239,7 @@ function buildPanelHTML(type, isSplit) {
   var infoId = isVid ? 'gallery-video-info' : 'gallery-info';
   var thumbsHTML = isVid ? '' : '<div class="gallery-thumbnails" id="gallery-thumbnails"></div>';
 
-  return '<div class="gallery-pane' + focused + '" id="' + panelId + '">' +
+  return '<div class="gallery-pane' + focused + '" id="' + panelId + '" data-pane="' + type + '">' +
            '<div class="gallery-tree-panel' + treeClass + '" id="' + treeId + '"></div>' +
            '<div class="gallery-main-area">' +
              '<div class="gallery-main" id="gallery-main">' +
@@ -324,9 +335,11 @@ function updateLayoutMode() {
 
   bindEventsForCurrentLayout();
 
-  renderTreePanel();
-  if (galleryState.viewMode === 'split' && typeof renderVideoTreePanel === 'function') {
-    renderVideoTreePanel();
+  if (galleryState.viewMode === 'split') {
+    renderTreePanel('image');
+    if (typeof renderVideoTreePanel === 'function') renderVideoTreePanel();
+  } else {
+    renderTreePanel(galleryState.mediaType);
   }
   renderThumbnails();
   if (galleryState.index >= 0 && galleryState.items.length) renderActive(galleryState.index);
@@ -399,7 +412,6 @@ function bindEventsForCurrentLayout() {
     clearBtn.onclick = function(e) {
       if (e) { e.preventDefault(); e.stopPropagation(); }
       clearActiveSideTree(_paneIsVideo(clearBtn));
-      fetch('/api/gallery/clear', { method: 'POST' }).catch(function() {});
     };
   }
   var vidClearBtn = document.getElementById('gallery-vid-clear-btn');
@@ -407,7 +419,6 @@ function bindEventsForCurrentLayout() {
     vidClearBtn.onclick = function(e) {
       if (e) { e.preventDefault(); e.stopPropagation(); }
       clearActiveSideTree(_paneIsVideo(vidClearBtn));
-      fetch('/api/gallery/clear', { method: 'POST' }).catch(function() {});
     };
   }
 
@@ -508,42 +519,15 @@ function bindEventsForCurrentLayout() {
 
   bindVideoControls();
 
-  var treePanels = document.querySelectorAll('#gallery-tree-panel, #gallery-video-tree-panel');
-  treePanels.forEach(function(tp) {
-    if (tp.id === 'gallery-video-tree-panel') tp._vidTreeClickBound = true;
-    tp.onclick = function(e) {
-      var isThisVidPanel = (tp.id === 'gallery-video-tree-panel');
-      var vidNode = e.target && e.target.closest ? e.target.closest('[data-vid-idx]') : null;
-      if (vidNode && isThisVidPanel) {
-        e.preventDefault();
-        e.stopPropagation();
-        if (galleryState.viewMode === 'split' && galleryState.focus !== 'video') {
-          galleryState.focus = 'video';
-          updateFocusUIOnly();
-          flashFocusOverlay('video');
-        }
-        var vIdx = parseInt(vidNode.getAttribute('data-vid-idx'), 10);
-        if (!isNaN(vIdx)) setVideoActive(vIdx);
-        return;
-      }
-      var target = e.target && e.target.closest ? e.target.closest('.gallery-tree-node') : null;
-      if (!target) return;
-      // Detect which side this tree panel belongs to and auto-focus it
-      if (galleryState.viewMode === 'split') {
-        var clickedSide = isThisVidPanel ? 'video' : 'image';
-        if (galleryState.focus !== clickedSide) {
-          galleryState.focus = clickedSide;
-          updateFocusUIOnly();
-          flashFocusOverlay(clickedSide);
-        }
-      }
-      var dir = target.getAttribute('data-dir');
-      var isVid = isThisVidPanel;
-      var map = isVid ? galleryState.videoDirMap : galleryState.dirMap;
-      if (dir && map[dir] && map[dir].length) {
-        if (isVid) setVideoActive(map[dir][0]);
-        else setActive(map[dir][0]);
-      }
-    };
-  });
+  // 缩略图条一次性事件委托
+  var thumbWrap = document.getElementById('gallery-thumbnails');
+  if (thumbWrap && !thumbWrap._thumbClickBound) {
+    thumbWrap._thumbClickBound = true;
+    thumbWrap.addEventListener('click', function(e) {
+      var tEl = e.target && e.target.closest ? e.target.closest('.gallery-thumb') : null;
+      if (!tEl || !thumbWrap.contains(tEl)) return;
+      var idx = parseInt(tEl.dataset.idx, 10);
+      if (!isNaN(idx)) setActive(idx);
+    });
+  }
 }

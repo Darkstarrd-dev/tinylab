@@ -1,3 +1,26 @@
+## 2026-12-28 — Gallery Image Viewer 稳定性与交互体验全链路修复（GI-01..GI-16）
+
+- **Phase 1 后端稳态、O(1) ZIP 索引、服务端缩略图与缓存强化**：
+  - `internal/gallery/`（+ 新增 `zip_index_test.go`）：`SupportedExts`/`contentTypeForExt` 补齐 `.avif`→`image/avif`；新增可复用只读 `ZipIndex`（一次解析 Central Directory，按数字索引与规范路径 O(1) 读取，保留 100 MiB 单条目上限）。
+  - `internal/api/gallery/session_store.go`：`order []string` 切换为 `container/list` 实现 O(1) LRU（严格保持既有驱逐顺序），`zipSession` 增加 `version` 与锁外懒构建 `ZipIndex` 并在 `update` 时失效重建。
+  - 新建 `internal/api/gallery/thumb_handler.go`：注册 `GET /api/gallery/thumb`（支持 `grantId+rel`/`sessionId+zipPath`/`sourceId+entryPath`/`assetId` 与 `size=64..512`），`thumbSem` 有界并发解码信号量（尊重 `ctx.Done()`）、`CheckImageSize` 解压炸弹预检、零新增依赖 `x/image` + `draw.ApproxBiLinear` 缩放编为 JPEG（`.avif` 返回 `415 thumb.unsupported-format` 供前端降级）、256 条 / 24 MiB / 10 分钟 TTL LRU 缓存、`Cache-Control: private, max-age=300` + `ETag` + `304`，磁盘文件读完即 `Close()` 保证 Windows 零句柄残留。
+  - `zip_handlers.go` / `fs_handlers.go` / `register.go` / `exclude_handlers.go`（+ 新增 `image_handlers_test.go`）：`galleryGetZipEntry` 走 `sessions.getIndex` O(1) 读取并输出 `Cache-Control: private, max-age=300` + 含 `session.version` 的 `ETag` + `304`；`galleryZipWriteback` 增加目录 grant `rel` 子路径写回；`galleryListZip` 429 附 `Retry-After: 1`；`listGalleryFiles` 响应 `ctx.Err()` 与 50000 上限 `truncated:true`；`galleryClear` 支持 `{"scope":"image"|"video"|"all"}` 分屏隔离清理与 2s GC 去抖；`galleryCheckExcludeHashes` 循环响应取消。
+  - `internal/archive/zip_adapter.go`、`internal/api/archive/register.go`（+ `register_test.go` 扩展）与 `internal/api/compress/compress.go`：新增 `BuildZIPPathIndex`（零句柄占用）供 `getSourceEntry` O(1) 定位并输出 `Cache-Control`/`ETag`/`304`（`zipReplace` 刷新 `refID` 自动失效）；非 ZIP 外部解压加 2 路 `extExtractSem` 限流；补齐 `.avif` MIME 与 kind；`compress.go` 旁路 `/api/gallery/{thumb,tiff,zip/*}` 与 `/api/archive/sources/*/entries/*`。
+- **Phase 2 前端主图状态机、有界 LRU、缩略图调度器与邻近预加载**：
+  - `gallery-state.js`：新增 `MAIN_BLOB_LRU_MAX=24` / `THUMB_BLOB_LRU_MAX=240` / `META_CACHE_MAX=200` 有界 Blob LRU 淘汰；修复 `clearObjectURLs()` 遗漏重置 `thumbReady = false` 导致离页回切缩略图永久空白；`showMsg` 定时器挂到目标元素 `el._msgTimer` 消除分屏串扰。
+  - `gallery-io.js`：非 TIFF 后端图片走 `getImageDirectURL` 直连 HTTP 缓存；`getItemBlob`/`getZipEntryBlob`/`ensureMainSrc` 全链路透传 `AbortSignal`；重构 `ensureThumb` 为并发上限 2 且主图加载期自动让路（600ms 兜底）的可中止调度器（`pauseThumbsForMain`/`resumeThumbsForMain`/`cancelAllThumbs`），优先走 `/api/gallery/thumb`（天然修复 TIFF 缩略图、415 降级原生解码、失败标 `.error`）；`BACKEND_ZIP_CONCURRENCY` 降为 3、`processZipFilesProgressive` 降为 2、`rehydrateZipSession` 遇 429 指数退避重试、`PROGRESSIVE_FLUSH_MS=250` 且增量追加不闪烁主图；`onPaste` 增加可编辑元素焦点保护。
+  - `gallery-tree.js` & `style-gallery.css`：`renderActive` 接入单调 `_imgLoadSeq` 守卫与 `_mainAbortCtrl`、彻底移除 `updateInfo` 二次原图下载与解码、新增 `#gallery-img-status` 180ms 延迟加载与 403/404 错误态胶囊、主图 `onload` 后延迟 150ms 单并发预加载并预解码 ±1 邻近图。
+- **Phase 3 导航边界、节点级删除、局部刷新与分屏解耦**：
+  - `gallery-tree.js`：`setActive` 首尾越界回绕对齐 `setVideoActive`；缩略图条与图片目录树全面改用一次性事件委托 + O(1) `.active` 切换 + `behavior: 'auto'`；`Autoplay + playTime` 排序不再每秒销毁 DOM（改为停播刷新）；`renderTreePanel(targetSide)` 按侧显式渲染防止分屏错刷视频树；`clearActiveSideTree` 按 `scope` 单发 `/api/gallery/clear`；`deleteItemMark` 连按推进不吞键。
+  - `gallery-fullscreen.js` & `gallery-layout.js`：节点级删除（`itemsInNode`/`canNodeDiskDelete`/`deleteNodeFromDisk`/`showTreeSelDeletePrompt`/`deleteCurrentVideo`）全面迁移至 `grantId + rel` 能力协议，清除遗留 `path`/`rootDirPath`/`absPath`/`zipAbsPath`；全屏输入焦点除 `Escape` 外全面放行并补齐 AI Review 快捷键对齐；`gallery-layout.js` 补 `#gallery-img-status`/`data-pane` 并移除双发 `/api/gallery/clear`。
+- **Phase 4 元数据、排除投影、AI Review 与离页清理**：
+  - `gallery-meta.js`：非 PNG 图片零网络请求直接返回 `null`；后端 PNG 走 256 KiB → 2 MiB Range 探测；`metaCache` 改为稳定非 `blob:` 键 + 200 条有界 LRU；`onMetaOverlayKeyDown` 离页不再吞 `Escape`。
+  - `gallery-exclude.js`：关闭模式无命中跳过 `applyExcludeProjection` 零重排、关闭态命中仅增量更新徽标与指示器；新增可中止 `_excludeAbortCtrl` 防旧目录晚到打断当前视图。
+  - `gallery-review.js` & `gallery.js`：`entryIndexToArrayIndex` 强制校验归属包（`sourceId`/`sessionId`/`dir`）杜绝多 ZIP 包跨包误标删图；补 `startReview` 空队列 `return` 防崩；并发数写回 `rs.concurrency`；轮询加 `pollInFlight` 锁与 `AbortController` 并原地更新进度条；`cleanupGallery` 统一清理全部在途图片/缩略图/预加载/导入缓冲/排除/元数据请求与定时器。
+- **Phase 5 测试与压测闭环与独立审核整改**：
+  - 新增 `web/gallery-image.test.js`（11 项契约全绿）、`internal/gallery/zip_index_test.go`、`internal/api/gallery/image_handlers_test.go`、扩展 `internal/api/archive/register_test.go` 与新增 `cmd/gallery-image-bench/main.go`（实测 200 图本地/ZIP 切换、20 路缩略图爆发主图 ~11–12ms、缩略图体积缩减 98.96%、30 并发随机取消后 Windows 零句柄残留）。
+  - 按独立审核闭环修复 4 P1 + 5 P2：`gallery-edit-batch.js` 原地覆盖递增 `_cacheBust` 绕过 300s 强缓存（+ `newItem.getBlob` 透传 `sig`）；`gallery-tree.js` 直连图 `onerror` 发起可中止 `HEAD` 精准诊断 403/404、`onLoaded` 加 `loadedOnce` 防同步缓存双触发、`_getImageStatusEl`/`showMsg` 复用 `_paneEl`；`gallery-meta.js` 按 `slot` 提前拦截非 PNG/非 MP4 阻断图片侧 ZIP `.webp`/`.gif` 整图下载；`zip.go::ZipIndex.HasEntry`、`zip_handlers.go` 与 `archive/register.go` 在确认条目存在且读取成功后再下发 `Cache-Control`/`ETag`/304（404 严禁缓存）；`thumb_handler.go` 增 `image.DecodeConfig` 覆盖 BMP 解压炸弹预检；`gallery-fullscreen.js::_rawNodePredicate` 补 `rootHandle &&` 守卫；`gallery-io.js` 缩略图队列改 LIFO 优先最新视口；`PROJECT_MAP.md` 补齐 `compress.go`/`zip_adapter.go`/`web/gallery-image.test.js`/`cmd/gallery-image-bench/main.go` 正文登记。
+
 ## 2026-12-28 — Gallery Video Player 稳定性与交互体验全链路修复（GV-01..GV-18）
 
 - **Phase 1 后端稳态与高并发 Range**：

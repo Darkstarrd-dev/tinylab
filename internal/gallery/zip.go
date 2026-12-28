@@ -153,27 +153,58 @@ func parseUint(s string) (uint64, bool) {
 	return n, true
 }
 
-// GetZipEntry finds the named or indexed entry inside the zip archive and returns
-// its raw bytes plus a content-type derived from the extension.
-func GetZipEntry(reader io.ReaderAt, size int64, identifier string) (data []byte, contentType string, err error) {
+// ZipIndex caches a parsed zip.Reader along with a normalized path lookup map
+// so repeated entry reads run in O(1) without re-parsing the Central Directory
+// or scanning every filename on each request.
+type ZipIndex struct {
+	zr     *zip.Reader
+	byPath map[string]*zip.File
+}
+
+// NewZipIndex parses the ZIP Central Directory once and builds an O(1) lookup
+// table keyed by CleanZipPath(decodeZipName(f.Name)).
+func NewZipIndex(reader io.ReaderAt, size int64) (*ZipIndex, error) {
 	z, err := zip.NewReader(reader, size)
 	if err != nil {
-		return nil, "", fmt.Errorf("open zip: %w", err)
+		return nil, fmt.Errorf("open zip: %w", err)
 	}
-
-	var target *zip.File
-	if idx, pErr := strconv.Atoi(identifier); pErr == nil && idx >= 0 && idx < len(z.File) {
-		target = z.File[idx]
-	} else {
-		targetName := CleanZipPath(identifier)
-		for _, f := range z.File {
-			if CleanZipPath(decodeZipName(f.Name)) == targetName {
-				target = f
-				break
-			}
+	byPath := make(map[string]*zip.File, len(z.File))
+	for _, f := range z.File {
+		clean := CleanZipPath(decodeZipName(f.Name))
+		if _, exists := byPath[clean]; !exists {
+			byPath[clean] = f
 		}
 	}
+	return &ZipIndex{
+		zr:     z,
+		byPath: byPath,
+	}, nil
+}
 
+// HasEntry reports in O(1) whether an entry matching identifier (decimal index
+// or normalized relative path) exists in the indexed archive.
+func (idx *ZipIndex) HasEntry(identifier string) bool {
+	if idx == nil || idx.zr == nil {
+		return false
+	}
+	if n, pErr := strconv.Atoi(identifier); pErr == nil && n >= 0 && n < len(idx.zr.File) {
+		return true
+	}
+	return idx.byPath[CleanZipPath(identifier)] != nil
+}
+
+// GetEntry reads a single entry by decimal index or normalized relative path
+// in O(1), enforcing maxZipEntrySize.
+func (idx *ZipIndex) GetEntry(identifier string) (data []byte, contentType string, err error) {
+	if idx == nil || idx.zr == nil {
+		return nil, "", fmt.Errorf("%w: %s", ErrEntryNotFound, identifier)
+	}
+	var target *zip.File
+	if n, pErr := strconv.Atoi(identifier); pErr == nil && n >= 0 && n < len(idx.zr.File) {
+		target = idx.zr.File[n]
+	} else {
+		target = idx.byPath[CleanZipPath(identifier)]
+	}
 	if target == nil {
 		return nil, "", fmt.Errorf("%w: %s", ErrEntryNotFound, identifier)
 	}
@@ -195,7 +226,17 @@ func GetZipEntry(reader io.ReaderAt, size int64, identifier string) (data []byte
 		return nil, "", fmt.Errorf("entry %s exceeds size limit (%d bytes)", target.Name, maxZipEntrySize)
 	}
 
-	return data, contentTypeForExt(target.Name), nil
+	return data, contentTypeForExt(decodeZipName(target.Name)), nil
+}
+
+// GetZipEntry finds the named or indexed entry inside the zip archive and returns
+// its raw bytes plus a content-type derived from the extension.
+func GetZipEntry(reader io.ReaderAt, size int64, identifier string) (data []byte, contentType string, err error) {
+	idx, err := NewZipIndex(reader, size)
+	if err != nil {
+		return nil, "", err
+	}
+	return idx.GetEntry(identifier)
 }
 
 // contentTypeForExt returns the HTTP content-type for a file based on its
@@ -214,6 +255,8 @@ func contentTypeForExt(name string) string {
 		return "image/gif"
 	case ".tiff", ".tif":
 		return "image/tiff"
+	case ".avif":
+		return "image/avif"
 	default:
 		return "application/octet-stream"
 	}

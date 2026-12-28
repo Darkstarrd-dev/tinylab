@@ -23,7 +23,7 @@ function updateDirStructure() {
     }
     galleryState.dirMap[dir].push(i);
   }
-  renderTreePanel();
+  renderTreePanel('image');
 }
 
 // ---------- tree multi-selection (batch delete) -------------------
@@ -33,7 +33,7 @@ function updateDirStructure() {
 
 function clearTreeSelection() {
   resetTreeSelection();
-  renderTreePanel();
+  renderTreePanel('image');
 }
 
 function toggleTreeSelectionNode(dir) {
@@ -42,7 +42,7 @@ function toggleTreeSelectionNode(dir) {
   if (pos >= 0) sel.nodes.splice(pos, 1);
   else sel.nodes.push(dir);
   sel.anchor = dir;
-  renderTreePanel();
+  renderTreePanel('image');
 }
 
 function rangeTreeSelectionNodes(dir) {
@@ -57,14 +57,14 @@ function rangeTreeSelectionNodes(dir) {
   if (ai < 0 || bi < 0) {
     sel.nodes = [dir];
     sel.anchor = dir;
-    renderTreePanel();
+    renderTreePanel('image');
     return;
   }
   var lo = Math.min(ai, bi);
   var hi = Math.max(ai, bi);
   sel.nodes = [];
   for (var i = lo; i <= hi; i++) sel.nodes.push(list[i]);
-  renderTreePanel();
+  renderTreePanel('image');
 }
 
 // itemsUnderTreeNode enumerates the items of a tree node's whole subtree
@@ -265,14 +265,18 @@ function updateVideoTreeActive(index) {
   }
 }
 
-function renderTreePanel() {
-  var isVidActive = (galleryState.viewMode === 'split') ? (galleryState.focus === 'video') : (galleryState.mediaType === 'video');
+function renderTreePanel(targetSide) {
+  var isVidActive;
+  if (targetSide === 'image') isVidActive = false;
+  else if (targetSide === 'video') isVidActive = true;
+  else isVidActive = (galleryState.viewMode === 'split') ? (galleryState.focus === 'video') : (galleryState.mediaType === 'video');
   if (isVidActive) {
     renderVideoTreePanel();
     return;
   }
   var panel = document.getElementById('gallery-tree-panel');
   if (!panel) return;
+  galleryState._activeImgTreeNode = null;
 
   var rs = galleryState.reviewState;
   var headerHTML = '';
@@ -410,6 +414,9 @@ function renderTreePanel() {
   }
 
   panel.innerHTML = headerHTML + contentHTML;
+  if (panel.querySelector) {
+    galleryState._activeImgTreeNode = panel.querySelector('.gallery-tree-node.active') || null;
+  }
 
   // ---- AI Review Section ----
   if (typeof window.renderReviewPanel === 'function') {
@@ -433,7 +440,7 @@ function renderTreePanel() {
           rs.selectedNodes = galleryState.dirPathList.slice();
         }
         rs.lastSelectedNode = null;
-        renderTreePanel();
+        renderTreePanel('image');
       };
     }
     // Start -> 打开审核配置面板
@@ -458,7 +465,7 @@ function renderTreePanel() {
         rs.reviewOpen = false;
         rs.selectedNodes = [];
         rs.lastSelectedNode = null;
-        renderTreePanel();
+        renderTreePanel('image');
       };
     }
   } else if (rs.active) {
@@ -481,7 +488,7 @@ function renderTreePanel() {
         // 默认全选所有节点
         rs.selectedNodes = galleryState.dirPathList.slice();
       }
-      renderTreePanel();
+      renderTreePanel('image');
     };
     // Batch Convert 按钮 -> 瘦身版原地批量转换弹窗（仅 image 侧标准 Header）
     var treeBatchBtn = panel.querySelector('#gallery-tree-batch-btn');
@@ -507,7 +514,7 @@ function renderTreePanel() {
         var d = parseInt(item.getAttribute('data-sort-dir'), 10);
         if (!k || isNaN(d)) return;
         galleryState.imageTreeSort = { key: k, dir: d };
-        if (!galleryState.items.length) { renderTreePanel(); return; }
+        if (!galleryState.items.length) { renderTreePanel('image'); return; }
         var curItem = galleryState.items[galleryState.index] || null;
         if (galleryState.rawItems && galleryState.rawItems.length) sortItems(galleryState.rawItems);
         sortItems(galleryState.items);
@@ -526,81 +533,69 @@ function renderTreePanel() {
     }
   }
 
-  if (needImageNodeBinding) {
-    if (rs.selectMode) {
-      // 节点选择模式下的点击事件
-      var selNodes = panel.querySelectorAll('[data-select-node]');
-      selNodes.forEach(function(node) {
-        node.onclick = function(e) {
-          if (e) { e.preventDefault(); e.stopPropagation(); }
-          var dir = node.getAttribute('data-dir');
-          if (dir === null) return;
+  // 图片目录树点击统一采用面板级事件委托，不再对数千节点逐个绑定 onclick。
+  if (needImageNodeBinding && !panel._imgTreeClickBound) {
+    panel._imgTreeClickBound = true;
+    panel.addEventListener('click', function(e) {
+      var node = e.target && e.target.closest ? e.target.closest('.gallery-tree-node') : null;
+      if (!node || !panel.contains(node)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (galleryState.viewMode === 'split' && galleryState.focus !== 'image') {
+        galleryState.focus = 'image';
+        updateFocusUIOnly();
+        flashFocusOverlay('image');
+      }
+      var curRs = galleryState.reviewState;
+      var dir = node.getAttribute('data-dir');
+      if (dir === null) return;
 
-          if (e.shiftKey && rs.lastSelectedNode !== null) {
-            // Shift 范围选择
-            var startIdx = galleryState.dirPathList.indexOf(rs.lastSelectedNode);
-            var endIdx = galleryState.dirPathList.indexOf(dir);
-            if (startIdx >= 0 && endIdx >= 0) {
-              var lo = Math.min(startIdx, endIdx);
-              var hi = Math.max(startIdx, endIdx);
-              for (var s = lo; s <= hi; s++) {
-                var d = galleryState.dirPathList[s];
-                if (rs.selectedNodes.indexOf(d) < 0) rs.selectedNodes.push(d);
-              }
+      if (node.getAttribute('data-select-node') === 'true' && curRs.selectMode) {
+        if (e.shiftKey && curRs.lastSelectedNode !== null) {
+          var startIdx = galleryState.dirPathList.indexOf(curRs.lastSelectedNode);
+          var endIdx = galleryState.dirPathList.indexOf(dir);
+          if (startIdx >= 0 && endIdx >= 0) {
+            var lo = Math.min(startIdx, endIdx);
+            var hi = Math.max(startIdx, endIdx);
+            for (var s = lo; s <= hi; s++) {
+              var d = galleryState.dirPathList[s];
+              if (curRs.selectedNodes.indexOf(d) < 0) curRs.selectedNodes.push(d);
             }
-          } else {
-            // 单击切换
-            var pos = rs.selectedNodes.indexOf(dir);
-            if (pos >= 0) rs.selectedNodes.splice(pos, 1);
-            else rs.selectedNodes.push(dir);
-            rs.lastSelectedNode = dir;
           }
-          renderTreePanel();
-        };
-      });
-    } else if (rs.active) {
-      // 审核模式下的节点点击（切换显示该节点的匹配缩略图）
-      var revNodes = panel.querySelectorAll('[data-review-node]');
-      revNodes.forEach(function(node) {
-        node.onclick = function(e) {
-          if (e) { e.preventDefault(); e.stopPropagation(); }
-          var dir = node.getAttribute('data-dir');
-          if (dir !== null && typeof window.showReviewNodeThumbnails === 'function') {
-            window.showReviewNodeThumbnails(dir);
-            renderTreePanel();
-          }
-        };
-      });
-    } else {
-      // 标准模式节点点击
-      var imgNodes = panel.querySelectorAll('[data-first-idx]');
-      imgNodes.forEach(function(node) {
-        node.onclick = function(e) {
-          if (e) { e.preventDefault(); e.stopPropagation(); }
-          var dir = node.getAttribute('data-dir');
-          var targetIdx = -1;
-          if (dir !== null && galleryState.dirMap[dir] && galleryState.dirMap[dir].length) {
-            targetIdx = galleryState.dirMap[dir][0];
-          } else {
-            var fIdx = parseInt(node.getAttribute('data-first-idx'), 10);
-            if (!isNaN(fIdx)) targetIdx = fIdx;
-          }
-          if (e && (e.ctrlKey || e.metaKey)) {
-            // Ctrl+click: add/remove this node in the multi-selection.
-            toggleTreeSelectionNode(dir);
-          } else if (e && e.shiftKey) {
-            // Shift+click: select the range from the anchor node to this one.
-            rangeTreeSelectionNodes(dir);
-          } else if (galleryState.treeSel.nodes.length) {
-            // Plain click while a selection is active: drop the whole
-            // selection, then navigate normally.
-            clearTreeSelection();
-          }
-          // Thumbnails follow the final clicked node in every case.
-          if (targetIdx >= 0) setActive(targetIdx);
-        };
-      });
-    }
+        } else {
+          var pos = curRs.selectedNodes.indexOf(dir);
+          if (pos >= 0) curRs.selectedNodes.splice(pos, 1);
+          else curRs.selectedNodes.push(dir);
+          curRs.lastSelectedNode = dir;
+        }
+        renderTreePanel('image');
+        return;
+      }
+
+      if (node.getAttribute('data-review-node') === 'true' && curRs.active) {
+        if (typeof window.showReviewNodeThumbnails === 'function') {
+          window.showReviewNodeThumbnails(dir);
+          renderTreePanel('image');
+        }
+        return;
+      }
+
+      var targetIdx = -1;
+      if (galleryState.dirMap[dir] && galleryState.dirMap[dir].length) {
+        targetIdx = galleryState.dirMap[dir][0];
+      } else {
+        var fIdx = parseInt(node.getAttribute('data-first-idx'), 10);
+        if (!isNaN(fIdx)) targetIdx = fIdx;
+      }
+      if (e.ctrlKey || e.metaKey) {
+        toggleTreeSelectionNode(dir);
+      } else if (e.shiftKey) {
+        rangeTreeSelectionNodes(dir);
+      } else if (galleryState.treeSel.nodes.length) {
+        clearTreeSelection();
+      }
+      if (targetIdx >= 0) setActive(targetIdx);
+    });
   }
 }
 
@@ -649,10 +644,12 @@ function clearActiveSideTree(forceVid) {
 
   if (isVidActive) {
     if (typeof cancelVideoPreload === 'function') cancelVideoPreload();
+    var hadArchiveVideo = false;
     for (var i = 0; i < galleryState.videoItems.length; i++) {
       var vi = galleryState.videoItems[i];
-      if (vi && vi.mainURL && String(vi.mainURL).indexOf('blob:') === 0) FsApi.BlobTracker.revoke(vi.mainURL);
-      if (vi && vi.thumbURL && String(vi.thumbURL).indexOf('blob:') === 0) FsApi.BlobTracker.revoke(vi.thumbURL);
+      if (vi && vi.sourceId) hadArchiveVideo = true;
+      if (vi && vi.mainURL && String(vi.mainURL).indexOf('blob:') === 0) _revokeBlobURL(vi.mainURL);
+      if (vi && vi.thumbURL && String(vi.thumbURL).indexOf('blob:') === 0) _revokeBlobURL(vi.thumbURL);
     }
     galleryState.videoItems = [];
     galleryState.videoIndex = -1;
@@ -683,15 +680,40 @@ function clearActiveSideTree(forceVid) {
     if (vPath) { vPath.textContent = '-'; vPath.removeAttribute('data-tooltip'); }
     if (vInfo) vInfo.textContent = '0 / 0 | Video';
     renderVideoTreePanel();
+    if (hadArchiveVideo) {
+      fetch('/api/gallery/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope: 'video' })
+      }).catch(function() {});
+    }
     return;
   }
 
+  // 图片侧清理：中止在途缩略图/主图/预加载/导入缓冲/排除请求，不误伤视频侧后端会话。
+  if (typeof cancelAllThumbs === 'function') cancelAllThumbs();
+  if (typeof cancelMainImageLoad === 'function') cancelMainImageLoad();
+  if (typeof cancelImagePreload === 'function') cancelImagePreload();
+  if (typeof cancelProgressiveImportFlush === 'function') cancelProgressiveImportFlush();
+  if (typeof cancelExcludeCheck === 'function') cancelExcludeCheck();
+  if (galleryState._markAdvanceTimer) {
+    clearTimeout(galleryState._markAdvanceTimer);
+    galleryState._markAdvanceTimer = null;
+  }
   var cleared = (galleryState.rawItems && galleryState.rawItems.length) ? galleryState.rawItems.slice() : galleryState.items.slice();
   for (var j = 0; j < cleared.length; j++) {
     var im = cleared[j];
-    if (im && im.mainURL && String(im.mainURL).indexOf('blob:') === 0) FsApi.BlobTracker.revoke(im.mainURL);
-    if (im && im.thumbURL && String(im.thumbURL).indexOf('blob:') === 0) FsApi.BlobTracker.revoke(im.thumbURL);
+    if (im && im.mainURL && String(im.mainURL).indexOf('blob:') === 0) _revokeBlobURL(im.mainURL);
+    if (im && im.thumbURL && String(im.thumbURL).indexOf('blob:') === 0) _revokeBlobURL(im.thumbURL);
+    if (im) {
+      im.mainURL = null;
+      im.thumbURL = null;
+      im.thumbReady = false;
+      im._thumbLoading = false;
+    }
   }
+  if (galleryState._mainBlobLRU) galleryState._mainBlobLRU.length = 0;
+  if (galleryState._thumbBlobLRU) galleryState._thumbBlobLRU.length = 0;
   if (typeof syncRawItemsClear === 'function') syncRawItemsClear();
   galleryState.items = [];
   // Free the backend zip sessions of the cleared packs immediately (no
@@ -704,13 +726,18 @@ function clearActiveSideTree(forceVid) {
   galleryState.dirPathList = [];
   galleryState.currentFolderIndices = [];
   galleryState.currentSubIndex = -1;
+  galleryState._activeThumbEl = null;
+  galleryState._activeImgTreeNode = null;
   resetPlayTime();
   resetTreeSelection();
   updateDirStructure();
   renderThumbnails();
   renderActive(-1);
-  renderTreePanel();
-  fetch('/api/gallery/clear', { method: 'POST' }).catch(function() {});
+  fetch('/api/gallery/clear', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: 'image' })
+  }).catch(function() {});
 }
 
 function updateCurrentFolderItems(index) {
@@ -738,20 +765,35 @@ function updateCurrentFolderItems(index) {
     galleryState.currentSubIndex = indices.indexOf(index);
 
     if (prevDir !== dir) {
+      if (typeof cancelAllThumbs === 'function') cancelAllThumbs();
       renderThumbnails();
     }
   }
 
   var panel = document.getElementById('gallery-tree-panel');
   if (panel) {
-    var nodes = panel.querySelectorAll('.gallery-tree-node');
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      var isAct = (n.getAttribute('data-dir') === dir);
-      n.classList.toggle('active', isAct);
-      if (isAct && galleryState.treeOpen) {
-        n.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    var prevNode = galleryState._activeImgTreeNode;
+    if (prevNode && prevNode.classList && prevNode.getAttribute && prevNode.getAttribute('data-dir') !== dir) {
+      prevNode.classList.remove('active');
+      galleryState._activeImgTreeNode = null;
+    }
+    var targetNode = galleryState._activeImgTreeNode;
+    if (!targetNode || !targetNode.isConnected) {
+      var nodes = panel.querySelectorAll('.gallery-tree-node');
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        var isAct = (n.getAttribute('data-dir') === dir);
+        if (isAct) {
+          n.classList.add('active');
+          targetNode = n;
+        } else if (n.classList.contains('active')) {
+          n.classList.remove('active');
+        }
       }
+      galleryState._activeImgTreeNode = targetNode;
+    }
+    if (targetNode && galleryState.treeOpen && typeof targetNode.scrollIntoView === 'function') {
+      targetNode.scrollIntoView({ block: 'nearest', behavior: 'auto' });
     }
   }
 }
@@ -776,56 +818,206 @@ function goNextFolder() {
   }
 }
 
+// ---------- main image load control & adjacent preload -------------
+var _mainAbortCtrl = null;
+var _imgStatusTimer = null;
+var _imgPreloadAbortCtrl = null;
+var _imgPreloadTimer = null;
+var _imgPreloadKeep = null;
+
+function cancelMainImageLoad() {
+  if (_imgStatusTimer) {
+    clearTimeout(_imgStatusTimer);
+    _imgStatusTimer = null;
+  }
+  if (_mainAbortCtrl) {
+    try { _mainAbortCtrl.abort(); } catch (e) {}
+    _mainAbortCtrl = null;
+  }
+}
+
+function cancelImagePreload() {
+  if (_imgPreloadTimer) {
+    clearTimeout(_imgPreloadTimer);
+    _imgPreloadTimer = null;
+  }
+  if (_imgPreloadAbortCtrl) {
+    try { _imgPreloadAbortCtrl.abort(); } catch (e) {}
+    _imgPreloadAbortCtrl = null;
+  }
+  _imgPreloadKeep = null;
+}
+
+function _getImageStatusEl() {
+  if (typeof _paneEl === 'function') {
+    var scoped = _paneEl(false, '#gallery-img-status');
+    if (scoped) return scoped;
+  }
+  var pane = document.getElementById('gallery-pane-image');
+  if (pane && typeof pane.querySelector === 'function') {
+    var el = pane.querySelector('#gallery-img-status');
+    if (el) return el;
+  }
+  return document.getElementById('gallery-img-status');
+}
+
+function showImageStatus(text, isError) {
+  var el = _getImageStatusEl();
+  if (!el) return;
+  el.textContent = text || '';
+  if (el.classList) el.classList.toggle('is-error', !!isError);
+  el.style.display = text ? '' : 'none';
+}
+
+function hideImageStatus() {
+  if (_imgStatusTimer) {
+    clearTimeout(_imgStatusTimer);
+    _imgStatusTimer = null;
+  }
+  var el = _getImageStatusEl();
+  if (!el) return;
+  el.textContent = '';
+  if (el.classList) el.classList.remove('is-error');
+  el.style.display = 'none';
+}
+
+function _predecodeImageURL(url) {
+  if (!url || typeof Image !== 'function') return Promise.resolve();
+  return new Promise(function(resolve) {
+    var pre = new Image();
+    _imgPreloadKeep = pre;
+    pre.onload = function() {
+      if (typeof pre.decode === 'function') {
+        pre.decode().then(resolve, resolve);
+      } else {
+        resolve();
+      }
+    };
+    pre.onerror = function() { resolve(); };
+    pre.src = url;
+  });
+}
+
+function scheduleImagePreload(activeIndex) {
+  cancelImagePreload();
+  var items = galleryState.items || [];
+  var n = items.length;
+  if (n <= 1 || activeIndex < 0 || activeIndex >= n) return;
+  var targets = [(activeIndex + 1) % n];
+  if (n > 2) targets.push((activeIndex - 1 + n) % n);
+
+  _imgPreloadTimer = setTimeout(function() {
+    _imgPreloadTimer = null;
+    if (galleryState.index !== activeIndex) return;
+    if (typeof AbortController === 'function') {
+      _imgPreloadAbortCtrl = new AbortController();
+    }
+    var sig = _imgPreloadAbortCtrl ? _imgPreloadAbortCtrl.signal : undefined;
+    (async function() {
+      for (var i = 0; i < targets.length; i++) {
+        if ((sig && sig.aborted) || galleryState.index !== activeIndex) return;
+        var target = galleryState.items[targets[i]];
+        if (!target) continue;
+        try {
+          var url = await ensureMainSrc(target, sig);
+          if ((sig && sig.aborted) || galleryState.index !== activeIndex) return;
+          if (url) await _predecodeImageURL(url);
+        } catch (e) {
+          if (sig && sig.aborted) return;
+        }
+      }
+    })();
+  }, 150);
+}
+
 function renderThumbnails() {
   var wrap = document.getElementById('gallery-thumbnails');
   if (!wrap) return;
+  // 一次性点击事件委托，避免大目录循环逐节点 addEventListener
+  if (!wrap._thumbClickBound) {
+    wrap._thumbClickBound = true;
+    wrap.addEventListener('click', function(e) {
+      var tEl = e.target && e.target.closest ? e.target.closest('.gallery-thumb') : null;
+      if (!tEl || !wrap.contains(tEl)) return;
+      var idx = parseInt(tEl.dataset.idx, 10);
+      if (!isNaN(idx)) setActive(idx);
+    });
+  }
   wrap.innerHTML = '';
+  galleryState._activeThumbEl = null;
   if (galleryState.thumbObserver) {
     galleryState.thumbObserver.disconnect();
     galleryState.thumbObserver = null;
   }
   if (!galleryState.currentFolderIndices || !galleryState.currentFolderIndices.length) return;
 
-  galleryState.thumbObserver = new IntersectionObserver(function(entries) {
-    entries.forEach(function(en) {
-      if (en.isIntersecting) {
-        var idx = parseInt(en.target.dataset.idx, 10);
-        var item = galleryState.items[idx];
-        if (item && !item.thumbReady) ensureThumb(item);
-      }
-    });
-  }, { root: wrap, rootMargin: '120px' });
+  if (typeof IntersectionObserver === 'function') {
+    galleryState.thumbObserver = new IntersectionObserver(function(entries) {
+      entries.forEach(function(en) {
+        if (en.isIntersecting) {
+          var idx = parseInt(en.target.dataset.idx, 10);
+          var item = galleryState.items[idx];
+          if (item && !item.thumbReady && !item._thumbLoading) ensureThumb(item);
+        }
+      });
+    }, { root: wrap, rootMargin: '120px' });
+  }
 
   for (var k = 0; k < galleryState.currentFolderIndices.length; k++) {
-    (function(idx) {
-      var item = galleryState.items[idx];
-      if (!item) return;
-      var div = document.createElement('div');
-      div.className = 'gallery-thumb' + (idx === galleryState.index ? ' active' : '');
-      if (item.markedForDeletion) div.classList.add('thumb-marked-for-deletion');
-      if (item._excludedByHash) div.classList.add('thumb-excluded-hash');
-      div.dataset.idx = String(idx);
-      var img = document.createElement('img');
-      img.className = 'gallery-thumb-img';
-      img.alt = '';
-      item.thumbImgEl = img;
-      div.appendChild(img);
-      if (item._excludedByHash) {
-        var badge = document.createElement('span');
-        badge.className = 'thumb-exclude-badge';
-        badge.textContent = (typeof T === 'function' ? T('galleryExcludeBadge') : '') || 'EXC';
-        div.appendChild(badge);
-      }
-      div.addEventListener('click', function() { setActive(idx); });
-      wrap.appendChild(div);
-      item.thumbDivEl = div;
-      galleryState.thumbObserver.observe(div);
-      if (item.thumbURL) img.src = item.thumbURL;
-    })(galleryState.currentFolderIndices[k]);
+    var idx = galleryState.currentFolderIndices[k];
+    var item = galleryState.items[idx];
+    if (!item) continue;
+    var div = document.createElement('div');
+    var isAct = (idx === galleryState.index);
+    div.className = 'gallery-thumb' + (isAct ? ' active' : '');
+    if (isAct) galleryState._activeThumbEl = div;
+    if (item.markedForDeletion) div.classList.add('thumb-marked-for-deletion');
+    if (item._excludedByHash) div.classList.add('thumb-excluded-hash');
+    div.dataset.idx = String(idx);
+    var img = document.createElement('img');
+    img.className = 'gallery-thumb-img';
+    img.alt = '';
+    item.thumbImgEl = img;
+    div.appendChild(img);
+    if (item._excludedByHash) {
+      var badge = document.createElement('span');
+      badge.className = 'thumb-exclude-badge';
+      badge.textContent = (typeof T === 'function' ? T('galleryExcludeBadge') : '') || 'EXC';
+      div.appendChild(badge);
+    }
+    wrap.appendChild(div);
+    item.thumbDivEl = div;
+    if (galleryState.thumbObserver) galleryState.thumbObserver.observe(div);
+    if (item.thumbURL) img.src = item.thumbURL;
   }
 }
 
+function _formatImageInfo(countStr, imgEl, item) {
+  var dim = (imgEl && imgEl.naturalWidth && imgEl.naturalHeight)
+    ? (imgEl.naturalWidth + 'x' + imgEl.naturalHeight) : '?';
+  var sz = (item && item.size > 0) ? prettySize(item.size) : '';
+  return sz ? (countStr + ' | ' + dim + ' | ' + sz) : (countStr + ' | ' + dim);
+}
+
+function _imageErrorMessage(err) {
+  var status = err && err.status;
+  var msg = err && err.message ? String(err.message) : '';
+  if (status === 403 || msg.indexOf('403') >= 0) {
+    return 'Access expired (403) — please re-open the folder';
+  }
+  if (status === 404 || msg.indexOf('404') >= 0) {
+    return 'File not found or moved (404)';
+  }
+  return 'Failed to load image';
+}
+
 function renderActive(index) {
+  galleryState._imgLoadSeq = (galleryState._imgLoadSeq || 0) + 1;
+  var seq = galleryState._imgLoadSeq;
+  cancelMainImageLoad();
+  cancelImagePreload();
+  hideImageStatus();
+
   var item = galleryState.items[index];
   var imgEl = document.getElementById('gallery-main-img');
   var pathEl = document.getElementById('gallery-path');
@@ -834,23 +1026,28 @@ function renderActive(index) {
 
   updateCurrentFolderItems(index);
 
-  // highlight active thumb
-  if (galleryState.currentFolderIndices) {
-    for (var i = 0; i < galleryState.currentFolderIndices.length; i++) {
-      var idx = galleryState.currentFolderIndices[i];
-      if (galleryState.items[idx] && galleryState.items[idx].thumbDivEl) {
-        galleryState.items[idx].thumbDivEl.classList.toggle('active', idx === index);
-      }
-    }
+  // O(1) 切换缩略图高亮，避免每次切图遍历整个目录缩略图 DOM
+  if (galleryState._activeThumbEl && galleryState._activeThumbEl !== (item && item.thumbDivEl)) {
+    if (galleryState._activeThumbEl.classList) galleryState._activeThumbEl.classList.remove('active');
+    galleryState._activeThumbEl = null;
   }
   if (item && item.thumbDivEl) {
-    item.thumbDivEl.scrollIntoView({ inline: 'center', block: 'nearest' });
+    if (item.thumbDivEl.classList) item.thumbDivEl.classList.add('active');
+    galleryState._activeThumbEl = item.thumbDivEl;
+    if (typeof item.thumbDivEl.scrollIntoView === 'function') {
+      item.thumbDivEl.scrollIntoView({ inline: 'center', block: 'nearest' });
+    }
   }
 
   if (!item) {
+    if (typeof resumeThumbsForMain === 'function') resumeThumbsForMain();
     updateDeleteOverlay(null);
     if (typeof updateExcludeIndicator === 'function') updateExcludeIndicator(null);
-    if (imgEl) imgEl.removeAttribute('src');
+    if (imgEl) {
+      imgEl.onload = null;
+      imgEl.onerror = null;
+      imgEl.removeAttribute('src');
+    }
     if (pathEl) { pathEl.textContent = '-'; pathEl.removeAttribute('data-tooltip'); }
     if (info) info.textContent = '0 / 0';
     if (empty) empty.style.display = '';
@@ -866,43 +1063,112 @@ function renderActive(index) {
     pathEl.setAttribute('data-tooltip', displayPath);
   }
 
-  ensureMainSrc(item).then(function() {
-    if (imgEl && item.mainURL) {
-      galleryState.mainURL = item.mainURL;
-      imgEl.onload = function() { autoBalanceFullscreenSplitRatio(); };
-      imgEl.src = item.mainURL;
-      if (empty) empty.style.display = 'none';
-    }
-    var subIdx = (galleryState.currentSubIndex >= 0) ? (galleryState.currentSubIndex + 1) : 0;
-    var totalFolder = galleryState.currentFolderIndices ? galleryState.currentFolderIndices.length : 0;
-    var countStr = subIdx + ' / ' + totalFolder;
-    if (info) info.textContent = countStr + ' | Loading...';
-    updateInfo(item, info, countStr);
-    autoBalanceFullscreenSplitRatio();
-  }).catch(function(e) { console.warn('renderActive failed:', e); });
-  // Keep the metadata sidebar in sync with the rendered item.
-  renderMetaSidebar(false);
-}
+  var subIdx = (galleryState.currentSubIndex >= 0) ? (galleryState.currentSubIndex + 1) : 0;
+  var totalFolder = galleryState.currentFolderIndices ? galleryState.currentFolderIndices.length : 0;
+  var countStr = subIdx + ' / ' + totalFolder;
+  if (info) info.textContent = countStr;
 
-function updateInfo(item, info, countStr) {
-  getItemBlob(item).then(function(blob) {
-    if (!blob) return;
-    item.size = blob.size;
-    var sizeStr = prettySize(blob.size);
-    createImageBitmap(blob).then(function(bmp) {
-      var dim = bmp.width + 'x' + bmp.height;
-      bmp.close && bmp.close();
-      if (info) info.textContent = countStr + ' | ' + dim + ' | ' + sizeStr;
-    }).catch(function() {
-      if (info) info.textContent = countStr + ' | ? | ' + sizeStr;
-    });
-  }).catch(function() {
-    if (info) info.textContent = countStr;
+  var alreadyHasMain = !!item.mainURL;
+  if (!alreadyHasMain && typeof pauseThumbsForMain === 'function') {
+    pauseThumbsForMain();
+  }
+  _imgStatusTimer = setTimeout(function() {
+    _imgStatusTimer = null;
+    if (galleryState._imgLoadSeq === seq && galleryState.index === index) {
+      showImageStatus('Loading...', false);
+    }
+  }, 180);
+
+  if (typeof AbortController === 'function') {
+    _mainAbortCtrl = new AbortController();
+  }
+  var sig = _mainAbortCtrl ? _mainAbortCtrl.signal : undefined;
+
+  ensureMainSrc(item, sig).then(function() {
+    if (galleryState._imgLoadSeq !== seq || galleryState.index !== index || (sig && sig.aborted)) {
+      return;
+    }
+    if (!imgEl || !item.mainURL) {
+      hideImageStatus();
+      if (typeof resumeThumbsForMain === 'function') resumeThumbsForMain();
+      return;
+    }
+    galleryState.mainURL = item.mainURL;
+
+    var loadedOnce = false;
+    var onLoaded = function() {
+      if (loadedOnce) return;
+      if (galleryState._imgLoadSeq !== seq || galleryState.index !== index) return;
+      loadedOnce = true;
+      hideImageStatus();
+      if (typeof resumeThumbsForMain === 'function') resumeThumbsForMain();
+      if (empty) empty.style.display = 'none';
+      if (typeof autoBalanceFullscreenSplitRatio === 'function') autoBalanceFullscreenSplitRatio();
+      if (info) info.textContent = _formatImageInfo(countStr, imgEl, item);
+      // 仅对本地 FS Handle 且未知字节数时轻量读取 size，不再二次 HTTP 下载图片。
+      if ((!item.size || item.size <= 0) && item.kind === 'fs' && item.handle && typeof item.handle.getFile === 'function') {
+        item.handle.getFile().then(function(f) {
+          if (f && f.size > 0) item.size = f.size;
+          if (galleryState._imgLoadSeq === seq && galleryState.index === index && info) {
+            info.textContent = _formatImageInfo(countStr, imgEl, item);
+          }
+        }).catch(function() {});
+      }
+      scheduleImagePreload(index);
+    };
+
+    var onFailed = function() {
+      if (galleryState._imgLoadSeq !== seq || galleryState.index !== index) return;
+      hideImageStatus();
+      if (typeof resumeThumbsForMain === 'function') resumeThumbsForMain();
+      var failedURL = item.mainURL;
+      imgEl.onload = null;
+      imgEl.onerror = null;
+      imgEl.removeAttribute('src');
+      showImageStatus(_imageErrorMessage(null), true);
+      if (info) info.textContent = countStr + ' | Error';
+      // 后端直连图片加载失败时发起可中止 HEAD 探测，精准区分 403 授权过期与 404 文件缺失。
+      if (failedURL && String(failedURL).indexOf('/api/') === 0 && typeof fetch === 'function') {
+        fetch(failedURL, { method: 'HEAD', signal: sig }).then(function(res) {
+          if (galleryState._imgLoadSeq !== seq || galleryState.index !== index || (sig && sig.aborted)) return;
+          if (res && !res.ok) {
+            showImageStatus(_imageErrorMessage({ status: res.status }), true);
+          }
+        }).catch(function() {});
+      }
+    };
+
+    imgEl.onload = onLoaded;
+    imgEl.onerror = onFailed;
+    imgEl.src = item.mainURL;
+    if (empty) empty.style.display = 'none';
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      onLoaded();
+    }
+  }).catch(function(e) {
+    if ((sig && sig.aborted) || (e && e.name === 'AbortError')) return;
+    if (galleryState._imgLoadSeq !== seq || galleryState.index !== index) return;
+    hideImageStatus();
+    if (typeof resumeThumbsForMain === 'function') resumeThumbsForMain();
+    if (imgEl) {
+      imgEl.onload = null;
+      imgEl.onerror = null;
+      imgEl.removeAttribute('src');
+    }
+    showImageStatus(_imageErrorMessage(e), true);
+    if (info) info.textContent = countStr + ' | Error';
+    console.warn('renderActive failed:', e);
   });
+
+  // Keep the metadata sidebar in sync with the rendered item.
+  if (typeof renderMetaSidebar === 'function') renderMetaSidebar(false);
 }
 
 function setActive(index) {
-  if (!galleryState.items.length) return;
+  var n = galleryState.items.length;
+  if (!n) return;
+  // 边界回绕，与 setVideoActive 对齐，避免首张按 ← 或末张/Autoplay 播完越界清屏。
+  index = ((index % n) + n) % n;
   if (galleryState.autoplayTimer) flushPlayTime();
   galleryState.index = index;
   // Point the shared zipSessionId at the currently-viewed pack (AI Review and
@@ -916,18 +1182,6 @@ function setActive(index) {
   if (cur && cur.kind === 'zip' && cur.sessionId && !cur.sourceId) {
     galleryState.zipSessionId = cur.sessionId;
     fetch('/api/gallery/zip/' + encodeURIComponent(cur.sessionId) + '/touch', { method: 'POST' }).catch(function() {});
-  }
-  // Live re-sort while autoplay runs with playTime sort: aggregates include
-  // the just-started interval; keep index pointing at the same item.
-  if (galleryState.autoplayTimer && cur &&
-      galleryState.imageTreeSort && galleryState.imageTreeSort.key === 'playTime') {
-    sortItems(galleryState.items);
-    for (var ri = 0; ri < galleryState.items.length; ri++) {
-      if (galleryState.items[ri] === cur) { galleryState.index = ri; break; }
-    }
-    updateDirStructure();
-    updateCurrentFolderItems(galleryState.index);
-    renderThumbnails();
   }
   renderActive(galleryState.index);
   if (cur && typeof checkExcludeForDir === 'function') {
@@ -951,13 +1205,20 @@ function updateDeleteOverlay(item) {
 
 // deleteItemMark marks the current item for deletion, shows a red overlay, and
 // advances to the next item after a brief delay (300ms) so the user can
-// perceive the mark. If the current item is the last one, it stays in place.
+// perceive the mark. If the user presses Delete again during the 300ms window,
+// immediately advance and mark the next item so rapid marking never drops keys.
 function deleteItemMark() {
   // Del 对视频无效
   var isVidActive = (galleryState.viewMode === 'split') ? (galleryState.focus === 'video') : (galleryState.mediaType === 'video');
   if (isVidActive) return;
   if (!galleryState.items.length) return;
-  if (galleryState._markAdvanceTimer) return; // block during transition
+  if (galleryState._markAdvanceTimer) {
+    clearTimeout(galleryState._markAdvanceTimer);
+    galleryState._markAdvanceTimer = null;
+    if (galleryState.index < galleryState.items.length - 1) {
+      setActive(galleryState.index + 1);
+    }
+  }
   var idx = galleryState.index;
   var item = galleryState.items[idx];
   if (!item) return;
@@ -984,8 +1245,8 @@ function removeItem(removedIndex) {
   var item = galleryState.items[removedIndex];
   // Revoke blob URLs of the removed item
   if (item) {
-    if (item.mainURL && item.mainURL.indexOf('blob:') === 0) FsApi.BlobTracker.revoke(item.mainURL);
-    if (item.thumbURL && item.thumbURL.indexOf('blob:') === 0) FsApi.BlobTracker.revoke(item.thumbURL);
+    if (item.mainURL && String(item.mainURL).indexOf('blob:') === 0) _revokeBlobURL(item.mainURL);
+    if (item.thumbURL && String(item.thumbURL).indexOf('blob:') === 0) _revokeBlobURL(item.thumbURL);
   }
   // Splice
   galleryState.items.splice(removedIndex, 1);
@@ -1004,19 +1265,19 @@ function removeItem(removedIndex) {
     }
   }
   // removedIndex > cur: index unchanged
-  // Rebuild dir structure + re-render
+  // Rebuild dir structure + re-render (合并冗余重建)
   updateDirStructure();
   if (galleryState.items.length === 0) {
-    // empty state: renderActive(0) handles empty via the !item guard
     galleryState.index = -1;
-    renderActive(0);
+    galleryState.currentFolderIndices = [];
+    renderThumbnails();
+    renderActive(-1);
   } else {
     var ni = Math.max(0, Math.min(galleryState.index, galleryState.items.length - 1));
     galleryState.index = ni;
+    galleryState.curDirPath = ''; // force folder strip refresh once inside renderActive
     renderActive(ni);
   }
-  renderThumbnails();
-  renderTreePanel();
 }
 
 // removeItemsByFilter removes all items for which filterFn(item) returns true,
@@ -1035,8 +1296,8 @@ function removeItemsByFilter(filterFn) {
   // Revoke blobs of removed items
   for (var j = 0; j < removed.length; j++) {
     var r = removed[j];
-    if (r.mainURL && r.mainURL.indexOf('blob:') === 0) FsApi.BlobTracker.revoke(r.mainURL);
-    if (r.thumbURL && r.thumbURL.indexOf('blob:') === 0) FsApi.BlobTracker.revoke(r.thumbURL);
+    if (r.mainURL && String(r.mainURL).indexOf('blob:') === 0) _revokeBlobURL(r.mainURL);
+    if (r.thumbURL && String(r.thumbURL).indexOf('blob:') === 0) _revokeBlobURL(r.thumbURL);
   }
   // Determine current item's fate (by reference)
   var curItem = galleryState.items[galleryState.index];
@@ -1054,24 +1315,22 @@ function removeItemsByFilter(filterFn) {
     }
   }
   if (newIdx < 0) {
-    // current was removed; clamp to the position it would occupy
-    // (approximation: use min of old index and new length-1)
     newIdx = Math.min(galleryState.index, kept.length - 1);
   }
   galleryState.index = newIdx;
+  resetTreeSelection();
   updateDirStructure();
   if (kept.length === 0) {
     galleryState.index = -1;
-    renderActive(0);
+    galleryState.currentFolderIndices = [];
+    renderThumbnails();
+    renderActive(-1);
   } else {
     var ni = Math.max(0, Math.min(galleryState.index, kept.length - 1));
     galleryState.index = ni;
+    galleryState.curDirPath = ''; // force folder strip refresh once inside renderActive
     renderActive(ni);
   }
-  renderThumbnails();
-  renderTreePanel();
-  // Selected dirs may be gone after removal; drop the selection.
-  resetTreeSelection();
   return removed.length;
 }
 
@@ -1117,6 +1376,6 @@ function removeVideoItem(removedIndex) {
     renderActiveVideo(ni);
   }
   updateVideoDirStructure();
-  renderTreePanel();
+  renderVideoTreePanel();
 }
 

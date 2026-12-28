@@ -988,3 +988,116 @@ func TestWriteStoreError_Closed503(t *testing.T) {
 		t.Fatalf("code = %q, want archive.unavailable", body["code"])
 	}
 }
+
+func TestGetSourceEntry_CacheETagZipReplaceAndAvifMIME(t *testing.T) {
+	srv := newTestServer(t)
+	zipData := makeZIP(t, map[string]string{
+		"img/a.avif": "AVIF-V1",
+		"img/b.png":  "PNG-V1",
+	})
+
+	resp, err := post(srv.URL+"/sources?name=cache.zip", "application/octet-stream", bytes.NewReader(zipData))
+	if err != nil {
+		t.Fatalf("POST /sources: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /sources status = %d, want 200", resp.StatusCode)
+	}
+	var srcResp struct {
+		SourceID string `json:"sourceId"`
+	}
+	decodeJSON(t, resp.Body, &srcResp)
+	resp.Body.Close()
+
+	// 1. 首次读取 .avif：验证 Content-Type、Cache-Control、ETag
+	entryURL := srv.URL + "/sources/" + srcResp.SourceID + "/entries/img/a.avif"
+	r1, err := get(entryURL)
+	if err != nil {
+		t.Fatalf("GET entry: %v", err)
+	}
+	b1, _ := io.ReadAll(r1.Body)
+	r1.Body.Close()
+	if r1.StatusCode != http.StatusOK || string(b1) != "AVIF-V1" {
+		t.Fatalf("GET a.avif: status=%d body=%q", r1.StatusCode, string(b1))
+	}
+	if ct := r1.Header.Get("Content-Type"); ct != "image/avif" {
+		t.Fatalf("a.avif Content-Type = %q, want image/avif", ct)
+	}
+	if cc := r1.Header.Get("Cache-Control"); cc != "private, max-age=300" {
+		t.Fatalf("Cache-Control = %q, want private, max-age=300", cc)
+	}
+	etag1 := r1.Header.Get("ETag")
+	if etag1 == "" {
+		t.Fatalf("expected non-empty ETag on archive entry")
+	}
+
+	// 2. 携带 If-None-Match 命中 304 Not Modified
+	req304, _ := http.NewRequest(http.MethodGet, entryURL, nil)
+	req304.Header.Set("If-None-Match", etag1)
+	r304, err := ownerClient.Do(req304)
+	if err != nil {
+		t.Fatalf("GET 304: %v", err)
+	}
+	r304.Body.Close()
+	if r304.StatusCode != http.StatusNotModified {
+		t.Fatalf("If-None-Match status = %d, want 304", r304.StatusCode)
+	}
+
+	// 2b. 缺失条目严禁携带 Cache-Control/ETag，携带 If-None-Match 也必须返回 404 而非 304
+	missReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/sources/"+srcResp.SourceID+"/entries/img/missing.png", nil)
+	missReq.Header.Set("If-None-Match", etag1)
+	rMiss, err := ownerClient.Do(missReq)
+	if err != nil {
+		t.Fatalf("GET missing entry: %v", err)
+	}
+	rMiss.Body.Close()
+	if rMiss.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing archive entry status = %d, want 404", rMiss.StatusCode)
+	}
+	if cc := rMiss.Header.Get("Cache-Control"); cc != "" {
+		t.Fatalf("missing archive entry must NOT set Cache-Control, got %q", cc)
+	}
+	if et := rMiss.Header.Get("ETag"); et != "" {
+		t.Fatalf("missing archive entry must NOT set ETag, got %q", et)
+	}
+
+	// 3. zipReplace 替换 img/a.avif 后，旧 ETag 失效并返回新内容与新 ETag
+	aResp, err := post(srv.URL+"/assets?name=a.avif", "application/octet-stream", strings.NewReader("AVIF-V2"))
+	if err != nil {
+		t.Fatalf("POST /assets: %v", err)
+	}
+	var assetOut struct {
+		AssetID string `json:"assetId"`
+		Kind    string `json:"kind"`
+	}
+	decodeJSON(t, aResp.Body, &assetOut)
+	aResp.Body.Close()
+	if assetOut.Kind != "image" {
+		t.Fatalf("avif asset kind = %q, want image", assetOut.Kind)
+	}
+
+	repBody := fmt.Sprintf(`{"sourceId":%q,"replacements":[{"entryPath":"img/a.avif","assetId":%q}]}`, srcResp.SourceID, assetOut.AssetID)
+	repResp, err := post(srv.URL+"/zip-replace", "application/json", strings.NewReader(repBody))
+	if err != nil {
+		t.Fatalf("POST /zip-replace: %v", err)
+	}
+	repResp.Body.Close()
+	if repResp.StatusCode != http.StatusOK {
+		t.Fatalf("zip-replace status = %d, want 200", repResp.StatusCode)
+	}
+
+	reqAfter, _ := http.NewRequest(http.MethodGet, entryURL, nil)
+	reqAfter.Header.Set("If-None-Match", etag1)
+	rAfter, err := ownerClient.Do(reqAfter)
+	if err != nil {
+		t.Fatalf("GET after zip-replace: %v", err)
+	}
+	bAfter, _ := io.ReadAll(rAfter.Body)
+	rAfter.Body.Close()
+	if rAfter.StatusCode != http.StatusOK || string(bAfter) != "AVIF-V2" {
+		t.Fatalf("after zip-replace: status=%d body=%q", rAfter.StatusCode, string(bAfter))
+	}
+	if etag2 := rAfter.Header.Get("ETag"); etag2 == etag1 || etag2 == "" {
+		t.Fatalf("ETag must change after zip-replace: old=%q new=%q", etag1, etag2)
+	}
+}
