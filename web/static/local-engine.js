@@ -228,7 +228,7 @@ function openLocalEngineForm(engineId) {
     <div class="card mb-12" style="padding:10px">\
       <div class="section-title mb-8" style="font-size:var(--font-body)">' + t('localEngineHealthCheck') + '</div>\
       <div class="form-row-grid mb-8">\
-        <div class="form-group" style="margin-bottom:0"><label for="le-hc-type">' + t('localEngineHealthType') + '</label><select id="le-hc-type" class="input"><option value=""' + (!hc.type ? ' selected' : '') + '>auto</option><option value="http"' + (hc.type === 'http' ? ' selected' : '') + '>http</option><option value="tcp"' + (hc.type === 'tcp' ? ' selected' : '') + '>tcp</option></select></div>\
+        <div class="form-group" style="margin-bottom:0"><label for="le-hc-type">' + t('localEngineHealthType') + '</label>' + (typeof renderCustomSelectHtml === 'function' ? renderCustomSelectHtml('le-hc-type-wrap', 'le-hc-type', [{ value: '', label: 'auto' }, { value: 'http', label: 'http' }, { value: 'tcp', label: 'tcp' }], hc.type || '') : '<select id="le-hc-type" class="input"><option value=""' + (!hc.type ? ' selected' : '') + '>auto</option><option value="http"' + (hc.type === 'http' ? ' selected' : '') + '>http</option><option value="tcp"' + (hc.type === 'tcp' ? ' selected' : '') + '>tcp</option></select>') + '</div>\
         <div class="form-group" style="margin-bottom:0"><label for="le-hc-path">' + t('localEngineHealthPath') + '</label><input id="le-hc-path" class="input" value="' + escapeHtml(hc.path || '') + '" placeholder="/v1/models"></div>\
       </div>\
       <div class="form-row-grid">\

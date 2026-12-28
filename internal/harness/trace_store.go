@@ -872,6 +872,7 @@ func (c *TraceCache) GetFromDisk(id string) (TraceRecord, []string, bool) {
 			Provider        string              `json:"provider"`
 			Model           string              `json:"model"`
 			OriginalModel   string              `json:"originalModel"`
+			Key             string              `json:"key"`
 			KeyID           string              `json:"keyID"`
 			KeyName         string              `json:"keyName"`
 			Status          string              `json:"status"`
@@ -888,6 +889,7 @@ func (c *TraceCache) GetFromDisk(id string) (TraceRecord, []string, bool) {
 			Source          string              `json:"source"`
 			Session         string              `json:"session"`
 			UpstreamURL     string              `json:"upstreamURL"`
+			UpstreamURLBase string              `json:"upstreamURLBase"`
 			ReqHeaders      map[string][]string `json:"reqHeaders"`
 			RespHeaders     map[string][]string `json:"respHeaders"`
 			ReqBody         json.RawMessage     `json:"reqBody"`
@@ -919,8 +921,16 @@ func (c *TraceCache) GetFromDisk(id string) (TraceRecord, []string, bool) {
 		if probe.OriginalModel != "" {
 			rec.OriginalModel = probe.OriginalModel
 		}
-		if probe.KeyID != "" {
-			rec.KeyID = probe.KeyID
+		keyID := probe.Key
+		if keyID == "" {
+			keyID = probe.KeyID
+		}
+		upstreamURL := probe.UpstreamURL
+		if upstreamURL == "" {
+			upstreamURL = probe.UpstreamURLBase
+		}
+		if keyID != "" {
+			rec.KeyID = keyID
 		}
 		if probe.KeyName != "" {
 			rec.KeyName = probe.KeyName
@@ -934,8 +944,8 @@ func (c *TraceCache) GetFromDisk(id string) (TraceRecord, []string, bool) {
 		if probe.Session != "" {
 			rec.SessionKey = probe.Session
 		}
-		if probe.UpstreamURL != "" {
-			rec.UpstreamURL = probe.UpstreamURL
+		if upstreamURL != "" {
+			rec.UpstreamURL = upstreamURL
 		}
 		if len(probe.ReqHeaders) > 0 {
 			rec.ReqHeaders = probe.ReqHeaders
@@ -985,9 +995,9 @@ func (c *TraceCache) GetFromDisk(id string) (TraceRecord, []string, bool) {
 			ProviderID:      probe.ProviderID,
 			Provider:        probe.Provider,
 			Model:           probe.Model,
-			KeyID:           probe.KeyID,
+			KeyID:           keyID,
 			KeyName:         probe.KeyName,
-			UpstreamURL:     probe.UpstreamURL,
+			UpstreamURL:     upstreamURL,
 			Status:          status,
 			RespStatus:      probe.RespStatus,
 			LatencyMs:       probe.LatencyMs,

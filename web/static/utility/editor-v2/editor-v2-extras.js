@@ -381,9 +381,20 @@
           <!-- Template Row -->
           <div style="display: flex; align-items: center; gap: 12px;">
             <label style="font-size: 12px; font-weight: 600; white-space: nowrap;">任务模板:</label>
-            <select class="input" id="ed2-ai-tpl-select" style="flex: 1; font-size: 12px; padding: 4px 8px;">
-              ${PROMPT_TEMPLATES.map((tpl, idx) => `<option value="${idx}">${escapeHtml(tpl.label)}</option>`).join('')}
-            </select>
+            ${typeof renderCustomSelectHtml === 'function'
+              ? renderCustomSelectHtml(
+                  'ed2-ai-tpl-select-wrap',
+                  'ed2-ai-tpl-select',
+                  PROMPT_TEMPLATES.map((tpl, idx) => ({ value: String(idx), label: tpl.label })),
+                  '0',
+                  '',
+                  'flex:1;min-width:0',
+                  '',
+                  'custom-select-compact'
+                )
+              : `<select class="input" id="ed2-ai-tpl-select" style="flex: 1; font-size: 12px; padding: 4px 8px;">
+                  ${PROMPT_TEMPLATES.map((tpl, idx) => `<option value="${idx}">${escapeHtml(tpl.label)}</option>`).join('')}
+                </select>`}
           </div>
 
           <!-- Prompt Instruction Textarea -->

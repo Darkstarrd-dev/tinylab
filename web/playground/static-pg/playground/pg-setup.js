@@ -631,11 +631,17 @@ function pgOpenSetupWizard() {
       // Mode selection
       '<div class="pg-setup-section">' +
         '<h3>' + pgEscapeHtml(pgT('Mode')) + '</h3>' +
-        '<select id="pg-setup-mode" class="pg-setup-input" style="width:auto;min-width:160px">' +
-          '<option value="M1">M1 - ' + pgEscapeHtml(pgT('5-stage (most control)')) + '</option>' +
-          '<option value="M2" selected>M2 - ' + pgEscapeHtml(pgT('2-step (balanced)')) + '</option>' +
-          '<option value="M3">M3 - ' + pgEscapeHtml(pgT('1-step (fastest)')) + '</option>' +
-        '</select>' +
+        (typeof renderCustomSelectHtml === 'function'
+          ? renderCustomSelectHtml('pg-setup-mode-wrap', 'pg-setup-mode', [
+              { value: 'M1', label: 'M1 - ' + pgT('5-stage (most control)') },
+              { value: 'M2', label: 'M2 - ' + pgT('2-step (balanced)') },
+              { value: 'M3', label: 'M3 - ' + pgT('1-step (fastest)') }
+            ], 'M2', '', 'width:100%;max-width:280px', '', 'custom-select-compact')
+          : '<select id="pg-setup-mode" class="pg-setup-input" style="width:auto;min-width:160px">' +
+              '<option value="M1">M1 - ' + pgEscapeHtml(pgT('5-stage (most control)')) + '</option>' +
+              '<option value="M2" selected>M2 - ' + pgEscapeHtml(pgT('2-step (balanced)')) + '</option>' +
+              '<option value="M3">M3 - ' + pgEscapeHtml(pgT('1-step (fastest)')) + '</option>' +
+            '</select>') +
       '</div>' +
 
       // Seed inputs

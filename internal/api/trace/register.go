@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -21,14 +22,28 @@ import (
 	"github.com/tinylab/tinylab/internal/logredact"
 )
 
+// cachedDateInfo 按文件元信息缓存单个 index-YYYYMMDD.jsonl 的统计计数，
+// 避免每次打开 Log Reader 全量反序列化多日大文件。
+type cachedDateInfo struct {
+	size            int64
+	modTimeUnixNano int64
+	count           int
+	lineCount       int
+}
+
 // Handler wires the trace HTTP handlers to the shared dependencies.
 type Handler struct {
-	d *apibase.Deps
+	d             *apibase.Deps
+	dateCacheMu   sync.Mutex
+	dateStatCache map[string]cachedDateInfo
 }
 
 // NewHandler creates a trace Handler.
 func NewHandler(d *apibase.Deps) *Handler {
-	return &Handler{d: d}
+	return &Handler{
+		d:             d,
+		dateStatCache: make(map[string]cachedDateInfo),
+	}
 }
 
 // Register mounts the trace routes on the given router.
@@ -47,7 +62,7 @@ const (
 	maxIndexLimit         = 1000
 	maxReqDetailLines     = 1000
 	maxTraceResponseBytes = 16 << 20 // 16 MiB of trace payload per response
-	maxTraceLineBytes     = 1 << 20  // per-line scanner cap
+	maxTraceLineBytes     = 8 << 20  // 8 MiB 单行扫描上限，与 request_log / harness 对齐
 	maxQFilterLen         = 256
 	maxReqIDLen           = 256
 )
@@ -89,18 +104,29 @@ func normalizeTraceDate(date string) (string, bool) {
 
 // matchIndexFilters applies the status and q filters to an index line. q is a
 // case-insensitive substring match over the same fields the log reader UI
-// displays.
-func matchIndexFilters(record map[string]any, statusFilter, qLower string) bool {
+// displays. 当 redact=true 且 qLower 非空时，先对参与匹配的文本字段做脱敏，
+// 防止通过 q 搜索命中历史未脱敏日志中的凭据（侧信道防护）。
+func matchIndexFilters(record map[string]any, statusFilter, qLower string, creds []string, redact bool) bool {
 	if statusFilter != "" && stringField(record, "status") != statusFilter {
 		return false
 	}
 	if qLower != "" {
-		if !containsFold(stringField(record, "model"), qLower) &&
-			!containsFold(stringField(record, "provider"), qLower) &&
-			!containsFold(stringField(record, "provenance"), qLower) &&
-			!containsFold(stringField(record, "error"), qLower) &&
+		fieldVal := func(k string) string {
+			v := stringField(record, k)
+			if v == "" || !redact {
+				return v
+			}
+			for _, cred := range creds {
+				v = logredact.MaskString(v, cred)
+			}
+			return logredact.MaskString(v, "")
+		}
+		if !containsFold(fieldVal("model"), qLower) &&
+			!containsFold(fieldVal("provider"), qLower) &&
+			!containsFold(fieldVal("provenance"), qLower) &&
+			!containsFold(fieldVal("error"), qLower) &&
 			!containsFold(stringField(record, "reqID"), qLower) &&
-			!containsFold(stringField(record, "session"), qLower) {
+			!containsFold(fieldVal("session"), qLower) {
 			return false
 		}
 	}
@@ -268,7 +294,8 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 		SizeBytes int64  `json:"sizeBytes"`
 	}
 
-	var dates []dateInfo
+	dates := make([]dateInfo, 0)
+	seenPaths := make(map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -285,12 +312,30 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		fullPath := filepath.Join(tracesDir, name)
+		seenPaths[fullPath] = struct{}{}
+		size := info.Size()
+		modNano := info.ModTime().UnixNano()
+
+		// 命中文件元信息缓存（大小与修改时间均未变）时直接复用统计结果。
+		h.dateCacheMu.Lock()
+		cached, hit := h.dateStatCache[fullPath]
+		h.dateCacheMu.Unlock()
+		if hit && cached.size == size && cached.modTimeUnixNano == modNano {
+			dates = append(dates, dateInfo{
+				Date:      formatted,
+				Count:     cached.count,
+				LineCount: cached.lineCount,
+				SizeBytes: size,
+			})
+			continue
+		}
 
 		// Count unique reqIDs (plus raw line count) by streaming the file.
 		lineCount := 0
 		uniqueReqs := make(map[string]struct{})
 		anonCount := 0
-		f, err := os.Open(filepath.Join(tracesDir, name))
+		f, err := os.Open(fullPath)
 		if err != nil {
 			continue
 		}
@@ -314,15 +359,45 @@ func (h *Handler) getDates(w http.ResponseWriter, r *http.Request) {
 				anonCount++
 			}
 		}
+		scanErr := scanner.Err()
 		f.Close()
+		if scanErr != nil {
+			if h.d != nil && h.d.Logger != nil {
+				h.d.Logger.Warn("trace dates: scanner error reading %s: %v", fullPath, scanErr)
+			}
+		}
+
+		count := len(uniqueReqs) + anonCount
+		if scanErr == nil {
+			h.dateCacheMu.Lock()
+			if h.dateStatCache == nil {
+				h.dateStatCache = make(map[string]cachedDateInfo)
+			}
+			h.dateStatCache[fullPath] = cachedDateInfo{
+				size:            size,
+				modTimeUnixNano: modNano,
+				count:           count,
+				lineCount:       lineCount,
+			}
+			h.dateCacheMu.Unlock()
+		}
 
 		dates = append(dates, dateInfo{
 			Date:      formatted,
-			Count:     len(uniqueReqs) + anonCount,
+			Count:     count,
 			LineCount: lineCount,
-			SizeBytes: info.Size(),
+			SizeBytes: size,
 		})
 	}
+
+	// 顺带回收已被删除/轮转的旧文件缓存键，防止长时间运行后缓存膨胀。
+	h.dateCacheMu.Lock()
+	for p := range h.dateStatCache {
+		if _, ok := seenPaths[p]; !ok {
+			delete(h.dateStatCache, p)
+		}
+	}
+	h.dateCacheMu.Unlock()
 
 	// Sort by date DESC.
 	sort.Slice(dates, func(i, j int) bool {
@@ -410,7 +485,7 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if dedup {
-		matchingLineNos, err := h.collectDedupIndexLineNos(r.Context(), f, statusFilter, qLower)
+		matchingLineNos, err := h.collectDedupIndexLineNos(r.Context(), f, statusFilter, qLower, creds, redact)
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -445,7 +520,7 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Pass 1 (dedup=false): count filtered lines by streaming the file.
-	total, err := h.countIndexMatches(r.Context(), f, statusFilter, qLower)
+	total, err := h.countIndexMatches(r.Context(), f, statusFilter, qLower, creds, redact)
 	if err != nil {
 		// On cancellation the client is gone: drop the handle (deferred) and
 		// return without writing anything.
@@ -491,7 +566,7 @@ func (h *Handler) getIndex(w http.ResponseWriter, r *http.Request) {
 // collectDedupIndexLineNos streams the index file once, retaining only the
 // latest (last-written) line per reqID, and returns the sorted 1-based line
 // numbers whose final record matches statusFilter and qLower.
-func (h *Handler) collectDedupIndexLineNos(ctx context.Context, f *os.File, statusFilter, qLower string) ([]int, error) {
+func (h *Handler) collectDedupIndexLineNos(ctx context.Context, f *os.File, statusFilter, qLower string, creds []string, redact bool) ([]int, error) {
 	type lineRec struct {
 		lineNo  int
 		matched bool
@@ -514,7 +589,7 @@ func (h *Handler) collectDedupIndexLineNos(ctx context.Context, f *os.File, stat
 			h.d.Logger.Warn("trace index: skipping malformed line: %v", err)
 			continue
 		}
-		matched := matchIndexFilters(record, statusFilter, qLower)
+		matched := matchIndexFilters(record, statusFilter, qLower, creds, redact)
 		reqID := stringField(record, "reqID")
 		if reqID == "" {
 			if matched {
@@ -599,7 +674,7 @@ func (h *Handler) collectIndexByLineNos(ctx context.Context, f *os.File, wanted 
 // countIndexMatches streams the index file once, returning the number of
 // lines matching the status/q filters. It checks request cancellation between
 // lines.
-func (h *Handler) countIndexMatches(ctx context.Context, f *os.File, statusFilter, qLower string) (int, error) {
+func (h *Handler) countIndexMatches(ctx context.Context, f *os.File, statusFilter, qLower string, creds []string, redact bool) (int, error) {
 	total := 0
 	scanner := newTraceScanner(f)
 	for scanner.Scan() {
@@ -615,7 +690,7 @@ func (h *Handler) countIndexMatches(ctx context.Context, f *os.File, statusFilte
 			h.d.Logger.Warn("trace index: skipping malformed line: %v", err)
 			continue
 		}
-		if matchIndexFilters(record, statusFilter, qLower) {
+		if matchIndexFilters(record, statusFilter, qLower, creds, redact) {
 			total++
 		}
 	}
@@ -651,7 +726,7 @@ func (h *Handler) collectIndexPage(ctx context.Context, f *os.File, statusFilter
 			h.d.Logger.Warn("trace index: skipping malformed line: %v", err)
 			continue
 		}
-		if !matchIndexFilters(record, statusFilter, qLower) {
+		if !matchIndexFilters(record, statusFilter, qLower, creds, redact) {
 			continue
 		}
 		m++
@@ -821,51 +896,65 @@ func (h *Handler) ClearTraces() (ClearTracesResult, bool) {
 	if h.d == nil || h.d.ProxyHandler == nil {
 		return ClearTracesResult{}, false
 	}
-	h.d.ProxyHandler.FlushTraces()
-	h.d.ProxyHandler.ClearAttemptCounters()
-	tracesDir := h.d.ProxyHandler.TracesDir()
-	if tracesDir == "" {
-		return ClearTracesResult{}, false
-	}
 	var res ClearTracesResult
-	// Remove top-level index-*.jsonl files.
-	if entries, err := os.ReadDir(tracesDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if !strings.HasPrefix(name, "index-") || !strings.HasSuffix(name, ".jsonl") {
-				continue
-			}
-			var size int64
-			if info, err := e.Info(); err == nil {
-				size = info.Size()
-			}
-			if os.Remove(filepath.Join(tracesDir, name)) == nil {
-				res.ClearedFiles++
-				res.ClearedBytes += size
+	configured := false
+	// 在 WithExclusiveTraceIO 内持 writer ioMu 并先排空缓冲，避免与后台定时写盘竞态。
+	h.d.ProxyHandler.WithExclusiveTraceIO(func() {
+		h.d.ProxyHandler.ClearAttemptCounters()
+		h.dateCacheMu.Lock()
+		clear(h.dateStatCache)
+		h.dateCacheMu.Unlock()
+
+		tracesDir := h.d.ProxyHandler.TracesDir()
+		if tracesDir == "" {
+			return
+		}
+		configured = true
+		// Remove top-level index-*.jsonl files.
+		if entries, err := os.ReadDir(tracesDir); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				if !strings.HasPrefix(name, "index-") || !strings.HasSuffix(name, ".jsonl") {
+					continue
+				}
+				var size int64
+				if info, err := e.Info(); err == nil {
+					size = info.Size()
+				}
+				p := filepath.Join(tracesDir, name)
+				if err := os.Remove(p); err == nil {
+					res.ClearedFiles++
+					res.ClearedBytes += size
+				} else if !os.IsNotExist(err) && h.d.Logger != nil {
+					h.d.Logger.Warn("trace clear: failed to remove index %s: %v", p, err)
+				}
 			}
 		}
-	}
-	// Remove every file under req/.
-	reqDir := filepath.Join(tracesDir, "req")
-	if reqEntries, err := os.ReadDir(reqDir); err == nil {
-		for _, e := range reqEntries {
-			if e.IsDir() {
-				continue
-			}
-			var size int64
-			if info, err := e.Info(); err == nil {
-				size = info.Size()
-			}
-			if os.Remove(filepath.Join(reqDir, e.Name())) == nil {
-				res.ClearedFiles++
-				res.ClearedBytes += size
+		// Remove every file under req/.
+		reqDir := filepath.Join(tracesDir, "req")
+		if reqEntries, err := os.ReadDir(reqDir); err == nil {
+			for _, e := range reqEntries {
+				if e.IsDir() {
+					continue
+				}
+				var size int64
+				if info, err := e.Info(); err == nil {
+					size = info.Size()
+				}
+				p := filepath.Join(reqDir, e.Name())
+				if err := os.Remove(p); err == nil {
+					res.ClearedFiles++
+					res.ClearedBytes += size
+				} else if !os.IsNotExist(err) && h.d.Logger != nil {
+					h.d.Logger.Warn("trace clear: failed to remove req %s: %v", p, err)
+				}
 			}
 		}
-	}
-	return res, true
+	})
+	return res, configured
 }
 
 // clearTraces wipes all trace data (index-*.jsonl files and every file under

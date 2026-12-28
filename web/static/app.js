@@ -404,15 +404,16 @@ function blockNativePickerEvent(event) {
 
 // ===================== Global Modal & Keyboard =====================
 // Returns the topmost currently-open modal overlay (.modal-overlay or .info-modal-overlay).
-function renderCustomSelectHtml(wrapperId, selectId, options, selectedValue, onChangeHandler, extraStyle, extraSelectAttrs) {
+function renderCustomSelectHtml(wrapperId, selectId, options, selectedValue, onChangeHandler, extraStyle, extraSelectAttrs, extraClass) {
   var styleAttr = extraStyle ? ' style="' + extraStyle + '"' : '';
+  var classAttr = extraClass ? 'custom-select-wrapper ' + extraClass : 'custom-select-wrapper';
   var selectedText = selectedValue;
   var optionsHtml = options.map(function(opt) {
     var val = typeof opt === 'object' ? opt.value : opt;
     var label = typeof opt === 'object' ? opt.label : opt;
     var isSel = String(val) === String(selectedValue);
     if (isSel) selectedText = label;
-    return '<div class="custom-select-option' + (isSel ? ' selected' : '') + '" data-value="' + escapeAttr(val) + '" data-tooltip="' + escapeAttr(label) + '" onclick="selectCustomOption(\'' + wrapperId + '\', \'' + escapeForJsString(val) + '\', \'' + escapeForJsString(label) + '\')">' +
+    return '<div class="custom-select-option' + (isSel ? ' selected' : '') + '" data-value="' + escapeAttr(val) + '" data-tooltip="' + escapeAttr(label) + '" onclick="selectCustomOptionEl(this)">' +
       '<span class="custom-select-option-link">' + escapeHtml(label) + '</span>' +
       '</div>';
   }).join('');
@@ -427,7 +428,7 @@ function renderCustomSelectHtml(wrapperId, selectId, options, selectedValue, onC
   var onchangeAttr = onChangeHandler ? ' onchange="' + onChangeHandler + '"' : '';
   var selectAttrs = extraSelectAttrs ? ' ' + extraSelectAttrs : '';
 
-  return '<div class="custom-select-wrapper" id="' + wrapperId + '"' + styleAttr + ' onclick="event.stopPropagation()">' +
+  return '<div class="' + classAttr + '" id="' + wrapperId + '"' + styleAttr + ' onclick="event.stopPropagation()">' +
     '<div class="custom-select-trigger" onclick="toggleCustomSelect(\'' + wrapperId + '\', event)">' +
       '<span class="custom-select-label">' + escapeHtml(selectedText) + '</span>' +
       '<svg viewBox="0 0 512 512"><path d="M233.4 406.6c12.5 12.5 32.8 12.5 45.3 0l192-192c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0L256 338.7 77.7 160.3c-12.5-12.5-32.8-12.5-45.3 0s-12.5 32.8 0 45.3l192 192z"/></svg>' +
@@ -482,9 +483,52 @@ function toggleCustomSelect(wrapperId, event) {
   var isOpen = wrapper.classList.contains('open');
   closeAllCustomSelects();
   if (!isOpen) {
+    // 根据触发器在视口与最近裁剪祖先（overflow: hidden/auto/scroll/clip）交集内的
+    // 剩余空间自动决定向下或向上展开，避免紧贴容器顶边的控件向上展开被裁切。
+    wrapper.classList.remove('custom-select-upward');
+    if (typeof wrapper.getBoundingClientRect === 'function' && typeof window !== 'undefined' && window.innerHeight) {
+      var rect = wrapper.getBoundingClientRect();
+      var clipTop = 0;
+      var clipBottom = window.innerHeight;
+      var getCS = typeof window.getComputedStyle === 'function' ? window.getComputedStyle : null;
+      if (getCS) {
+        var ancestor = wrapper.parentElement;
+        while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+          var cs = getCS(ancestor);
+          var ovY = (cs && (cs.overflowY || cs.overflow)) || '';
+          if (ovY === 'hidden' || ovY === 'auto' || ovY === 'scroll' || ovY === 'clip') {
+            if (typeof ancestor.getBoundingClientRect === 'function') {
+              var aRect = ancestor.getBoundingClientRect();
+              if (aRect.top > clipTop) clipTop = aRect.top;
+              if (aRect.bottom < clipBottom) clipBottom = aRect.bottom;
+            }
+          }
+          ancestor = ancestor.parentElement;
+        }
+      }
+      var spaceBelow = clipBottom - rect.bottom;
+      var spaceAbove = rect.top - clipTop;
+      if (spaceBelow < 200 && spaceAbove > spaceBelow && spaceAbove >= 80) {
+        wrapper.classList.add('custom-select-upward');
+      }
+    }
     wrapper.classList.add('open');
   }
 }
+
+// 推荐给自定义下拉选项 onclick 使用：从 DOM 属性与节点文本安全读取值与文案，
+// 避免用户自由文本含双引号 " 时内联 JS 字符串到 HTML 属性造成语法截断或注入。
+function selectCustomOptionEl(optionEl) {
+  if (!optionEl) return;
+  var wrapper = optionEl.closest ? optionEl.closest('.custom-select-wrapper') : null;
+  if (!wrapper || !wrapper.id) return;
+  var value = optionEl.getAttribute('data-value');
+  if (value === null) value = '';
+  var linkEl = optionEl.querySelector ? optionEl.querySelector('.custom-select-option-link') : null;
+  var labelText = linkEl ? linkEl.textContent : (optionEl.textContent || value);
+  selectCustomOption(wrapper.id, value, labelText);
+}
+window.selectCustomOptionEl = selectCustomOptionEl;
 
 function selectCustomOption(wrapperId, value, labelText) {
   var wrapper = document.getElementById(wrapperId);
@@ -511,26 +555,28 @@ function selectCustomOption(wrapperId, value, labelText) {
     }
   });
   wrapper.classList.remove('open');
+  wrapper.classList.remove('custom-select-upward');
 }
 
 function closeAllCustomSelects() {
   document.querySelectorAll('.custom-select-wrapper.open').forEach(function(el) {
     el.classList.remove('open');
+    el.classList.remove('custom-select-upward');
   });
 }
 
-document.addEventListener('click', closeAllCustomSelects);
-document.addEventListener('change', function(e) {
-  if (!e.target || e.target.tagName !== 'SELECT') return;
-  var wrap = e.target.closest('.custom-select-wrapper');
+// 供外部代码直接修改隐藏 <select>.value 后，同步自定义下拉框的展示文案与选中高亮
+function syncCustomSelect(selectOrId) {
+  var sel = typeof selectOrId === 'string' ? document.getElementById(selectOrId) : selectOrId;
+  if (!sel || sel.tagName !== 'SELECT') return;
+  var wrap = sel.closest ? sel.closest('.custom-select-wrapper') : null;
   if (!wrap) return;
-  var sel = e.target;
   var labelEl = wrap.querySelector('.custom-select-label');
-  var opt = sel.selectedOptions ? sel.selectedOptions[0] : null;
+  var opt = (sel.selectedOptions && sel.selectedOptions[0]) || null;
   if (!opt) {
     var all = sel.querySelectorAll('option');
     for (var k = 0; k < all.length; k++) {
-      if (all[k].value === sel.value) { opt = all[k]; break; }
+      if (String(all[k].value) === String(sel.value)) { opt = all[k]; break; }
     }
   }
   if (opt && labelEl) {
@@ -538,12 +584,63 @@ document.addEventListener('change', function(e) {
   }
   var customOpts = wrap.querySelectorAll('.custom-select-option');
   customOpts.forEach(function(co) {
-    if (co.dataset.value === sel.value) {
+    if (String(co.dataset.value) === String(sel.value)) {
       co.classList.add('selected');
     } else {
       co.classList.remove('selected');
     }
   });
+}
+window.syncCustomSelect = syncCustomSelect;
+
+// 动态选项变化时，原地重建 .custom-select-menu 与隐藏 <select> 的选项集合并保持选中态
+function rebuildCustomSelectOptions(wrapperId, selectId, options, selectedValue) {
+  var wrap = document.getElementById(wrapperId);
+  if (!wrap) return;
+  var sel = selectId ? document.getElementById(selectId) : wrap.querySelector('select');
+  var menu = wrap.querySelector('.custom-select-menu');
+  var labelEl = wrap.querySelector('.custom-select-label');
+  var list = Array.isArray(options) ? options : [];
+  var selVal = selectedValue !== undefined && selectedValue !== null ? String(selectedValue) : (sel ? String(sel.value) : '');
+  var selectedText = '';
+  if (sel) {
+    sel.innerHTML = list.map(function(opt) {
+      var val = typeof opt === 'object' ? opt.value : opt;
+      var label = typeof opt === 'object' ? opt.label : opt;
+      var isSel = String(val) === selVal;
+      if (isSel) selectedText = label;
+      return '<option value="' + escapeAttr(val) + '"' + (isSel ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
+    }).join('');
+    if (selVal !== '') sel.value = selVal;
+  }
+  if (!selectedText && list.length > 0) {
+    var first = list[0];
+    selectedText = typeof first === 'object' ? first.label : first;
+  }
+  if (menu) {
+    menu.innerHTML = list.map(function(opt) {
+      var val = typeof opt === 'object' ? opt.value : opt;
+      var label = typeof opt === 'object' ? opt.label : opt;
+      var isSel = String(val) === (sel ? String(sel.value) : selVal);
+      return '<div class="custom-select-option' + (isSel ? ' selected' : '') + '" data-value="' + escapeAttr(val) + '" data-tooltip="' + escapeAttr(label) + '" onclick="selectCustomOptionEl(this)">' +
+        '<span class="custom-select-option-link">' + escapeHtml(label) + '</span>' +
+        '</div>';
+    }).join('');
+  }
+  if (labelEl) labelEl.textContent = selectedText;
+}
+window.rebuildCustomSelectOptions = rebuildCustomSelectOptions;
+
+document.addEventListener('click', closeAllCustomSelects);
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') {
+    var open = document.querySelector('.custom-select-wrapper.open');
+    if (open) closeAllCustomSelects();
+  }
+});
+document.addEventListener('change', function(e) {
+  if (!e.target || e.target.tagName !== 'SELECT') return;
+  syncCustomSelect(e.target);
 });
 
 // Global Number Stepper Component (matching Settings Modal)

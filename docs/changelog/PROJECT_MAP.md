@@ -1,3 +1,25 @@
+## 2026-12-28 — Log Reader 入口迁移、Trace 全链路修复与全站下拉菜单样式统一（LR-01..LR-16）
+
+- **Phase 1 Trace 后端全链路修复与稳态强化**：
+  - `internal/proxy/trace_writer.go` & `request_log.go` & `handler.go`：新增 `bufferedTraceWriter.WithExclusiveIO` 与 `Handler.WithExclusiveTraceIO` 串行排空并持 `ioMu` 避免 Windows 句柄重命名冲突；将包级 `attemptCounter` 迁为 `Handler` 实例级有界计数器（10000 上限淘汰最旧）；新增 `SetTraceRetention` 动态热更新保留策略，`SweepTraces` 每次 tick 动态读取 `TracesDir` 与最新策略（`retainDays<=0` 兜底 2）；修复 `SweepTracesOnce` 过滤清零后删空 `index-*.jsonl`、不因 `req/` 缺失跳过 `MaxDiskMB` 与 reconcile、不重复计入已删 index 体积。
+  - `internal/proxy/media_redact.go` & `recorder.go` & `forward_retry.go`：新增 `truncateUTF8Prefix`/`trimIncompleteUTF8Tail` 保证多字节 UTF-8 截断合法；替换手写字节搜索为标准库 `bytes.Contains`/`bytes.Index`；`captureBodyPrepared` 消除 `recordUsage` 重复正则扫描；`marshalTruncatedBody` 补充 `keptBytes` 字段；`recordNoKeyFailure` 透传 `originalModel` 与净化后的 `reqBody`。
+  - `internal/app/app.go` & `internal/api/settings/register.go`：`PATCH /api/settings` 校验 `retainDays`（1..365）与 `maxDiskMB`（0 或 >=50），`convergeRuntime` 同步调用 `SetTraceRetention`。
+  - `internal/api/trace/register.go`：`maxTraceLineBytes` 由 1 MiB 放宽至 8 MiB；`getDates` 空目录返回 `[]`、检查 `scanner.Err()` 并引入按文件元信息失效的 `dateStatCache`；`matchIndexFilters` 在 `redactSensitive=true` 时先脱敏再执行 `q` 匹配阻断搜索侧信道；`ClearTraces` 通过 `WithExclusiveTraceIO` 互斥清理并清缓存与打失败告警。
+  - `internal/harness/trace_store.go`：`GetFromDisk` 补读 `key` 与 `upstreamURLBase` 字段。
+- **Phase 2 Log Reader 入口迁移与样式独立**：
+  - 从 `web/static/index.html`、`index-nopg.html`、`app-router.js` 的 Utility 菜单移除 `logReader`，解除 `requiresPlayground: true` 依赖；在 `web/static/settings/settings_trace.js::openTraceModal()` 底部 `Reset to Defaults` 按钮左侧新增 `#trace-open-log-reader`（`openLogReaderFromTraceModal()`）；同步 `internal/harness/ui_control.go`、`web/static/app-ui-bridge.js`（归入 `endpoint/logReader`）与 `web/static/shortcut-hints.js`（`shCtxEndpoint`）；将 Log Reader 样式从 `playground.css` 迁出至 `web/static/style-editor.css`。
+- **Phase 3 Log Reader 前端缺陷修复与交互升级**：
+  - `web/static/utility/editor/editor-logs.js`、`info_common.js`、`i18n.js`：拆为三路独立 `AbortController`、新增 `logsLoadingIndex` 并发锁与增量分页追加（不清空已有行）、`logsSearchTimer` 挂起清理；修正截断信封 `shown = total - truncatedBytes`（优先 `keptBytes`）；修复 `logsFormatTs` `Invalid Date`、Attempt `respStatus===0 && !error` 误判与纯 DOM 构造、清空 Trace 后残留状态重置、中文 `logProvenance`/`logSource` 重名；补齐首次自动选最新日期、Refresh 按钮、日期文件大小、行内 HTTP 状态码、键盘 `↑`/`↓` 切换、折叠/Copy、思考/正文 token 与截断警告条。
+- **Phase 4 全站原生下拉菜单样式统一**：
+  - `web/static/app.js` 与 `style.css` 新增 `syncCustomSelect`/`rebuildCustomSelectOptions`/视口向上展开/`Escape` 关闭与 `.custom-select-compact`/`.custom-select-align-right` 紧凑变体，并修正 `.recent-requests-card .card-title` 防裁切；全站 17 处原生 `<select>`（`editor-logs.js`、`monitor_recent.js`、`settings_modal.js`、`jethub.js`、`local-engine.js`、`editor_textreview_step1.js`、`editor-v2-diff.js`、`editor-v2-extras.js`、`story-m2.js`、`story-rolechat.js`、`gallery-review.js`、`pg-image-inspire.js`、`pg-setup.js`）全部统一迁移至 `renderCustomSelectHtml`。
+- **Phase 5 回归验证与审核闭环整改（P0-1 / P1-1..P1-3 / P2-1..P2-5）**：
+  - 扩充 `internal/api/trace/redact_dedup_test.go`、`internal/proxy/request_log_sweep_test.go`、`internal/api/settings/trace_redact_test.go`（补 `Handler.TraceRetention()` 热更新闭环断言）、`internal/harness/observability_test.go` 与 `web/monitor-trace-audit.test.js`（13 项全绿）；
+  - 整改 P0-1：删除 `web/static/download.js` 末尾重复声明的 `toggleCustomSelect`/`selectCustomOption`/`closeAllCustomSelects` 及重复 `click` 监听，消除后加载脚本静默覆写 `app.js` 全局实现的问题，并在 `monitor-trace-audit.test.js` 新增全局符号唯一定义守卫；
+  - 整改 P1-1：`app.js` 新增 `selectCustomOptionEl(this)` 从 `data-value` 与节点文本安全读值，消除含 `"` 选项截断 `onclick` 属性；
+  - 整改 P1-2：`settings_trace.js::doClearTraces()` 重置 `cleanupEditorLogs()`，`editor-logs.js::logsRestoreView` 切回静默刷新并清除过期选中详情；
+  - 整改 P1-3：`app.js::toggleCustomSelect` 结合最近 `overflow: hidden/auto/scroll/clip` 裁剪祖先边界计算上下空间，避免贴顶下拉被向上裁切；
+  - 整改 P2-1/P2-2/P2-4/P2-5：`editor-logs.js` 补齐 3 处异步竞态防线；收紧原生 `<select>` 静态守卫（覆盖 `.js`+`.html` 与紧邻降级分支校验）；`recordNoKeyFailure` 改强类型签名；同步 `PROJECT_MAP.md`、`docs/proxy-architecture.md`、`docs/playground-architecture.md` 正文条目。
+
 ## 2026-12-28 — Gallery Image Viewer 稳定性与交互体验全链路修复（GI-01..GI-16）
 
 - **Phase 1 后端稳态、O(1) ZIP 索引、服务端缩略图与缓存强化**：

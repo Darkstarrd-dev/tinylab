@@ -245,4 +245,57 @@ func TestHarnessObservability_ToolsResourcesAndRedlines(t *testing.T) {
 	}
 }
 
+func TestTraceCache_GetFromDisk_RestoresKeyAndUpstreamURL(t *testing.T) {
+	env := newTestEnv(t, testEnvOpts{WithRealProxy: true})
+	tracesDir := t.TempDir()
+	env.Real.SetRequestLogDir(tracesDir)
+	env.Real.SetLogRequestsProvider(func() bool { return true })
+
+	// 模拟真实 request_log.go 落盘格式（request 行含 upstreamURLBase，attempt 行含 key 与 upstreamURL）
+	reqDir := filepath.Join(tracesDir, "req")
+	if err := os.MkdirAll(reqDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reqLines := strings.Join([]string{
+		`{"type":"request","ts":"2026-12-28T10:00:00Z","reqID":"tr-disk-fields","providerId":"prov-a","provider":"Alpha","model":"gpt-4o","upstreamURLBase":"https://api.example.com/v1/chat/completions","reqBody":{"hello":"world"}}`,
+		`{"type":"attempt","ts":"2026-12-28T10:00:01Z","reqID":"tr-disk-fields","n":1,"providerId":"prov-a","provider":"Alpha","model":"gpt-4o","key":"key-a1","keyName":"KeyA1","upstreamURL":"https://api.example.com/v1/chat/completions","status":"success","respStatus":200,"latencyMs":88}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(reqDir, "tr-disk-fields.jsonl"), []byte(reqLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, rawLines, ok := env.Svc.Traces().GetFromDisk("tr-disk-fields")
+	if !ok {
+		t.Fatal("GetFromDisk returned ok=false")
+	}
+	if len(rawLines) != 2 {
+		t.Fatalf("rawLines len = %d, want 2", len(rawLines))
+	}
+	if rec.KeyID != "key-a1" {
+		t.Fatalf("rec.KeyID = %q, want key-a1", rec.KeyID)
+	}
+	if rec.UpstreamURL != "https://api.example.com/v1/chat/completions" {
+		t.Fatalf("rec.UpstreamURL = %q, want upstream URL", rec.UpstreamURL)
+	}
+	if len(rec.Attempts) != 1 || rec.Attempts[0].KeyID != "key-a1" || rec.Attempts[0].UpstreamURL == "" {
+		t.Fatalf("attempt fields not restored: %+v", rec.Attempts)
+	}
+
+	// 同时核对 uiPageSpecs 中 logReader 已从 utility 迁至 endpoint
+	var foundEndpointLR, foundUtilityLR bool
+	for _, p := range uiPageSpecs {
+		for _, sp := range p.SubPages {
+			if p.ID == "endpoint" && sp == "logReader" {
+				foundEndpointLR = true
+			}
+			if p.ID == "utility" && sp == "logReader" {
+				foundUtilityLR = true
+			}
+		}
+	}
+	if !foundEndpointLR || foundUtilityLR {
+		t.Fatalf("uiPageSpecs mismatch: endpoint.logReader=%v utility.logReader=%v", foundEndpointLR, foundUtilityLR)
+	}
+}
+
 const envTestKeyAPlaceholder = "placeholder"

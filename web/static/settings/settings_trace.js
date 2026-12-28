@@ -80,12 +80,20 @@ function openTraceModal() {
       <div id="trace-modal-redact-warn" style="margin-top:8px;padding:8px 10px;border-radius:var(--radius-sm);background:rgba(245,158,11,0.12);color:var(--warning,#d97706);font-size:var(--font-badge);display:' + (redact ? 'none' : 'block') + '">' + escapeHtml(t('traceRedactSensitiveWarn')) + '</div>\
     </div>\
     <div style="margin-top:20px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;">\
+      <button type="button" class="btn btn-ghost btn-sm" id="trace-open-log-reader" onclick="openLogReaderFromTraceModal()">' + escapeHtml(t('logReader')) + '</button>\
       <button type="button" class="btn btn-ghost btn-sm" onclick="traceResetDefaults()">' + escapeHtml(t('resetDefaults')) + '</button>\
       <button type="button" class="btn btn-danger btn-sm" onclick="confirmClearTraces()">' + escapeHtml(t('clearTraceData')) + '</button>\
     </div>'
   );
   var saveBtn = document.getElementById('settings-modal-save');
   if (saveBtn) saveBtn.onclick = function() { withLoading(this, function() { return saveTraceModal(); }); };
+}
+
+function openLogReaderFromTraceModal() {
+  closeModalOverlay();
+  if (typeof navigateTo === 'function') {
+    navigateTo('logReader');
+  }
 }
 
 function updateTraceRedactWarning() {
@@ -143,5 +151,7 @@ async function doClearTraces() {
   var res = await apiPost('/traces/clear', {});
   closeModalOverlay();
   if (res && res.error) { toast(res.error, 'error'); return; }
+  // 清空磁盘 Trace 后同步重置 Log Reader 内存缓存，避免同日写入新请求后重进仍显示旧列表
+  if (typeof window.cleanupEditorLogs === 'function') window.cleanupEditorLogs();
   toast(t('clearTraceDone', [(res && res.clearedFiles) || 0]), 'success');
 }

@@ -232,7 +232,7 @@ func (h *Handler) forwardWithRetryWatch(w http.ResponseWriter, r *http.Request, 
 					return forwardRerouted, ""
 				}
 				msg := "local engine not ready: " + err.Error()
-				h.recordNoKeyFailure(reqID, providerID, dispName, upstreamModel, msg, r.Header, sessionKey)
+				h.recordNoKeyFailure(reqID, providerID, dispName, upstreamModel, originalModel, msg, r.Header, bodyBytes, sessionKey)
 				writeProxyError(w, reqID, nil, http.StatusServiceUnavailable, msg)
 				return forwardWritten, reqID
 			}
@@ -398,7 +398,7 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 		// Monitor/Playground (with its error) instead of leaving only a
 		// bare 502 body. No key was selected, so the entry carries no
 		// key identity; the response still advertises the request ID.
-		at.h.recordNoKeyFailure(at.reqID, at.providerID, at.dispName, at.upstreamModel, "no available keys (all keys exhausted)", r.Header, at.sessionKey)
+		at.h.recordNoKeyFailure(at.reqID, at.providerID, at.dispName, at.upstreamModel, at.originalModel, "no available keys (all keys exhausted)", r.Header, at.bodyBytes, at.sessionKey)
 		return nil, attemptResult{next: outcomeStop, terminal: errNoKeysAvailable}
 	}
 	return sel, attemptResult{next: outcomeRetry}

@@ -1,12 +1,19 @@
 package proxy
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/tinylab/tinylab/internal/console"
+	"github.com/tinylab/tinylab/internal/usage"
 )
 
 // --- helpers for the retention sweep tests ---
@@ -264,5 +271,161 @@ func TestSweepTracesOnce_ReconcilesGhostIndexLines(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "{not json") {
 		t.Errorf("unparsable line not preserved: %q", string(data))
+	}
+}
+
+func TestSweepTracesOnce_DeletesEmptyIndexFile(t *testing.T) {
+	dir := t.TempDir()
+	indexPath := sweepWriteIndex(t, dir, "index-20261228.jsonl", "only-old")
+	sweepWriteReq(t, dir, "only-old", 64)
+	sweepSetMTime(t, filepath.Join(dir, "req", "only-old.jsonl"), time.Now().Add(-5*24*time.Hour))
+	sweepSetMTime(t, indexPath, time.Now())
+
+	h := sweepTestHandler(dir)
+	h.SweepTracesOnce(2, 0)
+
+	if sweepExists(t, indexPath) {
+		t.Fatalf("expected empty index file %s to be deleted instead of leaving 0-byte ghost", indexPath)
+	}
+}
+
+func TestSweepTracesOnce_MissingReqDirStillEnforcesDiskCapAndReconcile(t *testing.T) {
+	dir := t.TempDir()
+	// 故意不创建 req/ 目录，仅放两个大 index 文件（总计 > 1 MiB）
+	bigLine := fmt.Sprintf(`{"type":"index","reqID":"ghost-1","ts":%q,"pad":%q}`+"\n",
+		time.Now().Add(-2*time.Hour).Format(time.RFC3339Nano), strings.Repeat("x", 700*1024))
+	p1 := filepath.Join(dir, "index-20261227.jsonl")
+	p2 := filepath.Join(dir, "index-20261228.jsonl")
+	if err := os.WriteFile(p1, []byte(bigLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p2, []byte(bigLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sweepSetMTime(t, p1, time.Now().Add(-2*time.Hour))
+	sweepSetMTime(t, p2, time.Now().Add(-1*time.Hour))
+
+	h := sweepTestHandler(dir)
+	h.SweepTracesOnce(30, 1)
+
+	// p1 被 MaxDiskMB 驱逐，p2 的唯一幽灵行被 reconcile 清零后删除空文件
+	if sweepExists(t, p1) || sweepExists(t, p2) {
+		t.Fatalf("expected missing req/ dir sweep to enforce disk cap and remove empty index files (p1=%v, p2=%v)",
+			sweepExists(t, p1), sweepExists(t, p2))
+	}
+}
+
+func TestSweepTracesOnce_ConcurrentFlushSafe(t *testing.T) {
+	dir := t.TempDir()
+	h := &Handler{logger: console.New(100)}
+	h.SetRequestLogDir(dir)
+	h.SetLogRequestsProvider(func() bool { return true })
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 40; i++ {
+			id := fmt.Sprintf("conc-%d", i)
+			h.writeRequestLogNoKey(id, "p1", "Prov", "m1", "alias-m1", "error", 10, "err", "no available keys", nil, []byte(`{"hi":1}`), "", "", "")
+			if i%5 == 0 {
+				h.FlushTraces()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			h.SweepTracesOnce(30, 0)
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
+	wg.Wait()
+	h.FlushTraces()
+
+	// 所有并发写入的 req 文件都应完整落盘且无损坏
+	entries, err := os.ReadDir(filepath.Join(dir, "req"))
+	if err != nil {
+		t.Fatalf("read req dir: %v", err)
+	}
+	if len(entries) != 40 {
+		t.Fatalf("expected 40 req files after concurrent write+sweep, got %d", len(entries))
+	}
+}
+
+func TestSetTraceRetention_DynamicUpdate(t *testing.T) {
+	h := &Handler{}
+	if d, m := h.effectiveTraceRetention(5, 200); d != 5 || m != 200 {
+		t.Fatalf("fallback retention = (%d,%d), want (5,200)", d, m)
+	}
+	h.SetTraceRetention(14, 1024)
+	if d, m := h.effectiveTraceRetention(5, 200); d != 14 || m != 1024 {
+		t.Fatalf("updated retention = (%d,%d), want (14,1024)", d, m)
+	}
+	// 非法 <=0 retainDays 自动兜底 2 天防误删
+	h.SetTraceRetention(0, -10)
+	if d, m := h.effectiveTraceRetention(5, 200); d != 2 || m != 0 {
+		t.Fatalf("clamped retention = (%d,%d), want (2,0)", d, m)
+	}
+}
+
+func TestUTF8SafeTruncation_MediaAndCapture(t *testing.T) {
+	// 3 字节中文字符重复超过 tracePayloadMaxBytes，验证截断后仍为合法 UTF-8
+	bigCN := []byte("x" + strings.Repeat("中文测", (tracePayloadMaxBytes/9)+200))
+	outMedia := truncateTracePayload(bigCN)
+	if !utf8.Valid(outMedia) {
+		t.Fatal("truncateTracePayload produced invalid UTF-8 bytes")
+	}
+
+	// captureBody 同样保证多字节中文截断后不产生无效 UTF-8
+	bigCapCN := []byte("x" + strings.Repeat("你好世界", (maxCapturedBodyBytes/12)+100))
+	rawCap := captureBody(bigCapCN)
+	var env struct {
+		Raw            string `json:"raw"`
+		Truncated      bool   `json:"truncated"`
+		KeptBytes      int64  `json:"keptBytes"`
+		TruncatedBytes int64  `json:"truncatedBytes"`
+		TotalBytes     int64  `json:"totalBytes"`
+	}
+	if err := json.Unmarshal(rawCap, &env); err != nil {
+		t.Fatalf("unmarshal captureBody envelope: %v", err)
+	}
+	if !env.Truncated || !utf8.ValidString(env.Raw) || strings.ContainsRune(env.Raw, utf8.RuneError) {
+		t.Fatalf("captureBody produced corrupted UTF-8 raw payload (truncated=%v)", env.Truncated)
+	}
+	if env.KeptBytes != int64(len(env.Raw)) || env.KeptBytes+env.TruncatedBytes != env.TotalBytes {
+		t.Fatalf("envelope accounting mismatch: kept=%d dropped=%d total=%d", env.KeptBytes, env.TruncatedBytes, env.TotalBytes)
+	}
+}
+
+func TestRecordNoKeyFailure_PreservesOriginalModelAndReqBody(t *testing.T) {
+	dir := t.TempDir()
+	rb := usage.New(50)
+	h := New(nil, nil, nil, rb, usage.NewQuotaTracker(), console.New(100), 0)
+	h.SetRequestLogDir(dir)
+	h.SetLogRequestsProvider(func() bool { return true })
+
+	hdr := http.Header{"Content-Type": []string{"application/json"}}
+	reqBody := []byte(`{"model":"my-alias","messages":[{"role":"user","content":"hello"}]}`)
+	h.recordNoKeyFailure("req-nk-body", "prov-1", "ProvOne", "gpt-4o", "my-alias", "no available keys", hdr, reqBody, "sess-nk")
+	h.FlushTraces()
+
+	got, ok := rb.ByID("req-nk-body")
+	if !ok {
+		t.Fatal("usage ring missing req-nk-body")
+	}
+	if got.OriginalModel != "my-alias" {
+		t.Fatalf("OriginalModel = %q, want my-alias", got.OriginalModel)
+	}
+	if !strings.Contains(string(got.ReqPayload), "hello") {
+		t.Fatalf("ReqPayload missing request body: %s", string(got.ReqPayload))
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "req", "req-nk-body.jsonl"))
+	if err != nil {
+		t.Fatalf("read disk req file: %v", err)
+	}
+	if !strings.Contains(string(raw), `"originalModel":"my-alias"`) || !strings.Contains(string(raw), `"hello"`) {
+		t.Fatalf("disk trace missing originalModel or reqBody: %s", string(raw))
 	}
 }

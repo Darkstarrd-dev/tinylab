@@ -139,8 +139,8 @@ func TestRecordNoKeyFailure(t *testing.T) {
 
 	srcHeaders := http.Header{}
 	srcHeaders.Set("X-TinyLab-Source", "playground")
-	h.recordNoKeyFailure("req-nokey-1", "test-provider", "Test", "gpt-4", "no available keys (all keys exhausted)",
-		srcHeaders, "sess-1")
+	h.recordNoKeyFailure("req-nokey-1", "test-provider", "Test", "gpt-4", "gpt-4", "no available keys (all keys exhausted)",
+		srcHeaders, nil, "sess-1")
 
 	got, ok := pgBuf.ByID("req-nokey-1")
 	if !ok {

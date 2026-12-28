@@ -1301,6 +1301,77 @@ textarea.input,
 .modal .custom-select-menu {
   width: 100%;
   min-width: 100%;
+  left: 0;
+  right: auto;
+  max-height: min(46vh, 280px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* Compact Custom Select Variant (toolbars, filter bars, pagers) */
+.custom-select-wrapper.custom-select-compact {
+  position: relative;
+  display: inline-flex;
+  height: 28px;
+}
+
+.custom-select-wrapper.custom-select-compact.open {
+  z-index: 1200;
+}
+
+.custom-select-wrapper.custom-select-compact .custom-select-trigger {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 24px 0 8px;
+  font-size: var(--font-badge);
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+  justify-content: flex-start;
+  text-align: left;
+  background: var(--input-bg);
+  border: 1px solid var(--glass-border);
+  box-sizing: border-box;
+}
+
+.custom-select-wrapper.custom-select-compact .custom-select-trigger span {
+  margin: 0;
+  text-align: left;
+}
+
+.custom-select-wrapper.custom-select-compact .custom-select-trigger svg {
+  right: 7px;
+  width: 9px;
+  height: 9px;
+}
+
+.custom-select-wrapper.custom-select-compact .custom-select-menu {
+  left: 0;
+  right: auto;
+  min-width: 100%;
+  z-index: 1200;
+  max-height: 260px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.custom-select-wrapper.custom-select-compact .custom-select-option-link {
+  padding: 5px 10px;
+  font-size: var(--font-badge);
+}
+
+.custom-select-wrapper.custom-select-align-right .custom-select-menu {
+  left: auto;
+  right: 0;
+}
+
+.custom-select-wrapper.custom-select-upward .custom-select-menu {
+  top: auto;
+  bottom: calc(100% + 4px);
+  transform: translateY(12px);
+}
+
+.custom-select-wrapper.custom-select-upward.open .custom-select-menu {
+  transform: translateY(0);
 }
 
 /* Provider & Modal Form Layout Grid & Spacing Utilities */

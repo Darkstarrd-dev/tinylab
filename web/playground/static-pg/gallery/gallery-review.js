@@ -93,17 +93,21 @@ function renderConfigPanel(rs) {
   var html = '';
 
   // 1. 预设选择
+  var presetOpts = [{ value: '', label: T('galleryReviewSelectPreset') }];
+  for (var pi = 0; pi < rs.availablePresets.length; pi++) {
+    presetOpts.push({ value: rs.availablePresets[pi].id, label: rs.availablePresets[pi].name });
+  }
+  var presetSelectHtml = (typeof renderCustomSelectHtml === 'function')
+    ? renderCustomSelectHtml('gallery-review-preset-select-wrap', 'gallery-review-preset-select', presetOpts, rs.selectedPresetId || '', '', 'flex:1;min-width:0', '', 'custom-select-compact')
+    : '<select id="gallery-review-preset-select" class="gallery-review-select" style="flex:1">' +
+        presetOpts.map(function(o) {
+          return '<option value="' + escapeHtml(o.value) + '"' + (o.value === (rs.selectedPresetId || '') ? ' selected' : '') + '>' + escapeHtml(o.label) + '</option>';
+        }).join('') +
+      '</select>';
   html += '<div class="gallery-review-field">' +
     '<label class="gallery-review-label">' + T('galleryReviewPreset') + '</label>' +
-    '<div style="display:flex;gap:4px">' +
-    '<select id="gallery-review-preset-select" class="gallery-review-select" style="flex:1">' +
-    '<option value="">' + T('galleryReviewSelectPreset') + '</option>';
-  for (var pi = 0; pi < rs.availablePresets.length; pi++) {
-    var p = rs.availablePresets[pi];
-    var sel = p.id === rs.selectedPresetId ? ' selected' : '';
-    html += '<option value="' + escapeHtml(p.id) + '"' + sel + '>' + escapeHtml(p.name) + '</option>';
-  }
-  html += '</select>' +
+    '<div style="display:flex;gap:4px;align-items:center">' +
+    presetSelectHtml +
     '<button class="gallery-review-model-btn" id="gallery-review-delete-preset-btn" style="flex:0 0 auto" data-tooltip="' + T('galleryReviewDeletePreset') + '">✕</button>' +
     '</div></div>';
 
@@ -144,13 +148,20 @@ function renderConfigPanel(rs) {
     '</button></div>';
 
   // 7. 策略 / 并发 / head-tail 参数
+  var strategyOpts = [
+    { value: 'all', label: T('galleryReviewStrategyAll') },
+    { value: 'head-tail', label: T('galleryReviewStrategyHeadTail') }
+  ];
+  var strategySelectHtml = (typeof renderCustomSelectHtml === 'function')
+    ? renderCustomSelectHtml('gallery-review-strategy-wrap', 'gallery-review-strategy', strategyOpts, rs.strategy || 'all', '', 'width:100%', '', 'custom-select-compact')
+    : '<select id="gallery-review-strategy" class="gallery-review-select">' +
+        '<option value="all"' + (rs.strategy === 'all' ? ' selected' : '') + '>' + T('galleryReviewStrategyAll') + '</option>' +
+        '<option value="head-tail"' + (rs.strategy === 'head-tail' ? ' selected' : '') + '>' + T('galleryReviewStrategyHeadTail') + '</option>' +
+      '</select>';
   html += '<div class="gallery-review-field">' +
     '<div class="gallery-review-row">' +
     '<div><label class="gallery-review-label">' + t('strategy') + '</label>' +
-    '<select id="gallery-review-strategy" class="gallery-review-select">' +
-    '<option value="all"' + (rs.strategy === 'all' ? ' selected' : '') + '>' + T('galleryReviewStrategyAll') + '</option>' +
-    '<option value="head-tail"' + (rs.strategy === 'head-tail' ? ' selected' : '') + '>' + T('galleryReviewStrategyHeadTail') + '</option>' +
-    '</select></div>' +
+    strategySelectHtml + '</div>' +
     '<div><label class="gallery-review-label">' + T('galleryReviewConcurrency') + '</label>' +
     '<input type="number" id="gallery-review-concurrency" class="gallery-review-input" value="' + rs.concurrency + '" min="1" max="10">' +
     '</div></div>' +

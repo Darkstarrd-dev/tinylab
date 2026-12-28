@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/fsutil"
@@ -315,32 +314,70 @@ func credentialFromHeaders(headers http.Header) string {
 	return ""
 }
 
-// attemptCounter tracks the number of recordUsage calls per reqID.
-// Used to number attempt lines and compute the attempts count in the index line.
-// Entries are removed by SweepTraces when the corresponding req file is
-// deleted, so the map does not grow unbounded across requests.
-var attemptCounter sync.Map // string (reqID) -> int
+// attemptCounterEntry 记录单个 reqID 的尝试计数与最近更新时间。
+type attemptCounterEntry struct {
+	count     int
+	updatedAt time.Time
+}
+
+const maxAttemptCounterEntries = 10000
 
 func (h *Handler) incAttemptCount(reqID string) int {
-	v, _ := attemptCounter.LoadOrStore(reqID, 0)
-	count := v.(int) + 1
-	attemptCounter.Store(reqID, count)
-	return count
+	h.attemptMu.Lock()
+	defer h.attemptMu.Unlock()
+	if h.attemptCounts == nil {
+		h.attemptCounts = make(map[string]*attemptCounterEntry)
+	}
+	now := time.Now()
+	if entry, ok := h.attemptCounts[reqID]; ok {
+		entry.count++
+		entry.updatedAt = now
+		return entry.count
+	}
+	// 容量护栏：超过上限时淘汰最旧的一半条目，防止高 retainDays 或关闭 trace 后内存泄漏。
+	if len(h.attemptCounts) >= maxAttemptCounterEntries {
+		h.evictStaleAttemptCountersLocked()
+	}
+	h.attemptCounts[reqID] = &attemptCounterEntry{count: 1, updatedAt: now}
+	return 1
+}
+
+func (h *Handler) evictStaleAttemptCountersLocked() {
+	type kv struct {
+		key string
+		ts  time.Time
+	}
+	items := make([]kv, 0, len(h.attemptCounts))
+	for k, v := range h.attemptCounts {
+		items = append(items, kv{key: k, ts: v.updatedAt})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].ts.Before(items[j].ts)
+	})
+	dropN := len(items) / 2
+	if dropN < 1 {
+		dropN = 1
+	}
+	for i := 0; i < dropN; i++ {
+		delete(h.attemptCounts, items[i].key)
+	}
 }
 
 func (h *Handler) clearAttemptCount(reqID string) {
-	if reqID != "" {
-		attemptCounter.Delete(reqID)
+	if reqID == "" {
+		return
 	}
+	h.attemptMu.Lock()
+	delete(h.attemptCounts, reqID)
+	h.attemptMu.Unlock()
 }
 
 // ClearAttemptCounters drops all tracked per-reqID attempt counters (called by
 // POST /api/traces/clear after flushing pending buffered lines).
 func (h *Handler) ClearAttemptCounters() {
-	attemptCounter.Range(func(k, _ any) bool {
-		attemptCounter.Delete(k)
-		return true
-	})
+	h.attemptMu.Lock()
+	clear(h.attemptCounts)
+	h.attemptMu.Unlock()
 }
 
 // TraceMgmtCall records a lightweight trace entry for a management probe
@@ -488,13 +525,20 @@ func (h *Handler) TraceMgmtCall(label, provenance, source, model, provider, upst
 // req/<reqID>.jsonl detail file is evicted, the matching lines are also
 // removed from every index-*.jsonl file. It runs once immediately, then
 // every hour until ctx is cancelled.
+//
+// 每次执行都会动态读取最新 TracesDir 与 SetTraceRetention 注入的策略，
+// 以便运行时修改 LogDir / RetainDays / MaxDiskMB 立即在后续清扫中生效。
 func (h *Handler) SweepTraces(ctx context.Context, retainDays, maxDiskMB int) {
-	if h.TracesDir() == "" {
-		return
+	runOnce := func() {
+		if h.TracesDir() == "" {
+			return
+		}
+		days, maxMB := h.effectiveTraceRetention(retainDays, maxDiskMB)
+		h.SweepTracesOnce(days, maxMB)
 	}
 
 	// Run once immediately.
-	h.SweepTracesOnce(retainDays, maxDiskMB)
+	runOnce()
 
 	ticker := time.NewTicker(time.Hour)
 	defer ticker.Stop()
@@ -504,7 +548,7 @@ func (h *Handler) SweepTraces(ctx context.Context, retainDays, maxDiskMB int) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			h.SweepTracesOnce(retainDays, maxDiskMB)
+			runOnce()
 		}
 	}
 }
@@ -516,7 +560,24 @@ func (h *Handler) SweepTraces(ctx context.Context, retainDays, maxDiskMB int) {
 // advertising requests whose detail file is gone, so the Log Reader lists
 // ghost rows whose detail view 404s.
 func (h *Handler) SweepTracesOnce(retainDays, maxDiskMB int) {
+	if retainDays <= 0 {
+		retainDays = 2
+	}
+	if maxDiskMB < 0 {
+		maxDiskMB = 0
+	}
+	// 通过 WithExclusiveTraceIO 先刷空待落盘队列并持 ioMu，防止 Windows 上
+	// purgeIndexLines 原子替换 index-*.jsonl 时与后台 flush 发生文件句柄冲突。
+	h.WithExclusiveTraceIO(func() {
+		h.sweepTracesOnceLocked(retainDays, maxDiskMB)
+	})
+}
+
+func (h *Handler) sweepTracesOnceLocked(retainDays, maxDiskMB int) {
 	tracesDir := h.TracesDir()
+	if tracesDir == "" {
+		return
+	}
 	now := time.Now()
 	cutoff := now.Add(-time.Duration(retainDays) * 24 * time.Hour)
 
@@ -554,78 +615,87 @@ func (h *Handler) SweepTracesOnce(retainDays, maxDiskMB int) {
 			continue
 		}
 		fe := fileEntry{path: filepath.Join(tracesDir, name), modTime: info.ModTime(), size: info.Size()}
-		allFiles = append(allFiles, fe)
-		totalSize += info.Size()
 		if info.ModTime().Before(cutoff) {
-			_ = os.Remove(fe.path)
-		}
-	}
-
-	// Collect request files.
-	reqDir := filepath.Join(tracesDir, "req")
-	reqEntries, err := os.ReadDir(reqDir)
-	if err != nil {
-		return
-	}
-	for _, e := range reqEntries {
-		if e.IsDir() {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		fe := fileEntry{
-			path:    filepath.Join(reqDir, e.Name()),
-			modTime: info.ModTime(),
-			size:    info.Size(),
-			reqID:   strings.TrimSuffix(e.Name(), ".jsonl"),
+			if err := os.Remove(fe.path); err == nil || os.IsNotExist(err) {
+				// 已删除的过期索引文件不再计入后续磁盘配额统计
+				continue
+			} else if h.logger != nil {
+				h.logger.Warn("trace sweep: failed to remove expired index %s: %v", fe.path, err)
+			}
 		}
 		allFiles = append(allFiles, fe)
 		totalSize += info.Size()
 	}
 
-	// Delete old request files (by modtime), dropping their attempt counters.
-	for _, fe := range allFiles {
-		if fe.reqID != "" && fe.modTime.Before(cutoff) {
-			_ = os.Remove(fe.path)
-			attemptCounter.Delete(fe.reqID)
-			deletedReqIDs[fe.reqID] = struct{}{}
+	// Collect request files. 若 req/ 目录尚不存在（例如仅残留顶层 index 文件），
+	// 不应提前 return，继续执行 MaxDiskMB 检查与 purgeIndexLines 清理幽灵索引。
+	reqDir := filepath.Join(tracesDir, "req")
+	if reqEntries, err := os.ReadDir(reqDir); err == nil {
+		for _, e := range reqEntries {
+			if e.IsDir() {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			fe := fileEntry{
+				path:    filepath.Join(reqDir, e.Name()),
+				modTime: info.ModTime(),
+				size:    info.Size(),
+				reqID:   strings.TrimSuffix(e.Name(), ".jsonl"),
+			}
+			if fe.modTime.Before(cutoff) {
+				if err := os.Remove(fe.path); err == nil || os.IsNotExist(err) {
+					h.clearAttemptCount(fe.reqID)
+					deletedReqIDs[fe.reqID] = struct{}{}
+					continue
+				} else if h.logger != nil {
+					h.logger.Warn("trace sweep: failed to remove expired req %s: %v", fe.path, err)
+				}
+			}
+			allFiles = append(allFiles, fe)
+			totalSize += info.Size()
 		}
+	} else if !os.IsNotExist(err) {
+		if h.logger != nil {
+			h.logger.Warn("trace sweep: failed to read req dir %s: %v", reqDir, err)
+		}
+		return
 	}
 
 	// Enforce MaxDiskMB across req AND index files: delete the oldest files
 	// until the total traces/ size is under the cap.
 	if maxDiskMB > 0 && totalSize > int64(maxDiskMB)*1024*1024 {
-		var remaining []fileEntry
-		var remainingSize int64
-		for _, fe := range allFiles {
-			if _, err := os.Stat(fe.path); err != nil {
-				continue // already removed by age-based deletion
-			}
-			remainingSize += fe.size
-			remaining = append(remaining, fe)
-		}
+		remaining := make([]fileEntry, len(allFiles))
+		copy(remaining, allFiles)
+		remainingSize := totalSize
 
 		// Sort by modtime (oldest first).
 		sort.Slice(remaining, func(i, j int) bool {
 			return remaining[i].modTime.Before(remaining[j].modTime)
 		})
 
+		capBytes := int64(maxDiskMB) * 1024 * 1024
 		for _, fe := range remaining {
-			if remainingSize <= int64(maxDiskMB)*1024*1024 {
+			if remainingSize <= capBytes {
 				break
 			}
-			_ = os.Remove(fe.path)
+			if err := os.Remove(fe.path); err != nil && !os.IsNotExist(err) {
+				if h.logger != nil {
+					h.logger.Warn("trace sweep: failed to remove %s for disk cap: %v", fe.path, err)
+				}
+				continue
+			}
 			remainingSize -= fe.size
 			if fe.reqID != "" {
-				attemptCounter.Delete(fe.reqID)
+				h.clearAttemptCount(fe.reqID)
 				deletedReqIDs[fe.reqID] = struct{}{}
 			}
 		}
 	}
 
-	purgeIndexLines(tracesDir, deletedReqIDs)
+	h.purgeIndexLines(tracesDir, deletedReqIDs)
 }
 
 // purgeIndexLines rewrites every tracesDir/index-*.jsonl file that contains a
@@ -636,12 +706,9 @@ func (h *Handler) SweepTracesOnce(retainDays, maxDiskMB int) {
 // here (rather than reusing the sweep's earlier listing) because index files
 // may have been deleted in between.
 //
-// Files with no matching line are left untouched. A rewritten file gets a
-// fresh mtime: that is intentional. The file now reflects the surviving req
-// files, and the next disk-cap pass orders candidates by mtime, so a fresh
-// mtime keeps a still-useful index from being evicted ahead of the detail
-// files it describes.
-func purgeIndexLines(tracesDir string, deletedReqIDs map[string]struct{}) {
+// Files with no matching line are left untouched. 若过滤后文件变空，直接删除
+// 该 index-*.jsonl 避免残留 0 条空日期项。
+func (h *Handler) purgeIndexLines(tracesDir string, deletedReqIDs map[string]struct{}) {
 	entries, err := os.ReadDir(tracesDir)
 	if err != nil {
 		return
@@ -657,10 +724,24 @@ func purgeIndexLines(tracesDir string, deletedReqIDs map[string]struct{}) {
 		}
 		path := filepath.Join(tracesDir, name)
 		kept, changed, err := filterIndexFile(path, reqDir, deletedReqIDs)
-		if err != nil || !changed {
+		if err != nil {
+			if h.logger != nil {
+				h.logger.Warn("trace sweep: failed to filter index %s: %v", path, err)
+			}
 			continue
 		}
-		_ = fsutil.AtomicWrite(path, kept, 0o644)
+		if !changed {
+			continue
+		}
+		if len(bytes.TrimSpace(kept)) == 0 {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) && h.logger != nil {
+				h.logger.Warn("trace sweep: failed to remove empty index %s: %v", path, err)
+			}
+			continue
+		}
+		if err := fsutil.AtomicWrite(path, kept, 0o644); err != nil && h.logger != nil {
+			h.logger.Warn("trace sweep: failed to rewrite index %s: %v", path, err)
+		}
 	}
 }
 

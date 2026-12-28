@@ -1320,12 +1320,18 @@ function __jethubApiKeyModal(providerId) {
 
   var extraFields = '';
   if (isModelscope) {
+    var msRegionOpts = [
+      { value: 'cn', label: t('freeHubModelscopeRegionCN') },
+      { value: 'intl', label: t('freeHubModelscopeRegionIntl') }
+    ];
     extraFields +=
       '<label class="free-hub-hint" style="display:block;margin-top:8px">' + escapeHtml(t('freeHubModelscopeRegionLabel')) + '</label>' +
-      '<select class="input" id="free-hub-apikey-region" style="width:100%;margin-top:4px">' +
-        '<option value="cn">' + escapeHtml(t('freeHubModelscopeRegionCN')) + '</option>' +
-        '<option value="intl">' + escapeHtml(t('freeHubModelscopeRegionIntl')) + '</option>' +
-      '</select>';
+      (typeof renderCustomSelectHtml === 'function'
+        ? renderCustomSelectHtml('free-hub-apikey-region-wrap', 'free-hub-apikey-region', msRegionOpts, 'cn', '', 'width:100%;margin-top:4px')
+        : '<select class="input" id="free-hub-apikey-region" style="width:100%;margin-top:4px">' +
+            '<option value="cn">' + escapeHtml(t('freeHubModelscopeRegionCN')) + '</option>' +
+            '<option value="intl">' + escapeHtml(t('freeHubModelscopeRegionIntl')) + '</option>' +
+          '</select>');
   }
   if (isMonkeycode) {
     extraFields +=

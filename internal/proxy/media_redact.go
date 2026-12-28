@@ -21,6 +21,7 @@ import (
 	"mime"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // tracePayloadMaxBytes 是单个净化后载荷（请求体或响应体）的兜底体积上限。
@@ -427,16 +428,50 @@ func multipartFieldName(headers []byte) string {
 	return "?"
 }
 
+// truncateUTF8Prefix 将字节切片截断至不超过 max 字节，同时保证不腰斩
+// 多字节 UTF-8 字符的中间字节（最多向前退 3 字节）。
+func truncateUTF8Prefix(b []byte, max int) []byte {
+	if max <= 0 {
+		return nil
+	}
+	if len(b) <= max {
+		return b
+	}
+	cut := max
+	for cut > 0 && !utf8.RuneStart(b[cut]) {
+		cut--
+	}
+	return b[:cut]
+}
+
+// trimIncompleteUTF8Tail 裁剪切片尾部可能因按字节截断而残留的不完整 UTF-8
+// 字节序列（例如流式 cappedBodyBuffer 按字节填满时的最后 1–3 字节）。
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	if len(b) == 0 || utf8.Valid(b) {
+		return b
+	}
+	// 从末尾向前最多检查 3 字节，定位最后一个 UTF-8 起始字节。
+	start := len(b) - 1
+	for i := 0; i < 3 && start > 0 && !utf8.RuneStart(b[start]); i++ {
+		start--
+	}
+	if !utf8.FullRune(b[start:]) {
+		return b[:start]
+	}
+	return b
+}
+
 // truncateTracePayload 将净化后的载荷截断到 tracePayloadMaxBytes 以内，
-// 附加定长截断标记（只含 JSON 安全字符）。
+// 附加定长截断标记（只含 JSON 安全字符），保证不截断 UTF-8 多字节字符。
 func truncateTracePayload(body []byte) []byte {
 	if len(body) <= tracePayloadMaxBytes {
 		return body
 	}
 	keep := tracePayloadMaxBytes - 96
-	marker := []byte(fmt.Sprintf("\n...[trace payload truncated: kept %d of %d bytes]", keep, len(body)))
-	out := make([]byte, 0, keep+len(marker))
-	out = append(out, body[:keep]...)
+	head := truncateUTF8Prefix(body, keep)
+	marker := []byte(fmt.Sprintf("\n...[trace payload truncated: kept %d of %d bytes]", len(head), len(body)))
+	out := make([]byte, 0, len(head)+len(marker))
+	out = append(out, head...)
 	out = append(out, marker...)
 	return out
 }

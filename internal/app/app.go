@@ -458,6 +458,7 @@ func (a *App) buildComponents() error {
 	// Start the trace retention sweep goroutine. It runs every hour
 	// and deletes trace files older than RetainDays, enforcing MaxDiskMB.
 	// The goroutine stops when the app shutdown context is cancelled.
+	a.proxyHandler.SetTraceRetention(cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)
 	go a.proxyHandler.SweepTraces(a.shutdownCtx, cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)
 	// Start the background in-flight processing entry sweeper.
 	go a.proxyHandler.StartEntryTrackerSweeper(a.shutdownCtx, time.Minute, 10*time.Minute)

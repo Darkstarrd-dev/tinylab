@@ -2,7 +2,7 @@
 
 > **文档定位：** Playground 前后端实现的 canonical 架构事实基线。
 > **当前导航覆盖（2026-08-08）：** 后续 Utility 重组已将顶层 Download/GIF 收入 Utility；F5 打开 Utility 菜单，F4 直达 Gallery。下方 2026-07-26 导航条目保留为历史叙述，不代表当前入口。
-> **最后核对（2026-12-28，Gallery Image Viewer 稳定性与交互体验全链路修复 GI-01..GI-16 + 审核整改闭环）：** 后端升级 `internal/gallery/`（`ZipIndex` O(1) 索引/`HasEntry`+`.avif`）、`internal/api/gallery/`（`container/list` O(1) LRU + 惰性 `ZipIndex`、新建 `thumb_handler.go` `/api/gallery/thumb` 有界并发缩放与 `image.DecodeConfig` 全格式含 BMP 预检及 256 条/24 MiB 缓存、`zip_handlers.go` 校验 `HasEntry` 后再写 `Cache-Control`/`ETag`/304 与目录 grant `rel` 写回、`fs_handlers.go` 扫盘取消与 50k 上限、`register.go` 按 `scope` 分屏隔离清理与 2s GC 去抖、`exclude_handlers.go` 取消响应）、`internal/archive/zip_adapter.go` + `internal/api/archive/register.go`（`BuildZIPPathIndex` O(1) 定位、存在性校验后写 `Cache-Control`/`ETag`/304、7z/RAR 2 路限流、`.avif` MIME）与 `compress.go`（旁路图片/归档二进制端点）；前端重构 `gallery-state.js`/`gallery-io.js`/`gallery-edit-batch.js`/`gallery-tree.js`/`gallery-fullscreen.js`/`gallery-layout.js`/`gallery-meta.js`/`gallery-exclude.js`/`gallery-review.js`/`gallery.js`（`_imgLoadSeq`+`loadedOnce` 防竞态与同步双触发、消除 `updateInfo` 二次下载、后端图直连与原地覆盖递增 `_cacheBust`、有界 Blob/Meta LRU 与 `clearObjectURLs` 重置 `thumbReady=false`、并发上限 2 且 LIFO 出队与主图让路的可中止缩略图调度器、主图 `onload` 后 ±1 预解码与 `HEAD` 403/404 诊断胶囊、`setActive` 首尾回绕、节点删除全面迁移 `grantId+rel` 及 `_rawNodePredicate` 守卫、O(1) 局部刷新与分屏隔离、按 `slot` 提前拦截非 PNG/非 MP4 元数据与后端 PNG Range 探测、Exclude 关闭零重排、AI Review 跨包归属校验与空队列防崩）；新增 `web/gallery-image.test.js` 与 `cmd/gallery-image-bench`。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
+> **最后核对（2026-12-28，Log Reader 入口迁移、样式独立与全站下拉统一 LR-01/LR-16）：** Log Reader 入口从 Utility 菜单移除（`index.html`/`index-nopg.html`/`app-router.js`），迁至 Settings → Request Tracing 弹窗 `Reset to Defaults` 按钮左侧（`settings_trace.js`），并解除 `requiresPlayground` 依赖；Log Reader 专属 CSS 从 `playground.css` 迁至 `web/static/style-editor.css`；`gallery-review.js`、`pg-image-inspire.js`、`pg-setup.js` 原生 `<select>` 统一迁移至 `renderCustomSelectHtml`。历次核对流水已归档至 `docs/changelog/playground-architecture.md`；本行每次变更**替换**而非追加，过程叙述写入归档文件。
 
 ## 1. 范围与结论
 
@@ -1037,11 +1037,11 @@ Gallery 提供了通过 ffmpeg 子进程对图片/视频进行转码、裁剪、
 - **本地工作区**：`editor_workspace.js` 以 IndexedDB 持久化工作区，不可用时回退 in-memory；Editor 首次启动通过 `replaceDocTree` 以配置 `docDir` 的 `/api/editor/tree` 结果重建节点与目录展开集合，避免 Explorer 显示过期的 saved current/expanded 状态；后续会话内仍支持文件 CRUD、move、restore、current file、expanded metadata。
 - **StackEdit-inspired shell**：`editor_layout.js`/`editor_shell.js` 提供 Explorer、导航/格式控件、单一主 textarea 与 Markdown preview、TOC/status/control toggles、查找/替换；这是本地 shell 合同，不是完整 StackEdit/cledit/PageDown。
 - **本地 commands 与 IO**：`editor_commands.js` 提供编辑、撤销/重做与格式化命令；`editor_shell.js` 提供本地 Markdown import、Markdown/HTML 导出、打印与本地查找/替换；`editor_markdown.js` 负责 Markdown preview、TOC 与 sanitization。当前无 cloud/sync/accounts/comments/PDF/Pandoc，数学公式未在 Editor 中单独启用 KaTeX。
-- **与独立工具的边界**：`editor-logs.js` 是独立 Log Reader Utility tool；`review.js` + `editor_textreview_*` 是独立 Text Review Utility tool，不是 Editor tabs。
+- **与独立工具的边界**：`editor-logs.js` 是独立 Log Reader 视图（已从 Utility 菜单迁至 Settings → Request Tracing 弹窗，不再依赖 Playground 构建）；`review.js` + `editor_textreview_*` 是独立 Text Review Utility tool，不是 Editor tabs。
 - **后端 IO**：见下方 HTTP 接口表（分别负责打开/物理重命名/原子写内容）；标题重命名先完成磁盘改名，再同步本地工作区，Save 不承担改名职责。native picker 若返回 `pathGrantId`，该授权身份优先于同路径可能产生的 `fileId`。
 
 ### 导航
-Editor 通过 Utility 菜单独立提供，默认与 no-Playground 构建均可用；fresh init 只显示 landing，选中工具后 active header label 显示当前工具。Editor/Log Reader/Review 仍是三个独立 Utility tools，不与 Gallery 互换，也不共享 tabs。
+Editor 通过 Utility 菜单独立提供，默认与 no-Playground 构建均可用；fresh init 只显示 landing，选中工具后 active header label 显示当前工具。Editor 与 Review 仍是独立 Utility tools，Log Reader 已迁至 Settings → Request Tracing 弹窗（不再属于 Utility 菜单），不与 Gallery 互换，也不共享 tabs。
 
 ### HTTP 接口
 | `POST /api/editor/open` | 原生文件选择器打开文本文件，返回 `{fileId?,pathGrantId?,name,size,content}`；native picker 的 `pathGrantId` 为权威身份 | 管理 session | 32 MiB |
@@ -1057,7 +1057,7 @@ Editor 通过 Utility 菜单独立提供，默认与 no-Playground 构建均可�
 ### 17.1 当前 Utility Editor/Log Reader/Review 资产与导航（2026-08-08）
 `web/static/utility/editor/`（含 `editor-state.js` 等）全部属于 RootStatic；Editor 在 no-Playground 与 Playground 构建中均可用；Utility 切换通过 `suspendEditor`/`resumeEditor`。
 
-Utility 导航由 `web/static/app.js`/`auth.js` 管理：顶层 Utility 菜单列出 `editor`、`logReader`、`review`、`gif`、`download`、`fileTransfer`；旧 Gallery↔Editor toggle、旧 F6 Editor/TextReview 快捷键以及历史 Clean tab 仍仅作迁移背景。
+Utility 导航由 `web/static/app-router.js`/`auth.js` 管理：顶层 Utility 菜单列出 `editorV2`、`editor`、`review`、`gif`、`download`、`fileTransfer`、`storyMaker`（Log Reader 已迁至 Settings → Request Tracing 弹窗）；旧 Gallery↔Editor toggle、旧 F6 Editor/TextReview 快捷键以及历史 Clean tab 仍仅作迁移背景。
 ## 18. AI Text Review 模块（独立 Utility Review）
 
 当前前端入口是独立 Utility `review` 工具，由 `web/static/utility/editor/review.js` wrapper 调用 `editor_textreview_*` wizard，不属于 File Editor 的 tabs；导航与资产事实见 §17.1。

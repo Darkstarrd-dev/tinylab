@@ -506,6 +506,15 @@
 
   function openAddParticipantModal(container) {
     var isEn = currentLang() === 'en';
+    var cardOpts = characterCards.length === 0
+      ? [{ value: '', label: isEn ? 'No character cards available' : '暂无人物卡片' }]
+      : characterCards.map(function(c) { return { value: c.id, label: c.name }; });
+    var initVal = cardOpts[0].value;
+    var selectHtml = (typeof renderCustomSelectHtml === 'function')
+      ? renderCustomSelectHtml('sm-part-select-card-wrap', 'sm-part-select-card', cardOpts, initVal)
+      : '<select class="select" id="sm-part-select-card">' +
+          cardOpts.map(function(o) { return '<option value="' + escapeHtml(o.value) + '">' + escapeHtml(o.label) + '</option>'; }).join('') +
+        '</select>';
     var overlay = document.createElement('div');
     overlay.className = 'modal-overlay show';
     overlay.innerHTML = '' +
@@ -517,7 +526,7 @@
         '<div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">' +
           '<div class="sm-field">' +
             '<span class="sm-field-label">' + (isEn ? 'Select Setting Card:' : '选择设定卡片：') + '</span>' +
-            '<select class="select" id="sm-part-select-card"></select>' +
+            selectHtml +
           '</div>' +
         '</div>' +
         '<div class="modal-footer" style="display:flex;justify-content:flex-end;gap:10px;">' +
@@ -532,16 +541,6 @@
     overlay.querySelector('#sm-part-modal-cancel').addEventListener('click', close);
 
     var sel = overlay.querySelector('#sm-part-select-card');
-    if (characterCards.length === 0) {
-      sel.innerHTML = '<option value="">' + (isEn ? 'No character cards available' : '暂无人物卡片') + '</option>';
-    } else {
-      var sHtml = '';
-      for (var i = 0; i < characterCards.length; i++) {
-        var c = characterCards[i];
-        sHtml += '<option value="' + escapeHtml(c.id) + '">' + escapeHtml(c.name) + '</option>';
-      }
-      sel.innerHTML = sHtml;
-    }
 
     overlay.querySelector('#sm-part-modal-add').addEventListener('click', function() {
       var cardId = sel.value;

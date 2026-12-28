@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,11 +22,11 @@ func maskBase64Images(data []byte) []byte {
 	if len(data) < 120 {
 		return data
 	}
-	if !bytesContains(data, "base64") && !bytesContains(data, "b64_json") {
+	if !bytes.Contains(data, []byte("base64")) && !bytes.Contains(data, []byte("b64_json")) {
 		return data
 	}
 	data = dataURLImageRegex.ReplaceAllFunc(data, func(m []byte) []byte {
-		idx := bytesIndex(m, ";base64,")
+		idx := bytes.Index(m, []byte(";base64,"))
 		if idx == -1 {
 			return m
 		}
@@ -36,24 +37,6 @@ func maskBase64Images(data []byte) []byte {
 		return []byte(fmt.Sprintf(`"b64_json":"[image omitted: %d bytes]"`, len(m)))
 	})
 	return data
-}
-
-func bytesContains(b []byte, s string) bool {
-	for i := 0; i+len(s) <= len(b); i++ {
-		if string(b[i:i+len(s)]) == s {
-			return true
-		}
-	}
-	return false
-}
-
-func bytesIndex(b []byte, s string) int {
-	for i := 0; i+len(s) <= len(b); i++ {
-		if string(b[i:i+len(s)]) == s {
-			return i
-		}
-	}
-	return -1
 }
 
 // recordUsage records a completed (or errored) request into the usage ring
@@ -175,10 +158,10 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 
 	isPlayground := entry.Source == "playground" || entry.Source == "assistant"
 	if len(reqBody) > 0 {
-		entry.ReqPayload = captureBody(reqBody)
+		entry.ReqPayload = captureBodyPrepared(reqBody, true)
 	}
 	if len(respBody) > 0 {
-		entry.RespPayload = captureBody(respBody)
+		entry.RespPayload = captureBodyPrepared(respBody, true)
 	}
 	if len(respHeaders) > 0 {
 		if redact {
@@ -233,14 +216,29 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 // the same ring entry + request-done broadcast + disk trace + TraceSink shape
 // with no key identity, keeping the request visible in Monitor, Playground,
 // Log Reader, and Harness.
-func (h *Handler) recordNoKeyFailure(id, providerID, providerName, model, errMsg string, reqHeaders http.Header, sessionKey string) {
+func (h *Handler) recordNoKeyFailure(id, providerID, providerName, model, originalModel, errMsg string, reqHeaders http.Header, reqBody []byte, sessionKey string) {
+	if originalModel == "" {
+		originalModel = model
+	}
 	provenance := ""
 	source := ""
+	reqCT := ""
 	if reqHeaders != nil {
 		source = reqHeaders.Get("X-TinyLab-Source")
 		provenance = reqHeaders.Get("X-TinyLab-Provenance")
+		reqCT = reqHeaders.Get("Content-Type")
 	}
 	redact := h.redactSensitive()
+	if redact {
+		errMsg = logredact.MaskString(errMsg, "")
+		provenance = logredact.MaskString(provenance, "")
+		if len(reqBody) > 0 {
+			reqBody = []byte(logredact.MaskString(string(reqBody), ""))
+		}
+	}
+	if len(reqBody) > 0 {
+		reqBody = RedactBodyForTrace(reqBody, reqCT)
+	}
 	var hdrs http.Header
 	if len(reqHeaders) > 0 {
 		if redact {
@@ -250,21 +248,25 @@ func (h *Handler) recordNoKeyFailure(id, providerID, providerName, model, errMsg
 		}
 	}
 	entry := usage.Entry{
-		ID:         id,
-		Timestamp:  time.Now(),
-		Provider:   providerName,
-		ProviderID: providerID,
-		Model:      model,
-		Status:     "error",
-		Error:      errMsg,
-		Decision:   "no available keys",
-		Provenance: provenance,
-		Source:     source,
-		SessionKey: sessionKey,
-		ReqHeaders: hdrs,
+		ID:            id,
+		Timestamp:     time.Now(),
+		Provider:      providerName,
+		ProviderID:    providerID,
+		Model:         model,
+		OriginalModel: originalModel,
+		Status:        "error",
+		Error:         errMsg,
+		Decision:      "no available keys",
+		Provenance:    provenance,
+		Source:        source,
+		SessionKey:    sessionKey,
+		ReqHeaders:    hdrs,
+	}
+	if len(reqBody) > 0 {
+		entry.ReqPayload = captureBodyPrepared(reqBody, true)
 	}
 	if h.logRequests() {
-		h.writeRequestLogNoKey(id, providerID, providerName, model, model, "error", 0, errMsg, entry.Decision, reqHeaders, nil, "", sessionKey, provenance)
+		h.writeRequestLogPrepared(id, providerID, providerName, model, nil, "error", 0, 0, 0, 0, 0, 0, errMsg, reqBody, nil, nil, 0, reqHeaders, "", originalModel, sessionKey, entry.Decision, provenance, true)
 	}
 	if (entry.Source == "playground" || entry.Source == "assistant") && h.pgUsage != nil {
 		h.pgUsage.Add(entry)
@@ -322,12 +324,21 @@ func (h *Handler) parseAndUpdateQuota(sel *rotation.SelectedKey, providerID, mod
 const maxCapturedBodyBytes = 256 << 10
 
 func captureBody(body []byte) json.RawMessage {
-	body = maskBase64Images(body)
+	return captureBodyPrepared(body, false)
+}
+
+// captureBodyPrepared 在 alreadyRedacted=true 时跳过冗余的 base64 正则扫描
+// （调用方已先经过 RedactBodyForTrace），并保证截断不腰斩 UTF-8 字符。
+func captureBodyPrepared(body []byte, alreadyRedacted bool) json.RawMessage {
+	if !alreadyRedacted {
+		body = maskBase64Images(body)
+	}
 	if len(body) > maxCapturedBodyBytes {
 		if isTruncationEnvelope(body) {
 			return append(json.RawMessage(nil), body...)
 		}
-		return json.RawMessage(marshalTruncatedBody(body[:maxCapturedBodyBytes], int64(len(body))))
+		head := truncateUTF8Prefix(body, maxCapturedBodyBytes)
+		return json.RawMessage(marshalTruncatedBody(head, int64(len(body))))
 	}
 	if json.Valid(body) {
 		return append(json.RawMessage(nil), body...)
@@ -359,10 +370,17 @@ func isTruncationEnvelope(body []byte) bool {
 // prefix). The "raw" field keeps the existing non-JSON wrapper shape so the
 // monitor modal renders truncated payloads like any other raw body.
 func marshalTruncatedBody(head []byte, total int64) []byte {
+	head = trimIncompleteUTF8Tail(head)
+	kept := int64(len(head))
+	dropped := total - kept
+	if dropped < 0 {
+		dropped = 0
+	}
 	wrapped, err := json.Marshal(map[string]any{
 		"raw":            string(head),
 		"truncated":      true,
-		"truncatedBytes": total - int64(len(head)),
+		"keptBytes":      kept,
+		"truncatedBytes": dropped,
 		"totalBytes":     total,
 	})
 	if err != nil {

@@ -102,12 +102,25 @@
   }
   function render(model, format, input, result, error, editingPresets, batchDone) {
     var models = helperModels();
-    var opts = models.map(function (m) { return '<option value="' + pgEscapeAttr(m.id) + '"' + (m.id === model ? ' selected' : '') + '>' + pgEscapeHtml(m.id) + '</option>'; }).join('');
+    var modelOpts = models.map(function (m) { return { value: m.id, label: m.id }; });
+    var fmtOpts = [
+      { value: 'natural', label: 'Natural' },
+      { value: 'tag', label: 'Tag' },
+      { value: 'json', label: 'JSON' }
+    ];
     var list = presets();
+    var modelSelectHtml = (typeof renderCustomSelectHtml === 'function')
+      ? renderCustomSelectHtml('pg-inspire-model-wrap', 'pg-inspire-model', modelOpts, model || '', 'pgInspireOnModel(this.value)', 'width:100%', '', 'custom-select-compact')
+      : '<select id="pg-inspire-model" onchange="pgInspireOnModel(this.value)">' +
+          models.map(function (m) { return '<option value="' + pgEscapeAttr(m.id) + '"' + (m.id === model ? ' selected' : '') + '>' + pgEscapeHtml(m.id) + '</option>'; }).join('') +
+        '</select>';
+    var formatSelectHtml = (typeof renderCustomSelectHtml === 'function')
+      ? renderCustomSelectHtml('pg-inspire-format-wrap', 'pg-inspire-format', fmtOpts, format || 'natural', '', 'width:100%', '', 'custom-select-compact')
+      : '<select id="pg-inspire-format"><option value="natural"' + (format === 'natural' ? ' selected' : '') + '>Natural</option><option value="tag"' + (format === 'tag' ? ' selected' : '') + '>Tag</option><option value="json"' + (format === 'json' ? ' selected' : '') + '>JSON</option></select>';
     var out = '<div class="pg-modal-header"><span class="pg-modal-title">' + pgEscapeHtml(pgT('pgInspireTitle')) + '</span><button class="pg-modal-close" onclick="pgCloseModal()">✕</button></div><div class="pg-modal-body pg-inspire-body">';
-    out += '<label>' + pgEscapeHtml(pgT('pgPromptHelperModel')) + '</label><select id="pg-inspire-model" onchange="pgInspireOnModel(this.value)">' + opts + '</select>';
+    out += '<label>' + pgEscapeHtml(pgT('pgPromptHelperModel')) + '</label>' + modelSelectHtml;
     out += '<div class="pg-inspire-row2">';
-    out += '<div class="pg-inspire-col"><label>' + pgEscapeHtml(pgT('pgInspireFormat')) + '</label><select id="pg-inspire-format"><option value="natural"' + (format === 'natural' ? ' selected' : '') + '>Natural</option><option value="tag"' + (format === 'tag' ? ' selected' : '') + '>Tag</option><option value="json"' + (format === 'json' ? ' selected' : '') + '>JSON</option></select></div>';
+    out += '<div class="pg-inspire-col"><label>' + pgEscapeHtml(pgT('pgInspireFormat')) + '</label>' + formatSelectHtml + '</div>';
     out += '<div class="pg-inspire-col pg-inspire-col-batch"><label>' + pgEscapeHtml(pgT('pgInspireBatchCount')) + '</label>' +
       '<div class="number-stepper pg-inspire-batch-stepper" data-tooltip="' + pgEscapeAttr(pgT('pgImageSubmitCountTip')) + '">' +
         '<button type="button" class="stepper-btn stepper-minus" onclick="pgStepImageSubmitCount(-1)" tabindex="-1">-</button>' +

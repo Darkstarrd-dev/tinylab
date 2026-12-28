@@ -210,11 +210,17 @@ function openAssistantModal() {
             '</div>' +
           '</div>' +
           '<div class="form-group"><label class="assistant-field-label" for="settings-assistant-adv-shell">' + escapeHtml(t('assistantAdvShell') || 'Shell') + '</label>' +
-            '<select id="settings-assistant-adv-shell" class="form-input">' +
-              '<option value="auto"' + (sh === 'auto' ? ' selected' : '') + '>auto</option>' +
-              '<option value="powershell"' + (sh === 'powershell' ? ' selected' : '') + '>powershell</option>' +
-              '<option value="bash"' + (sh === 'bash' ? ' selected' : '') + '>bash</option>' +
-            '</select>' +
+            (typeof renderCustomSelectHtml === 'function'
+              ? renderCustomSelectHtml('settings-assistant-adv-shell-wrap', 'settings-assistant-adv-shell', [
+                  { value: 'auto', label: 'auto' },
+                  { value: 'powershell', label: 'powershell' },
+                  { value: 'bash', label: 'bash' }
+                ], sh)
+              : '<select id="settings-assistant-adv-shell" class="form-input">' +
+                  '<option value="auto"' + (sh === 'auto' ? ' selected' : '') + '>auto</option>' +
+                  '<option value="powershell"' + (sh === 'powershell' ? ' selected' : '') + '>powershell</option>' +
+                  '<option value="bash"' + (sh === 'bash' ? ' selected' : '') + '>bash</option>' +
+                '</select>') +
           '</div>' +
           '<div class="form-group"><label class="assistant-field-label" for="settings-assistant-adv-timeout">' + escapeHtml(t('assistantAdvTimeout') || 'Default Timeout (s)') + '</label>' +
             '<input type="number" id="settings-assistant-adv-timeout" class="form-input" min="5" max="600" value="' + escapeHtml(String(adv.defaultTimeoutSec || 120)) + '">' +

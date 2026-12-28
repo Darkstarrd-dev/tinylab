@@ -80,7 +80,6 @@
   var UTILITY_SUBPAGES = makeNullMap([
     'editor',
     'editorV2',
-    'logReader',
     'review',
     'gif',
     'download',
@@ -180,7 +179,10 @@
     doc = doc || (typeof document !== 'undefined' ? document : null);
     var page = (win && typeof win.currentPage === 'string') ? win.currentPage : '';
     var subPage = '';
-    if (hasOwn(UTILITY_SUBPAGES, page)) {
+    if (page === 'logReader') {
+      subPage = 'logReader';
+      page = 'endpoint';
+    } else if (hasOwn(UTILITY_SUBPAGES, page)) {
       subPage = page;
       page = 'utility';
     } else if (page === 'music') {
@@ -267,6 +269,10 @@
         break;
       case 'endpoint':
         if (typeof win.navigateTo !== 'function') return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'navigateTo unavailable' };
+        if (subPage === 'logReader') {
+          win.navigateTo('logReader');
+          break;
+        }
         win.navigateTo('endpoint');
         if (subPage === 'freehub') {
           await delay(100);

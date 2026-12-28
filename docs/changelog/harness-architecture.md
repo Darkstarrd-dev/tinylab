@@ -1,3 +1,8 @@
+## 2026-12-28 — Log Reader 归属对齐与 Trace 磁盘兜底字段还原（LR-01 / LR-07）
+
+- `ui_control.go::uiPageSpecs` 与 `web/static/app-ui-bridge.js` 将 `logReader` 从 `utility` 子页移除，归入 `endpoint.SubPages`（`["overview", "freehub", "logReader"]`），支持 `endpoint/logReader` 导航与当前态上报对齐。
+- `trace_store.go::GetFromDisk` 的 `probe` 新增 `key`（兼容 `keyID`）与 `upstreamURLBase`（兼容 `upstreamURL`），修复磁盘兜底还原 `TraceRecord` / `TraceAttempt` 丢失 `KeyID` 与 `UpstreamURL` 的缺陷；补充 `observability_test.go::TestTraceCache_GetFromDisk_RestoresKeyAndUpstreamURL`。
+
 ## 2026-12-26 — Wave 1：Desktop Pet 模型选择 + Harness UI 控制能力增强（77→81 工具 / 16→17 资源 / 28→32 错误码）
 
 - 新增 `internal/uibridge/bridge.go`（并发安全客户端注册表、`webview` > `browser` 优先级单播、窗口唤醒宽限期、Ack 超时与断线清理）与 `internal/api/uibridge/handler.go`（`/api/ui/events`、`/api/ui/ack`、`/api/ui/state`，拒绝 `Authorization` 头、强校验回环同源与活跃 `clientId`）；桌面端 `host_webview_tray_i18n.go` 将 `uiBridge.SetWakeUI` 接线至 `wakeConsoleWindow`。

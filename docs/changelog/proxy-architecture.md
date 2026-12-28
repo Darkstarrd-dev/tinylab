@@ -1,3 +1,10 @@
+## 2026-12-28 — Trace 全链路稳态修复与读写互斥强化（LR-03..LR-09）
+
+- `trace_writer.go` 新增 `WithExclusiveIO` 与 `Handler.WithExclusiveTraceIO`，将 `SweepTracesOnce`、`purgeIndexLines` 与 `ClearTraces` 与后台刷盘在 `ioMu` 下串行化，修复 Windows 文件锁重命名竞态；过滤清零的 `index-*.jsonl` 直接删除；`req/` 缺失时继续执行 `MaxDiskMB` 与 reconcile。
+- `handler.go`/`request_log.go` 将包级 `attemptCounter` 迁为 `Handler` 实例级有界计数（10000 上限）；新增 `SetTraceRetention`，`SweepTraces` 每次执行动态读取最新 `TracesDir` 与保留策略（对接 `app.go` 与 `settings/register.go::convergeRuntime`），同时在 `PATCH /api/settings` 补充 `retainDays`/`maxDiskMB` 边界校验。
+- `media_redact.go`/`recorder.go`/`forward_retry.go` 新增 `truncateUTF8Prefix`/`trimIncompleteUTF8Tail` 防多字节 UTF-8 截断损坏，`marshalTruncatedBody` 补充 `keptBytes` 语义明确字段，`captureBodyPrepared` 跳过已净化载荷的重复正则扫描，`recordNoKeyFailure` 透传 `originalModel` 与净化后的 `reqBody`。
+- `api/trace/register.go` 放宽 `maxTraceLineBytes` 至 8 MiB、`getDates` 恒返回数组并引入文件元信息缓存与 `scanner.Err()` 告警、`matchIndexFilters` 在脱敏前先对匹配字段脱敏堵死搜索侧信道。
+
 ## 2026-12-25 — Monitor/Trace/Request Info 统一审计修复与本地调试脱敏开关
 
 - `logredact` 补齐 `cookie`/`set-cookie`/`x-csrf-token`/`x-xsrf-token` 整值脱敏（避免含空格的 `Set-Cookie` 泄露首段）；`proxy.Handler` 支持 `redactSensitiveProvider`（关闭仅影响本地内存与磁盘 Trace，媒体净化与 Harness `TraceSink` 恒脱敏）。

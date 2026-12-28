@@ -114,3 +114,80 @@ func TestTraceRedactSensitive_DefaultAndPartialPatch(t *testing.T) {
 		t.Fatal("reloaded config lost redactSensitive=false")
 	}
 }
+
+func TestTraceSettingsValidationAndRetentionSync(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfg := config.DefaultConfig()
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatalf("config.Save: %v", err)
+	}
+
+	reg := registry.New(cfg)
+	logger := console.New(100)
+	sel := rotation.New(reg, &cfg.Rotation)
+	ph := proxy.New(reg, sel, nil, usage.New(20), usage.NewQuotaTracker(), logger, 0)
+	var debugMode, logReqs, quickSlotOnly, redactSensitive atomic.Bool
+	redactSensitive.Store(true)
+
+	deps := &apibase.Deps{
+		Reg:             reg,
+		ConfigPath:      cfgPath,
+		Logger:          logger,
+		Selector:        sel,
+		ProxyHandler:    ph,
+		DebugMode:       &debugMode,
+		LogRequests:     &logReqs,
+		RedactSensitive: &redactSensitive,
+		QuickSlotOnly:   &quickSlotOnly,
+	}
+	h := NewHandler(deps)
+	r := chi.NewRouter()
+	h.Register(r)
+
+	sendPatch := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPatch, "/settings", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 非法下界/上界参数返回 400
+	for _, bad := range []string{
+		`{"trace":{"retainDays":0}}`,
+		`{"trace":{"retainDays":-3}}`,
+		`{"trace":{"retainDays":400}}`,
+		`{"trace":{"maxDiskMB":-1}}`,
+		`{"trace":{"maxDiskMB":10}}`,
+	} {
+		rec := sendPatch(bad)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("PATCH %s = %d, want 400 (body=%s)", bad, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. 合法值（含 maxDiskMB=0 不限制与 maxDiskMB>=50）成功落盘，且实时同步到 ProxyHandler
+	cases := []struct {
+		body     string
+		wantDays int
+		wantMB   int
+	}{
+		{`{"trace":{"retainDays":10,"maxDiskMB":0}}`, 10, 0},
+		{`{"trace":{"retainDays":14,"maxDiskMB":250}}`, 14, 250},
+	}
+	for _, tc := range cases {
+		rec := sendPatch(tc.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PATCH %s = %d, want 200 (body=%s)", tc.body, rec.Code, rec.Body.String())
+		}
+		gotDays, gotMB := ph.TraceRetention()
+		if gotDays != tc.wantDays || gotMB != tc.wantMB {
+			t.Fatalf("after PATCH %s: ph.TraceRetention() = (%d, %d), want (%d, %d)",
+				tc.body, gotDays, gotMB, tc.wantDays, tc.wantMB)
+		}
+	}
+	if reg.Config().Trace.RetainDays != 14 || reg.Config().Trace.MaxDiskMB != 250 {
+		t.Fatalf("unexpected persisted trace settings: %+v", reg.Config().Trace)
+	}
+}

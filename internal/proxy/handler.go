@@ -66,6 +66,14 @@ type Handler struct {
 	// via traceBuf so zero-value Handlers (test harnesses) work too.
 	traceWriter *bufferedTraceWriter
 	traceMu     sync.Mutex
+	// 实例级 per-reqID 尝试计数器（替代原包级 sync.Map），避免跨实例污染与无界增长。
+	attemptMu     sync.Mutex
+	attemptCounts map[string]*attemptCounterEntry
+	// 动态 Trace 保留策略，供后台 SweepTraces 每次清扫读取最新配置（热更新无需重启）。
+	traceRetentionMu  sync.RWMutex
+	traceRetainDays   int
+	traceMaxDiskMB    int
+	traceRetentionSet bool
 	// upstreamTimeoutSec holds the current non-streaming upstream timeout in
 	// seconds. It is atomic because SetUpstreamTimeout (settings PATCH) can
 	// run concurrently with in-flight requests; the pre-built clients' Timeout
@@ -522,6 +530,48 @@ func (h *Handler) traceBuf() *bufferedTraceWriter {
 // data on a clean exit.
 func (h *Handler) FlushTraces() {
 	h.traceBuf().Flush()
+}
+
+// WithExclusiveTraceIO 先排空所有待落盘 trace 行，并在持有 writer ioMu 期间
+// 串行执行 fn（用于清理/重写 trace 文件时与后台刷盘互斥）。
+func (h *Handler) WithExclusiveTraceIO(fn func()) {
+	h.traceBuf().WithExclusiveIO(fn)
+}
+
+// SetTraceRetention 动态更新 Trace 后台清理策略（retainDays 与 maxDiskMB），
+// 供启动装配、PATCH /api/settings 与 POST /api/reload 实时推送。
+func (h *Handler) SetTraceRetention(retainDays, maxDiskMB int) {
+	h.traceRetentionMu.Lock()
+	h.traceRetainDays = retainDays
+	h.traceMaxDiskMB = maxDiskMB
+	h.traceRetentionSet = true
+	h.traceRetentionMu.Unlock()
+}
+
+// TraceRetention 返回当前生效的 Trace 保留策略（只读，供测试与诊断核验热更新）。
+func (h *Handler) TraceRetention() (retainDays, maxDiskMB int) {
+	return h.effectiveTraceRetention(2, 0)
+}
+
+// effectiveTraceRetention 读取最新保留策略；若从未通过 SetTraceRetention 设置
+// 则回退到调用方提供的默认值。retainDays <= 0 时强制兜底为 2 天防误删。
+func (h *Handler) effectiveTraceRetention(fallbackDays, fallbackMB int) (int, int) {
+	h.traceRetentionMu.RLock()
+	set := h.traceRetentionSet
+	days := h.traceRetainDays
+	maxMB := h.traceMaxDiskMB
+	h.traceRetentionMu.RUnlock()
+	if !set {
+		days = fallbackDays
+		maxMB = fallbackMB
+	}
+	if days <= 0 {
+		days = 2
+	}
+	if maxMB < 0 {
+		maxMB = 0
+	}
+	return days, maxMB
 }
 
 // TracesDir returns the directory where two-tier JSONL trace files are

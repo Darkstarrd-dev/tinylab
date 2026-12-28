@@ -1,6 +1,6 @@
 # TinyLab Harness 架构 — AI 友好可用性管理端口（MCP + REST API）
 
-> **最后核对（2026-12-26，Wave 1：Desktop Pet 模型选择 + Harness UI 控制能力增强，81 工具 / 17 资源 / 32 错误码）：** 新增 `internal/uibridge` 并发协调器与 `/api/ui/*` 受保护端点（拒绝 Bearer 头 + 回环同源校验 + SSE 25s 心跳 + 活跃 `clientId` 校验）；Harness 新增 `ui_catalog`/`ui_state`/`ui_navigate`/`ui_modal` 与 `tinylab://ui/catalog`（4 错误码：`UI_NO_CLIENT`/`UI_TARGET_UNAVAILABLE`/`UI_FORBIDDEN_TARGET`/`UI_COMMAND_TIMEOUT`），`harness.readOnly=true` 下放行导航与 `monitor.requestInfo` 只读弹窗、拦截其余编辑弹窗；`settings_update` 中仅改 `pet.model` 归入 `L1_LOW`。历史轮次见 docs/changelog/harness-architecture.md。
+> **最后核对（2026-12-28，Log Reader 归属对齐与 Trace 磁盘兜底字段还原 LR-01/LR-07）：** `ui_control.go::uiPageSpecs` 与前端 `app-ui-bridge.js` 将 `logReader` 从 `utility.SubPages` 迁入 `endpoint.SubPages`（`["overview","freehub","logReader"]`），支持 `endpoint/logReader` 受控直达与状态上报；`trace_store.go::GetFromDisk` 补读磁盘 JSONL 的 `key` 与 `upstreamURLBase` 字段，修复磁盘兜底丢失 `KeyID`/`UpstreamURL` 的缺陷。历史轮次见 docs/changelog/harness-architecture.md。
 
 ## 1. 范围与结论
 
@@ -86,7 +86,7 @@ Harness 是 TinyLab 面向 AI 代理（而非人类用户）的管理端口：�
 
 - 生产面：`recordUsage`/`writeRequestLog` 落盘前统一 `RedactBodyForTrace`（二进制占位/JSON 结构化遍历/正则扫荡/multipart 占位/1 MiB 截断）——红线第 4 条。
 - 内存面：proxy 净化后把 `usage.Entry` 经 `TraceSink` 投递 `TraceCache`（有界环形，记录已在 proxy 侧净化，缓存不再二次净化）；callID 经 `X-TinyLab-Trace-Call` 关联，`WaitCall` 安静窗口提前收口。
-- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`）；导出 structured/raw-jsonl/otlp-lite。 字段映射补齐（黑盒补强第 2 项）：providerId 为空时按 Provider 名称/前缀从 Registry 回查；inputTokens/outputTokens 为 0 而 respPayload 存在 usage（OpenAI prompt_tokens/completion_tokens、Anthropic input_tokens/output_tokens、Google usageMetadata）时自动回填（`extractUsageTokens`，trace_get 与 trace_list 摘要同口径；proxy recorder 已同步直落 `ProviderID`，回查仅兜历史/磁盘记录）。 响应头关联：携带 `X-TinyLab-Trace-Call` 的请求，proxy 响应带 `X-TinyLab-Trace-Id`（= reqID，正常路径与 pinnedFinalize 均设置；CORS expose 已暴露），客户端可免轮询直接关联 trace。
+- 读取面：`trace_get` 内存 0ms 优先（`trace.enabled=false` 亦命中）+ 磁盘兜底（`FlushTraces` + `traces/req/<id>.jsonl`，`GetFromDisk` 兼容读取 `key`/`keyID` 与 `upstreamURL`/`upstreamURLBase` 完整还原 `KeyID` 与 `UpstreamURL`）；导出 structured/raw-jsonl/otlp-lite。 字段映射补齐（黑盒补强第 2 项）：providerId 为空时按 Provider 名称/前缀从 Registry 回查；inputTokens/outputTokens 为 0 而 respPayload 存在 usage（OpenAI prompt_tokens/completion_tokens、Anthropic input_tokens/output_tokens、Google usageMetadata）时自动回填（`extractUsageTokens`，trace_get 与 trace_list 摘要同口径；proxy recorder 已同步直落 `ProviderID`，回查仅兜历史/磁盘记录）。 响应头关联：携带 `X-TinyLab-Trace-Call` 的请求，proxy 响应带 `X-TinyLab-Trace-Id`（= reqID，正常路径与 pinnedFinalize 均设置；CORS expose 已暴露），客户端可免轮询直接关联 trace。
 
 ## 9. MCP Streamable HTTP（`mcp_handler.go`）
 

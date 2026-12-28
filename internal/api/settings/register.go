@@ -372,10 +372,18 @@ func (h *Handler) ApplySettingsPatch(updates SettingsPatch, remoteAddr string, w
 			cfg.Trace.Enabled = *updates.Trace.Enabled
 		}
 		if updates.Trace.RetainDays != nil {
-			cfg.Trace.RetainDays = *updates.Trace.RetainDays
+			v := *updates.Trace.RetainDays
+			if v < 1 || v > 365 {
+				return nil, http.StatusBadRequest, fmt.Errorf("trace.retainDays must be between 1 and 365")
+			}
+			cfg.Trace.RetainDays = v
 		}
 		if updates.Trace.MaxDiskMB != nil {
-			cfg.Trace.MaxDiskMB = *updates.Trace.MaxDiskMB
+			v := *updates.Trace.MaxDiskMB
+			if v < 0 || (v > 0 && v < 50) {
+				return nil, http.StatusBadRequest, fmt.Errorf("trace.maxDiskMB must be 0 (unlimited) or at least 50")
+			}
+			cfg.Trace.MaxDiskMB = v
 		}
 		if updates.Trace.LogDir != nil {
 			cfg.Trace.LogDir = *updates.Trace.LogDir
@@ -791,6 +799,7 @@ func (h *Handler) convergeRuntime(cfg config.Config) {
 	}
 	if h.d.ProxyHandler != nil {
 		h.d.ProxyHandler.SetRequestLogDir(config.ResolveTraceDir(cfg.Trace.LogDir, filepath.Dir(h.d.ConfigPath)))
+		h.d.ProxyHandler.SetTraceRetention(cfg.Trace.RetainDays, cfg.Trace.MaxDiskMB)
 	}
 	if err := validateProxyConfig(cfg.Proxy); err != nil {
 		// The PATCH path validates before saving and the reload path validates

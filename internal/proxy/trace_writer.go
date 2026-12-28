@@ -85,7 +85,11 @@ func (w *bufferedTraceWriter) flush() {
 	// 持 ioMu 串行化磁盘落盘周期，确保同步 Flush() 返回时任何在途定时写盘已全部落盘并关闭文件句柄。
 	w.ioMu.Lock()
 	defer w.ioMu.Unlock()
+	w.flushLocked()
+}
 
+// flushLocked 在已持有 w.ioMu 时排空当前 pending 批次并按文件分组追加落盘。
+func (w *bufferedTraceWriter) flushLocked() {
 	w.mu.Lock()
 	// Take ownership of the queue; late arrivals enqueue after this point and
 	// schedule a fresh timer, so no line is ever stranded without a flusher.
@@ -131,6 +135,26 @@ func (w *bufferedTraceWriter) flush() {
 		// relative to later flushes and the sweep tolerates missing lines
 		// (partial last lines / evicted files are normal states).
 		return
+	}
+}
+
+// WithExclusiveIO 先取消定时刷盘并将已缓冲行全部落盘，再在持续持有 ioMu
+// 期间执行 fn。用于 SweepTracesOnce / ClearTraces 等需要删除或原子重写
+// index-*.jsonl 的操作，避免在 Windows 上与后台 flush 打开句柄冲突导致
+// os.Rename 触发 Access is denied。
+func (w *bufferedTraceWriter) WithExclusiveIO(fn func()) {
+	w.mu.Lock()
+	if w.timer != nil {
+		w.timer.Stop()
+		w.timer = nil
+	}
+	w.mu.Unlock()
+
+	w.ioMu.Lock()
+	defer w.ioMu.Unlock()
+	w.flushLocked()
+	if fn != nil {
+		fn()
 	}
 }
 

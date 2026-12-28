@@ -591,13 +591,21 @@
             '</div>' +
             '<div class="sm-field">' +
               '<span class="sm-field-label">' + escapeHtml(t('storyM2CardTypeLabel')) + '</span>' +
-              '<select class="select" id="sm-card-type">' +
-                '<option value="character"' + (card.type === 'character' ? ' selected' : '') + '>' + escapeHtml(t('storyCardCharacter')) + '</option>' +
-                '<option value="location"' + (card.type === 'location' ? ' selected' : '') + '>' + escapeHtml(t('storyCardLocation')) + '</option>' +
-                '<option value="item"' + (card.type === 'item' ? ' selected' : '') + '>' + escapeHtml(t('storyCardItem')) + '</option>' +
-                '<option value="skill"' + (card.type === 'skill' ? ' selected' : '') + '>' + escapeHtml(t('storyCardSkill')) + '</option>' +
-                '<option value="faction"' + (card.type === 'faction' ? ' selected' : '') + '>' + escapeHtml(t('storyCardFaction')) + '</option>' +
-              '</select>' +
+              (typeof renderCustomSelectHtml === 'function'
+                ? renderCustomSelectHtml('sm-card-type-wrap', 'sm-card-type', [
+                    { value: 'character', label: t('storyCardCharacter') },
+                    { value: 'location', label: t('storyCardLocation') },
+                    { value: 'item', label: t('storyCardItem') },
+                    { value: 'skill', label: t('storyCardSkill') },
+                    { value: 'faction', label: t('storyCardFaction') }
+                  ], card.type || 'character')
+                : '<select class="select" id="sm-card-type">' +
+                    '<option value="character"' + (card.type === 'character' ? ' selected' : '') + '>' + escapeHtml(t('storyCardCharacter')) + '</option>' +
+                    '<option value="location"' + (card.type === 'location' ? ' selected' : '') + '>' + escapeHtml(t('storyCardLocation')) + '</option>' +
+                    '<option value="item"' + (card.type === 'item' ? ' selected' : '') + '>' + escapeHtml(t('storyCardItem')) + '</option>' +
+                    '<option value="skill"' + (card.type === 'skill' ? ' selected' : '') + '>' + escapeHtml(t('storyCardSkill')) + '</option>' +
+                    '<option value="faction"' + (card.type === 'faction' ? ' selected' : '') + '>' + escapeHtml(t('storyCardFaction')) + '</option>' +
+                  '</select>') +
             '</div>' +
           '</div>' +
 
@@ -795,13 +803,21 @@
           '<div class="sm-form-grid">' +
             '<div class="sm-field">' +
               '<span class="sm-field-label">' + escapeHtml(t('storyM2CardTypeLabel')) + '</span>' +
-              '<select class="select" id="sm-batch-type">' +
-                '<option value="character">' + escapeHtml(t('storyCardCharacter')) + '</option>' +
-                '<option value="location">' + escapeHtml(t('storyCardLocation')) + '</option>' +
-                '<option value="item">' + escapeHtml(t('storyCardItem')) + '</option>' +
-                '<option value="skill">' + escapeHtml(t('storyCardSkill')) + '</option>' +
-                '<option value="faction">' + escapeHtml(t('storyCardFaction')) + '</option>' +
-              '</select>' +
+              (typeof renderCustomSelectHtml === 'function'
+                ? renderCustomSelectHtml('sm-batch-type-wrap', 'sm-batch-type', [
+                    { value: 'character', label: t('storyCardCharacter') },
+                    { value: 'location', label: t('storyCardLocation') },
+                    { value: 'item', label: t('storyCardItem') },
+                    { value: 'skill', label: t('storyCardSkill') },
+                    { value: 'faction', label: t('storyCardFaction') }
+                  ], 'character')
+                : '<select class="select" id="sm-batch-type">' +
+                    '<option value="character">' + escapeHtml(t('storyCardCharacter')) + '</option>' +
+                    '<option value="location">' + escapeHtml(t('storyCardLocation')) + '</option>' +
+                    '<option value="item">' + escapeHtml(t('storyCardItem')) + '</option>' +
+                    '<option value="skill">' + escapeHtml(t('storyCardSkill')) + '</option>' +
+                    '<option value="faction">' + escapeHtml(t('storyCardFaction')) + '</option>' +
+                  '</select>') +
             '</div>' +
             '<div class="sm-field">' +
               '<span class="sm-field-label">' + escapeHtml(t('storyM2BatchCountLabel')) + '</span>' +

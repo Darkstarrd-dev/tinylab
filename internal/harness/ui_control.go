@@ -63,14 +63,14 @@ type UIModalRequest struct {
 
 var uiPageSpecs = []UIPageSpec{
 	{ID: "monitor", Label: "Monitor"},
-	{ID: "endpoint", Label: "Settings / Endpoint", SubPages: []string{"overview", "freehub"}},
+	{ID: "endpoint", Label: "Settings / Endpoint", SubPages: []string{"overview", "freehub", "logReader"}},
 	{ID: "providers", Label: "Providers", SubPages: []string{"list", "detail"}, Notes: "detail requires targetId or providerId (non local-engine)"},
 	{ID: "combos", Label: "Combos"},
 	{ID: "playground", Label: "Playground", SubPages: []string{"normal", "search", "image", "autochat"}},
 	{
 		ID:        "utility",
 		Label:     "Utility",
-		SubPages:  []string{"editor", "editorV2", "logReader", "review", "gif", "download", "fileTransfer", "storyMaker"},
+		SubPages:  []string{"editor", "editorV2", "review", "gif", "download", "fileTransfer", "storyMaker"},
 		StoryTabs: []string{"home", "m0", "m2", "m3", "m4", "m5", "batch", "rolechat"},
 	},
 	{ID: "gallery", Label: "Gallery", SubPages: []string{"gallery", "music"}},

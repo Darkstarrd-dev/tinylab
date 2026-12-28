@@ -70,8 +70,13 @@ function formatBodyWithEnvelope(body) {
   if (body == null) return '';
   if (typeof body === 'object') {
     if (body.truncated === true && typeof body.raw === 'string') {
-      var shown = body.truncatedBytes || body.raw.length;
-      var total = body.totalBytes || shown;
+      var total = Number(body.totalBytes) || 0;
+      var shown = typeof body.keptBytes === 'number'
+        ? body.keptBytes
+        : (total > 0 && typeof body.truncatedBytes === 'number' && body.truncatedBytes <= total
+            ? (total - body.truncatedBytes)
+            : body.raw.length);
+      if (!total) total = shown;
       var notice = (typeof t === 'function' ? t('infoTruncatedNotice', [shown, total]) : ('[Truncated: showing ' + shown + ' / ' + total + ' bytes]'));
       var inner = body.raw;
       if (inner.indexOf('data:') === 0 || inner.indexOf('\ndata:') >= 0) {

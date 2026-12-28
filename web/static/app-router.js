@@ -9,7 +9,6 @@
 var UTILITY_TOOLS = [
   { id: 'editor', labelKey: 'logFileEditor' },
   { id: 'editorV2', labelKey: 'utilityEditorV2' },
-  { id: 'logReader', labelKey: 'logReader', requiresPlayground: true },
   { id: 'review', labelKey: 'utilityReview', requiresPlayground: true },
   { id: 'gif', labelKey: 'gifEditor' },
   { id: 'download', labelKey: 'mediaDownload' },
@@ -36,7 +35,6 @@ function utilityHasTool(id) {
   if (!item || (item.requiresPlayground && window.__hasPlayground === false)) return false;
   if (id === 'editorV2') return typeof renderEditorV2 === 'function' || (typeof window.EditorV2 !== 'undefined' && typeof window.EditorV2.renderEditorV2 === 'function');
   if (id === 'editor') return typeof renderEditor === 'function';
-  if (id === 'logReader') return typeof renderLogReader === 'function';
   if (id === 'review') return typeof window.renderReview === 'function';
   if (id === 'gif') return typeof renderGifEditor === 'function';
   if (id === 'download') return typeof renderDownload === 'function';
@@ -170,7 +168,6 @@ function utilityToolLifecycle(id, phase) {
   var hooks = {
     editorV2: { suspend: 'suspendEditorV2' },
     editor: { suspend: 'suspendEditor', resume: 'resumeEditor' },
-    logReader: { suspend: 'suspendEditorLogs' },
     review: { suspend: 'cleanupReview' },
     gif: { suspend: 'suspendGifEditor', resume: 'resumeGifEditor' },
     download: { suspend: 'suspendDownload', resume: 'resumeDownload' },
@@ -261,7 +258,6 @@ function renderUtility(container) {
   if (utilityActiveTool && utilityHasTool(utilityActiveTool)) {
     if (utilityActiveTool === 'editorV2') return (typeof renderEditorV2 === 'function' ? renderEditorV2(container) : window.EditorV2.renderEditorV2(container));
     if (utilityActiveTool === 'editor') return renderEditor(container);
-    if (utilityActiveTool === 'logReader') return renderLogReader(container);
     if (utilityActiveTool === 'review') return renderUtilityReview(container);
     if (utilityActiveTool === 'gif') return renderGifEditor(container);
     if (utilityActiveTool === 'download') return renderDownload(container);
@@ -288,6 +284,9 @@ function navigateTo(page) {
   var preserveUtilityState = previousIsUtilityTool || utilityHasTool(utilityActiveTool);
   var preserveGalleryState = previousIsGalleryTool || galleryHasTool(galleryActiveTool);
   var wasFullscreen = document.body.classList.contains('gallery-fullscreen-active') || (typeof isFullscreen === 'function' && isFullscreen());
+  if (previousPage === 'logReader' && page !== 'logReader') {
+    if (typeof window.suspendEditorLogs === 'function') window.suspendEditorLogs();
+  }
   if (previousUtilityToolId && previousUtilityToolId !== page && (page !== 'utility' || previousUtilityToolId !== utilityActiveTool)) {
     utilityToolLifecycle(previousUtilityToolId, 'suspend');
   }
@@ -321,7 +320,7 @@ function navigateTo(page) {
   if (!isDemoTool(page) && page !== 'demo' && typeof cleanupGameDesigner === 'function') { try{ cleanupGameDesigner(); }catch(e0){} }
   if (!preserveUtilityState) {
     if (page !== 'editorV2' && typeof cleanupEditorV2 === 'function') cleanupEditorV2();
-    if (page !== 'editor' && page !== 'logReader' && page !== 'review' && typeof cleanupEditor === 'function') cleanupEditor();
+    if (page !== 'editor' && page !== 'review' && typeof cleanupEditor === 'function') cleanupEditor();
     if (page !== 'review' && typeof cleanupTextReview === 'function') cleanupTextReview();
     if (page !== 'gif' && typeof cleanupGifEditor === 'function') cleanupGifEditor();
     if (page !== 'fileTransfer' && typeof cleanupFileTransfer === 'function') cleanupFileTransfer();
@@ -337,7 +336,7 @@ function navigateTo(page) {
   // the stale active flag blocks re-entry until a full reload.
   if (typeof closeFreeHub === 'function') closeFreeHub();
   document.querySelectorAll('.nav-item').forEach(function(el) {
-    el.classList.toggle('active', el.dataset.page === page || (UTILITY_TOOLS.some(function(tool) { return tool.id === page; }) && el.dataset.page === 'utility') || (GALLERY_TOOLS.some(function(tool){return tool.id===page;}) && el.dataset.page==='gallery') || (DEMO_TOOLS.some(function(tool){return tool.id===page;}) && el.dataset.page==='demo'));
+    el.classList.toggle('active', el.dataset.page === page || (page === 'logReader' && el.dataset.page === 'endpoint') || (UTILITY_TOOLS.some(function(tool) { return tool.id === page; }) && el.dataset.page === 'utility') || (GALLERY_TOOLS.some(function(tool){return tool.id===page;}) && el.dataset.page==='gallery') || (DEMO_TOOLS.some(function(tool){return tool.id===page;}) && el.dataset.page==='demo'));
   });
   updateGalleryNavLabel();
   var container = document.getElementById('page-content');
@@ -364,7 +363,7 @@ function navigateTo(page) {
       case 'design': return renderDemoWithMenu(container);
       case 'editorV2': utilityActiveTool = 'editorV2'; updateUtilityNavLabel(); return renderUtility(container);
       case 'editor': utilityActiveTool = 'editor'; updateUtilityNavLabel(); return renderUtility(container);
-      case 'logReader': utilityActiveTool = 'logReader'; updateUtilityNavLabel(); return renderUtility(container);
+      case 'logReader': return typeof renderLogReader === 'function' ? renderLogReader(container) : (container.innerHTML = emptyState('Log Reader unavailable'));
       case 'review': utilityActiveTool = 'review'; updateUtilityNavLabel(); return renderUtility(container);
       case 'gif': utilityActiveTool = 'gif'; updateUtilityNavLabel(); return renderUtility(container);
       case 'fileTransfer': utilityActiveTool = 'fileTransfer'; updateUtilityNavLabel(); return renderUtility(container);
@@ -381,7 +380,7 @@ function navigateTo(page) {
   var isFullHeight = (page === 'playground' || page === 'gallery' || page === 'music' || page === 'endpoint' || page === 'editorV2' || activeTool === 'editorV2' || page === 'editor' || page === 'logReader' || page === 'gif' || page === 'utility' || page === 'fileTransfer' || page === 'storyMaker' || page === 'demo' || isDemoTool(page) || activeTool === 'fileTransfer' || activeTool === 'storyMaker' || galleryTool === 'music' || demoTool);
   if (isFullHeight && mainEl) {
     mainEl.classList.add('main-no-scroll');
-    if (page === 'editorV2' || activeTool === 'editorV2' || page === 'gif' || activeTool === 'gif' || page === 'fileTransfer' || activeTool === 'fileTransfer' || page === 'storyMaker' || activeTool === 'storyMaker') container.style.height = '100%';
+    if (page === 'logReader' || page === 'editorV2' || activeTool === 'editorV2' || page === 'gif' || activeTool === 'gif' || page === 'fileTransfer' || activeTool === 'fileTransfer' || page === 'storyMaker' || activeTool === 'storyMaker') container.style.height = '100%';
   }
   function restoreFullscreenState() {
     if (wasFullscreen) {

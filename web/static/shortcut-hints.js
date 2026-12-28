@@ -422,7 +422,7 @@
       gif: 'shCtxGif',
       editor: 'shCtxEditor',
       editorV2: 'shCtxEditorV2',
-      logReader: 'shCtxUtility',
+      logReader: 'shCtxEndpoint',
       review: 'shCtxUtility',
       download: 'shCtxUtility',
       fileTransfer: 'shCtxUtility',

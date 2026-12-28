@@ -113,11 +113,16 @@ window.trRenderStep1 = function (panel, state) {
     var encOptions = ['UTF-8','GBK','GB18030','Big5','Shift_JIS','EUC-KR','ISO-8859-1'];
     var encHtml = '<span class="tr-fileinfo-k">' + trEscapeHtml(trT('trFileEncoding')) + ':</span> <span class="tr-fileinfo-v">';
     if (trS1RawBytes) {
-      encHtml += '<select id="tr-s1-encoding" onchange="trStep1OnEncodingChange(this)">';
-      for (var ei = 0; ei < encOptions.length; ei++) {
-        encHtml += '<option value="' + encOptions[ei] + '"' + ((state.encoding || 'UTF-8') === encOptions[ei] ? ' selected' : '') + '>' + encOptions[ei] + '</option>';
+      var curEnc = state.encoding || 'UTF-8';
+      if (typeof renderCustomSelectHtml === 'function') {
+        encHtml += renderCustomSelectHtml('tr-s1-encoding-wrap', 'tr-s1-encoding', encOptions, curEnc, 'trStep1OnEncodingChange(this)', 'width:118px', '', 'custom-select-compact');
+      } else {
+        encHtml += '<select id="tr-s1-encoding" onchange="trStep1OnEncodingChange(this)">';
+        for (var ei = 0; ei < encOptions.length; ei++) {
+          encHtml += '<option value="' + encOptions[ei] + '"' + (curEnc === encOptions[ei] ? ' selected' : '') + '>' + encOptions[ei] + '</option>';
+        }
+        encHtml += '</select>';
       }
-      encHtml += '</select>';
     } else {
       encHtml += trEscapeHtml(state.encoding || 'UTF-8');
     }

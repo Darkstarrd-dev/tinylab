@@ -483,20 +483,38 @@
             <!-- Left Side (A / Original) -->
             <div>
               <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">原文档 (Original / A)</label>
-              <select class="input" id="ed2-diff-select-left" style="width: 100%; font-size: 12px;">
-                ${tabs.map(t => `<option value="${t.id}" ${t.id === activeTab?.id ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('')}
-                <option value="__custom__">-- 手动输入或粘贴文本 --</option>
-              </select>
+              ${typeof renderCustomSelectHtml === 'function'
+                ? renderCustomSelectHtml(
+                    'ed2-diff-select-left-wrap',
+                    'ed2-diff-select-left',
+                    tabs.map(t => ({ value: t.id, label: t.name })).concat([{ value: '__custom__', label: '-- 手动输入或粘贴文本 --' }]),
+                    activeTab?.id || (tabs[0] ? tabs[0].id : '__custom__'),
+                    '',
+                    'width:100%'
+                  )
+                : `<select class="input" id="ed2-diff-select-left" style="width: 100%; font-size: 12px;">
+                    ${tabs.map(t => `<option value="${t.id}" ${t.id === activeTab?.id ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('')}
+                    <option value="__custom__">-- 手动输入或粘贴文本 --</option>
+                  </select>`}
               <textarea class="input" id="ed2-diff-custom-left" rows="4" placeholder="${t('ed2DiffPasteOriginal')}" style="width: 100%; box-sizing: border-box; margin-top: 6px; display: none; font-size: 12px; font-family: monospace;"></textarea>
             </div>
 
             <!-- Right Side (B / Revised) -->
             <div>
               <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">修改后文档 (Revised / B)</label>
-              <select class="input" id="ed2-diff-select-right" style="width: 100%; font-size: 12px;">
-                ${tabs.map((t, idx) => `<option value="${t.id}" ${idx === 1 ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('')}
-                <option value="__custom__" ${tabs.length <= 1 ? 'selected' : ''}>-- 手动输入或粘贴文本 --</option>
-              </select>
+              ${typeof renderCustomSelectHtml === 'function'
+                ? renderCustomSelectHtml(
+                    'ed2-diff-select-right-wrap',
+                    'ed2-diff-select-right',
+                    tabs.map(t => ({ value: t.id, label: t.name })).concat([{ value: '__custom__', label: '-- 手动输入或粘贴文本 --' }]),
+                    tabs.length <= 1 ? '__custom__' : tabs[1].id,
+                    '',
+                    'width:100%'
+                  )
+                : `<select class="input" id="ed2-diff-select-right" style="width: 100%; font-size: 12px;">
+                    ${tabs.map((t, idx) => `<option value="${t.id}" ${idx === 1 ? 'selected' : ''}>${escapeHtml(t.name)}</option>`).join('')}
+                    <option value="__custom__" ${tabs.length <= 1 ? 'selected' : ''}>-- 手动输入或粘贴文本 --</option>
+                  </select>`}
               <textarea class="input" id="ed2-diff-custom-right" rows="4" placeholder="${t('ed2DiffPasteRevised')}" style="width: 100%; box-sizing: border-box; margin-top: 6px; ${tabs.length <= 1 ? 'display: block;' : 'display: none;'} font-size: 12px; font-family: monospace;"></textarea>
             </div>
           </div>
@@ -559,6 +577,10 @@
         customLeft.value = customRight.value;
         customRight.value = tempCustom;
 
+        if (typeof window.syncCustomSelect === 'function') {
+          window.syncCustomSelect(selLeft);
+          window.syncCustomSelect(selRight);
+        }
         selLeft.onchange();
         selRight.onchange();
       };

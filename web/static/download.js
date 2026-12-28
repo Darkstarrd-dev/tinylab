@@ -748,45 +748,5 @@ function getResolutionLabel(quality) {
   return label === null ? t('qualityBest') : (label || '-');
 }
 
-// Custom dropdown interaction handlers for theme-integrated animated select menus.
-function toggleCustomSelect(wrapperId, event) {
-  if (event) event.stopPropagation();
-  var wrapper = document.getElementById(wrapperId);
-  if (!wrapper) return;
-  var isOpen = wrapper.classList.contains('open');
-  closeAllCustomSelects();
-  if (!isOpen) {
-    wrapper.classList.add('open');
-  }
-}
-
-function selectCustomOption(wrapperId, value, labelText) {
-  var wrapper = document.getElementById(wrapperId);
-  if (!wrapper) return;
-  var selectEl = wrapper.querySelector('select');
-  var labelEl = wrapper.querySelector('.custom-select-label');
-  if (selectEl) {
-    selectEl.value = value;
-    selectEl.dispatchEvent(new Event('change'));
-  }
-  if (labelEl) {
-    labelEl.textContent = labelText;
-  }
-  var options = wrapper.querySelectorAll('.custom-select-option');
-  options.forEach(function(opt) {
-    if (opt.dataset.value === value) {
-      opt.classList.add('selected');
-    } else {
-      opt.classList.remove('selected');
-    }
-  });
-  wrapper.classList.remove('open');
-}
-
-function closeAllCustomSelects() {
-  document.querySelectorAll('.custom-select-wrapper.open').forEach(function(el) {
-    el.classList.remove('open');
-  });
-}
-
-document.addEventListener('click', closeAllCustomSelects);
+// 自定义下拉交互（toggleCustomSelect / selectCustomOption / closeAllCustomSelects）
+// 由全局权威实现 app.js 唯一提供，此处不再重复定义以免后加载覆写。

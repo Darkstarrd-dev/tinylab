@@ -82,7 +82,10 @@ function updateRecentPagerState() {
   var ind = document.getElementById('recent-page-indicator');
   if (ind) ind.textContent = recentPage + ' / ' + maxPage;
   var sel = document.getElementById('recent-page-size');
-  if (sel && String(sel.value) !== String(recentPageSize)) sel.value = String(recentPageSize);
+  if (sel && String(sel.value) !== String(recentPageSize)) {
+    sel.value = String(recentPageSize);
+    if (typeof window.syncCustomSelect === 'function') window.syncCustomSelect(sel);
+  }
   var prev = document.getElementById('recent-prev-page');
   if (prev) {
     prev.disabled = atFirst;
@@ -109,9 +112,13 @@ function renderRecentRequestsInline(entries) {
   var start = (recentPage - 1) * recentPageSize;
   var end = start + recentPageSize;
   var rows = filtered.slice(start, end);
+  var pageSizeOpts = [20, 30, 40, 50].map(function(n) { return { value: String(n), label: String(n) }; });
+  var pageSizeHtml = (typeof renderCustomSelectHtml === 'function')
+    ? renderCustomSelectHtml('recent-page-size-wrap', 'recent-page-size', pageSizeOpts, String(recentPageSize), 'recentSetPageSize(this)', 'width:68px', '', 'custom-select-compact custom-select-align-right')
+    : '<select id="recent-page-size" onchange="recentSetPageSize(this)" style="width:auto;padding:3px 8px;font-size:var(--font-badge);border-radius:var(--radius-sm);border:1px solid var(--glass-border);background:var(--input-bg);color:var(--text)">' + recentPageSizeOptions() + '</select>';
   var pagerHtml =
     '<span class="recent-pager" style="display:inline-flex;align-items:center;gap:4px;margin-left:6px">' +
-      '<select id="recent-page-size" onchange="recentSetPageSize(this)" style="width:auto;padding:3px 8px;font-size:var(--font-badge);border-radius:var(--radius-sm);border:1px solid var(--glass-border);background:var(--input-bg);color:var(--text)">' + recentPageSizeOptions() + '</select>' +
+      pageSizeHtml +
       '<button type="button" class="btn btn-sm btn-filter" id="recent-prev-page" onclick="recentPrevPage()">\u2190</button>' +
       '<span id="recent-page-indicator" style="font-size:var(--font-badge);color:var(--text-muted);min-width:52px;text-align:center">' + recentPage + ' / ' + maxPage + '</span>' +
       '<button type="button" class="btn btn-sm btn-filter" id="recent-next-page" onclick="recentNextPage()">\u2192</button>' +
