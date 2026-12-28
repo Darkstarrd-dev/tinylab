@@ -32,6 +32,8 @@ const DefaultWaveDurationMs int64 = 3_000
 type StateInput struct {
 	PendingApprovals int
 	ActiveRuns       int
+	ActiveAction     string
+	ActionUntil      int64
 	LastErrorAt      int64
 	LastErrorAckAt   int64
 	ErrorHoldMs      int64
@@ -44,14 +46,17 @@ type StateInput struct {
 // ReduceBaseAnimation computes the canonical base animation using strict
 // priority order:
 //
-//	waiting (pending approvals) > running (active runs) > failed (recent unacked error)
-//	> review (unviewed completion) > waving (wake/greet) > idle
+//	waiting (pending approvals) > running (active runs) > activeAction (dynamic trigger)
+//	> failed (recent unacked error) > review (unviewed completion) > waving (wake/greet) > idle
 func ReduceBaseAnimation(in StateInput) BaseAnimation {
 	if in.PendingApprovals > 0 {
 		return AnimWaiting
 	}
 	if in.ActiveRuns > 0 {
 		return AnimRunning
+	}
+	if in.ActiveAction != "" && (in.ActionUntil == 0 || in.ActionUntil > in.Now) {
+		return BaseAnimation(in.ActiveAction)
 	}
 	if in.LastErrorAt > 0 && in.LastErrorAt > in.LastErrorAckAt {
 		if in.ErrorHoldMs <= 0 || in.Now-in.LastErrorAt <= in.ErrorHoldMs {
@@ -98,6 +103,8 @@ func BuiltinPets() []BuiltinPet {
 type Snapshot struct {
 	Version          int64            `json:"version"`
 	BaseAnimation    BaseAnimation    `json:"baseAnimation"`
+	ActiveAction     string           `json:"activeAction,omitempty"`
+	ActionUntil      int64            `json:"actionUntil,omitempty"`
 	ActiveRuns       int              `json:"activeRuns"`
 	PendingApprovals int              `json:"pendingApprovals"`
 	Unreviewed       bool             `json:"unreviewed"`

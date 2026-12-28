@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -24,8 +25,20 @@ import (
 const (
 	// MaxImageBytes caps any single pet image or bundle spritesheet at 64 MiB.
 	MaxImageBytes = 64 * 1024 * 1024
-	// MaxManifestBytes caps pet.json at 64 KiB.
-	MaxManifestBytes = 64 * 1024
+	// MaxBundleTotalBytes caps the combined size of all spritesheets in a multi-sheet bundle.
+	MaxBundleTotalBytes = 128 * 1024 * 1024
+	// MaxManifestBytes caps pet.json at 256 KiB.
+	MaxManifestBytes = 256 * 1024
+	// MaxBundleSheets caps the number of named spritesheets in a single bundle.
+	MaxBundleSheets = 32
+	// MaxAnimations caps the number of animation definitions in a single bundle.
+	MaxAnimations = 256
+	// MaxTriggerEntries caps the number of scenario trigger mappings in pet.json.
+	MaxTriggerEntries = 128
+	// MaxTriggerTargets caps fallback candidates per trigger scenario.
+	MaxTriggerTargets = 16
+	// MaxAnimationTags caps tags per animation definition.
+	MaxAnimationTags = 16
 	// MaxLabelRunes caps display labels without splitting multi-byte runes.
 	MaxLabelRunes = 40
 	// MaxFrameDurationMs caps per-frame hold durations so malformed manifests
@@ -44,6 +57,7 @@ const (
 var (
 	uuidV4Re    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	drivePrefRe = regexp.MustCompile(`^[a-zA-Z]:`)
+	safeKeyRe   = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 	ErrBadUUID  = errors.New("invalid pet id")
 	ErrBadPath  = errors.New("invalid asset path")
 	ErrNotFound = errors.New("pet asset not found")
@@ -132,6 +146,149 @@ func (s *Store) ImportImage(fileName string, data []byte, label string) (config.
 	}, nil
 }
 
+type loadedSheetAsset struct {
+	Key        string
+	RelPath    string
+	StagedName string
+	Ext        string
+	MimeType   string
+	Data       []byte
+	Frame      *PetManifestFrame
+	FPS        *float64
+	IsPrimary  bool
+}
+
+type resolvedSheetPlan struct {
+	DefaultKey string
+	MultiSheet bool
+	Sheets     []loadedSheetAsset
+}
+
+func buildSheetPlan(manifest *PetManifest) (resolvedSheetPlan, error) {
+	if len(manifest.Sheets) == 0 {
+		p := strings.TrimSpace(manifest.SpritesheetPath)
+		if p == "" {
+			return resolvedSheetPlan{}, fmt.Errorf("spritesheetPath is empty")
+		}
+		return resolvedSheetPlan{
+			DefaultKey: "",
+			MultiSheet: false,
+			Sheets: []loadedSheetAsset{
+				{
+					Key:       "",
+					RelPath:   p,
+					Frame:     manifest.Frame,
+					FPS:       manifest.FPS,
+					IsPrimary: true,
+				},
+			},
+		}, nil
+	}
+
+	keys := make([]string, 0, len(manifest.Sheets))
+	for k := range manifest.Sheets {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	defaultKey := ""
+	topPath := strings.TrimSpace(manifest.SpritesheetPath)
+	normTop := ""
+	if topPath != "" {
+		if cleaned, ok := cleanRelativeZipPath(topPath); ok {
+			normTop = strings.ToLower(cleaned)
+		}
+	}
+
+	// If top-level spritesheetPath matches an existing sheet entry, use that key as default.
+	if normTop != "" {
+		for _, k := range keys {
+			if cleaned, ok := cleanRelativeZipPath(manifest.Sheets[k].EffectivePath()); ok && strings.ToLower(cleaned) == normTop {
+				defaultKey = k
+				break
+			}
+		}
+	}
+
+	plan := resolvedSheetPlan{
+		MultiSheet: true,
+		Sheets:     make([]loadedSheetAsset, 0, len(keys)+1),
+	}
+
+	// If top-level spritesheetPath is declared and not already in sheets, add an implicit default sheet.
+	if topPath != "" && defaultKey == "" {
+		defaultKey = "default"
+		if _, exists := manifest.Sheets[defaultKey]; exists {
+			defaultKey = "base"
+		}
+		if _, exists := manifest.Sheets[defaultKey]; exists {
+			defaultKey = "_default"
+		}
+		plan.Sheets = append(plan.Sheets, loadedSheetAsset{
+			Key:       defaultKey,
+			RelPath:   topPath,
+			Frame:     manifest.Frame,
+			FPS:       manifest.FPS,
+			IsPrimary: true,
+		})
+	}
+
+	if defaultKey == "" {
+		if manifest.DefaultAnimation != "" {
+			if defAnim, ok := manifest.Animations[manifest.DefaultAnimation]; ok && strings.TrimSpace(defAnim.Sheet) != "" {
+				if _, exists := manifest.Sheets[defAnim.Sheet]; exists {
+					defaultKey = defAnim.Sheet
+				}
+			}
+		}
+	}
+	if defaultKey == "" {
+		for _, cand := range []string{"default", "base", "main"} {
+			if _, exists := manifest.Sheets[cand]; exists {
+				defaultKey = cand
+				break
+			}
+		}
+	}
+	if defaultKey == "" && len(keys) > 0 {
+		defaultKey = keys[0]
+	}
+
+	for _, k := range keys {
+		sh := manifest.Sheets[k]
+		frame := sh.Frame
+		if frame == nil {
+			frame = manifest.Frame
+		}
+		fps := sh.FPS
+		if fps == nil {
+			fps = manifest.FPS
+		}
+		plan.Sheets = append(plan.Sheets, loadedSheetAsset{
+			Key:       k,
+			RelPath:   sh.EffectivePath(),
+			Frame:     frame,
+			FPS:       fps,
+			IsPrimary: k == defaultKey,
+		})
+	}
+
+	plan.DefaultKey = defaultKey
+	return plan, nil
+}
+
+func sanitizeSheetFileSlug(key string, idx int) string {
+	s := safeKeyRe.ReplaceAllString(strings.TrimSpace(key), "_")
+	s = strings.Trim(s, "_")
+	if len(s) > 32 {
+		s = s[:32]
+	}
+	if s == "" {
+		return fmt.Sprintf("sheet-%d", idx)
+	}
+	return fmt.Sprintf("sheet-%d-%s", idx, s)
+}
+
 // ImportBundleFromDir imports a .codex-pet bundle from a local directory (or
 // from a selected pet.json file inside it), validating manifest, symlinks,
 // path containment, and raster dimensions before atomic staging.
@@ -161,7 +318,7 @@ func (s *Store) ImportBundleFromDir(pickedPath string) (config.CustomPet, error)
 		return config.CustomPet{}, fmt.Errorf("pet.json is not a regular file")
 	}
 	if mLstat.Size() > MaxManifestBytes {
-		return config.CustomPet{}, fmt.Errorf("%w: pet.json exceeds 64 KiB", ErrTooLarge)
+		return config.CustomPet{}, fmt.Errorf("%w: pet.json exceeds %d KiB", ErrTooLarge, MaxManifestBytes/1024)
 	}
 	manifestRaw, err := readFileLimited(manifestPath, MaxManifestBytes)
 	if err != nil {
@@ -172,20 +329,49 @@ func (s *Store) ImportBundleFromDir(pickedPath string) (config.CustomPet, error)
 		return config.CustomPet{}, err
 	}
 
-	sheetSrc, ext, mimeType, err := resolveBundleSheetOnDisk(manifest, bundleDir)
+	plan, err := buildSheetPlan(manifest)
 	if err != nil {
 		return config.CustomPet{}, err
 	}
-	sheetData, err := readFileLimited(sheetSrc, MaxImageBytes)
-	if err != nil {
-		return config.CustomPet{}, fmt.Errorf("read spritesheet: %w", err)
+
+	type cachedFile struct {
+		ext      string
+		mimeType string
+		data     []byte
 	}
-	if !ValidateImagePayload(ext, sheetData) {
-		return config.CustomPet{}, fmt.Errorf("spritesheet content does not match %s format", ext)
+	loadedByPath := make(map[string]cachedFile, len(plan.Sheets))
+	var totalBytes int64
+	for i := range plan.Sheets {
+		sh := &plan.Sheets[i]
+		sheetSrc, ext, mimeType, err := resolveBundlePathOnDisk(sh.RelPath, bundleDir)
+		if err != nil {
+			return config.CustomPet{}, err
+		}
+		if cached, ok := loadedByPath[sheetSrc]; ok {
+			sh.Ext = cached.ext
+			sh.MimeType = cached.mimeType
+			sh.Data = cached.data
+			continue
+		}
+		sheetData, err := readFileLimited(sheetSrc, MaxImageBytes)
+		if err != nil {
+			return config.CustomPet{}, fmt.Errorf("read spritesheet %q: %w", sh.RelPath, err)
+		}
+		totalBytes += int64(len(sheetData))
+		if totalBytes > MaxBundleTotalBytes {
+			return config.CustomPet{}, fmt.Errorf("%w: bundle spritesheets exceed %d MiB", ErrTooLarge, MaxBundleTotalBytes/(1024*1024))
+		}
+		if !ValidateImagePayload(ext, sheetData) {
+			return config.CustomPet{}, fmt.Errorf("spritesheet %q content does not match %s format", sh.RelPath, ext)
+		}
+		loadedByPath[sheetSrc] = cachedFile{ext: ext, mimeType: mimeType, data: sheetData}
+		sh.Ext = ext
+		sh.MimeType = mimeType
+		sh.Data = sheetData
 	}
 
 	fallbackName := filepath.Base(bundleDir)
-	return s.stageBundle(manifest, manifestRaw, sheetData, ext, mimeType, fallbackName)
+	return s.stageBundle(manifest, manifestRaw, plan, fallbackName)
 }
 
 // ImportBundleFromZIP imports a .codex-pet / .zip archive uploaded from the browser.
@@ -193,7 +379,7 @@ func (s *Store) ImportBundleFromZIP(zipData []byte, archiveName string) (config.
 	if len(zipData) == 0 {
 		return config.CustomPet{}, fmt.Errorf("bundle archive is empty")
 	}
-	if len(zipData) > MaxImageBytes+MaxManifestBytes+1024*1024 {
+	if len(zipData) > MaxBundleTotalBytes+MaxManifestBytes+1024*1024 {
 		return config.CustomPet{}, fmt.Errorf("%w: archive too large", ErrTooLarge)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zipData), int64(len(zipData)))
@@ -240,49 +426,118 @@ func (s *Store) ImportBundleFromZIP(zipData []byte, archiveName string) (config.
 		return config.CustomPet{}, err
 	}
 
-	relSheet, ok := cleanRelativeZipPath(manifest.SpritesheetPath)
-	if !ok {
-		return config.CustomPet{}, fmt.Errorf("%w: invalid spritesheetPath %q", ErrBadPath, manifest.SpritesheetPath)
+	plan, err := buildSheetPlan(manifest)
+	if err != nil {
+		return config.CustomPet{}, err
 	}
-	targetKey := relSheet
-	if manifestDir != "" {
-		targetKey = manifestDir + "/" + relSheet
+
+	type cachedZipFile struct {
+		ext      string
+		mimeType string
+		data     []byte
 	}
-	sheetEntry := entries[targetKey]
-	if sheetEntry == nil {
-		// Case-insensitive lookup fallback for cross-platform archives.
-		lowerTarget := strings.ToLower(targetKey)
-		for k, f := range entries {
-			if strings.ToLower(k) == lowerTarget {
-				sheetEntry = f
-				break
+	loadedByEntry := make(map[string]cachedZipFile, len(plan.Sheets))
+	var totalBytes int64
+	for i := range plan.Sheets {
+		sh := &plan.Sheets[i]
+		relSheet, ok := cleanRelativeZipPath(sh.RelPath)
+		if !ok {
+			return config.CustomPet{}, fmt.Errorf("%w: invalid spritesheetPath %q", ErrBadPath, sh.RelPath)
+		}
+		targetKey := relSheet
+		if manifestDir != "" {
+			targetKey = manifestDir + "/" + relSheet
+		}
+		matchedKey := targetKey
+		sheetEntry := entries[targetKey]
+		if sheetEntry == nil {
+			// Case-insensitive lookup fallback for cross-platform archives.
+			lowerTarget := strings.ToLower(targetKey)
+			for k, f := range entries {
+				if strings.ToLower(k) == lowerTarget {
+					sheetEntry = f
+					matchedKey = k
+					break
+				}
 			}
 		}
-	}
-	if sheetEntry == nil {
-		return config.CustomPet{}, fmt.Errorf("spritesheet %q not found in bundle", manifest.SpritesheetPath)
-	}
-	ext, mimeType, ok := ClassifyImageExt(sheetEntry.Name)
-	if !ok || ext == ".svg" {
-		return config.CustomPet{}, fmt.Errorf("unsupported bundle spritesheet type: %s", filepath.Ext(sheetEntry.Name))
-	}
-	sheetData, err := readZipFileLimited(sheetEntry, MaxImageBytes)
-	if err != nil {
-		return config.CustomPet{}, fmt.Errorf("read spritesheet: %w", err)
-	}
-	if !ValidateImagePayload(ext, sheetData) {
-		return config.CustomPet{}, fmt.Errorf("spritesheet content does not match %s format", ext)
+		if sheetEntry == nil {
+			return config.CustomPet{}, fmt.Errorf("spritesheet %q not found in bundle", sh.RelPath)
+		}
+		if cached, ok := loadedByEntry[matchedKey]; ok {
+			sh.Ext = cached.ext
+			sh.MimeType = cached.mimeType
+			sh.Data = cached.data
+			continue
+		}
+		ext, mimeType, ok := ClassifyImageExt(sheetEntry.Name)
+		if !ok || ext == ".svg" {
+			return config.CustomPet{}, fmt.Errorf("unsupported bundle spritesheet type: %s", filepath.Ext(sheetEntry.Name))
+		}
+		sheetData, err := readZipFileLimited(sheetEntry, MaxImageBytes)
+		if err != nil {
+			return config.CustomPet{}, fmt.Errorf("read spritesheet %q: %w", sh.RelPath, err)
+		}
+		totalBytes += int64(len(sheetData))
+		if totalBytes > MaxBundleTotalBytes {
+			return config.CustomPet{}, fmt.Errorf("%w: bundle spritesheets exceed %d MiB", ErrTooLarge, MaxBundleTotalBytes/(1024*1024))
+		}
+		if !ValidateImagePayload(ext, sheetData) {
+			return config.CustomPet{}, fmt.Errorf("spritesheet %q content does not match %s format", sh.RelPath, ext)
+		}
+		loadedByEntry[matchedKey] = cachedZipFile{ext: ext, mimeType: mimeType, data: sheetData}
+		sh.Ext = ext
+		sh.MimeType = mimeType
+		sh.Data = sheetData
 	}
 
 	fallbackName := strings.TrimSuffix(filepath.Base(archiveName), filepath.Ext(archiveName))
 	if manifestDir != "" {
 		fallbackName = path.Base(manifestDir)
 	}
-	return s.stageBundle(manifest, manifestRaw, sheetData, ext, mimeType, fallbackName)
+	return s.stageBundle(manifest, manifestRaw, plan, fallbackName)
 }
 
-func (s *Store) stageBundle(manifest *PetManifest, manifestRaw, sheetData []byte, ext, mimeType, fallbackLabel string) (config.CustomPet, error) {
-	sprite, err := buildBundleSprite(manifest, sheetData)
+func (s *Store) stageBundle(manifest *PetManifest, manifestRaw []byte, plan resolvedSheetPlan, fallbackLabel string) (config.CustomPet, error) {
+	// Assign safe flat staged filenames (primary sheet always uses "spritesheet<ext>").
+	var primary *loadedSheetAsset
+	stagedByRel := make(map[string]string, len(plan.Sheets))
+	extraIdx := 1
+	for i := range plan.Sheets {
+		sh := &plan.Sheets[i]
+		if sh.IsPrimary {
+			primary = sh
+			sh.StagedName = "spritesheet" + sh.Ext
+			normRel := strings.ToLower(strings.ReplaceAll(sh.RelPath, "\\", "/"))
+			stagedByRel[normRel] = sh.StagedName
+		}
+	}
+	if primary == nil && len(plan.Sheets) > 0 {
+		primary = &plan.Sheets[0]
+		primary.IsPrimary = true
+		primary.StagedName = "spritesheet" + primary.Ext
+		normRel := strings.ToLower(strings.ReplaceAll(primary.RelPath, "\\", "/"))
+		stagedByRel[normRel] = primary.StagedName
+	}
+	if primary == nil {
+		return config.CustomPet{}, fmt.Errorf("bundle has no spritesheets")
+	}
+	for i := range plan.Sheets {
+		sh := &plan.Sheets[i]
+		if sh.StagedName != "" {
+			continue
+		}
+		normRel := strings.ToLower(strings.ReplaceAll(sh.RelPath, "\\", "/"))
+		if existing, ok := stagedByRel[normRel]; ok {
+			sh.StagedName = existing
+			continue
+		}
+		sh.StagedName = sanitizeSheetFileSlug(sh.Key, extraIdx) + sh.Ext
+		extraIdx++
+		stagedByRel[normRel] = sh.StagedName
+	}
+
+	sprite, err := buildBundleSprite(manifest, plan)
 	if err != nil {
 		return config.CustomPet{}, err
 	}
@@ -295,16 +550,23 @@ func (s *Store) stageBundle(manifest *PetManifest, manifestRaw, sheetData []byte
 	}
 	destDir := filepath.Join(s.root, id)
 	tmpDir := destDir + ".tmp"
-	sheetFileName := "spritesheet" + ext
 
 	_ = os.RemoveAll(tmpDir)
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
 		return config.CustomPet{}, fmt.Errorf("stage bundle dir: %w", err)
 	}
 	cleanup := func() { _ = os.RemoveAll(tmpDir) }
-	if err := os.WriteFile(filepath.Join(tmpDir, sheetFileName), sheetData, 0600); err != nil {
-		cleanup()
-		return config.CustomPet{}, fmt.Errorf("write bundle spritesheet: %w", err)
+
+	written := make(map[string]bool, len(plan.Sheets))
+	for _, sh := range plan.Sheets {
+		if written[sh.StagedName] {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(tmpDir, sh.StagedName), sh.Data, 0600); err != nil {
+			cleanup()
+			return config.CustomPet{}, fmt.Errorf("write bundle spritesheet %q: %w", sh.StagedName, err)
+		}
+		written[sh.StagedName] = true
 	}
 	if err := os.WriteFile(filepath.Join(tmpDir, "pet.json"), manifestRaw, 0600); err != nil {
 		cleanup()
@@ -325,8 +587,8 @@ func (s *Store) stageBundle(manifest *PetManifest, manifestRaw, sheetData []byte
 	pet := config.CustomPet{
 		ID:       id,
 		Label:    CapPetLabel(labelSrc, "Custom Pet"),
-		FileName: sheetFileName,
-		MimeType: mimeType,
+		FileName: primary.StagedName,
+		MimeType: primary.MimeType,
 		Kind:     "bundle",
 		Sprite:   sprite,
 	}
@@ -334,6 +596,20 @@ func (s *Store) stageBundle(manifest *PetManifest, manifestRaw, sheetData []byte
 		pet.SpriteFPS = *manifest.FPS
 	}
 	return pet, nil
+}
+
+func isAllowedPetAssetFile(pet config.CustomPet, reqFileName string) bool {
+	if reqFileName == pet.FileName {
+		return true
+	}
+	if pet.Kind == "bundle" && pet.Sprite != nil {
+		for _, sh := range pet.Sprite.Sheets {
+			if sh.FileName == reqFileName {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ResolveAssetPath validates the requested custom pet id and fileName and
@@ -345,7 +621,7 @@ func (s *Store) ResolveAssetPath(pet config.CustomPet, reqFileName string) (stri
 	if reqFileName == "" || strings.ContainsAny(reqFileName, "/\\\x00") || filepath.Clean(reqFileName) != reqFileName {
 		return "", "", ErrBadPath
 	}
-	if reqFileName != pet.FileName {
+	if !isAllowedPetAssetFile(pet, reqFileName) {
 		return "", "", ErrNotFound
 	}
 	var target string
@@ -381,7 +657,7 @@ func (s *Store) ResolveAssetPath(pet config.CustomPet, reqFileName string) (stri
 	if !isStrictlyInside(canonTarget, canonRoot) {
 		return "", "", ErrBadPath
 	}
-	_, mimeType, ok := ClassifyImageExt(pet.FileName)
+	_, mimeType, ok := ClassifyImageExt(reqFileName)
 	if !ok {
 		return "", "", ErrBadPath
 	}
@@ -413,6 +689,36 @@ func (s *Store) DeletePetFiles(pet config.CustomPet) error {
 	return nil
 }
 
+func validateRelativeAssetPath(p, fieldName string) error {
+	if strings.ContainsRune(p, 0) ||
+		strings.HasPrefix(p, "/") ||
+		strings.HasPrefix(p, "\\") ||
+		strings.Contains(p, "..") ||
+		drivePrefRe.MatchString(p) ||
+		len(p) > 255 {
+		return fmt.Errorf("%w: invalid %s", ErrBadPath, fieldName)
+	}
+	return nil
+}
+
+func validateFrame(f *PetManifestFrame, ctx string) error {
+	if f == nil {
+		return nil
+	}
+	if f.Width <= 0 || f.Width > MaxFrameDimension ||
+		f.Height <= 0 || f.Height > MaxFrameDimension {
+		return fmt.Errorf("invalid %s frame dimensions (%dx%d)", ctx, f.Width, f.Height)
+	}
+	return nil
+}
+
+func validateFPS(fps float64, ctx string) error {
+	if math.IsNaN(fps) || math.IsInf(fps, 0) || fps <= 0 || fps > MaxFPS {
+		return fmt.Errorf("invalid %s fps %v (must be in (0, %v])", ctx, fps, MaxFPS)
+	}
+	return nil
+}
+
 func parseAndValidateManifest(raw []byte) (*PetManifest, error) {
 	cleaned := bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
 	var m PetManifest
@@ -420,35 +726,69 @@ func parseAndValidateManifest(raw []byte) (*PetManifest, error) {
 		return nil, fmt.Errorf("invalid pet.json: %w", err)
 	}
 	if m.SpritesheetPath != "" {
-		if strings.ContainsRune(m.SpritesheetPath, 0) ||
-			strings.HasPrefix(m.SpritesheetPath, "/") ||
-			strings.HasPrefix(m.SpritesheetPath, "\\") ||
-			strings.Contains(m.SpritesheetPath, "..") ||
-			drivePrefRe.MatchString(m.SpritesheetPath) ||
-			len(m.SpritesheetPath) > 255 {
-			return nil, fmt.Errorf("%w: invalid spritesheetPath", ErrBadPath)
+		if err := validateRelativeAssetPath(m.SpritesheetPath, "spritesheetPath"); err != nil {
+			return nil, err
 		}
 	}
-	if m.Frame != nil {
-		if m.Frame.Width <= 0 || m.Frame.Width > MaxFrameDimension ||
-			m.Frame.Height <= 0 || m.Frame.Height > MaxFrameDimension {
-			return nil, fmt.Errorf("invalid frame dimensions (%dx%d)", m.Frame.Width, m.Frame.Height)
-		}
+	if err := validateFrame(m.Frame, "manifest"); err != nil {
+		return nil, err
 	}
 	if m.FPS != nil {
-		if math.IsNaN(*m.FPS) || math.IsInf(*m.FPS, 0) || *m.FPS <= 0 || *m.FPS > MaxFPS {
-			return nil, fmt.Errorf("invalid fps %v (must be in (0, %v])", *m.FPS, MaxFPS)
+		if err := validateFPS(*m.FPS, "manifest"); err != nil {
+			return nil, err
 		}
+	}
+	if len(m.Sheets) > MaxBundleSheets {
+		return nil, fmt.Errorf("too many sheets (%d > %d)", len(m.Sheets), MaxBundleSheets)
+	}
+	for key, sh := range m.Sheets {
+		if strings.TrimSpace(key) == "" || len(key) > 64 {
+			return nil, fmt.Errorf("invalid sheet name %q", key)
+		}
+		effPath := sh.EffectivePath()
+		if effPath == "" {
+			return nil, fmt.Errorf("sheet %q path is required", key)
+		}
+		if err := validateRelativeAssetPath(effPath, "sheet "+key+" path"); err != nil {
+			return nil, err
+		}
+		if err := validateFrame(sh.Frame, "sheet "+key); err != nil {
+			return nil, err
+		}
+		if sh.FPS != nil {
+			if err := validateFPS(*sh.FPS, "sheet "+key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(m.Animations) > MaxAnimations {
+		return nil, fmt.Errorf("too many animations (%d > %d)", len(m.Animations), MaxAnimations)
 	}
 	for name, anim := range m.Animations {
 		if strings.TrimSpace(name) == "" || len(name) > 64 {
 			return nil, fmt.Errorf("invalid animation name %q", name)
 		}
+		if anim.Sheet != "" {
+			if len(m.Sheets) == 0 {
+				return nil, fmt.Errorf("animation %q references sheet %q but no sheets are declared", name, anim.Sheet)
+			}
+			if _, ok := m.Sheets[anim.Sheet]; !ok {
+				return nil, fmt.Errorf("animation %q references unknown sheet %q", name, anim.Sheet)
+			}
+		}
 		if anim.Row < 0 || anim.Row > MaxAnimationRow {
 			return nil, fmt.Errorf("animation %q row %d out of bounds", name, anim.Row)
 		}
+		if anim.Col < 0 || anim.Col > MaxAnimationFrames {
+			return nil, fmt.Errorf("animation %q col %d out of bounds", name, anim.Col)
+		}
 		if anim.Frames <= 0 || anim.Frames > MaxAnimationFrames {
 			return nil, fmt.Errorf("animation %q frames %d out of bounds", name, anim.Frames)
+		}
+		if anim.FPS != 0 {
+			if err := validateFPS(anim.FPS, "animation "+name); err != nil {
+				return nil, err
+			}
 		}
 		if len(anim.FrameDurationsMs) > MaxAnimationFrames {
 			return nil, fmt.Errorf("animation %q has too many frameDurationsMs", name)
@@ -458,13 +798,56 @@ func parseAndValidateManifest(raw []byte) (*PetManifest, error) {
 				return nil, fmt.Errorf("animation %q has invalid frame duration %v", name, ms)
 			}
 		}
+		if anim.Next != "" {
+			if _, ok := m.Animations[anim.Next]; !ok {
+				return nil, fmt.Errorf("animation %q next target %q not found in animations", name, anim.Next)
+			}
+		}
+		if len(anim.Tags) > MaxAnimationTags {
+			return nil, fmt.Errorf("animation %q has too many tags (%d > %d)", name, len(anim.Tags), MaxAnimationTags)
+		}
+		cleanTags := make([]string, 0, len(anim.Tags))
+		for _, tag := range anim.Tags {
+			t := strings.TrimSpace(tag)
+			if t == "" {
+				continue
+			}
+			if len(t) > 32 {
+				return nil, fmt.Errorf("animation %q tag %q exceeds 32 chars", name, t)
+			}
+			cleanTags = append(cleanTags, t)
+		}
+		if len(cleanTags) > 0 {
+			anim.Tags = cleanTags
+		} else {
+			anim.Tags = nil
+		}
+		if anim.Label != "" {
+			anim.Label = CapPetLabel(anim.Label, "")
+		}
+		m.Animations[name] = anim
+	}
+	if len(m.Triggers) > MaxTriggerEntries {
+		return nil, fmt.Errorf("too many triggers (%d > %d)", len(m.Triggers), MaxTriggerEntries)
+	}
+	for trigKey, targets := range m.Triggers {
+		if strings.TrimSpace(trigKey) == "" || len(trigKey) > 64 {
+			return nil, fmt.Errorf("invalid trigger name %q", trigKey)
+		}
+		if len(targets) > MaxTriggerTargets {
+			return nil, fmt.Errorf("trigger %q has too many targets (%d > %d)", trigKey, len(targets), MaxTriggerTargets)
+		}
+		for _, target := range targets {
+			if len(target) > 64 {
+				return nil, fmt.Errorf("trigger %q target %q exceeds 64 chars", trigKey, target)
+			}
+		}
 	}
 	ApplyCodexPetDefaults(&m)
 	return &m, nil
 }
 
-func resolveBundleSheetOnDisk(manifest *PetManifest, bundleDir string) (sheetPath, ext, mimeType string, err error) {
-	rawPath := manifest.SpritesheetPath
+func resolveBundlePathOnDisk(rawPath, bundleDir string) (sheetPath, ext, mimeType string, err error) {
 	if rawPath == "" {
 		return "", "", "", fmt.Errorf("spritesheetPath is empty")
 	}
@@ -514,27 +897,78 @@ func resolveBundleSheetOnDisk(manifest *PetManifest, bundleDir string) (sheetPat
 	return canonSheet, ext, mimeType, nil
 }
 
-func buildBundleSprite(manifest *PetManifest, sheetData []byte) (*config.CustomPetSprite, error) {
-	if manifest.Frame == nil {
+func buildBundleSprite(manifest *PetManifest, plan resolvedSheetPlan) (*config.CustomPetSprite, error) {
+	// Single-sheet manifestless bundle (Tier 3 auto-detection in frontend).
+	if !plan.MultiSheet && manifest.Frame == nil {
 		return nil, nil
 	}
-	w, h, ok := ReadImageDimensions(sheetData)
-	if !ok {
-		return nil, fmt.Errorf("unable to decode spritesheet dimensions")
+
+	defaultFPS := CodexPetDefaultFPS
+	if manifest.FPS != nil && *manifest.FPS > 0 {
+		defaultFPS = *manifest.FPS
 	}
-	fw, fh := manifest.Frame.Width, manifest.Frame.Height
-	if w%fw != 0 || h%fh != 0 {
-		return nil, fmt.Errorf("spritesheet dimensions %dx%d are not evenly divisible by frame size %dx%d", w, h, fw, fh)
+
+	builtSheets := make(map[string]config.CustomPetSheet, len(plan.Sheets))
+	var primarySheet config.CustomPetSheet
+	hasPrimary := false
+
+	for _, sh := range plan.Sheets {
+		if sh.Frame == nil {
+			return nil, fmt.Errorf("sheet %q requires frame dimensions", sh.Key)
+		}
+		w, h, ok := ReadImageDimensions(sh.Data)
+		if !ok {
+			return nil, fmt.Errorf("unable to decode spritesheet %q dimensions", sh.RelPath)
+		}
+		fw, fh := sh.Frame.Width, sh.Frame.Height
+		if w%fw != 0 || h%fh != 0 {
+			return nil, fmt.Errorf("spritesheet %q dimensions %dx%d are not evenly divisible by frame size %dx%d", sh.RelPath, w, h, fw, fh)
+		}
+		shFPS := defaultFPS
+		if sh.FPS != nil && *sh.FPS > 0 {
+			shFPS = *sh.FPS
+		}
+		cs := config.CustomPetSheet{
+			FileName:    sh.StagedName,
+			MimeType:    sh.MimeType,
+			FrameWidth:  fw,
+			FrameHeight: fh,
+			Columns:     w / fw,
+			Rows:        h / fh,
+			SheetWidth:  w,
+			SheetHeight: h,
+			FPS:         shFPS,
+		}
+		if plan.MultiSheet {
+			builtSheets[sh.Key] = cs
+		}
+		if sh.IsPrimary || !hasPrimary {
+			primarySheet = cs
+			hasPrimary = true
+		}
 	}
-	cols := w / fw
-	rows := h / fh
+
 	if len(manifest.Animations) > 0 {
 		for name, anim := range manifest.Animations {
-			if anim.Row >= rows {
-				return nil, fmt.Errorf("animation %q row %d exceeds sheet rows (%d)", name, anim.Row, rows)
+			targetSheet := primarySheet
+			sheetDesc := "primary"
+			if plan.MultiSheet {
+				sheetKey := anim.Sheet
+				if sheetKey == "" {
+					sheetKey = plan.DefaultKey
+				}
+				cs, ok := builtSheets[sheetKey]
+				if !ok {
+					return nil, fmt.Errorf("animation %q references unknown sheet %q", name, sheetKey)
+				}
+				targetSheet = cs
+				sheetDesc = sheetKey
 			}
-			if anim.Frames > cols {
-				return nil, fmt.Errorf("animation %q frames %d exceeds sheet columns (%d)", name, anim.Frames, cols)
+			if anim.Row >= targetSheet.Rows {
+				return nil, fmt.Errorf("animation %q row %d exceeds sheet %q rows (%d)", name, anim.Row, sheetDesc, targetSheet.Rows)
+			}
+			if anim.Col+anim.Frames > targetSheet.Columns {
+				return nil, fmt.Errorf("animation %q col %d + frames %d exceeds sheet %q columns (%d)", name, anim.Col, anim.Frames, sheetDesc, targetSheet.Columns)
 			}
 			if len(anim.FrameDurationsMs) > 0 && len(anim.FrameDurationsMs) != anim.Frames {
 				return nil, fmt.Errorf("animation %q frameDurationsMs length %d does not match frames %d", name, len(anim.FrameDurationsMs), anim.Frames)
@@ -546,21 +980,37 @@ func buildBundleSprite(manifest *PetManifest, sheetData []byte) (*config.CustomP
 			}
 		}
 	}
-	fps := CodexPetDefaultFPS
-	if manifest.FPS != nil && *manifest.FPS > 0 {
-		fps = *manifest.FPS
+
+	var triggers map[string][]string
+	if len(manifest.Triggers) > 0 {
+		triggers = make(map[string][]string, len(manifest.Triggers))
+		for k, v := range manifest.Triggers {
+			if len(v) > 0 {
+				triggers[k] = append([]string(nil), v...)
+			}
+		}
+		if len(triggers) == 0 {
+			triggers = nil
+		}
 	}
-	return &config.CustomPetSprite{
-		FrameWidth:       fw,
-		FrameHeight:      fh,
-		Columns:          cols,
-		Rows:             rows,
-		SheetWidth:       w,
-		SheetHeight:      h,
-		FPS:              fps,
+
+	sp := &config.CustomPetSprite{
+		FrameWidth:       primarySheet.FrameWidth,
+		FrameHeight:      primarySheet.FrameHeight,
+		Columns:          primarySheet.Columns,
+		Rows:             primarySheet.Rows,
+		SheetWidth:       primarySheet.SheetWidth,
+		SheetHeight:      primarySheet.SheetHeight,
+		FPS:              defaultFPS,
 		DefaultAnimation: manifest.DefaultAnimation,
 		Animations:       manifest.Animations,
-	}, nil
+		Triggers:         triggers,
+	}
+	if plan.MultiSheet {
+		sp.DefaultSheet = plan.DefaultKey
+		sp.Sheets = builtSheets
+	}
+	return sp, nil
 }
 
 func cleanRelativeZipPath(raw string) (string, bool) {

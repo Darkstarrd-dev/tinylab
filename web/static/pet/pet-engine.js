@@ -85,12 +85,15 @@
   }
 
   // Pure priority reducer mirroring internal/pet/types.go::ReduceBaseAnimation:
-  // waiting > running > failed > review > waving > idle
+  // waiting > running > activeAction > failed > review > waving > idle
   function reducePetBaseAnimation(input) {
     if (!input) return 'idle';
     if (input.pendingApprovals > 0) return 'waiting';
     if (input.activeRuns > 0) return 'running';
     var now = typeof input.now === 'number' ? input.now : Date.now();
+    if (input.activeAction && (!input.actionUntil || input.actionUntil > now)) {
+      return input.activeAction;
+    }
     var holdMs = typeof input.errorHoldMs === 'number' ? input.errorHoldMs : 15000;
     if (input.lastErrorAt > 0 && input.lastErrorAt > (input.lastErrorAckAt || 0)) {
       if (holdMs <= 0 || (now - input.lastErrorAt) <= holdMs) {
@@ -113,15 +116,155 @@
     return { animation: current, accepted: false };
   }
 
-  function resolvePetAnimationName(base, state) {
+  // Dynamically enumerates all available animations defined on a pet model or sprite
+  // without hardcoding any animation names. Default animation is placed first.
+  function listPetAnimations(modelOrSprite) {
+    var sp = (modelOrSprite && modelOrSprite.sprite) ? modelOrSprite.sprite : modelOrSprite;
+    if (!sp || !sp.animations || typeof sp.animations !== 'object') return [];
+    var keys = Object.keys(sp.animations);
+    if (keys.length === 0) return [];
+    var defaultName = (sp.defaultAnimation && sp.animations[sp.defaultAnimation]) ? sp.defaultAnimation : keys[0];
+    var ordered = [];
+    if (defaultName && sp.animations[defaultName]) ordered.push(defaultName);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] !== defaultName) ordered.push(keys[i]);
+    }
+    var out = [];
+    for (var j = 0; j < ordered.length; j++) {
+      var name = ordered[j];
+      var anim = sp.animations[name];
+      if (!anim) continue;
+      var sheetKey = anim.sheet || sp.defaultSheet || '';
+      var sheetMeta = (sp.sheets && sheetKey && sp.sheets[sheetKey]) ? sp.sheets[sheetKey] : null;
+      var effFps = (anim.fps > 0 ? anim.fps : 0) || (sheetMeta && sheetMeta.fps > 0 ? sheetMeta.fps : 0) || (sp.fps > 0 ? sp.fps : CODEX_PET_DEFAULT_FPS);
+      out.push({
+        name: name,
+        label: (anim.label && String(anim.label).trim()) || name,
+        sheet: sheetKey,
+        row: anim.row || 0,
+        col: anim.col || 0,
+        frames: Math.max(1, anim.frames || 1),
+        fps: effFps,
+        frameDurationsMs: Array.isArray(anim.frameDurationsMs) ? anim.frameDurationsMs.slice() : null,
+        loop: anim.loop !== false,
+        next: anim.next || '',
+        tags: Array.isArray(anim.tags) ? anim.tags.slice() : [],
+        isDefault: name === defaultName
+      });
+    }
+    return out;
+  }
+
+  // Resolves a dynamic scenario or action name against sprite.triggers and sprite.animations.
+  function resolveScenarioAnimation(sprite, scenario, fallbackCandidates) {
+    var anims = sprite && sprite.animations;
+    if (!anims || typeof anims !== 'object') {
+      if (scenario) return scenario;
+      if (Array.isArray(fallbackCandidates) && fallbackCandidates.length > 0) return fallbackCandidates[0];
+      return 'idle';
+    }
+    var triggers = sprite.triggers;
+    if (triggers && scenario && Array.isArray(triggers[scenario])) {
+      for (var i = 0; i < triggers[scenario].length; i++) {
+        var cand = triggers[scenario][i];
+        if (cand && anims[cand]) return cand;
+      }
+    }
+    if (scenario && anims[scenario]) return scenario;
+    if (Array.isArray(fallbackCandidates)) {
+      for (var j = 0; j < fallbackCandidates.length; j++) {
+        var fb = fallbackCandidates[j];
+        if (!fb) continue;
+        if (triggers && Array.isArray(triggers[fb])) {
+          for (var k = 0; k < triggers[fb].length; k++) {
+            if (triggers[fb][k] && anims[triggers[fb][k]]) return triggers[fb][k];
+          }
+        }
+        if (anims[fb]) return fb;
+      }
+    }
+    if (sprite.defaultAnimation && anims[sprite.defaultAnimation]) return sprite.defaultAnimation;
+    var firstKey = Object.keys(anims)[0];
+    return firstKey || scenario || 'idle';
+  }
+
+  function resolvePetAnimationName(base, state, sprite) {
     state = state || {};
+    if (state.overrideAnimation) {
+      return (sprite && sprite.animations)
+        ? resolveScenarioAnimation(sprite, state.overrideAnimation, [base || 'idle'])
+        : state.overrideAnimation;
+    }
     if (state.dragging) {
-      return state.dragAnimation || base || 'idle';
+      if (state.dragAnimation) {
+        if (sprite && sprite.triggers) {
+          var dragScenario = state.dragAnimation === 'running-right' ? 'drag.right' : (state.dragAnimation === 'running-left' ? 'drag.left' : state.dragAnimation);
+          return resolveScenarioAnimation(sprite, dragScenario, [state.dragAnimation, base || 'idle']);
+        }
+        return state.dragAnimation;
+      }
+      return base || 'idle';
     }
     if (state.hovering) {
+      if (sprite && sprite.triggers) {
+        return resolveScenarioAnimation(sprite, 'hover', ['jumping', base || 'idle']);
+      }
       return 'jumping';
     }
+    if (sprite && sprite.triggers && base) {
+      return resolveScenarioAnimation(sprite, base, ['assistant.' + base, base]);
+    }
     return base || 'idle';
+  }
+
+  function resolveAnimationSpec(resolved, animName) {
+    var sp = resolved && resolved.sprite;
+    if (!sp) return null;
+    var anims = sp.animations || {};
+    var resolvedName = animName;
+    var anim = anims[resolvedName];
+    if (!anim && sp.triggers && resolvedName) {
+      resolvedName = resolveScenarioAnimation(sp, resolvedName, []);
+      anim = anims[resolvedName];
+    }
+    if (!anim && sp.defaultAnimation && anims[sp.defaultAnimation]) {
+      resolvedName = sp.defaultAnimation;
+      anim = anims[resolvedName];
+    }
+    if (!anim) {
+      var keys = Object.keys(anims);
+      if (keys.length > 0) {
+        resolvedName = keys[0];
+        anim = anims[resolvedName];
+      }
+    }
+    var sheetKey = (anim && anim.sheet) || sp.defaultSheet || '';
+    var sheet = (sp.sheets && sheetKey && sp.sheets[sheetKey]) ? sp.sheets[sheetKey] : null;
+    var sheetUrl = (resolved.sheetUrls && sheetKey && resolved.sheetUrls[sheetKey]) || resolved.url;
+    var frameWidth = (sheet && sheet.frameWidth) || sp.frameWidth || 1;
+    var frameHeight = (sheet && sheet.frameHeight) || sp.frameHeight || 1;
+    var sheetWidth = (sheet && sheet.sheetWidth) || sp.sheetWidth || frameWidth;
+    var sheetHeight = (sheet && sheet.sheetHeight) || sp.sheetHeight || frameHeight;
+    var columns = (sheet && sheet.columns) || sp.columns || 1;
+    var fps = (anim && anim.fps > 0 ? anim.fps : 0) || (sheet && sheet.fps > 0 ? sheet.fps : 0) || (sp.fps > 0 ? sp.fps : CODEX_PET_DEFAULT_FPS);
+    return {
+      name: resolvedName || animName || 'idle',
+      anim: anim,
+      sheetKey: sheetKey,
+      sheetUrl: sheetUrl,
+      frameWidth: frameWidth,
+      frameHeight: frameHeight,
+      sheetWidth: sheetWidth,
+      sheetHeight: sheetHeight,
+      columns: columns,
+      row: anim ? (anim.row || 0) : 0,
+      col: anim ? (anim.col || 0) : 0,
+      frames: Math.max(1, (anim && anim.frames) || columns || 1),
+      fps: fps,
+      frameDurationsMs: anim ? anim.frameDurationsMs : undefined,
+      loop: anim ? (anim.loop !== false) : true,
+      next: (anim && anim.next) || ''
+    };
   }
 
   // ===================== Tier 2: Dynamic Sprite CSS =====================
@@ -139,17 +282,18 @@
     return frameDurationsMs;
   }
 
-  function stepEndStops(durations, totalMs, frameWidth, scale, rowOffsetY) {
+  function stepEndStops(durations, totalMs, frameWidth, scale, rowOffsetY, colOffset) {
     var stops = [];
     var elapsedMs = 0;
     var previousPct = -1;
+    var baseCol = colOffset > 0 ? colOffset : 0;
     for (var i = 0; i < durations.length; i++) {
       var pct = +((elapsedMs / totalMs) * 100).toFixed(4);
       if (pct <= previousPct || pct >= 100) {
         return null;
       }
       previousPct = pct;
-      var x = -(i * frameWidth * scale);
+      var x = -((baseCol + i) * frameWidth * scale);
       stops.push(pct + '% { background-position: ' + x + 'px ' + rowOffsetY + 'px; }');
       elapsedMs += durations[i];
     }
@@ -163,24 +307,35 @@
     var frameWidth = opts.frameWidth || 1;
     var scale = opts.scale > 0 ? opts.scale : 1;
     var rowOffsetY = opts.rowOffsetY || 0;
+    var col = opts.col > 0 ? opts.col : 0;
+    var loop = opts.loop !== false;
+    var iterCss = loop ? 'infinite' : '1 forwards';
 
     var durations = validFrameDurations(opts.frameDurationsMs, frames);
     if (durations) {
       var totalMs = 0;
       for (var i = 0; i < durations.length; i++) totalMs += durations[i];
-      var stops = stepEndStops(durations, totalMs, frameWidth, scale, rowOffsetY);
+      var stops = stepEndStops(durations, totalMs, frameWidth, scale, rowOffsetY, col);
       if (stops) {
         return {
           keyframesCss: '@keyframes ' + name + ' { ' + stops.join(' ') + ' }',
-          animationCss: name + ' ' + (totalMs / 1000) + 's step-end infinite'
+          animationCss: name + ' ' + (totalMs / 1000) + 's step-end ' + iterCss
         };
       }
     }
     var duration = Math.max(0.1, frames / Math.max(0.1, fps));
-    var endX = -(frames * frameWidth * scale);
+    var startX = -(col * frameWidth * scale);
+    if (!loop && frames > 1) {
+      var lastX = -((col + frames - 1) * frameWidth * scale);
+      return {
+        keyframesCss: '@keyframes ' + name + ' { from { background-position: ' + startX + 'px ' + rowOffsetY + 'px; } to { background-position: ' + lastX + 'px ' + rowOffsetY + 'px; } }',
+        animationCss: name + ' ' + duration + 's steps(' + (frames - 1) + ') 1 forwards'
+      };
+    }
+    var endX = -((col + frames) * frameWidth * scale);
     return {
-      keyframesCss: '@keyframes ' + name + ' { from { background-position: 0px ' + rowOffsetY + 'px; } to { background-position: ' + endX + 'px ' + rowOffsetY + 'px; } }',
-      animationCss: name + ' ' + duration + 's steps(' + frames + ') infinite'
+      keyframesCss: '@keyframes ' + name + ' { from { background-position: ' + startX + 'px ' + rowOffsetY + 'px; } to { background-position: ' + endX + 'px ' + rowOffsetY + 'px; } }',
+      animationCss: name + ' ' + duration + 's steps(' + frames + ') ' + iterCss
     };
   }
 
@@ -423,8 +578,9 @@
     }
   }
 
-  function buildPetAssetUrl(customPet, token) {
-    var base = '/api/pet/assets/' + encodeURIComponent(customPet.id) + '/' + encodeURIComponent(customPet.fileName);
+  function buildPetAssetUrl(customPet, token, fileName) {
+    var targetFile = fileName || customPet.fileName;
+    var base = '/api/pet/assets/' + encodeURIComponent(customPet.id) + '/' + encodeURIComponent(targetFile);
     if (token) return base + '?petToken=' + encodeURIComponent(token);
     return base;
   }
@@ -436,13 +592,27 @@
     for (var i = 0; i < customs.length; i++) {
       if (customs[i].id === petId) {
         var cp = customs[i];
+        var sprite = cp.sprite ? applyCodexSpriteTimingDefaults(cp.sprite) : null;
+        var sheetUrls = null;
+        if (sprite && sprite.sheets && typeof sprite.sheets === 'object') {
+          sheetUrls = {};
+          var sheetKeys = Object.keys(sprite.sheets);
+          for (var sIdx = 0; sIdx < sheetKeys.length; sIdx++) {
+            var sk = sheetKeys[sIdx];
+            var sh = sprite.sheets[sk];
+            if (sh && sh.fileName) {
+              sheetUrls[sk] = buildPetAssetUrl(cp, token, sh.fileName);
+            }
+          }
+        }
         return {
           id: cp.id,
           label: cp.label || 'Custom Pet',
           url: buildPetAssetUrl(cp, token),
+          sheetUrls: sheetUrls,
           mimeType: cp.mimeType || 'image/png',
           kind: cp.kind || 'image',
-          sprite: cp.sprite ? applyCodexSpriteTimingDefaults(cp.sprite) : null,
+          sprite: sprite,
           spriteFps: cp.spriteFps || 8
         };
       }
@@ -457,6 +627,7 @@
           id: builtins[j].id,
           label: builtins[j].label,
           url: builtins[j].url,
+          sheetUrls: null,
           mimeType: builtins[j].mimeType || 'image/svg+xml',
           kind: 'builtin',
           sprite: null,
@@ -469,6 +640,7 @@
       id: def.id,
       label: def.label,
       url: def.url,
+      sheetUrls: null,
       mimeType: def.mimeType || 'image/svg+xml',
       kind: 'builtin',
       sprite: null,
@@ -476,28 +648,25 @@
     };
   }
 
-  async function resolveRenderablePet(model) {
-    if (!model || model.kind !== 'bundle' || model.mimeType === 'image/svg+xml') {
-      return { url: model.url, sprite: model.sprite || null, detected: null };
-    }
-    var cacheKey = model.id + ':' + model.url + ':' + (model.sprite ? 'm' : 'd');
+  async function resolveCachedSheet(petId, srcUrl, spriteFps, skipDetection) {
+    var cacheKey = petId + ':' + srcUrl + ':' + (skipDetection ? 'm' : 'd');
     if (bundleCache.has(cacheKey)) {
       var hit = bundleCache.get(cacheKey);
       bundleCache.delete(cacheKey);
       bundleCache.set(cacheKey, hit);
-      return { url: hit.url, sprite: model.sprite || null, detected: hit.detected };
+      return { url: hit.url, detected: hit.detected };
     }
     if (bundleInflight.has(cacheKey)) {
       return bundleInflight.get(cacheKey);
     }
     var p = (async function() {
-      var processed = await processBundleSheet(model.url, model.spriteFps, !!model.sprite);
+      var processed = await processBundleSheet(srcUrl, spriteFps, skipDetection);
       if (!processed) {
-        return { url: model.url, sprite: model.sprite || null, detected: null };
+        return { url: srcUrl, detected: null };
       }
       bundleCache.set(cacheKey, processed);
       evictBundleCache(cacheKey);
-      return { url: processed.url, sprite: model.sprite || null, detected: processed.detected };
+      return { url: processed.url, detected: processed.detected };
     })();
     bundleInflight.set(cacheKey, p);
     try {
@@ -505,6 +674,31 @@
     } finally {
       if (bundleInflight.get(cacheKey) === p) bundleInflight.delete(cacheKey);
     }
+  }
+
+  async function resolveRenderablePet(model) {
+    if (!model || model.kind !== 'bundle' || model.mimeType === 'image/svg+xml') {
+      return { url: model.url, sheetUrls: model.sheetUrls || null, sprite: model.sprite || null, detected: null };
+    }
+    if (model.sprite && model.sheetUrls && typeof model.sheetUrls === 'object') {
+      var keys = Object.keys(model.sheetUrls);
+      var resolvedMap = {};
+      var urlToPromise = new Map();
+      var resolveUrlOnce = function(u) {
+        if (!urlToPromise.has(u)) {
+          urlToPromise.set(u, resolveCachedSheet(model.id, u, model.spriteFps, true));
+        }
+        return urlToPromise.get(u);
+      };
+      var primaryRes = await resolveUrlOnce(model.url);
+      await Promise.all(keys.map(async function(k) {
+        var r = await resolveUrlOnce(model.sheetUrls[k]);
+        resolvedMap[k] = r.url;
+      }));
+      return { url: primaryRes.url, sheetUrls: resolvedMap, sprite: model.sprite, detected: null };
+    }
+    var single = await resolveCachedSheet(model.id, model.url, model.spriteFps, !!model.sprite);
+    return { url: single.url, sheetUrls: null, sprite: model.sprite || null, detected: single.detected };
   }
 
   // ===================== Pointer Interaction Controller =====================
@@ -792,10 +986,13 @@
       resolved: null,
       size: PET_SIZE_DEFAULT,
       baseAnimation: 'idle',
+      overrideAnimation: null,
+      paused: false,
       dragging: false,
       dragAnimation: null,
       hovering: false,
-      dragGeneration: 0
+      dragGeneration: 0,
+      replayGeneration: 0
     };
 
     var styleEl = document.createElement('style');
@@ -849,14 +1046,15 @@
       }
       var size = Math.min(PET_SIZE_MAX, Math.max(PET_SIZE_MIN, cur.size || PET_SIZE_DEFAULT));
       if (mq) reducedMotion = !!mq.matches;
-      var motionAllowed = isDocVisible() && (!respectReducedMotion || !reducedMotion);
+      var motionAllowed = isDocVisible() && (!respectReducedMotion || !reducedMotion) && !cur.paused;
       var spriteAnimate = motionAllowed && (!cur.dragging || cur.dragAnimation !== null);
       var bobAnimate = motionAllowed && !cur.dragging;
       var animName = resolvePetAnimationName(cur.baseAnimation, {
+        overrideAnimation: cur.overrideAnimation,
         dragging: cur.dragging,
         dragAnimation: cur.dragAnimation,
         hovering: cur.hovering
-      });
+      }, res.sprite);
 
       hostEl.style.cursor = cur.dragging ? 'grabbing' : 'grab';
 
@@ -873,32 +1071,40 @@
         ? 'none'
         : ('pet-bob 1.2s ' + bobTiming + ' infinite ' + (bobAnimate ? 'running' : 'paused'));
 
-      // Tier 2: Manifest spritesheet -> CSS @keyframes
+      // Tier 2: Manifest spritesheet (single or multi-sheet) -> CSS @keyframes
       if (res.sprite) {
-        var sp = res.sprite;
-        var anim = (sp.animations && sp.animations[animName]) ||
-          (sp.defaultAnimation && sp.animations && sp.animations[sp.defaultAnimation]) ||
-          (sp.animations ? sp.animations[Object.keys(sp.animations)[0]] : null);
-        var row = anim ? anim.row : 0;
-        var frames = Math.max(1, (anim && anim.frames) || sp.columns || 1);
-        var scale = Math.min(size / sp.frameWidth, size / sp.frameHeight);
-        var renderedW = sp.frameWidth * scale;
-        var renderedH = sp.frameHeight * scale;
-        var bgW = sp.sheetWidth * scale;
-        var bgH = sp.sheetHeight * scale;
-        var startY = -(row * sp.frameHeight * scale);
-        var keyId = uid + '-' + sanitizeAnimKey(animName) + '-' + row + '-' + frames + '-' + cur.dragGeneration;
+        var spec = resolveAnimationSpec(res, animName);
+        var row = spec ? spec.row : 0;
+        var col = spec ? spec.col : 0;
+        var frames = spec ? spec.frames : 1;
+        var fw = spec ? spec.frameWidth : (res.sprite.frameWidth || 1);
+        var fh = spec ? spec.frameHeight : (res.sprite.frameHeight || 1);
+        var sw = spec ? spec.sheetWidth : (res.sprite.sheetWidth || fw);
+        var sh = spec ? spec.sheetHeight : (res.sprite.sheetHeight || fh);
+        var sheetUrl = (spec && spec.sheetUrl) || res.url;
+        var scale = Math.min(size / fw, size / fh);
+        var renderedW = fw * scale;
+        var renderedH = fh * scale;
+        var bgW = sw * scale;
+        var bgH = sh * scale;
+        var startX = -(col * fw * scale);
+        var startY = -(row * fh * scale);
+        var loop = spec ? spec.loop : true;
+        var nextAnim = (spec && !loop && spec.next) ? spec.next : '';
+        var keyId = uid + '-' + sanitizeAnimKey(animName) + '-' + row + '-' + col + '-' + frames + '-' + cur.dragGeneration + '-' + cur.replayGeneration;
         var css = buildSpriteAnimationCss({
           keyframesId: keyId,
           frames: frames,
-          fps: sp.fps || 8,
-          frameWidth: sp.frameWidth,
+          fps: spec ? spec.fps : (res.sprite.fps || 8),
+          frameWidth: fw,
           scale: scale,
           rowOffsetY: startY,
-          frameDurationsMs: anim ? anim.frameDurationsMs : undefined
+          col: col,
+          loop: loop,
+          frameDurationsMs: spec ? spec.frameDurationsMs : undefined
         });
 
-        var sKey = res.url + '|' + keyId + '|' + size;
+        var sKey = sheetUrl + '|' + keyId + '|' + size;
         if (activeTier !== 'L2') {
           clearContent();
           activeTier = 'L2';
@@ -906,16 +1112,31 @@
           spriteDiv = document.createElement('div');
           spriteDiv.style.backgroundRepeat = 'no-repeat';
           spriteDiv.style.imageRendering = 'pixelated';
+          if (typeof spriteDiv.addEventListener === 'function') {
+            spriteDiv.addEventListener('animationend', function() {
+              if (spriteDiv && spriteDiv._nextAnim && cur.resolved && cur.resolved.sprite) {
+                var followUp = spriteDiv._nextAnim;
+                spriteDiv._nextAnim = '';
+                if (cur.overrideAnimation) {
+                  cur.overrideAnimation = followUp;
+                } else {
+                  cur.baseAnimation = followUp;
+                }
+                render();
+              }
+            });
+          }
           hostEl.appendChild(spriteDiv);
         }
+        spriteDiv._nextAnim = (opts.followNext !== false) ? nextAnim : '';
         if (lastSpriteKey !== sKey) {
           lastSpriteKey = sKey;
           styleEl.textContent = css.keyframesCss;
           spriteDiv.style.width = renderedW + 'px';
           spriteDiv.style.height = renderedH + 'px';
-          spriteDiv.style.backgroundImage = 'url(' + JSON.stringify(res.url) + ')';
+          spriteDiv.style.backgroundImage = 'url(' + JSON.stringify(sheetUrl) + ')';
           spriteDiv.style.backgroundSize = bgW + 'px ' + bgH + 'px';
-          spriteDiv.style.backgroundPosition = '0px ' + startY + 'px';
+          spriteDiv.style.backgroundPosition = startX + 'px ' + startY + 'px';
           spriteDiv.style.animation = css.animationCss;
         }
         spriteDiv.style.animationPlayState = spriteAnimate ? 'running' : 'paused';
@@ -1061,10 +1282,16 @@
         if (next.resolved !== undefined) cur.resolved = next.resolved;
         if (next.size !== undefined) cur.size = next.size;
         if (next.baseAnimation !== undefined) cur.baseAnimation = next.baseAnimation;
+        if (next.overrideAnimation !== undefined) cur.overrideAnimation = next.overrideAnimation;
+        if (next.paused !== undefined) cur.paused = !!next.paused;
         if (next.dragging !== undefined) cur.dragging = next.dragging;
         if (next.dragAnimation !== undefined) cur.dragAnimation = next.dragAnimation;
         if (next.hovering !== undefined) cur.hovering = next.hovering;
         if (next.dragGeneration !== undefined) cur.dragGeneration = next.dragGeneration;
+        render();
+      },
+      replay: function() {
+        cur.replayGeneration += 1;
         render();
       },
       destroy: function() {
@@ -1096,7 +1323,10 @@
     applyCodexSpriteTimingDefaults: applyCodexSpriteTimingDefaults,
     reducePetBaseAnimation: reducePetBaseAnimation,
     nextPetDragAnimation: nextPetDragAnimation,
+    listPetAnimations: listPetAnimations,
+    resolveScenarioAnimation: resolveScenarioAnimation,
     resolvePetAnimationName: resolvePetAnimationName,
+    resolveAnimationSpec: resolveAnimationSpec,
     buildSpriteAnimationCss: buildSpriteAnimationCss,
     magentaScore: magentaScore,
     keyMagenta: keyMagenta,

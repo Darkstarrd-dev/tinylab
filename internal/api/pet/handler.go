@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	maxUploadBodyBytes = domainpet.MaxImageBytes + 2*1024*1024 // 64 MiB payload + multipart overhead
+	maxUploadBodyBytes = domainpet.MaxBundleTotalBytes + 2*1024*1024 // 128 MiB bundle payload + multipart overhead
 	maxJSONBodyBytes   = 1 << 20
 	svgSandboxCSP      = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
 )
@@ -260,6 +260,29 @@ func (h *Handler) wake(w http.ResponseWriter, r *http.Request) {
 		d = time.Duration(body.DurationMs) * time.Millisecond
 	}
 	snap := svc.Wake(d)
+	apibase.WriteJSON(w, http.StatusOK, snap)
+}
+
+// triggerAction handles POST /api/pet/action to play or clear a dynamic pet animation.
+func (h *Handler) triggerAction(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	var body struct {
+		Action     string `json:"action"`
+		DurationMs int    `json:"durationMs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	var d time.Duration
+	if body.DurationMs > 0 {
+		d = time.Duration(body.DurationMs) * time.Millisecond
+	}
+	snap := svc.TriggerAction(body.Action, d)
 	apibase.WriteJSON(w, http.StatusOK, snap)
 }
 

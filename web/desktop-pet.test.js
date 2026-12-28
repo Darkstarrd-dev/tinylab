@@ -37,9 +37,20 @@ const Pet = loadPetEngine();
 const plain = (v) => JSON.parse(JSON.stringify(v));
 
 let failures = 0;
+const pendingChecks = [];
 function check(name, fn) {
   try {
-    fn();
+    const res = fn();
+    if (res && typeof res.then === 'function') {
+      pendingChecks.push(res.then(
+        () => { console.log('  ok  ' + name); },
+        (err) => {
+          failures++;
+          console.error('FAIL  ' + name + ': ' + (err && err.stack || err));
+        }
+      ));
+      return;
+    }
     console.log('  ok  ' + name);
   } catch (err) {
     failures++;
@@ -543,8 +554,611 @@ check('destroy cleans up visibility/focus/pageshow/matchMedia listeners and canc
   assert.ok(h.canceledRafs.length >= 1, 'rAF canceled on destroy');
 });
 
-if (failures > 0) {
-  console.error('\n' + failures + ' check(s) FAILED');
-  process.exit(1);
-}
-console.log('\nall desktop-pet frontend checks passed');
+check('listPetAnimations and resolveScenarioAnimation handle dynamic multi-sheet manifests without hardcoding', () => {
+  const multiSprite = {
+    frameWidth: 32,
+    frameHeight: 32,
+    columns: 4,
+    rows: 2,
+    sheetWidth: 128,
+    sheetHeight: 64,
+    fps: 8,
+    defaultAnimation: 'stand',
+    defaultSheet: 'base',
+    sheets: {
+      base: { fileName: 'spritesheet.png', frameWidth: 32, frameHeight: 32, columns: 4, rows: 2, sheetWidth: 128, sheetHeight: 64, fps: 8 },
+      emo: { fileName: 'sheet-1-emo.png', frameWidth: 64, frameHeight: 64, columns: 3, rows: 1, sheetWidth: 192, sheetHeight: 64, fps: 12 }
+    },
+    animations: {
+      celebrate: { sheet: 'emo', row: 0, col: 1, frames: 2, fps: 15, loop: false, next: 'stand', label: 'Celebrate!', tags: ['emotion'] },
+      stand: { sheet: 'base', row: 0, frames: 4, label: 'Stand' },
+      nap: { sheet: 'base', row: 1, col: 2, frames: 2 }
+    },
+    triggers: {
+      hover: ['missing_anim', 'celebrate'],
+      'chat.done': ['celebrate', 'stand']
+    }
+  };
+
+  const list = Pet.listPetAnimations({ sprite: multiSprite });
+  assert.strictEqual(list.length, 3, 'lists all 3 dynamic animations');
+  assert.strictEqual(list[0].name, 'stand', 'defaultAnimation placed first');
+  assert.strictEqual(list[0].isDefault, true);
+  const celeb = list.find((a) => a.name === 'celebrate');
+  assert.ok(celeb, 'celebrate listed');
+  assert.strictEqual(celeb.label, 'Celebrate!');
+  assert.strictEqual(celeb.sheet, 'emo');
+  assert.strictEqual(celeb.col, 1);
+  assert.strictEqual(celeb.fps, 15);
+  assert.strictEqual(celeb.loop, false);
+  assert.strictEqual(celeb.next, 'stand');
+  assert.deepStrictEqual(plain(celeb.tags), ['emotion']);
+
+  assert.strictEqual(Pet.resolveScenarioAnimation(multiSprite, 'hover', ['jumping']), 'celebrate', 'trigger skips missing candidate and picks celebrate');
+  assert.strictEqual(Pet.resolveScenarioAnimation(multiSprite, 'chat.done', []), 'celebrate', 'custom scenario resolves via triggers');
+  assert.strictEqual(Pet.resolveScenarioAnimation(multiSprite, 'nap', []), 'nap', 'direct animation name resolves');
+  assert.strictEqual(Pet.resolveScenarioAnimation(multiSprite, 'unknown_event', []), 'stand', 'falls back to defaultAnimation');
+  assert.strictEqual(Pet.resolvePetAnimationName('stand', { hovering: true }, multiSprite), 'celebrate', 'hover uses triggers');
+  assert.strictEqual(Pet.resolvePetAnimationName('stand', { overrideAnimation: 'nap' }, multiSprite), 'nap', 'overrideAnimation wins');
+});
+
+check('buildSpriteAnimationCss supports col offset and one-shot loop=false', () => {
+  const oneShot = Pet.buildSpriteAnimationCss({
+    keyframesId: 'os1',
+    frames: 3,
+    fps: 10,
+    frameWidth: 64,
+    scale: 1,
+    rowOffsetY: -64,
+    col: 2,
+    loop: false
+  });
+  assert.ok(oneShot.keyframesCss.includes('from { background-position: -128px -64px; }'), 'starts at col=2 (-128px)');
+  assert.ok(oneShot.keyframesCss.includes('to { background-position: -256px -64px; }'), 'ends on last frame col=4 (-256px)');
+  assert.ok(oneShot.animationCss.includes('steps(2) 1 forwards'), 'one-shot uses steps(frames-1) 1 forwards');
+
+  const unevenCol = Pet.buildSpriteAnimationCss({
+    keyframesId: 'uc1',
+    frames: 2,
+    fps: 8,
+    frameWidth: 50,
+    scale: 1,
+    rowOffsetY: 0,
+    col: 1,
+    loop: false,
+    frameDurationsMs: [200, 300]
+  });
+  assert.ok(unevenCol.keyframesCss.includes('0% { background-position: -50px 0px; }'), 'uneven starts at col=1');
+  assert.ok(unevenCol.keyframesCss.includes('40% { background-position: -100px 0px; }'), 'uneven advances to col=2');
+  assert.ok(unevenCol.animationCss.includes('step-end 1 forwards'), 'uneven one-shot uses step-end 1 forwards');
+});
+
+check('L2 renderer switches sheets, frame dimensions, col offset, paused state, and replay dynamically', () => {
+  const h = createRendererHarness({ visibilityState: 'visible' });
+  const r = h.Pet.createPetRenderer(h.hostEl, { followNext: false });
+
+  const multiResolved = {
+    url: 'blob:base',
+    sheetUrls: {
+      base: 'blob:base',
+      emo: 'blob:emo'
+    },
+    sprite: {
+      frameWidth: 32,
+      frameHeight: 32,
+      columns: 4,
+      rows: 1,
+      sheetWidth: 128,
+      sheetHeight: 32,
+      fps: 8,
+      defaultAnimation: 'idle',
+      defaultSheet: 'base',
+      sheets: {
+        base: { fileName: 'spritesheet.png', frameWidth: 32, frameHeight: 32, columns: 4, rows: 1, sheetWidth: 128, sheetHeight: 32, fps: 8 },
+        emo: { fileName: 'sheet-1-emo.png', frameWidth: 64, frameHeight: 32, columns: 3, rows: 1, sheetWidth: 192, sheetHeight: 32, fps: 12 }
+      },
+      animations: {
+        idle: { sheet: 'base', row: 0, frames: 4 },
+        cheer: { sheet: 'emo', row: 0, col: 1, frames: 2, loop: false }
+      }
+    },
+    detected: null
+  };
+
+  r.update({ resolved: multiResolved, size: 128, baseAnimation: 'idle' });
+  const spriteDiv = h.hostEl.children.find((c) => c.tagName === 'DIV');
+  assert.ok(spriteDiv.style.backgroundImage.includes('blob:base'), 'idle uses base sheet');
+  assert.strictEqual(spriteDiv.style.width, '128px', 'base 32x32 scaled to 128x128');
+  assert.strictEqual(spriteDiv.style.height, '128px');
+
+  // Switch to cheer on secondary sheet with different aspect ratio (64x32 -> 128x64) and col=1
+  r.update({ overrideAnimation: 'cheer' });
+  assert.ok(spriteDiv.style.backgroundImage.includes('blob:emo'), 'cheer switches to emo sheet');
+  assert.strictEqual(spriteDiv.style.width, '128px', 'emo 64x32 scaled to 128x64');
+  assert.strictEqual(spriteDiv.style.height, '64px');
+  assert.strictEqual(spriteDiv.style.backgroundPosition, '-128px 0px', 'starts at col=1 (-64*2)');
+
+  // Pause & resume
+  r.update({ paused: true });
+  assert.strictEqual(spriteDiv.style.animationPlayState, 'paused', 'paused stops CSS playback');
+  const animBeforeReplay = spriteDiv.style.animation;
+  r.update({ paused: false });
+  r.replay();
+  assert.strictEqual(spriteDiv.style.animationPlayState, 'running', 'resumed runs CSS playback');
+  assert.notStrictEqual(spriteDiv.style.animation, animBeforeReplay, 'replay bumps keyframe id to restart one-shot');
+
+  r.destroy();
+});
+
+check('resolvePetModel builds sheetUrls for multi-sheet custom pets with optional token', () => {
+  const snap = {
+    config: {
+      petId: 'p-multi',
+      customPets: [
+        {
+          id: 'p-multi',
+          label: 'Multi',
+          fileName: 'spritesheet.png',
+          mimeType: 'image/png',
+          kind: 'bundle',
+          sprite: {
+            frameWidth: 32, frameHeight: 32, columns: 2, rows: 1, sheetWidth: 64, sheetHeight: 32, fps: 8,
+            defaultSheet: 'base',
+            sheets: {
+              base: { fileName: 'spritesheet.png', frameWidth: 32, frameHeight: 32, columns: 2, rows: 1, sheetWidth: 64, sheetHeight: 32 },
+              alt: { fileName: 'sheet-1-alt.png', frameWidth: 32, frameHeight: 32, columns: 2, rows: 1, sheetWidth: 64, sheetHeight: 32 }
+            },
+            animations: { idle: { sheet: 'base', row: 0, frames: 2 }, wave: { sheet: 'alt', row: 0, frames: 2 } }
+          }
+        }
+      ]
+    }
+  };
+  const m = Pet.resolvePetModel(snap, 'tok123');
+  assert.strictEqual(m.sheetUrls.base, '/api/pet/assets/p-multi/spritesheet.png?petToken=tok123');
+  assert.strictEqual(m.sheetUrls.alt, '/api/pet/assets/p-multi/sheet-1-alt.png?petToken=tok123');
+});
+
+check('settings_pet modal dynamically lists selected pet animations, previews them, and resets on pet switch', () => {
+  const nodesById = new Map();
+  function makeDomEl(tag) {
+    const listeners = {};
+    const attrs = {};
+    const classes = new Set();
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      style: {},
+      dataset: {},
+      children,
+      disabled: false,
+      checked: false,
+      hidden: false,
+      value: '',
+      title: '',
+      _id: '',
+      _text: '',
+      get id() { return this._id; },
+      set id(v) {
+        if (this._id && nodesById.get(this._id) === this) nodesById.delete(this._id);
+        this._id = String(v);
+        if (this._id) nodesById.set(this._id, this);
+      },
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) {
+        classes.clear();
+        String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          const on = force === undefined ? !classes.has(c) : !!force;
+          if (on) classes.add(c); else classes.delete(c);
+          return on;
+        }
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      appendChild(child) { children.push(child); return child; },
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      removeEventListener(type, fn) {
+        if (!listeners[type]) return;
+        const idx = listeners[type].indexOf(fn);
+        if (idx >= 0) listeners[type].splice(idx, 1);
+      },
+      click() {
+        const list = (listeners.click || []).slice();
+        list.forEach((fn) => fn({ stopPropagation() {}, preventDefault() {} }));
+      },
+      _listeners: listeners
+    };
+    function unregisterTree(node) {
+      if (!node) return;
+      if (node._id && nodesById.get(node._id) === node) {
+        nodesById.delete(node._id);
+      }
+      if (Array.isArray(node.children)) {
+        for (const ch of node.children) unregisterTree(ch);
+      }
+    }
+    Object.defineProperty(el, 'textContent', {
+      get() { return el._text; },
+      set(v) {
+        el._text = String(v);
+        for (const ch of children) unregisterTree(ch);
+        children.length = 0;
+      }
+    });
+    return el;
+  }
+
+  const bodyEl = makeDomEl('div');
+  bodyEl.id = 'pet-modal-body';
+
+  const rendererUpdates = [];
+  let rendererDestroys = 0;
+  let rendererReplays = 0;
+  const postedActions = [];
+
+  const sandbox = {
+    console,
+    Math,
+    Number,
+    Array,
+    Object,
+    String,
+    Boolean,
+    Date,
+    Map,
+    Promise,
+    encodeURIComponent,
+    JSON,
+    t(key, args) {
+      if (args && args.length) return key + ':' + args.join(',');
+      return key;
+    },
+    escapeHtml(s) { return String(s); },
+    toast() {},
+    apiPost(url, body) {
+      postedActions.push({ url, body });
+      return Promise.resolve({ baseAnimation: body.action, config: {} });
+    },
+    apiPatch() { return Promise.resolve({}); },
+    apiGet() { return Promise.resolve({}); },
+    apiDelete() { return Promise.resolve({}); },
+    closeModalOverlay() {},
+    document: {
+      getElementById(id) { return nodesById.get(id) || null; },
+      createElement(tag) { return makeDomEl(tag); },
+      createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; }
+    },
+    TinyLabPet: Object.assign({}, Pet, {
+      resolveRenderablePet(model) {
+        return Promise.resolve({ url: model.url, sheetUrls: model.sheetUrls || null, sprite: model.sprite || null, detected: null });
+      },
+      createPetRenderer() {
+        return {
+          update(next) { rendererUpdates.push(next); },
+          replay() { rendererReplays++; },
+          destroy() { rendererDestroys++; }
+        };
+      }
+    })
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  const settingsPetSrc = fs.readFileSync(path.join(__dirname, 'static/settings/settings_pet.js'), 'utf8');
+  vm.runInContext(settingsPetSrc, sandbox, { filename: 'settings_pet.js' });
+
+  const multiSnap = {
+    baseAnimation: 'idle',
+    windowSupported: false,
+    builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
+    config: {
+      enabled: true,
+      visible: true,
+      size: 180,
+      petId: 'p-multi',
+      customPets: [
+        {
+          id: 'p-multi',
+          label: 'Multi Neko',
+          fileName: 'spritesheet.png',
+          mimeType: 'image/png',
+          kind: 'bundle',
+          sprite: {
+            frameWidth: 32, frameHeight: 32, columns: 4, rows: 2, sheetWidth: 128, sheetHeight: 64, fps: 10,
+            defaultAnimation: 'idle',
+            defaultSheet: 'base',
+            sheets: {
+              base: { fileName: 'spritesheet.png', frameWidth: 32, frameHeight: 32, columns: 4, rows: 2, sheetWidth: 128, sheetHeight: 64, fps: 10 },
+              emo: { fileName: 'sheet-1-emo.png', frameWidth: 64, frameHeight: 64, columns: 2, rows: 1, sheetWidth: 128, sheetHeight: 64, fps: 12 }
+            },
+            animations: {
+              idle: { sheet: 'base', row: 0, frames: 4, label: 'Idle' },
+              happy: { sheet: 'emo', row: 0, frames: 2, loop: false, next: 'idle', label: 'Happy' },
+              sleepy: { sheet: 'base', row: 1, frames: 3, label: 'Sleepy' }
+            }
+          }
+        }
+      ]
+    }
+  };
+
+  sandbox.renderPetModalBody(multiSnap);
+  const animList = nodesById.get('pet-anim-list');
+  assert.ok(animList, 'pet-anim-list rendered');
+  assert.strictEqual(animList.children.length, 3, 'all 3 dynamic animations shown as chips');
+  assert.strictEqual(animList.children[0].dataset.animName, 'idle', 'default animation first');
+  assert.strictEqual(animList.children[0].classList.contains('active'), true, 'default animation active');
+
+  // Click "happy" chip -> switches preview animation and replays
+  const happyChip = animList.children.find((c) => c.dataset.animName === 'happy');
+  assert.ok(happyChip, 'happy chip exists');
+  happyChip.click();
+  assert.strictEqual(happyChip.classList.contains('active'), true, 'happy chip becomes active');
+  assert.strictEqual(rendererUpdates[rendererUpdates.length - 1].overrideAnimation, 'happy', 'renderer updated to happy');
+  assert.strictEqual(rendererReplays, 1, 'clicking chip replays animation');
+
+  // Click Pause -> pauses preview
+  const pauseBtn = nodesById.get('pet-preview-pause-btn');
+  pauseBtn.click();
+  assert.strictEqual(rendererUpdates[rendererUpdates.length - 1].paused, true, 'pause button pauses renderer');
+
+  // Click Play on Pet -> calls POST /pet/action with "happy"
+  const triggerBtn = nodesById.get('pet-preview-trigger-btn');
+  triggerBtn.click();
+  assert.strictEqual(postedActions.length, 1, 'trigger button calls apiPost');
+  assert.strictEqual(postedActions[0].url, '/pet/action');
+  assert.strictEqual(postedActions[0].body.action, 'happy');
+
+  // Switch to builtin pet -> destroys previous renderer and shows no-animation state
+  const builtinSnap = Object.assign({}, multiSnap, {
+    config: Object.assign({}, multiSnap.config, { petId: 'builtin-tinylab' })
+  });
+  sandbox.renderPetModalBody(builtinSnap);
+  assert.ok(rendererDestroys >= 1, 'previous preview renderer destroyed on re-render');
+  assert.strictEqual(nodesById.get('pet-anim-list'), undefined, 'no animation list for builtin pet');
+});
+
+check('pet-authoring-skill module exports complete SKILL.md for Node and browser with protocol & limits', () => {
+  const skillMod = require(path.join(__dirname, 'static/pet/pet-authoring-skill.js'));
+  assert.ok(skillMod && typeof skillMod.getSkillMarkdown === 'function', 'Node CommonJS export provides getSkillMarkdown');
+  const md = skillMod.getSkillMarkdown();
+  assert.strictEqual(md, skillMod.SKILL_MARKDOWN, 'getSkillMarkdown matches SKILL_MARKDOWN');
+  assert.ok(md.startsWith('---\nname: tinylab-hatch-pet\n'), 'starts with SKILL.md YAML frontmatter');
+
+  // Browser global mounting check
+  const skillSrc = fs.readFileSync(path.join(__dirname, 'static/pet/pet-authoring-skill.js'), 'utf8');
+  const browserSandbox = {};
+  browserSandbox.window = browserSandbox;
+  browserSandbox.globalThis = browserSandbox;
+  vm.createContext(browserSandbox);
+  vm.runInContext(skillSrc, browserSandbox, { filename: 'pet-authoring-skill.js' });
+  assert.ok(browserSandbox.TinyLabPetSkill, 'browser attaches window.TinyLabPetSkill');
+  assert.strictEqual(browserSandbox.TinyLabPetSkill.getSkillMarkdown(), md, 'browser and Node skill markdown match');
+
+  // Verify both index.html and index-nopg.html load pet-authoring-skill.js before settings_pet.js
+  for (const htmlFile of ['static/index.html', 'static/index-nopg.html']) {
+    const html = fs.readFileSync(path.join(__dirname, htmlFile), 'utf8');
+    const skillIdx = html.indexOf('/pet/pet-authoring-skill.js');
+    const settingsIdx = html.indexOf('/settings/settings_pet.js');
+    assert.ok(skillIdx > 0 && settingsIdx > skillIdx, htmlFile + ' loads pet-authoring-skill.js before settings_pet.js');
+  }
+
+  // Verify canonical 9 Codex states, pet-safe styles, extended protocol fields, and validation limits
+  const requiredTokens = [
+    'idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review',
+    '192×208', 'spritesheet.webp', '[1680, 660, 660, 840, 840, 1920]',
+    'auto', 'pixel', 'plush', 'clay', 'sticker', 'flat-vector', '3d-toy', 'painterly', 'brand-inspired',
+    'schemaVersion', '"sheets"', '"animations"', '"triggers"', '"frameDurationsMs"', '"loop"', '"next"', '"label"', '"tags"', '"col"',
+    'POST /api/pet/action', 'keyMagenta', 'UTF-8 bytes',
+    '64 MiB', '128 MiB', '256 KiB', '<= 32', '<= 256', '1 .. 512', '1 .. 1024', '60000', '<= 128', '<= 16', '40', '.svg'
+  ];
+  for (const tok of requiredTokens) {
+    assert.ok(md.includes(tok), 'SKILL.md includes required spec token: ' + tok);
+  }
+});
+
+check('settings_pet copy skill button copies via navigator.clipboard, falls back to execCommand, and toasts errors', async () => {
+  const skillMod = require(path.join(__dirname, 'static/pet/pet-authoring-skill.js'));
+  const expectedSkill = skillMod.getSkillMarkdown();
+
+  function createCopyTestHarness({ clipboardImpl, execCommandResult, withSkill = true }) {
+    const nodesById = new Map();
+    const toasts = [];
+    let execCopyCalls = 0;
+    let bodyAppendCalls = 0;
+    let copiedTextareaValue = '';
+
+    function makeEl(tag) {
+      const listeners = {};
+      const attrs = {};
+      const classes = new Set();
+      const children = [];
+      const el = {
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        children,
+        parentNode: null,
+        value: '',
+        title: '',
+        _id: '',
+        _text: '',
+        get id() { return this._id; },
+        set id(v) {
+          if (this._id && nodesById.get(this._id) === this) nodesById.delete(this._id);
+          this._id = String(v);
+          if (this._id) nodesById.set(this._id, this);
+        },
+        get className() { return Array.from(classes).join(' '); },
+        set className(v) {
+          classes.clear();
+          String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
+        },
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          contains(c) { return classes.has(c); },
+          toggle(c, force) {
+            const on = force === undefined ? !classes.has(c) : !!force;
+            if (on) classes.add(c); else classes.delete(c);
+            return on;
+          }
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        appendChild(child) {
+          if (this === docBody) bodyAppendCalls++;
+          child.parentNode = this;
+          children.push(child);
+          return child;
+        },
+        removeChild(child) {
+          const idx = children.indexOf(child);
+          if (idx >= 0) children.splice(idx, 1);
+          child.parentNode = null;
+          return child;
+        },
+        addEventListener(type, fn) {
+          if (!listeners[type]) listeners[type] = [];
+          listeners[type].push(fn);
+        },
+        focus() {},
+        select() { copiedTextareaValue = this.value; },
+        setSelectionRange() {},
+        click() {
+          const list = (listeners.click || []).slice();
+          list.forEach((fn) => fn({ stopPropagation() {}, preventDefault() {} }));
+        }
+      };
+      Object.defineProperty(el, 'textContent', {
+        get() { return el._text; },
+        set(v) {
+          el._text = String(v);
+          if (v === '') children.length = 0;
+        }
+      });
+      return el;
+    }
+
+    const modalBody = makeEl('div');
+    modalBody.id = 'pet-modal-body';
+    const docBody = makeEl('body');
+    let restoredFocusCalls = 0;
+    const prevActiveEl = { focus() { restoredFocusCalls++; } };
+
+    const sandbox = {
+      console, Math, Number, Array, Object, String, Boolean, Date, Map, Promise, encodeURIComponent, JSON,
+      t(key, args) { return args && args.length ? key + ':' + args.join(',') : key; },
+      escapeHtml(s) { return String(s); },
+      toast(msg, level) { toasts.push({ msg, level }); },
+      apiPost() { return Promise.resolve({}); },
+      apiPatch() { return Promise.resolve({}); },
+      apiGet() { return Promise.resolve({}); },
+      apiDelete() { return Promise.resolve({}); },
+      closeModalOverlay() {},
+      navigator: clipboardImpl ? { clipboard: { writeText: clipboardImpl } } : {},
+      document: {
+        body: docBody,
+        activeElement: prevActiveEl,
+        getElementById(id) { return nodesById.get(id) || null; },
+        createElement(tag) { return makeEl(tag); },
+        createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
+        execCommand(cmd) {
+          if (cmd === 'copy') {
+            execCopyCalls++;
+            return !!execCommandResult;
+          }
+          return false;
+        }
+      },
+      TinyLabPet: Object.assign({}, Pet, {
+        resolveRenderablePet(model) { return Promise.resolve({ url: model.url, sprite: null, detected: null }); },
+        createPetRenderer() { return { update() {}, replay() {}, destroy() {} }; }
+      })
+    };
+    if (withSkill) sandbox.TinyLabPetSkill = skillMod;
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    const settingsPetSrc = fs.readFileSync(path.join(__dirname, 'static/settings/settings_pet.js'), 'utf8');
+    vm.runInContext(settingsPetSrc, sandbox, { filename: 'settings_pet.js' });
+
+    sandbox.renderPetModalBody({
+      baseAnimation: 'idle',
+      windowSupported: false,
+      builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
+      config: { enabled: true, visible: true, size: 180, petId: 'builtin-tinylab', customPets: [] }
+    });
+    return {
+      sandbox,
+      nodesById,
+      toasts,
+      docBody,
+      getBodyAppendCalls: () => bodyAppendCalls,
+      getExecCopyCalls: () => execCopyCalls,
+      getCopiedTextareaValue: () => copiedTextareaValue,
+      getRestoredFocusCalls: () => restoredFocusCalls
+    };
+  }
+
+  // 1) Primary path: navigator.clipboard.writeText succeeds
+  let written = '';
+  const h1 = createCopyTestHarness({
+    clipboardImpl: (txt) => { written = txt; return Promise.resolve(); },
+    execCommandResult: false
+  });
+  const btn1 = h1.nodesById.get('pet-copy-skill-btn');
+  assert.ok(btn1, 'pet-copy-skill-btn rendered');
+  assert.strictEqual(btn1.textContent, 'petCopyAuthoringSkill');
+  btn1.click();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(written, expectedSkill, 'navigator.clipboard.writeText received full SKILL.md');
+  assert.strictEqual(h1.getExecCopyCalls(), 0, 'did not invoke execCommand when clipboard API succeeded');
+  assert.deepStrictEqual(h1.toasts[h1.toasts.length - 1], { msg: 'petCopyAuthoringSkillCopied', level: 'success' });
+
+  // 2) Fallback path: navigator.clipboard.writeText rejects -> textarea + execCommand('copy') succeeds
+  const h2 = createCopyTestHarness({
+    clipboardImpl: () => Promise.reject(new Error('denied')),
+    execCommandResult: true
+  });
+  h2.nodesById.get('pet-copy-skill-btn').click();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(h2.getBodyAppendCalls(), 1, 'fallback appended temporary textarea to document.body');
+  assert.strictEqual(h2.getExecCopyCalls(), 1, 'fallback invoked document.execCommand(copy)');
+  assert.strictEqual(h2.getCopiedTextareaValue(), expectedSkill, 'fallback textarea selected full SKILL.md');
+  assert.strictEqual(h2.docBody.children.length, 0, 'temporary textarea removed from document.body');
+  assert.strictEqual(h2.getRestoredFocusCalls(), 1, 'fallback restored previous activeElement focus');
+  assert.deepStrictEqual(h2.toasts[h2.toasts.length - 1], { msg: 'petCopyAuthoringSkillCopied', level: 'success' });
+
+  // 3) Failure path: both clipboard API and execCommand fail -> error toast
+  const h3 = createCopyTestHarness({
+    clipboardImpl: () => Promise.reject(new Error('denied')),
+    execCommandResult: false
+  });
+  h3.nodesById.get('pet-copy-skill-btn').click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(h3.toasts[h3.toasts.length - 1], { msg: 'petCopyAuthoringSkillFailed', level: 'error' });
+
+  // 4) Missing skill module -> error toast
+  const h4 = createCopyTestHarness({ clipboardImpl: null, execCommandResult: true, withSkill: false });
+  h4.nodesById.get('pet-copy-skill-btn').click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(h4.toasts[h4.toasts.length - 1], { msg: 'petCopyAuthoringSkillFailed', level: 'error' });
+});
+
+Promise.all(pendingChecks).then(() => {
+  if (failures > 0) {
+    console.error('\n' + failures + ' check(s) FAILED');
+    process.exit(1);
+  }
+  console.log('\nall desktop-pet frontend checks passed');
+});

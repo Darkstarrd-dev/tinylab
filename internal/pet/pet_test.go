@@ -399,3 +399,171 @@ func TestServiceLifecycleTransitions(t *testing.T) {
 		t.Fatalf("expected idle after error ack, got %q", snap.BaseAnimation)
 	}
 }
+
+func TestStoreImportMultiSheetBundleZIPAndDir(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	basePNG := makeTestPNG(t, 128, 64)     // 4x2 of 32x32
+	emotionsPNG := makeTestPNG(t, 192, 64) // 3x1 of 64x64
+
+	manifestJSON := []byte(`{
+		"schemaVersion": 2,
+		"id": "multi-neko",
+		"displayName": "Multi Neko",
+		"frame": {"width": 32, "height": 32},
+		"fps": 10,
+		"defaultAnimation": "idle",
+		"sheets": {
+			"base": {"path": "base.png"},
+			"emotions": {"path": "sheets/emotions.png", "frame": {"width": 64, "height": 64}, "fps": 12}
+		},
+		"animations": {
+			"idle": {"sheet": "base", "row": 0, "frames": 4, "label": "Idle", "tags": ["ambient"]},
+			"peek": {"sheet": "base", "row": 1, "col": 2, "frames": 2, "label": "Peek"},
+			"happy": {"sheet": "emotions", "row": 0, "col": 1, "frames": 2, "fps": 14, "loop": false, "next": "idle", "label": "Happy", "tags": ["emotion", "positive"]}
+		},
+		"triggers": {
+			"click": "happy",
+			"hover": ["peek", "idle"]
+		}
+	}`)
+
+	// 1. Multi-sheet ZIP import
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f1, _ := zw.Create("multi.codex-pet/pet.json")
+	_, _ = f1.Write(manifestJSON)
+	f2, _ := zw.Create("multi.codex-pet/base.png")
+	_, _ = f2.Write(basePNG)
+	f3, _ := zw.Create("multi.codex-pet/sheets/emotions.png")
+	_, _ = f3.Write(emotionsPNG)
+	_ = zw.Close()
+
+	cp, err := store.ImportBundleFromZIP(zipBuf.Bytes(), "multi.codex-pet")
+	if err != nil {
+		t.Fatalf("ImportBundleFromZIP multi-sheet failed: %v", err)
+	}
+	if cp.Sprite == nil || cp.Sprite.DefaultSheet != "base" || len(cp.Sprite.Sheets) != 2 {
+		t.Fatalf("unexpected multi-sheet sprite metadata: %+v", cp.Sprite)
+	}
+	if cp.Sprite.Sheets["base"].FileName != cp.FileName {
+		t.Fatalf("primary sheet filename mismatch: %q vs %q", cp.Sprite.Sheets["base"].FileName, cp.FileName)
+	}
+	emSheet := cp.Sprite.Sheets["emotions"]
+	if emSheet.FrameWidth != 64 || emSheet.FrameHeight != 64 || emSheet.Columns != 3 || emSheet.Rows != 1 || emSheet.FPS != 12 {
+		t.Fatalf("unexpected emotions sheet metadata: %+v", emSheet)
+	}
+	happy := cp.Sprite.Animations["happy"]
+	if happy.Sheet != "emotions" || happy.Col != 1 || happy.Frames != 2 || happy.FPS != 14 || happy.Loop == nil || *happy.Loop || happy.Next != "idle" || happy.Label != "Happy" || len(happy.Tags) != 2 {
+		t.Fatalf("unexpected happy animation: %+v", happy)
+	}
+	if len(cp.Sprite.Triggers["click"]) != 1 || cp.Sprite.Triggers["click"][0] != "happy" {
+		t.Fatalf("unexpected click trigger: %+v", cp.Sprite.Triggers)
+	}
+	if len(cp.Sprite.Triggers["hover"]) != 2 || cp.Sprite.Triggers["hover"][0] != "peek" {
+		t.Fatalf("unexpected hover trigger: %+v", cp.Sprite.Triggers)
+	}
+
+	// Both primary and secondary sheets resolve cleanly; unknown file rejected
+	if _, mime, err := store.ResolveAssetPath(cp, cp.FileName); err != nil || mime != "image/png" {
+		t.Fatalf("primary ResolveAssetPath failed: mime=%q err=%v", mime, err)
+	}
+	if _, mime, err := store.ResolveAssetPath(cp, emSheet.FileName); err != nil || mime != "image/png" {
+		t.Fatalf("secondary ResolveAssetPath failed: mime=%q err=%v", mime, err)
+	}
+	if _, _, err := store.ResolveAssetPath(cp, "not-a-sheet.png"); err == nil {
+		t.Fatalf("expected error for unknown asset filename")
+	}
+
+	// 2. Hybrid Codex + extra sheet directory import (top-level spritesheetPath + sheets)
+	hybridDir := filepath.Join(dir, "hybrid.codex-pet")
+	if err := os.MkdirAll(filepath.Join(hybridDir, "extra"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(hybridDir, "main.png"), basePNG, 0600)
+	_ = os.WriteFile(filepath.Join(hybridDir, "extra", "emo.png"), emotionsPNG, 0600)
+	_ = os.WriteFile(filepath.Join(hybridDir, "pet.json"), []byte(`{
+		"displayName": "Hybrid Pet",
+		"spritesheetPath": "main.png",
+		"frame": {"width": 32, "height": 32},
+		"defaultAnimation": "idle",
+		"sheets": {
+			"emo": {"path": "extra/emo.png", "frame": {"width": 64, "height": 64}}
+		},
+		"animations": {
+			"idle": {"row": 0, "frames": 4},
+			"sparkle": {"sheet": "emo", "row": 0, "frames": 3}
+		}
+	}`), 0600)
+
+	cpHybrid, err := store.ImportBundleFromDir(hybridDir)
+	if err != nil {
+		t.Fatalf("ImportBundleFromDir hybrid failed: %v", err)
+	}
+	if cpHybrid.Sprite == nil || len(cpHybrid.Sprite.Sheets) != 2 || cpHybrid.Sprite.DefaultSheet == "" {
+		t.Fatalf("unexpected hybrid sprite: %+v", cpHybrid.Sprite)
+	}
+
+	// 3. Validation failures: col+frames overflow, unknown sheet, unknown next
+	badDir := filepath.Join(dir, "bad.codex-pet")
+	_ = os.MkdirAll(badDir, 0755)
+	_ = os.WriteFile(filepath.Join(badDir, "base.png"), basePNG, 0600)
+	_ = os.WriteFile(filepath.Join(badDir, "pet.json"), []byte(`{
+		"spritesheetPath": "base.png",
+		"frame": {"width": 32, "height": 32},
+		"animations": {
+			"overflow": {"row": 0, "col": 3, "frames": 2}
+		}
+	}`), 0600)
+	if _, err := store.ImportBundleFromDir(badDir); err == nil {
+		t.Fatalf("expected col+frames overflow error")
+	}
+
+	_ = os.WriteFile(filepath.Join(badDir, "pet.json"), []byte(`{
+		"spritesheetPath": "base.png",
+		"frame": {"width": 32, "height": 32},
+		"animations": {
+			"badnext": {"row": 0, "frames": 2, "next": "missing"}
+		}
+	}`), 0600)
+	if _, err := store.ImportBundleFromDir(badDir); err == nil {
+		t.Fatalf("expected unknown next target error")
+	}
+}
+
+func TestServiceTriggerActionAndPriority(t *testing.T) {
+	dir := t.TempDir()
+	now := time.UnixMilli(2_000_000)
+	svc := NewService(dir, config.DefaultPetConfig(), nil, nil)
+	svc.nowFn = func() time.Time { return now }
+	defer svc.Close()
+
+	snap := svc.TriggerAction("celebrate", 3*time.Second)
+	if snap.BaseAnimation != BaseAnimation("celebrate") || snap.ActiveAction != "celebrate" {
+		t.Fatalf("expected celebrate active action, got %+v", snap)
+	}
+
+	// Running beats dynamic action
+	svc.OnRunStart("run-x")
+	if s2 := svc.Snapshot(); s2.BaseAnimation != AnimRunning {
+		t.Fatalf("expected running to beat activeAction, got %q", s2.BaseAnimation)
+	}
+	svc.OnRunEnd("run-x", "canceled", "")
+	if s3 := svc.Snapshot(); s3.BaseAnimation != BaseAnimation("celebrate") {
+		t.Fatalf("expected celebrate to resume while still active, got %q", s3.BaseAnimation)
+	}
+
+	// Expiry clears active action
+	now = now.Add(4 * time.Second)
+	if s4 := svc.Snapshot(); s4.BaseAnimation != AnimIdle || s4.ActiveAction != "" {
+		t.Fatalf("expected idle after action expiry, got %+v", s4)
+	}
+
+	// Explicit ClearAction
+	svc.TriggerAction("dance", 10*time.Second)
+	cleared := svc.ClearAction()
+	if cleared.BaseAnimation != AnimIdle || cleared.ActiveAction != "" {
+		t.Fatalf("expected idle after ClearAction, got %+v", cleared)
+	}
+}

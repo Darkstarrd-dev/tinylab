@@ -1,6 +1,8 @@
 package pet
 
 import (
+	"encoding/json"
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -26,9 +28,66 @@ type PetManifestFrame struct {
 	Height int `json:"height"`
 }
 
-// PetManifest represents the validated subset of a .codex-pet pet.json manifest.
+// PetManifestSheet declares one named spritesheet entry in an extended pet.json.
+type PetManifestSheet struct {
+	Path            string            `json:"path,omitempty"`
+	SpritesheetPath string            `json:"spritesheetPath,omitempty"`
+	Frame           *PetManifestFrame `json:"frame,omitempty"`
+	FPS             *float64          `json:"fps,omitempty"`
+}
+
+// EffectivePath returns the sheet's declared relative path, accepting either
+// "path" or "spritesheetPath" for authoring convenience.
+func (s PetManifestSheet) EffectivePath() string {
+	if p := strings.TrimSpace(s.Path); p != "" {
+		return p
+	}
+	return strings.TrimSpace(s.SpritesheetPath)
+}
+
+// TriggerTargets decodes a trigger mapping value in pet.json that may be
+// either a single animation name ("happy") or a prioritized list (["happy", "waving"]).
+type TriggerTargets []string
+
+// UnmarshalJSON accepts either a JSON string or a JSON array of strings.
+func (t *TriggerTargets) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*t = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var single string
+		if err := json.Unmarshal(data, &single); err != nil {
+			return err
+		}
+		if s := strings.TrimSpace(single); s != "" {
+			*t = TriggerTargets{s}
+		} else {
+			*t = nil
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("trigger target must be string or string array: %w", err)
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if s := strings.TrimSpace(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	*t = out
+	return nil
+}
+
+// PetManifest represents the validated subset of a .codex-pet pet.json manifest,
+// supporting both standard single-sheet Codex manifests and extended multi-sheet,
+// dynamic-action manifests with optional scenario trigger mappings.
 // Additional generator metadata keys are tolerated by JSON decoding.
 type PetManifest struct {
+	SchemaVersion    int                               `json:"schemaVersion,omitempty"`
 	ID               string                            `json:"id,omitempty"`
 	DisplayName      string                            `json:"displayName,omitempty"`
 	Description      string                            `json:"description,omitempty"`
@@ -36,7 +95,9 @@ type PetManifest struct {
 	Frame            *PetManifestFrame                 `json:"frame,omitempty"`
 	FPS              *float64                          `json:"fps,omitempty"`
 	DefaultAnimation string                            `json:"defaultAnimation,omitempty"`
+	Sheets           map[string]PetManifestSheet       `json:"sheets,omitempty"`
 	Animations       map[string]config.SpriteAnimation `json:"animations,omitempty"`
+	Triggers         map[string]TriggerTargets         `json:"triggers,omitempty"`
 }
 
 func appStateDurations(frames int, frameMs, finalMs float64) []float64 {
@@ -95,16 +156,18 @@ func isCodexPetSpritePath(p string) bool {
 }
 
 // ApplyCodexPetDefaults fills Codex 192x208 8x9 layout defaults when a bundle
-// uses spritesheet.webp without explicit frame/animations declarations.
+// uses spritesheet.webp without explicit sheets/frame/animations declarations.
 func ApplyCodexPetDefaults(m *PetManifest) {
 	if m == nil {
 		return
 	}
-	shouldApply := isCodexPetSpritePath(m.SpritesheetPath) &&
+	hasSheets := len(m.Sheets) > 0
+	shouldApply := !hasSheets &&
+		isCodexPetSpritePath(m.SpritesheetPath) &&
 		m.Frame == nil &&
 		len(m.Animations) == 0
 
-	if strings.TrimSpace(m.SpritesheetPath) == "" {
+	if !hasSheets && strings.TrimSpace(m.SpritesheetPath) == "" {
 		m.SpritesheetPath = CodexPetSpritesheetPath
 	}
 	if !shouldApply {

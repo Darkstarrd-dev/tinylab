@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,11 +33,14 @@ type Service struct {
 	lastCompletedAt  int64
 	lastReviewedAt   int64
 	wavingUntil      int64
+	activeAction     string
+	actionUntil      int64
 	errorHoldMs      int64
 	nowFn            func() time.Time
 
-	errorTimer *time.Timer
-	waveTimer  *time.Timer
+	errorTimer  *time.Timer
+	waveTimer   *time.Timer
+	actionTimer *time.Timer
 
 	subs        map[chan Snapshot]struct{}
 	winCtrl     WindowController
@@ -345,6 +349,61 @@ func (s *Service) Wake(duration time.Duration) Snapshot {
 	return snap
 }
 
+// TriggerAction plays a dynamic animation/scenario name for duration (defaults to 3s;
+// passing an empty action clears any active transient action).
+func (s *Service) TriggerAction(action string, duration time.Duration) Snapshot {
+	action = strings.TrimSpace(action)
+	if len(action) > 64 {
+		action = action[:64]
+	}
+	if action == "" {
+		return s.ClearAction()
+	}
+	if duration <= 0 {
+		duration = time.Duration(DefaultWaveDurationMs) * time.Millisecond
+	}
+	if duration > 60*time.Second {
+		duration = 60 * time.Second
+	}
+	s.mu.Lock()
+	now := s.nowFn().UnixMilli()
+	s.activeAction = action
+	s.actionUntil = now + duration.Milliseconds()
+	if s.actionTimer != nil {
+		s.actionTimer.Stop()
+	}
+	s.actionTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
+	s.version++
+	snap := s.snapshotLocked()
+	wc := s.winCtrl
+	s.mu.Unlock()
+	s.broadcast(snap)
+	if wc != nil {
+		wc.Sync(snap)
+	}
+	return snap
+}
+
+// ClearAction cancels any active transient dynamic action.
+func (s *Service) ClearAction() Snapshot {
+	s.mu.Lock()
+	s.activeAction = ""
+	s.actionUntil = 0
+	if s.actionTimer != nil {
+		s.actionTimer.Stop()
+		s.actionTimer = nil
+	}
+	s.version++
+	snap := s.snapshotLocked()
+	wc := s.winCtrl
+	s.mu.Unlock()
+	s.broadcast(snap)
+	if wc != nil {
+		wc.Sync(snap)
+	}
+	return snap
+}
+
 // Acknowledge marks unviewed completions and recent errors as seen so the pet
 // returns from review/failed back to idle (unless waving/running/waiting).
 func (s *Service) Acknowledge() Snapshot {
@@ -378,9 +437,17 @@ func (s *Service) Snapshot() Snapshot {
 
 func (s *Service) snapshotLocked() Snapshot {
 	now := s.nowFn().UnixMilli()
+	activeAction := s.activeAction
+	actionUntil := s.actionUntil
+	if activeAction != "" && actionUntil > 0 && actionUntil <= now {
+		activeAction = ""
+		actionUntil = 0
+	}
 	base := ReduceBaseAnimation(StateInput{
 		PendingApprovals: len(s.pendingApprovals),
 		ActiveRuns:       len(s.activeRuns),
+		ActiveAction:     activeAction,
+		ActionUntil:      actionUntil,
 		LastErrorAt:      s.lastErrorAt,
 		LastErrorAckAt:   s.lastErrorAckAt,
 		ErrorHoldMs:      s.errorHoldMs,
@@ -398,6 +465,8 @@ func (s *Service) snapshotLocked() Snapshot {
 	return Snapshot{
 		Version:          s.version,
 		BaseAnimation:    base,
+		ActiveAction:     activeAction,
+		ActionUntil:      actionUntil,
 		ActiveRuns:       len(s.activeRuns),
 		PendingApprovals: len(s.pendingApprovals),
 		Unreviewed:       s.lastCompletedAt > 0 && s.lastCompletedAt > s.lastReviewedAt,
@@ -483,6 +552,10 @@ func (s *Service) Close() {
 		s.waveTimer.Stop()
 		s.waveTimer = nil
 	}
+	if s.actionTimer != nil {
+		s.actionTimer.Stop()
+		s.actionTimer = nil
+	}
 	wc := s.winCtrl
 	s.mu.Unlock()
 	if wc != nil {
@@ -506,6 +579,12 @@ func clonePetConfig(in config.PetConfig) config.PetConfig {
 			cpCopy := cp
 			if cp.Sprite != nil {
 				sp := *cp.Sprite
+				if len(cp.Sprite.Sheets) > 0 {
+					sp.Sheets = make(map[string]config.CustomPetSheet, len(cp.Sprite.Sheets))
+					for k, sh := range cp.Sprite.Sheets {
+						sp.Sheets[k] = sh
+					}
+				}
 				if len(cp.Sprite.Animations) > 0 {
 					sp.Animations = make(map[string]config.SpriteAnimation, len(cp.Sprite.Animations))
 					for k, anim := range cp.Sprite.Animations {
@@ -513,7 +592,20 @@ func clonePetConfig(in config.PetConfig) config.PetConfig {
 						if len(anim.FrameDurationsMs) > 0 {
 							ac.FrameDurationsMs = append([]float64(nil), anim.FrameDurationsMs...)
 						}
+						if anim.Loop != nil {
+							lv := *anim.Loop
+							ac.Loop = &lv
+						}
+						if len(anim.Tags) > 0 {
+							ac.Tags = append([]string(nil), anim.Tags...)
+						}
 						sp.Animations[k] = ac
+					}
+				}
+				if len(cp.Sprite.Triggers) > 0 {
+					sp.Triggers = make(map[string][]string, len(cp.Sprite.Triggers))
+					for k, targets := range cp.Sprite.Triggers {
+						sp.Triggers[k] = append([]string(nil), targets...)
 					}
 				}
 				cpCopy.Sprite = &sp

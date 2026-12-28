@@ -23,6 +23,7 @@ func (h *Handler) Register(r chi.Router, authMW func(http.Handler) http.Handler)
 		}
 		r.Patch("/config", h.patchConfig)
 		r.Post("/wake", h.wake)
+		r.Post("/action", h.triggerAction)
 		r.Post("/ack", h.acknowledge)
 		r.Post("/import/image", h.importImage)
 		r.Post("/import/bundle", h.importBundle)

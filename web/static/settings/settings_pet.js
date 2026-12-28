@@ -23,6 +23,24 @@ async function toggleDesktopPet(enabled) {
 var _petModalModels = [];
 var _petModalQuickSlots = [];
 var _petModalModelsLoaded = false;
+var _petPreviewRenderer = null;
+var _petPreviewPetId = '';
+var _petPreviewAnimName = '';
+var _petPreviewPaused = false;
+var _petPreviewGen = 0;
+var _petPreviewObserver = null;
+
+function destroyPetModalPreview() {
+  _petPreviewGen += 1;
+  if (_petPreviewRenderer) {
+    try { _petPreviewRenderer.destroy(); } catch (_) {}
+    _petPreviewRenderer = null;
+  }
+  if (_petPreviewObserver) {
+    try { _petPreviewObserver.disconnect(); } catch (_) {}
+    _petPreviewObserver = null;
+  }
+}
 
 async function refreshPetModalModels() {
   try {
@@ -63,17 +81,33 @@ async function openPetModal() {
       '</div>' +
     '</div>';
 
+  destroyPetModalPreview();
   var closeBtn = document.getElementById('pet-modal-close-btn');
   if (closeBtn) {
     closeBtn.addEventListener('click', function() {
       window.__petModalOnSnapshot = null;
+      destroyPetModalPreview();
       closeModalOverlay();
     });
+  }
+
+  if (typeof MutationObserver === 'function') {
+    var modalWasShown = overlay.classList.contains('show');
+    _petPreviewObserver = new MutationObserver(function() {
+      var isShown = overlay.classList.contains('show');
+      if (isShown) modalWasShown = true;
+      if (!document.getElementById('pet-modal-body') || (modalWasShown && !isShown)) {
+        window.__petModalOnSnapshot = null;
+        destroyPetModalPreview();
+      }
+    });
+    _petPreviewObserver.observe(overlay, { attributes: true, attributeFilter: ['class'], childList: true });
   }
 
   window.__petModalOnSnapshot = function(nextSnap) {
     if (!document.getElementById('pet-modal-body')) {
       window.__petModalOnSnapshot = null;
+      destroyPetModalPreview();
       return;
     }
     renderPetModalBody(nextSnap);
@@ -97,8 +131,8 @@ function petStateLabel(stateName) {
     waving: 'petStateWaving',
     idle: 'petStateIdle'
   };
-  var key = map[stateName] || 'petStateIdle';
-  return t(key);
+  if (map[stateName]) return t(map[stateName]);
+  return stateName || t('petStateIdle');
 }
 
 function renderPetModalBody(snap) {
@@ -452,6 +486,10 @@ function renderPetModalBody(snap) {
 
   body.appendChild(grid);
 
+  // 3.5 Dynamic Animation List & Live Preview for Selected Pet
+  var previewSec = buildPetAnimationPreviewSection(snap, activeId, enabled);
+  if (previewSec) body.appendChild(previewSec);
+
   // 4. Import Actions
   var importBar = document.createElement('div');
   importBar.className = 'pet-import-bar';
@@ -496,17 +534,285 @@ function renderPetModalBody(snap) {
   btnDir.textContent = t('petImportBundleFolder');
   btnDir.addEventListener('click', importPetBundleViaBrowse);
 
+  var btnCopySkill = document.createElement('button');
+  btnCopySkill.type = 'button';
+  btnCopySkill.className = 'btn btn-sm pet-copy-skill-btn';
+  btnCopySkill.id = 'pet-copy-skill-btn';
+  btnCopySkill.textContent = t('petCopyAuthoringSkill');
+  btnCopySkill.title = t('petCopyAuthoringSkillHint');
+  btnCopySkill.addEventListener('click', function() {
+    copyPetAuthoringSkill().catch(function() {});
+  });
+
   importBar.appendChild(imgInput);
   importBar.appendChild(zipInput);
   importBar.appendChild(btnImg);
   importBar.appendChild(btnZip);
   importBar.appendChild(btnDir);
+  importBar.appendChild(btnCopySkill);
   body.appendChild(importBar);
 
   var hint = document.createElement('div');
   hint.className = 'pet-import-hint muted';
   hint.textContent = t('petImportHint');
   body.appendChild(hint);
+}
+
+function buildPetAnimationPreviewSection(snap, activeId, petEnabled) {
+  var Pet = window.TinyLabPet;
+  if (!Pet || typeof Pet.resolvePetModel !== 'function' || typeof Pet.createPetRenderer !== 'function') {
+    return null;
+  }
+  if (_petPreviewRenderer) {
+    try { _petPreviewRenderer.destroy(); } catch (_) {}
+    _petPreviewRenderer = null;
+  }
+  var model = Pet.resolvePetModel(snap, '');
+  var anims = typeof Pet.listPetAnimations === 'function' ? Pet.listPetAnimations(model) : [];
+  var sheetCount = (model.sprite && model.sprite.sheets) ? Object.keys(model.sprite.sheets).length : 0;
+
+  if (_petPreviewPetId !== activeId) {
+    _petPreviewPetId = activeId;
+    _petPreviewAnimName = anims.length > 0 ? anims[0].name : '';
+    _petPreviewPaused = false;
+  } else if (anims.length > 0) {
+    var exists = false;
+    for (var i = 0; i < anims.length; i++) {
+      if (anims[i].name === _petPreviewAnimName) { exists = true; break; }
+    }
+    if (!exists) _petPreviewAnimName = anims[0].name;
+  } else {
+    _petPreviewAnimName = '';
+  }
+
+  var sec = document.createElement('div');
+  sec.className = 'pet-preview-section';
+  sec.id = 'pet-anim-preview-section';
+
+  var header = document.createElement('div');
+  header.className = 'pet-preview-header';
+  var title = document.createElement('div');
+  title.className = 'pet-section-title';
+  title.textContent = t('petAnimPreviewTitle');
+  var badges = document.createElement('div');
+  badges.className = 'pet-preview-badges';
+  if (sheetCount > 1) {
+    var shBadge = document.createElement('span');
+    shBadge.className = 'badge';
+    shBadge.textContent = t('petSheetCount', [sheetCount]);
+    badges.appendChild(shBadge);
+  }
+  if (anims.length > 0) {
+    var animBadge = document.createElement('span');
+    animBadge.className = 'badge';
+    animBadge.id = 'pet-anim-count-badge';
+    animBadge.textContent = t('petAnimCount', [anims.length]);
+    badges.appendChild(animBadge);
+  }
+  header.appendChild(title);
+  header.appendChild(badges);
+  sec.appendChild(header);
+
+  var card = document.createElement('div');
+  card.className = 'pet-preview-card';
+
+  var stage = document.createElement('div');
+  stage.className = 'pet-preview-stage';
+  var stageHost = document.createElement('div');
+  stageHost.id = 'pet-preview-host';
+  stage.appendChild(stageHost);
+
+  var info = document.createElement('div');
+  info.className = 'pet-preview-info';
+  var animTitleEl = document.createElement('div');
+  animTitleEl.className = 'pet-preview-anim-title';
+  animTitleEl.id = 'pet-preview-anim-title';
+  var metaEl = document.createElement('div');
+  metaEl.className = 'pet-preview-meta';
+  metaEl.id = 'pet-preview-meta';
+
+  var controlsBar = document.createElement('div');
+  controlsBar.className = 'pet-preview-controls';
+
+  var pauseBtn = document.createElement('button');
+  pauseBtn.type = 'button';
+  pauseBtn.className = 'btn btn-sm';
+  pauseBtn.id = 'pet-preview-pause-btn';
+
+  var replayBtn = document.createElement('button');
+  replayBtn.type = 'button';
+  replayBtn.className = 'btn btn-sm';
+  replayBtn.id = 'pet-preview-replay-btn';
+  replayBtn.textContent = t('petAnimPreviewReplay');
+
+  var triggerBtn = document.createElement('button');
+  triggerBtn.type = 'button';
+  triggerBtn.className = 'btn btn-sm';
+  triggerBtn.id = 'pet-preview-trigger-btn';
+  triggerBtn.textContent = t('petAnimPreviewTrigger');
+  triggerBtn.disabled = !petEnabled || anims.length === 0;
+
+  controlsBar.appendChild(pauseBtn);
+  controlsBar.appendChild(replayBtn);
+  if (anims.length > 0) {
+    controlsBar.appendChild(triggerBtn);
+  }
+
+  info.appendChild(animTitleEl);
+  info.appendChild(metaEl);
+  info.appendChild(controlsBar);
+
+  card.appendChild(stage);
+  card.appendChild(info);
+  sec.appendChild(card);
+
+  var renderer = Pet.createPetRenderer(stageHost, { steppedBob: false, followNext: false });
+  _petPreviewRenderer = renderer;
+
+  function findAnimByName(name) {
+    for (var k = 0; k < anims.length; k++) {
+      if (anims[k].name === name) return anims[k];
+    }
+    return null;
+  }
+
+  var chipEls = [];
+
+  function syncPreviewInfo() {
+    pauseBtn.textContent = _petPreviewPaused ? t('petAnimPreviewPlay') : t('petAnimPreviewPause');
+    animTitleEl.textContent = '';
+    metaEl.textContent = '';
+    var curAnim = findAnimByName(_petPreviewAnimName);
+    if (!curAnim) {
+      animTitleEl.textContent = model.label || activeId;
+      return;
+    }
+    var mainLbl = document.createElement('span');
+    mainLbl.textContent = curAnim.label;
+    animTitleEl.appendChild(mainLbl);
+    if (curAnim.label !== curAnim.name) {
+      var keySpan = document.createElement('span');
+      keySpan.className = 'pet-preview-anim-key code';
+      keySpan.textContent = curAnim.name;
+      animTitleEl.appendChild(keySpan);
+    }
+
+    function addPill(text) {
+      var p = document.createElement('span');
+      p.className = 'pet-preview-meta-pill';
+      p.textContent = text;
+      metaEl.appendChild(p);
+    }
+    addPill(curAnim.frames + 'f');
+    if (curAnim.frameDurationsMs && curAnim.frameDurationsMs.length === curAnim.frames) {
+      var totalMs = 0;
+      for (var d = 0; d < curAnim.frameDurationsMs.length; d++) totalMs += curAnim.frameDurationsMs[d];
+      addPill(Math.round(totalMs) + ' ms · ' + t('petAnimCustomTiming'));
+    } else {
+      addPill(curAnim.fps + ' fps');
+    }
+    if (sheetCount > 1 && curAnim.sheet) {
+      addPill(curAnim.sheet);
+    }
+    addPill(curAnim.loop ? t('petAnimLoopInfinite') : (t('petAnimLoopOnce') + (curAnim.next ? ' → ' + curAnim.next : '')));
+    if (curAnim.tags && curAnim.tags.length > 0) {
+      for (var ti = 0; ti < curAnim.tags.length; ti++) {
+        addPill('#' + curAnim.tags[ti]);
+      }
+    }
+
+    for (var ci = 0; ci < chipEls.length; ci++) {
+      var isAct = chipEls[ci].dataset.animName === curAnim.name;
+      chipEls[ci].classList.toggle('active', isAct);
+      chipEls[ci].setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    }
+  }
+
+  pauseBtn.addEventListener('click', function() {
+    _petPreviewPaused = !_petPreviewPaused;
+    syncPreviewInfo();
+    if (_petPreviewRenderer === renderer) {
+      renderer.update({ paused: _petPreviewPaused });
+    }
+  });
+
+  replayBtn.addEventListener('click', function() {
+    _petPreviewPaused = false;
+    syncPreviewInfo();
+    if (_petPreviewRenderer === renderer) {
+      renderer.update({ paused: false });
+      if (typeof renderer.replay === 'function') renderer.replay();
+    }
+  });
+
+  triggerBtn.addEventListener('click', function() {
+    if (!_petPreviewAnimName) return;
+    apiPost('/pet/action', { action: _petPreviewAnimName, durationMs: 4000 }).then(function(res) {
+      if (res && !res.error && typeof window.__petApplySnapshot === 'function') {
+        window.__petApplySnapshot(res);
+      }
+      var curAnim = findAnimByName(_petPreviewAnimName);
+      toast(t('petAnimTriggered', [(curAnim && curAnim.label) || _petPreviewAnimName]), 'success');
+    }).catch(function(e) { toast(t('failed', [e.message]), 'error'); });
+  });
+
+  if (anims.length > 0) {
+    var listEl = document.createElement('div');
+    listEl.className = 'pet-anim-list';
+    listEl.id = 'pet-anim-list';
+    for (var ai = 0; ai < anims.length; ai++) {
+      (function(anim) {
+        var chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'pet-anim-chip' + (anim.name === _petPreviewAnimName ? ' active' : '');
+        chip.dataset.animName = anim.name;
+        chip.setAttribute('aria-pressed', anim.name === _petPreviewAnimName ? 'true' : 'false');
+        chip.title = anim.name + (anim.sheet && sheetCount > 1 ? ' [' + anim.sheet + ']' : '');
+        var textSpan = document.createElement('span');
+        textSpan.textContent = anim.label;
+        chip.appendChild(textSpan);
+        if (sheetCount > 1 && anim.sheet) {
+          var shSpan = document.createElement('span');
+          shSpan.className = 'pet-anim-chip-sheet';
+          shSpan.textContent = anim.sheet;
+          chip.appendChild(shSpan);
+        }
+        chip.addEventListener('click', function() {
+          _petPreviewAnimName = anim.name;
+          _petPreviewPaused = false;
+          syncPreviewInfo();
+          if (_petPreviewRenderer === renderer) {
+            renderer.update({ overrideAnimation: anim.name, paused: false });
+            if (typeof renderer.replay === 'function') renderer.replay();
+          }
+        });
+        chipEls.push(chip);
+        listEl.appendChild(chip);
+      })(anims[ai]);
+    }
+    sec.appendChild(listEl);
+  } else {
+    var emptyEl = document.createElement('div');
+    emptyEl.className = 'pet-anim-empty muted';
+    emptyEl.textContent = t('petAnimPreviewNone');
+    sec.appendChild(emptyEl);
+  }
+
+  syncPreviewInfo();
+
+  var myGen = ++_petPreviewGen;
+  Pet.resolveRenderablePet(model).then(function(resolved) {
+    if (myGen !== _petPreviewGen || _petPreviewRenderer !== renderer) return;
+    renderer.update({
+      resolved: resolved,
+      size: 112,
+      baseAnimation: _petPreviewAnimName || 'idle',
+      overrideAnimation: _petPreviewAnimName || null,
+      paused: _petPreviewPaused
+    });
+  }).catch(function() {});
+
+  return sec;
 }
 
 async function uploadPetImageFile(file) {
@@ -565,5 +871,78 @@ async function importPetBundleViaBrowse() {
     toast(t('failed', [e.message]), 'error');
   } finally {
     if (typeof endNativePickerLock === 'function') endNativePickerLock();
+  }
+}
+
+async function copyTextWithFallback(text) {
+  if (typeof navigator !== 'undefined' && navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      // Fall through to execCommand fallback
+    }
+  }
+  if (typeof document !== 'undefined' && document && document.body && typeof document.createElement === 'function') {
+    var prevFocus = document.activeElement || null;
+    var ta = null;
+    try {
+      ta = document.createElement('textarea');
+      ta.value = text;
+      if (typeof ta.setAttribute === 'function') ta.setAttribute('readonly', '');
+      if (ta.style) {
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+      }
+      document.body.appendChild(ta);
+      if (typeof ta.focus === 'function') {
+        try { ta.focus({ preventScroll: true }); } catch (_) { ta.focus(); }
+      }
+      if (typeof ta.select === 'function') ta.select();
+      if (typeof ta.setSelectionRange === 'function') ta.setSelectionRange(0, text.length);
+      return typeof document.execCommand === 'function' && !!document.execCommand('copy');
+    } catch (_) {
+      return false;
+    } finally {
+      if (ta) {
+        if (ta.parentNode && typeof ta.parentNode.removeChild === 'function') {
+          try { ta.parentNode.removeChild(ta); } catch (_) {}
+        } else if (typeof document.body.removeChild === 'function') {
+          try { document.body.removeChild(ta); } catch (_) {}
+        }
+      }
+      if (prevFocus && typeof prevFocus.focus === 'function') {
+        try { prevFocus.focus({ preventScroll: true }); } catch (_) {
+          try { prevFocus.focus(); } catch (__) {}
+        }
+      }
+    }
+  }
+  return false;
+}
+
+async function copyPetAuthoringSkill() {
+  try {
+    var mod = (typeof window !== 'undefined' && window.TinyLabPetSkill) ? window.TinyLabPetSkill : null;
+    var text = '';
+    if (mod) {
+      text = typeof mod.getSkillMarkdown === 'function' ? mod.getSkillMarkdown() : (mod.SKILL_MARKDOWN || '');
+    }
+    if (!text) {
+      toast(t('petCopyAuthoringSkillFailed'), 'error');
+      return false;
+    }
+    var ok = await copyTextWithFallback(text);
+    if (ok) {
+      toast(t('petCopyAuthoringSkillCopied'), 'success');
+    } else {
+      toast(t('petCopyAuthoringSkillFailed'), 'error');
+    }
+    return ok;
+  } catch (_) {
+    toast(t('petCopyAuthoringSkillFailed'), 'error');
+    return false;
   }
 }

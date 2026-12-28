@@ -573,12 +573,36 @@ type PetAnchor struct {
 }
 
 // SpriteAnimation describes one animation strip in a .codex-pet spritesheet:
-// Row is the 0-based y-index and Frames is the number of consecutive cells
-// played left-to-right.
+// Row is the 0-based y-index, Col is the optional 0-based starting column
+// (defaults to 0), and Frames is the number of consecutive cells played
+// left-to-right. Extended optional fields (Sheet, FPS, Loop, Next, Label, Tags)
+// enable multi-sheet bundles and dynamic scenario-driven actions while keeping
+// standard single-sheet Codex manifests 100% compatible.
 type SpriteAnimation struct {
+	Sheet            string    `yaml:"sheet,omitempty" json:"sheet,omitempty"`
 	Row              int       `yaml:"row" json:"row"`
+	Col              int       `yaml:"col,omitempty" json:"col,omitempty"`
 	Frames           int       `yaml:"frames" json:"frames"`
+	FPS              float64   `yaml:"fps,omitempty" json:"fps,omitempty"`
 	FrameDurationsMs []float64 `yaml:"frameDurationsMs,omitempty" json:"frameDurationsMs,omitempty"`
+	Loop             *bool     `yaml:"loop,omitempty" json:"loop,omitempty"`
+	Next             string    `yaml:"next,omitempty" json:"next,omitempty"`
+	Label            string    `yaml:"label,omitempty" json:"label,omitempty"`
+	Tags             []string  `yaml:"tags,omitempty" json:"tags,omitempty"`
+}
+
+// CustomPetSheet stores validated layout metadata for one named sprite sheet
+// inside a multi-sheet .codex-pet bundle.
+type CustomPetSheet struct {
+	FileName    string  `yaml:"fileName" json:"fileName"`
+	MimeType    string  `yaml:"mimeType,omitempty" json:"mimeType,omitempty"`
+	FrameWidth  int     `yaml:"frameWidth" json:"frameWidth"`
+	FrameHeight int     `yaml:"frameHeight" json:"frameHeight"`
+	Columns     int     `yaml:"columns" json:"columns"`
+	Rows        int     `yaml:"rows" json:"rows"`
+	SheetWidth  int     `yaml:"sheetWidth" json:"sheetWidth"`
+	SheetHeight int     `yaml:"sheetHeight" json:"sheetHeight"`
+	FPS         float64 `yaml:"fps,omitempty" json:"fps,omitempty"`
 }
 
 // CustomPetSprite stores validated spritesheet layout metadata extracted from
@@ -592,7 +616,10 @@ type CustomPetSprite struct {
 	SheetHeight      int                        `yaml:"sheetHeight" json:"sheetHeight"`
 	FPS              float64                    `yaml:"fps" json:"fps"`
 	DefaultAnimation string                     `yaml:"defaultAnimation,omitempty" json:"defaultAnimation,omitempty"`
+	DefaultSheet     string                     `yaml:"defaultSheet,omitempty" json:"defaultSheet,omitempty"`
+	Sheets           map[string]CustomPetSheet  `yaml:"sheets,omitempty" json:"sheets,omitempty"`
 	Animations       map[string]SpriteAnimation `yaml:"animations,omitempty" json:"animations,omitempty"`
+	Triggers         map[string][]string        `yaml:"triggers,omitempty" json:"triggers,omitempty"`
 }
 
 // CustomPet stores metadata for an imported custom pet (single image or

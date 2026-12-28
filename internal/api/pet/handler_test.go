@@ -1,6 +1,7 @@
 package pet_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"image"
@@ -190,5 +191,107 @@ func TestPetAPIWindowTokenAuthReadOnly(t *testing.T) {
 	r.ServeHTTP(rec5, req5)
 	if rec5.Code != http.StatusOK {
 		t.Fatalf("expected 200 on authenticated png upload, got %d: %s", rec5.Code, rec5.Body.String())
+	}
+}
+
+func makeSizedPNGBytes(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 80, G: 180, B: 240, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPetAPIMultiSheetBundleAndDynamicAction(t *testing.T) {
+	r, _ := setupPetTestRouter(t, false)
+
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	f1, _ := zw.Create("pack/pet.json")
+	_, _ = f1.Write([]byte(`{
+		"displayName": "Multi API Pet",
+		"frame": {"width": 32, "height": 32},
+		"defaultAnimation": "idle",
+		"sheets": {
+			"main": {"path": "main.png"},
+			"alt": {"path": "alt.png", "frame": {"width": 64, "height": 64}}
+		},
+		"animations": {
+			"idle": {"sheet": "main", "row": 0, "frames": 2},
+			"cheer": {"sheet": "alt", "row": 0, "frames": 2}
+		}
+	}`))
+	f2, _ := zw.Create("pack/main.png")
+	_, _ = f2.Write(makeSizedPNGBytes(t, 64, 32))
+	f3, _ := zw.Create("pack/alt.png")
+	_, _ = f3.Write(makeSizedPNGBytes(t, 128, 64))
+	_ = zw.Close()
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "pack.codex-pet")
+	_, _ = fw.Write(zipBuf.Bytes())
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/pet/import/bundle", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("import multi-sheet bundle failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Pet config.CustomPet `json:"pet"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Pet.Sprite == nil || len(resp.Pet.Sprite.Sheets) != 2 {
+		t.Fatalf("expected 2 sheets in response, got %+v", resp.Pet.Sprite)
+	}
+
+	// Serve both primary and secondary sheet via /api/pet/assets/{id}/{fileName}
+	for key, sh := range resp.Pet.Sprite.Sheets {
+		aReq := httptest.NewRequest(http.MethodGet, "/api/pet/assets/"+resp.Pet.ID+"/"+sh.FileName, nil)
+		aRec := httptest.NewRecorder()
+		r.ServeHTTP(aRec, aReq)
+		if aRec.Code != http.StatusOK {
+			t.Fatalf("serve sheet %q (%s) status=%d", key, sh.FileName, aRec.Code)
+		}
+		if ct := aRec.Header().Get("Content-Type"); ct != "image/png" {
+			t.Fatalf("sheet %q expected image/png, got %q", key, ct)
+		}
+	}
+
+	// Trigger dynamic action via POST /api/pet/action
+	actReq := httptest.NewRequest(http.MethodPost, "/api/pet/action", strings.NewReader(`{"action":"cheer","durationMs":2500}`))
+	actRec := httptest.NewRecorder()
+	r.ServeHTTP(actRec, actReq)
+	if actRec.Code != http.StatusOK {
+		t.Fatalf("POST /api/pet/action status=%d body=%s", actRec.Code, actRec.Body.String())
+	}
+	var snap domainpet.Snapshot
+	if err := json.Unmarshal(actRec.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.BaseAnimation != domainpet.BaseAnimation("cheer") || snap.ActiveAction != "cheer" {
+		t.Fatalf("expected cheer active action, got %+v", snap)
+	}
+
+	// Clear dynamic action
+	clrReq := httptest.NewRequest(http.MethodPost, "/api/pet/action", strings.NewReader(`{"action":""}`))
+	clrRec := httptest.NewRecorder()
+	r.ServeHTTP(clrRec, clrReq)
+	if clrRec.Code != http.StatusOK {
+		t.Fatalf("clear action status=%d", clrRec.Code)
+	}
+	var snap2 domainpet.Snapshot
+	_ = json.Unmarshal(clrRec.Body.Bytes(), &snap2)
+	if snap2.BaseAnimation != domainpet.AnimIdle || snap2.ActiveAction != "" {
+		t.Fatalf("expected idle after clearing action, got %+v", snap2)
 	}
 }
