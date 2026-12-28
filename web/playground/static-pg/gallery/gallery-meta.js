@@ -23,6 +23,7 @@ function toggleMetaOverlay() {
     renderMetaSidebar(false);
     renderMetaSidebar(true);
   } else {
+    cancelMetaRequests();
     document.querySelectorAll('#gallery-meta-sidebar').forEach(function(s) { s.innerHTML = ''; });
   }
 }
@@ -41,12 +42,13 @@ function renderMetaSidebar(paneIsVideo) {
     var item = isVidPane ? galleryState.videoItems[galleryState.videoIndex] : galleryState.items[galleryState.index];
     if (!item) return;
     var key = _metaCacheKey(item);
-    if (galleryState.metaCache[key]) {
+    if (Object.prototype.hasOwnProperty.call(galleryState.metaCache, key)) {
       sidebar.innerHTML = formatMetadataForOverlay(galleryState.metaCache[key]);
       return;
     }
     sidebar.textContent = T('gmMetaLoading') || 'Loading metadata...';
-    readItemMetadata(item).then(function(meta) {
+    readItemMetadata(item, isVidPane ? 'video' : 'image').then(function(meta) {
+      if (meta === _META_ABORTED) return;
       galleryState.metaCache[key] = meta;
       if (!galleryState.metaOverlayEnabled) return;
       var cur = isVidPane ? galleryState.videoItems[galleryState.videoIndex] : galleryState.items[galleryState.index];
@@ -66,25 +68,124 @@ function _metaCacheKey(item) {
 
 // ---------- metadata read pipeline --------------------------------
 // readItemMetadata resolves with the parsed metadata object (TinyLab
-// record, ComfyUI API-format graph, or raw string) or null.
-function readItemMetadata(item) {
+// record, ComfyUI API-format graph, or raw string), null, or internal
+// _META_ABORTED sentinel when superseded by a newer request on the SAME side.
+// 分屏模式下图片侧与视频侧各自维护独立 AbortController，避免互相取消。
+var _metaAbortCtrls = { image: null, video: null };
+var _META_ABORTED = { __aborted: true };
+
+// cancelMetaRequests 中止图片侧与视频侧所有在途元数据请求，释放 HTTP/1.1 连接槽。
+function cancelMetaRequests() {
+  for (var side in _metaAbortCtrls) {
+    if (_metaAbortCtrls[side]) {
+      try { _metaAbortCtrls[side].abort(); } catch (e) {}
+      _metaAbortCtrls[side] = null;
+    }
+  }
+}
+
+function _isMP4ContainerExt(name) {
+  if (!name) return false;
+  return /\.(mp4|m4v|mov)$/i.test(String(name));
+}
+
+function readItemMetadata(item, side) {
+  var nameOrPath = (item && (item.name || item.path)) || '';
+  var isVid = (typeof isVideoExt === 'function') && isVideoExt(nameOrPath);
+  var slot = (side === 'video' || side === 'image') ? side : (isVid ? 'video' : 'image');
+
+  if (_metaAbortCtrls[slot]) {
+    try { _metaAbortCtrls[slot].abort(); } catch (e) {}
+    _metaAbortCtrls[slot] = null;
+  }
+  var ctrl = (typeof AbortController === 'function') ? new AbortController() : null;
+  _metaAbortCtrls[slot] = ctrl;
+  var sig = ctrl ? ctrl.signal : undefined;
+
+  // For backend-streamed videos, NEVER fetch the entire file into a Blob.
+  // 仅对 MP4/M4V/MOV 容器执行有界头/尾 2 MiB Range 探测；WebM/OGV/GIF/WebP 直接返回 null。
+  var streamURL = (item && item.mainURL && String(item.mainURL).indexOf('/api/gallery/file') === 0)
+    ? item.mainURL
+    : ((item && item.kind === 'backend' && typeof getVideoStreamURL === 'function') ? getVideoStreamURL(item) : null);
+  if (isVid && streamURL) {
+    if (!_isMP4ContainerExt(nameOrPath)) {
+      return Promise.resolve(null);
+    }
+    return _readStreamedMP4Metadata(streamURL, sig).then(function(texts) {
+      if (sig && sig.aborted) return _META_ABORTED;
+      return _extractPromptMeta(texts);
+    }).catch(function(err) {
+      if ((sig && sig.aborted) || (err && err.name === 'AbortError')) return _META_ABORTED;
+      return null;
+    });
+  }
+
   return new Promise(function(resolve) {
     var blobPromise = (typeof getItemBlob === 'function') ? getItemBlob(item) : Promise.resolve(null);
     Promise.resolve(blobPromise).then(function(blob) {
+      if (sig && sig.aborted) return _META_ABORTED;
       if (!blob && item && item.mainURL) {
-        // Bridge/backend items expose a server URL without local bytes.
-        return fetch(item.mainURL).then(function(r) {
+        return fetch(item.mainURL, { signal: sig }).then(function(r) {
           if (!r.ok) throw new Error('meta fetch ' + r.status);
           return r.blob();
         });
       }
       return blob;
     }).then(function(blob) {
+      if (blob === _META_ABORTED || (sig && sig.aborted)) return _META_ABORTED;
       return readBlobMetadata(blob);
     }).then(function(texts) {
+      if (texts === _META_ABORTED || (sig && sig.aborted)) {
+        resolve(_META_ABORTED);
+        return;
+      }
       resolve(_extractPromptMeta(texts));
-    }).catch(function() {
+    }).catch(function(err) {
+      if ((sig && sig.aborted) || (err && err.name === 'AbortError')) {
+        resolve(_META_ABORTED);
+        return;
+      }
       resolve(null);
+    });
+  });
+}
+
+function _hasMP4FtypHeader(buf) {
+  if (!buf || buf.byteLength < 8) return false;
+  var dv = new DataView(buf);
+  return dv.getUint8(4) === 0x66 && dv.getUint8(5) === 0x74 &&
+         dv.getUint8(6) === 0x79 && dv.getUint8(7) === 0x70;
+}
+
+function _readStreamedMP4Metadata(url, signal) {
+  var CHUNK = 2 * 1024 * 1024;
+  return fetch(url, {
+    headers: { Range: 'bytes=0-' + (CHUNK - 1) },
+    signal: signal
+  }).then(function(r) {
+    if (!r || !r.ok) return null;
+    var contentRange = (r.headers && typeof r.headers.get === 'function') ? (r.headers.get('Content-Range') || '') : '';
+    var totalMatch = contentRange.match(/\/(\d+)$/);
+    var total = totalMatch ? parseInt(totalMatch[1], 10) : 0;
+    return r.arrayBuffer().then(function(headBuf) {
+      if (signal && signal.aborted) return null;
+      // 非 MP4 魔数直接停止，避免额外发起尾部 2 MiB Range 请求
+      if (!_hasMP4FtypHeader(headBuf)) return null;
+      var m = readMP4Metadata(headBuf);
+      if (m) return m;
+      if (!total || total <= CHUNK) return null;
+      var tailStart = Math.max(0, total - CHUNK);
+      return fetch(url, {
+        headers: { Range: 'bytes=' + tailStart + '-' + (total - 1) },
+        signal: signal
+      }).then(function(r2) {
+        if (!r2 || !r2.ok) return null;
+        return r2.arrayBuffer().then(function(tailBuf) {
+          if (signal && signal.aborted) return null;
+          // 尾部 2 MiB 切片不含文件头 ftyp，扫描独立 moov box 解析 udta/meta
+          return readMP4Metadata(tailBuf, { scanBoxesWithoutFtyp: true });
+        });
+      });
     });
   });
 }
@@ -186,12 +287,15 @@ function readPNGTextChunks(arrayBuffer) {
 // size(4) + namespace(4 'mdta') + keyname) and `ilst` (entries of
 // size(4) + index(4, 1-based) + `data` sub-box of size(4) + type('data') +
 // flags(4) + locale(4) + UTF-8 value). Returns {key:value} or null.
-function readMP4Metadata(arrayBuffer) {
+function readMP4Metadata(arrayBuffer, opts) {
   var dv = new DataView(arrayBuffer);
   var len = arrayBuffer.byteLength;
   if (len < 12) return null;
-  // ftyp box must sit at offset 4.
-  if (dv.getUint8(4) !== 0x66 || dv.getUint8(5) !== 0x74 || dv.getUint8(6) !== 0x79 || dv.getUint8(7) !== 0x70) return null;
+  var scanWithoutFtyp = !!(opts && opts.scanBoxesWithoutFtyp);
+  if (!scanWithoutFtyp) {
+    // ftyp box must sit at offset 4.
+    if (dv.getUint8(4) !== 0x66 || dv.getUint8(5) !== 0x74 || dv.getUint8(6) !== 0x79 || dv.getUint8(7) !== 0x70) return null;
+  }
 
   var keys = [];
   var ilstEntries = [];
@@ -201,18 +305,21 @@ function readMP4Metadata(arrayBuffer) {
     while (pos + 8 <= end) {
       var size = dv.getUint32(pos);
       var type = String.fromCharCode(dv.getUint8(pos + 4), dv.getUint8(pos + 5), dv.getUint8(pos + 6), dv.getUint8(pos + 7));
+      var headerLen = 8;
       if (size === 1) {
         // 64-bit size: extended size follows the type.
+        if (pos + 16 > end) break;
         var hi = dv.getUint32(pos + 8);
         var lo = dv.getUint32(pos + 12);
         size = hi * 4294967296 + lo;
+        headerLen = 16;
         if (size < 16 || pos + size > end) break;
       } else if (size === 0) {
         size = end - pos; // box extends to end of container
       } else if (size < 8 || pos + size > end) {
         break; // truncated
       }
-      var body = pos + 8;
+      var body = pos + headerLen;
       if (type === 'moov' || type === 'udta') {
         walk(body, pos + size);
       } else if (type === 'meta') {
@@ -245,7 +352,7 @@ function readMP4Metadata(arrayBuffer) {
             var dsz = dv.getUint32(subPos);
             if (dsz < 8 || subPos + dsz > subEnd) break;
             var dtype = String.fromCharCode(dv.getUint8(subPos + 4), dv.getUint8(subPos + 5), dv.getUint8(subPos + 6), dv.getUint8(subPos + 7));
-            if (dtype === 'data') {
+            if (dtype === 'data' && dsz >= 16) {
               var u8 = new Uint8Array(arrayBuffer, subPos + 16, dsz - 16);
               value = _utf8ToString(u8, 0, u8.length);
             }
@@ -259,15 +366,45 @@ function readMP4Metadata(arrayBuffer) {
     }
   }
 
-  walk(0, len);
-
-  var out = {};
-  for (var e = 0; e < ilstEntries.length; e++) {
-    var entry = ilstEntries[e];
-    var keyName = (entry.index >= 1 && entry.index <= keys.length) ? keys[entry.index - 1] : entry.fourcc;
-    if (entry.value !== null && !(keyName in out)) out[keyName] = entry.value;
+  function buildResult() {
+    var out = {};
+    for (var e = 0; e < ilstEntries.length; e++) {
+      var entry = ilstEntries[e];
+      var keyName = (entry.index >= 1 && entry.index <= keys.length) ? keys[entry.index - 1] : entry.fourcc;
+      if (entry.value !== null && !(keyName in out)) out[keyName] = entry.value;
+    }
+    return Object.keys(out).length ? out : null;
   }
-  return Object.keys(out).length ? out : null;
+
+  if (scanWithoutFtyp) {
+    // 尾部 2 MiB Range 切片不含文件头 ftyp：扫描 'moov' 4CC 并校验 box size 后解析。
+    for (var pos = 4; pos + 4 <= len; pos++) {
+      if (dv.getUint8(pos) !== 0x6D || dv.getUint8(pos + 1) !== 0x6F ||
+          dv.getUint8(pos + 2) !== 0x6F || dv.getUint8(pos + 3) !== 0x76) {
+        continue;
+      }
+      var moovStart = pos - 4;
+      var msize = dv.getUint32(moovStart);
+      if (msize === 1) {
+        if (moovStart + 16 > len) continue;
+        msize = dv.getUint32(moovStart + 8) * 4294967296 + dv.getUint32(moovStart + 12);
+        if (msize < 16 || moovStart + msize > len) continue;
+      } else if (msize === 0) {
+        msize = len - moovStart;
+      } else if (msize < 8 || moovStart + msize > len) {
+        continue;
+      }
+      keys = [];
+      ilstEntries = [];
+      walk(moovStart, moovStart + msize);
+      var found = buildResult();
+      if (found) return found;
+    }
+    return null;
+  }
+
+  walk(0, len);
+  return buildResult();
 }
 
 // _utf8ToString decodes UTF-8 bytes (mdta values are UTF-8 per the box spec;

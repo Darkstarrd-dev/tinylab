@@ -61,19 +61,19 @@ window.cleanupGallery = function() {
   stopAutoplay();
   // Watch-time counters are page-scoped: leaving the Gallery resets them.
   resetPlayTime();
-  // Release hidden video preload cache (bounded 4, but must not leak across navigations)
+  // 中止在途视频头部预热与元数据请求，并释放当前 <video> 连接与文件句柄
   try {
-    if (typeof videoPreloadCache !== 'undefined' && videoPreloadCache && videoPreloadCache.map) {
-      for (var _u in videoPreloadCache.map) {
-        var _el = videoPreloadCache.map[_u];
-        if (_el) { try { _el.pause(); _el.removeAttribute('src'); _el.load(); _el.remove(); } catch (e2) {} }
-      }
-      videoPreloadCache.map = {};
-      videoPreloadCache.order = [];
+    if (typeof cancelVideoPreload === 'function') cancelVideoPreload();
+    if (typeof cancelMetaRequests === 'function') cancelMetaRequests();
+    var vidEl = document.getElementById('gallery-main-video');
+    if (typeof resetVideoElement === 'function') {
+      resetVideoElement(vidEl);
+    } else if (vidEl) {
+      try { vidEl.pause(); } catch (e2) {}
+      vidEl.removeAttribute('src');
+      try { vidEl.load(); } catch (e3) {}
     }
-    if (typeof videoPreloadSet !== 'undefined' && videoPreloadSet) {
-      for (var _k in videoPreloadSet) delete videoPreloadSet[_k];
-    }
+    if (typeof hideVideoStatus === 'function') hideVideoStatus();
   } catch (e) {}
   var fs = isFullscreen();
   unbindFullscreen();

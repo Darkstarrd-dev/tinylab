@@ -3,6 +3,7 @@ package pathgrant
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -157,6 +158,108 @@ func TestStrictRel(t *testing.T) {
 	for _, v := range invalid {
 		if _, err := StrictRel(v); err == nil {
 			t.Errorf("StrictRel(%q) must be rejected", v)
+		}
+	}
+}
+
+func TestGrantSlidingRenewalThresholdAndOneShot(t *testing.T) {
+	const ttl = 120 * time.Millisecond
+	s := NewStore(ttl)
+	f := filepath.Join(t.TempDir(), "clip.mp4")
+	if err := os.WriteFile(f, []byte("mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	g, err := s.Grant("o", []Operation{OpRead}, f, false, false)
+	if err != nil {
+		t.Fatalf("Grant: %v", err)
+	}
+	initialExp := g.expiresAtTime()
+
+	// 剩余时间 > TTL/2 时，Resolve 不应写续期
+	if _, err := s.Resolve("o", g.ID, OpRead); err != nil {
+		t.Fatalf("early Resolve: %v", err)
+	}
+	if got := g.expiresAtTime(); !got.Equal(initialExp) {
+		t.Fatalf("early Resolve should not renew before TTL/2: initial=%v got=%v", initialExp, got)
+	}
+
+	// 等待进入剩余 < TTL/2 区间，Resolve 应自动滑动续期
+	time.Sleep(ttl/2 + 15*time.Millisecond)
+	if _, err := s.Resolve("o", g.ID, OpRead); err != nil {
+		t.Fatalf("late Resolve: %v", err)
+	}
+	renewedExp := g.expiresAtTime()
+	if !renewedExp.After(initialExp) {
+		t.Fatalf("expected sliding renewal after TTL/2: initial=%v renewed=%v", initialExp, renewedExp)
+	}
+
+	// 过了原 initialExp 之后，Scavenge 也不得误删已续期的 grant
+	if n := s.Scavenge(initialExp.Add(5 * time.Millisecond)); n != 0 {
+		t.Fatalf("Scavenge evicted renewed grant: %d", n)
+	}
+
+	// OneShot 仍保持用后即焚
+	one, err := s.Grant("o", []Operation{OpRead}, f, false, true)
+	if err != nil {
+		t.Fatalf("Grant one-shot: %v", err)
+	}
+	if _, err := s.Resolve("o", one.ID, OpRead); err != nil {
+		t.Fatalf("first one-shot Resolve: %v", err)
+	}
+	if _, err := s.Resolve("o", one.ID, OpRead); !IsDenied(err) {
+		t.Fatalf("second one-shot Resolve must be denied, got %v", err)
+	}
+}
+
+func TestResolveChild_ConcurrentAndSymlinkEscapeRejected(t *testing.T) {
+	s := NewStore(0)
+	root := t.TempDir()
+	sub := filepath.Join(root, "vids")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vidFile := filepath.Join(sub, "01.mp4")
+	if err := os.WriteFile(vidFile, []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造目录内指向目录外目标的符号链接，校验逃逸必须被拒
+	outside := filepath.Join(t.TempDir(), "escape.mp4")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	escapeLink := filepath.Join(sub, "escape.mp4")
+	symlinkCreated := os.Symlink(outside, escapeLink) == nil
+
+	g, err := s.Grant("o", []Operation{OpRead, OpWrite}, root, true, false)
+	if err != nil {
+		t.Fatalf("Grant dir: %v", err)
+	}
+
+	// 并发高频 ResolveChild 压测（验证 RWMutex + childCache 在 -race 下零竞争）
+	var wg sync.WaitGroup
+	for range 24 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 40 {
+				got, err := s.ResolveChild("o", g.ID, "vids/01.mp4", OpRead)
+				if err != nil || got != vidFile {
+					t.Errorf("concurrent ResolveChild = %q, %v", got, err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	if symlinkCreated {
+		if _, err := s.ResolveChild("o", g.ID, "vids/escape.mp4", OpRead); !IsDenied(err) {
+			t.Fatalf("symlink escape must be denied, got %v", err)
+		}
+		if _, err := s.ResolveChild("o", g.ID, "vids/escape.mp4", OpWrite); !IsDenied(err) {
+			t.Fatalf("symlink escape write must be denied, got %v", err)
 		}
 	}
 }

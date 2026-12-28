@@ -1,3 +1,20 @@
+## 2026-12-28 — Gallery Video Player 稳定性与交互体验全链路修复（GV-01..GV-18）
+
+- **Phase 1 后端稳态与高并发 Range**：
+  - 核查并测试 `internal/api/compress/compress.go`（新增 `compress_test.go`）：确认 `video/*`/`audio/*`/`application/octet-stream`/`image/avif`/`image/bmp` 跳过压缩、`206 Partial Content` 豁免且保留 `Content-Length`、`/api/gallery/file` 与带 `Range` 头请求原始透传（`http.ResponseController.SetWriteDeadline` 直达）。
+  - 强化 `internal/pathgrant/pathgrant.go`（扩展 `pathgrant_test.go`）：`Store.mu` 切为 `sync.RWMutex` + `expiresAtNano` 原子滑动续期（仅剩余 `< TTL/2` 时 CAS 续期，消除高频 Range 写锁争用）；为目录 grant 的 `OpRead` 路径增加 5s/256 条有界规范化缓存，`OpWrite`/`OpDelete`/`OpExport` 保持完整 `EvalSymlinks` 安全边界。
+  - 强化 `internal/api/gallery/fs_handlers.go` 与 `register.go`（新增 `fs_handlers_video_test.go`）：新增 `galleryContentType` 显式媒体 MIME 映射且未知扩展留空以保留 `ServeFile`/`ServeContent` 自动嗅探；`assetId` 通过 `Stat()` 传真实 `ModTime`；`sourceId+entryPath` 增加有界内存 LRU 缓存（4 条 / 单条 ≤ 32 MiB / 总 ≤ 64 MiB / 60s TTL，`/api/gallery/clear` 按 owner 清理）；`serveBlob` 同步豁免 `WriteDeadline`；`Handler.Grants()` 供同模块压测注册受控测试授权。
+- **Phase 2 前端视频播放器与全屏重构**：
+  - 重构 `web/playground/static-pg/gallery/gallery-video.js`：废弃常驻隐藏 `<video preload="auto">` DOM 池，改为 `canplay` 后延迟 250ms 的单并发可中止 1 MiB Range 头部预热（`scheduleNextVideoWarm`/`cancelVideoPreload`，32 条有界已预热记录），将并发峰值控制在 HTTP/1.1 6 连接池预算内；统一 `safePlayVideo`/`resetVideoElement`/`resetVideoUIControls`；切到 GIF/WebP 动图必停并卸载 `<video>` 防止后台出声与 `onended` 误切条；改用 `getAttribute('src')` 比较避免重复点击同条目重载丢缓冲；`_videoSwitching` 避免更换 `src` 隐式 `pause` 污染播放意图；异步路径改用 `addEventListener` + `_videoLoadSeq` 序号双检，绝不覆盖 `bindVideoControls` 的 `onloadedmetadata`；滑条改为秒级 `min/max/step` + `isSeeking` 拖拽锁 + 100ms 节流 + `Infinity` duration 保护；新增 `#gallery-video-status`（`style-gallery.css`）180ms 延迟缓冲与错误/403/404 反馈；消费并恢复 `gallery-layout.js` 的 `_restoreVideoTime`/`_restoreVideoPaused`；移除死选择器 `#gallery-vid-info`。
+  - 升级 `gallery-fullscreen.js`（统一 `safePlayVideo` + 全屏/非全屏视频支持 `PageUp`/`PageDown`/`Shift+↑↓`/`[`/`]` 切条）与 `gallery.js`（`cleanupGallery` 统一调用 `cancelVideoPreload` + `resetVideoElement` + `hideVideoStatus`）。
+- **Phase 3 视频目录树局部更新与分屏隔离**：
+  - `gallery-tree.js` 拆出独立 `renderVideoTreePanel()`（面板级点击委托）与 O(1) `updateVideoTreeActive(index)`（仅切 `.active` + `scrollIntoView({ block: 'nearest' })`，不重写 `innerHTML`、不依赖 `galleryState.focus`）；`clearActiveSideTree(true)` 同步中止预热、卸载 `<video>` 并重置控件；`gallery-io.js` 追加视频直接刷新视频树。
+- **Phase 4 修复 `gallery-meta.js` 两项工作区缺陷**：
+  - 将单全局 `_metaAbortCtrl` 改为按侧隔离 `_metaAbortCtrls = { image, video }`；`AbortError` 返回哨兵 `_META_ABORTED` 严禁写入 `metaCache`；非 MP4 视频跳过 Range 探测；`readMP4Metadata` 新增 `scanBoxesWithoutFtyp` 支持在非 faststart MP4 尾部 2 MiB Range 切片中扫描 `moov` box 提取 `udta/meta/keys/ilst`。
+- **Phase 5 测试与压测闭环与独立审核整改**：
+  - 新增 `web/gallery-video.test.js`（13 大契约场景全绿）与重构 `cmd/gallery-video-bench/main.go` 为挂载真实 `compress.Compress + gallery.Handler` 的本地 HTTP Range 切换/随机 Seek/并发取消 Windows 句柄回收压测。
+  - 按独立审核闭环修复：`register.go` 补注册 `r.Head("/file", h.galleryServeFile)`（含 200/403/404 `HEAD` 单测）；`pathgrant.go` `childCache` 改存规范化真实路径 `real` 并新增 `InvalidateChildCache` 接入 `galleryDeleteFs`；`gallery-video.js` 补 `window` 级 `pointerup`/`pointercancel`/`mouseup` 滑条越界松手兜底、加载中手动暂停实时读取 `videoPlayingState` 防晚到 `loadedmetadata` 反拉播放、进入异步 `ensureMainSrc` 前先卸载旧 `<video>`、`_restoreVideoTime` 绑定 `_restoreVideoSrc`/`_restoreVideoIndex` 防跨条目串扰；`gallery-meta.js`/`gallery.js` 补 `cancelMetaRequests()` 关侧栏与离页中止在途元数据请求；`gallery-fullscreen.js` 非全屏补齐 `Shift+ArrowUp/Down` 对称切条。
+
 ## 2026-12-27 — Desktop Pet 助手轻量运行时护栏（1–6 项）
 
 - 新增 `internal/assistant/guards.go`、`internal/assistant/toolclear.go`、`internal/assistant/watchdog.go` 与 `internal/assistant/guards_test.go`，并接入 `internal/assistant/engine.go` 与 `internal/assistant/llm_proxy.go`（零新增依赖、零前端改动、严格保留 SessionLog 与 Advanced Mode 全部安全护栏）：

@@ -9,6 +9,8 @@
 package gallery
 
 import (
+	"bytes"
+	"container/list"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -18,6 +20,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/archive"
@@ -33,6 +37,157 @@ var galleryImgExts = map[string]bool{
 }
 var galleryVidExts = map[string]bool{
 	".mp4": true, ".webm": true, ".ogv": true, ".gif": true, ".webp": true,
+}
+
+// galleryKnownMIMEs 显式覆盖核心媒体扩展名，防止 Windows 精简/被改写的注册表
+// 导致 mime.TypeByExtension 返回错误或空值。
+var galleryKnownMIMEs = map[string]string{
+	".mp4":  "video/mp4",
+	".webm": "video/webm",
+	".ogv":  "video/ogg",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+	".png":  "image/png",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".avif": "image/avif",
+	".bmp":  "image/bmp",
+	".tif":  "image/tiff",
+	".tiff": "image/tiff",
+}
+
+// galleryContentType 返回已知媒体或回退 MIME；若无法确定则返回空字符串，
+// 让 http.ServeFile / http.ServeContent 自动执行 http.DetectContentType 嗅探，
+// 避免过早硬设 application/octet-stream 屏蔽嗅探。
+func galleryContentType(name, fallbackMIME string) string {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ct, ok := galleryKnownMIMEs[ext]; ok {
+		return ct
+	}
+	if fallbackMIME != "" && fallbackMIME != "application/octet-stream" {
+		return fallbackMIME
+	}
+	if ext != "" {
+		if ct := mime.TypeByExtension(ext); ct != "" {
+			return ct
+		}
+	}
+	return ""
+}
+
+const (
+	archiveEntryCacheMaxEntries    = 4
+	archiveEntryCacheMaxItemBytes  = 32 << 20 // 32 MiB
+	archiveEntryCacheMaxTotalBytes = 64 << 20 // 64 MiB
+	archiveEntryCacheTTL           = 60 * time.Second
+)
+
+type archiveEntryCacheItem struct {
+	key       string
+	ownerID   string
+	data      []byte
+	ctype     string
+	cachedAt  time.Time
+	expiresAt time.Time
+}
+
+// archiveEntryCache 为归档条目读取提供严格有界的内存 LRU 缓存，
+// 避免浏览器对归档内视频/动图发起高频 Range 请求时重复解压整条数据。
+type archiveEntryCache struct {
+	mu         sync.Mutex
+	ll         *list.List
+	items      map[string]*list.Element
+	totalBytes int64
+}
+
+func newArchiveEntryCache() *archiveEntryCache {
+	return &archiveEntryCache{
+		ll:    list.New(),
+		items: make(map[string]*list.Element, archiveEntryCacheMaxEntries),
+	}
+}
+
+func (c *archiveEntryCache) get(key string) ([]byte, string, time.Time, bool) {
+	if c == nil {
+		return nil, "", time.Time{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	elem, ok := c.items[key]
+	if !ok {
+		return nil, "", time.Time{}, false
+	}
+	it := elem.Value.(*archiveEntryCacheItem)
+	if time.Now().After(it.expiresAt) {
+		c.removeElementLocked(elem)
+		return nil, "", time.Time{}, false
+	}
+	c.ll.MoveToFront(elem)
+	return it.data, it.ctype, it.cachedAt, true
+}
+
+func (c *archiveEntryCache) put(ownerID, key string, data []byte, ctype string) time.Time {
+	now := time.Now()
+	if c == nil || len(data) == 0 || len(data) > archiveEntryCacheMaxItemBytes {
+		return now
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if elem, ok := c.items[key]; ok {
+		c.removeElementLocked(elem)
+	}
+	// 先淘汰已过期条目
+	for elem := c.ll.Back(); elem != nil; {
+		prev := elem.Prev()
+		if now.After(elem.Value.(*archiveEntryCacheItem).expiresAt) {
+			c.removeElementLocked(elem)
+		}
+		elem = prev
+	}
+	size := int64(len(data))
+	for c.ll.Len() >= archiveEntryCacheMaxEntries || (c.totalBytes+size > archiveEntryCacheMaxTotalBytes && c.ll.Len() > 0) {
+		c.removeElementLocked(c.ll.Back())
+	}
+	it := &archiveEntryCacheItem{
+		key:       key,
+		ownerID:   ownerID,
+		data:      data,
+		ctype:     ctype,
+		cachedAt:  now,
+		expiresAt: now.Add(archiveEntryCacheTTL),
+	}
+	elem := c.ll.PushFront(it)
+	c.items[key] = elem
+	c.totalBytes += size
+	return now
+}
+
+func (c *archiveEntryCache) clearOwner(ownerID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for elem := c.ll.Front(); elem != nil; {
+		next := elem.Next()
+		if elem.Value.(*archiveEntryCacheItem).ownerID == ownerID {
+			c.removeElementLocked(elem)
+		}
+		elem = next
+	}
+}
+
+func (c *archiveEntryCache) removeElementLocked(elem *list.Element) {
+	if elem == nil {
+		return
+	}
+	it := elem.Value.(*archiveEntryCacheItem)
+	c.ll.Remove(elem)
+	delete(c.items, it.key)
+	c.totalBytes -= int64(len(it.data))
+	if c.totalBytes < 0 {
+		c.totalBytes = 0
+	}
 }
 
 func isGalleryFile(name string) bool {
@@ -186,6 +341,22 @@ func (h *Handler) galleryServeFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer rc.Close()
+		if rs, ok := rc.(io.ReadSeeker); ok {
+			var modTime time.Time
+			if sf, ok := rc.(interface{ Stat() (os.FileInfo, error) }); ok {
+				if fi, err := sf.Stat(); err == nil {
+					modTime = fi.ModTime()
+				}
+			}
+			if ctype := galleryContentType(ref.Name, ref.MIME); ctype != "" {
+				w.Header().Set("Content-Type", ctype)
+			}
+			w.Header().Set("Cache-Control", "private, max-age=300")
+			w.Header().Set("Accept-Ranges", "bytes")
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+			http.ServeContent(w, r, ref.Name, modTime, rs)
+			return
+		}
 		serveBlob(w, rc, ref.MIME, ref.Name, ref.Size)
 		return
 
@@ -194,25 +365,31 @@ func (h *Handler) galleryServeFile(w http.ResponseWriter, r *http.Request) {
 			apibase.WriteAPIError(w, http.StatusServiceUnavailable, "archive source lookup is unavailable")
 			return
 		}
-		src, ok := h.archive.ResolveSource(ownerID, q.Get("sourceId"))
+		sourceID := q.Get("sourceId")
+		entryPath := q.Get("entryPath")
+		src, ok := h.archive.ResolveSource(ownerID, sourceID)
 		if !ok {
 			apibase.WriteAPIError(w, http.StatusNotFound, "archive source not found or expired")
 			return
 		}
-		data, ctype, err := h.archive.ReadEntry(r.Context(), src, q.Get("entryPath"), archive.DefaultBudget())
-		if err != nil {
-			apibase.WriteAPIError(w, http.StatusNotFound, "entry not found in source")
-			return
+		cacheKey := ownerID + "\x00" + sourceID + "\x00" + entryPath
+		data, ctype, modTime, hit := h.entryCache.get(cacheKey)
+		if !hit {
+			var err error
+			data, ctype, err = h.archive.ReadEntry(r.Context(), src, entryPath, archive.DefaultBudget())
+			if err != nil {
+				apibase.WriteAPIError(w, http.StatusNotFound, "entry not found in source")
+				return
+			}
+			modTime = h.entryCache.put(ownerID, cacheKey, data, ctype)
 		}
-		if ctype == "" {
-			ctype = mime.TypeByExtension(strings.ToLower(filepath.Ext(q.Get("entryPath"))))
+		if resolvedCT := galleryContentType(entryPath, ctype); resolvedCT != "" {
+			w.Header().Set("Content-Type", resolvedCT)
 		}
-		if ctype == "" {
-			ctype = "application/octet-stream"
-		}
-		w.Header().Set("Content-Type", ctype)
-		w.Header().Set("Cache-Control", "no-store")
-		w.Write(data)
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		w.Header().Set("Accept-Ranges", "bytes")
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+		http.ServeContent(w, r, filepath.Base(entryPath), modTime, bytes.NewReader(data))
 		return
 
 	case q.Get("grantId") != "":
@@ -233,19 +410,16 @@ func (h *Handler) galleryServeFile(w http.ResponseWriter, r *http.Request) {
 			apibase.WriteAPIError(w, http.StatusNotFound, "file not found")
 			return
 		}
-		ext := strings.ToLower(filepath.Ext(p))
-		ct := mime.TypeByExtension(ext)
-		if ct == "" {
-			ct = "application/octet-stream"
+		if ct := galleryContentType(p, ""); ct != "" {
+			w.Header().Set("Content-Type", ct)
 		}
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Cache-Control", "private, max-age=300")
 		// Explicit Accept-Ranges for video streaming: http.ServeFile already
-		// handles Range requests, but declaring it ensures the <video> element
-		// with preload="metadata" can seek without re-downloading the whole
-		// file — the remaining path to eliminating the 2 s+ stall for PCIe4
-		// SSD <100 MB videos after the frontend adjacent preload lands.
+		// handles Range requests, and private cache lets the browser reuse
+		// buffered bytes across adjacent preloads and seeks.
 		w.Header().Set("Accept-Ranges", "bytes")
+		// Exempt long-lived video streams from the server's 300s WriteTimeout.
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 		http.ServeFile(w, r, p)
 		return
 	}
@@ -254,6 +428,9 @@ func (h *Handler) galleryServeFile(w http.ResponseWriter, r *http.Request) {
 
 // serveBlob streams a temp asset to the response.
 func serveBlob(w http.ResponseWriter, rc io.Reader, ctype, name string, size int64) {
+	if resolved := galleryContentType(name, ctype); resolved != "" {
+		ctype = resolved
+	}
 	if ctype == "" {
 		ctype = "application/octet-stream"
 	}
@@ -262,6 +439,7 @@ func serveBlob(w http.ResponseWriter, rc io.Reader, ctype, name string, size int
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	io.Copy(w, rc)
 }
 
@@ -305,6 +483,7 @@ func (h *Handler) galleryDeleteFs(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusInternalServerError, "delete failed: "+err.Error())
 		return
 	}
+	h.grants.InvalidateChildCache(ownerID, req.GrantID)
 	h.d.Logger.Info("gallery: deleted under grant %s (rel %q, recursive=%v)", req.GrantID, req.Rel, req.Recursive)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]any{"ok": true})

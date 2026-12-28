@@ -14,6 +14,8 @@ function goNext() {
 }
 
 // Local non-configurable bindings shared between Gallery keydown handlers and ShortcutHints.
+// 全屏视频模式下 ArrowUp/ArrowDown 仍保留音量微调习惯，同时提供 PageUp/PageDown、
+// Shift+ArrowUp/Shift+ArrowDown 与 [ / ] 作为统一的切条快捷键。
 var GALLERY_LOCAL_SHORTCUTS = {
   editMedia:   { key: 'e' },
   deleteMark:  { key: 'Delete' },
@@ -291,6 +293,13 @@ function onFullscreenKey(e) {
     var vidEl = document.getElementById('gallery-main-video');
     var curItem = galleryState.videoItems[galleryState.videoIndex];
     var isAnimMode = !!(curItem && isAnimatedImg(curItem));
+    // 统一视频/动图全屏切条快捷键：PageUp/PageDown、Shift+ArrowUp/Down、[ / ]
+    if (k === 'PageUp' || k === '[' || (e.shiftKey && k === 'ArrowUp')) {
+      e.preventDefault(); e.stopPropagation(); setVideoActive(galleryState.videoIndex - 1); return;
+    }
+    if (k === 'PageDown' || k === ']' || (e.shiftKey && k === 'ArrowDown')) {
+      e.preventDefault(); e.stopPropagation(); setVideoActive(galleryState.videoIndex + 1); return;
+    }
     if (isAnimMode) {
       // Animation mode (GIF/WebP): <img> offers no pause/seek/volume API, so
       // volume (1-9, ↑↓) and seek (←/→) shortcuts are no-ops here. ↑/↓ keep
@@ -339,7 +348,9 @@ function onFullscreenKey(e) {
       }
       if (_galMatchLocal(GALLERY_LOCAL_SHORTCUTS.vidSeekFwd, e)) {
         e.preventDefault(); e.stopPropagation();
-        if (vidEl) vidEl.currentTime = Math.min(vidEl.duration || 0, vidEl.currentTime + 5);
+        if (vidEl && Number.isFinite(vidEl.duration) && vidEl.duration > 0) {
+          vidEl.currentTime = Math.min(vidEl.duration, vidEl.currentTime + 5);
+        }
         return;
       }
       if (_galMatchLocal(GALLERY_LOCAL_SHORTCUTS.vidPrevItem, e)) {
@@ -373,8 +384,9 @@ function onFullscreenKey(e) {
       if (_galMatchLocal(GALLERY_LOCAL_SHORTCUTS.vidPlay, e)) {
         e.preventDefault(); e.stopPropagation();
         if (vidEl) {
-          if (vidEl.paused) vidEl.play();
-          else vidEl.pause();
+          galleryState._videoSwitching = false;
+          if (vidEl.paused) safePlayVideo(vidEl);
+          else { try { vidEl.pause(); } catch (e2) {} }
         }
         return;
       }
@@ -522,6 +534,13 @@ function onGalleryKeyDown(e) {
     var vidEl = document.getElementById('gallery-main-video');
     var curItem = galleryState.videoItems[galleryState.videoIndex];
     var isAnimMode = !!(curItem && isAnimatedImg(curItem));
+    // 非全屏视频/动图焦点下同步支持 PageUp/PageDown、Shift+ArrowUp/Down、[ / ] 切条，保持与全屏对称
+    if (k === 'PageUp' || k === '[' || (e.shiftKey && k === 'ArrowUp')) {
+      e.preventDefault(); e.stopPropagation(); setVideoActive(galleryState.videoIndex - 1); return;
+    }
+    if (k === 'PageDown' || k === ']' || (e.shiftKey && k === 'ArrowDown')) {
+      e.preventDefault(); e.stopPropagation(); setVideoActive(galleryState.videoIndex + 1); return;
+    }
     if (isAnimMode) {
       // Animation mode (GIF/WebP): <img> offers no pause/seek/volume API, so
       // volume (1-9) and seek (←/→) are no-ops. ↑/↓ keep switching items;
@@ -575,14 +594,17 @@ function onGalleryKeyDown(e) {
       }
       if (_galMatchLocal(GALLERY_LOCAL_SHORTCUTS.vidSeekFwd, e)) {
         e.preventDefault(); e.stopPropagation();
-        if (vidEl) vidEl.currentTime = Math.min(vidEl.duration || 0, vidEl.currentTime + 10);
+        if (vidEl && Number.isFinite(vidEl.duration) && vidEl.duration > 0) {
+          vidEl.currentTime = Math.min(vidEl.duration, vidEl.currentTime + 10);
+        }
         return;
       }
       if (_galMatchLocal(GALLERY_LOCAL_SHORTCUTS.vidPlay, e)) {
         e.preventDefault(); e.stopPropagation();
         if (vidEl) {
-          if (vidEl.paused) vidEl.play();
-          else vidEl.pause();
+          galleryState._videoSwitching = false;
+          if (vidEl.paused) safePlayVideo(vidEl);
+          else { try { vidEl.pause(); } catch (e2) {} }
         }
         return;
       }

@@ -18,7 +18,8 @@ import (
 var skipTypes = []string{
 	"text/event-stream",
 	"font/woff2", "font/woff", "application/font-woff",
-	"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/tiff",
+	"image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml", "image/tiff", "image/avif", "image/bmp",
+	"video/", "audio/", "application/octet-stream",
 	"application/zip", "application/gzip",
 }
 
@@ -67,7 +68,7 @@ func (cw *compressWriter) WriteHeader(code int) {
 	}
 	cw.decided = true
 	ct := cw.Header().Get("Content-Type")
-	if cw.encoding == "" || !shouldCompress(ct) {
+	if cw.encoding == "" || code == http.StatusPartialContent || !shouldCompress(ct) {
 		cw.bypass = true
 		cw.ResponseWriter.WriteHeader(code)
 		return
@@ -152,7 +153,11 @@ func Compress(next http.Handler) http.Handler {
 		// keep the browser alive during ~50s upstream generation; brotli/
 		// gzip would buffer that flush so the browser never sees
 		// decompressed body bytes and aborts on its body first-byte timer.
-		if r.URL.Path == "/v1/images/generations" || r.URL.Path == "/v1/images/edits" {
+		// Also bypass compression for Range requests and gallery file streams so
+		// byte-range offsets stay intact, CPU isn't burned compressing video, and
+		// http.ServeFile/ServeContent can keep zero-copy paths.
+		if r.URL.Path == "/v1/images/generations" || r.URL.Path == "/v1/images/edits" ||
+			r.URL.Path == "/api/gallery/file" || r.Header.Get("Range") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}

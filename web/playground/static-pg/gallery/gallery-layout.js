@@ -207,6 +207,7 @@ function buildPanelHTML(type, isSplit) {
     // split mode would then produce a duplicate DOM id (R9). It is hidden
     // by default and revealed in animation mode.
     '<img class="gallery-main-anim" id="gallery-main-anim" alt="" style="width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none;display:none">' +
+    '<div class="gallery-video-status" id="gallery-video-status" style="display:none"></div>' +
     '<div class="gallery-video-hover-ctrl" id="gallery-video-ctrl">' +
       '<input type="range" class="gallery-video-seeker" id="gallery-video-seeker" value="0" min="0" max="100" step="0.1">' +
       '<span id="gallery-vid-time" class="gallery-video-time">00:00 / 00:00</span>' +
@@ -270,10 +271,29 @@ function buildPanelHTML(type, isSplit) {
 }
 
 function updateLayoutMode() {
+  if (typeof cancelVideoPreload === 'function') cancelVideoPreload();
   var vidElBefore = document.getElementById('gallery-main-video');
   if (vidElBefore) {
-    if (vidElBefore.currentTime > 0) galleryState.videoCurrentTime = vidElBefore.currentTime;
-    galleryState.videoPaused = vidElBefore.paused;
+    var srcBefore = (typeof vidElBefore.getAttribute === 'function')
+      ? vidElBefore.getAttribute('src') : (vidElBefore.src || null);
+    if (srcBefore) {
+      galleryState._restoreVideoSrc = srcBefore;
+      galleryState._restoreVideoIndex = galleryState.videoIndex;
+      if (vidElBefore.currentTime > 0) galleryState._restoreVideoTime = vidElBefore.currentTime;
+      galleryState._restoreVideoPaused = vidElBefore.paused;
+    } else {
+      galleryState._restoreVideoSrc = null;
+      galleryState._restoreVideoIndex = null;
+      galleryState._restoreVideoTime = null;
+      galleryState._restoreVideoPaused = null;
+    }
+    if (typeof resetVideoElement === 'function') {
+      resetVideoElement(vidElBefore);
+    } else {
+      try { vidElBefore.pause(); } catch (e) {}
+      try { vidElBefore.removeAttribute('src'); } catch (e) {}
+      try { vidElBefore.load(); } catch (e) {}
+    }
   }
 
   var layout = document.getElementById('gallery-layout');
@@ -292,17 +312,22 @@ function updateLayoutMode() {
     layout.className = 'gallery-layout';
     layout.innerHTML = buildPanelHTML(galleryState.mediaType, false);
   }
-  // The layout rebuild recreates the pane DOM (sidebar hidden by CSS);
-  // bindEventsForCurrentLayout re-applies the open state afterwards.
-
-  layout.addEventListener('dragover', onDragOver);
-  layout.addEventListener('dragenter', onDragEnter);
-  layout.addEventListener('dragleave', onDragLeave);
-  layout.addEventListener('drop', onDrop);
+  // Bind drag/drop listeners only once to avoid stacking duplicates across
+  // repeated single/split/media mode toggles.
+  if (!layout._dndBound) {
+    layout._dndBound = true;
+    layout.addEventListener('dragover', onDragOver);
+    layout.addEventListener('dragenter', onDragEnter);
+    layout.addEventListener('dragleave', onDragLeave);
+    layout.addEventListener('drop', onDrop);
+  }
 
   bindEventsForCurrentLayout();
 
   renderTreePanel();
+  if (galleryState.viewMode === 'split' && typeof renderVideoTreePanel === 'function') {
+    renderVideoTreePanel();
+  }
   renderThumbnails();
   if (galleryState.index >= 0 && galleryState.items.length) renderActive(galleryState.index);
   if (galleryState.videoIndex >= 0 && galleryState.videoItems.length) renderActiveVideo(galleryState.videoIndex);
@@ -485,11 +510,25 @@ function bindEventsForCurrentLayout() {
 
   var treePanels = document.querySelectorAll('#gallery-tree-panel, #gallery-video-tree-panel');
   treePanels.forEach(function(tp) {
+    if (tp.id === 'gallery-video-tree-panel') tp._vidTreeClickBound = true;
     tp.onclick = function(e) {
-      var target = e.target.closest('.gallery-tree-node');
+      var isThisVidPanel = (tp.id === 'gallery-video-tree-panel');
+      var vidNode = e.target && e.target.closest ? e.target.closest('[data-vid-idx]') : null;
+      if (vidNode && isThisVidPanel) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (galleryState.viewMode === 'split' && galleryState.focus !== 'video') {
+          galleryState.focus = 'video';
+          updateFocusUIOnly();
+          flashFocusOverlay('video');
+        }
+        var vIdx = parseInt(vidNode.getAttribute('data-vid-idx'), 10);
+        if (!isNaN(vIdx)) setVideoActive(vIdx);
+        return;
+      }
+      var target = e.target && e.target.closest ? e.target.closest('.gallery-tree-node') : null;
       if (!target) return;
       // Detect which side this tree panel belongs to and auto-focus it
-      var isThisVidPanel = (tp.id === 'gallery-video-tree-panel');
       if (galleryState.viewMode === 'split') {
         var clickedSide = isThisVidPanel ? 'video' : 'image';
         if (galleryState.focus !== clickedSide) {

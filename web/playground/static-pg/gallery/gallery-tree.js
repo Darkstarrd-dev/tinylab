@@ -155,16 +155,129 @@ function treeSortSuffixFor(dirKey, aggs, sortKey) {
   return '';
 }
 
+// renderVideoTreePanel 专门重建视频目录树（#gallery-video-tree-panel），
+// 不依赖 galleryState.focus，避免分屏模式下误刷图片树。
+// 节点点击改由面板级事件委托统一处理，不再在循环中逐节点绑定 onclick。
+function renderVideoTreePanel() {
+  var panel = document.getElementById('gallery-video-tree-panel');
+  if (!panel) return;
+
+  if (!panel._vidTreeClickBound) {
+    panel._vidTreeClickBound = true;
+    panel.onclick = function(e) {
+      var vidNode = e.target && e.target.closest ? e.target.closest('[data-vid-idx]') : null;
+      if (!vidNode) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (galleryState.viewMode === 'split' && galleryState.focus !== 'video') {
+        galleryState.focus = 'video';
+        updateFocusUIOnly();
+        flashFocusOverlay('video');
+      }
+      var idx = parseInt(vidNode.getAttribute('data-vid-idx'), 10);
+      if (!isNaN(idx)) setVideoActive(idx);
+    };
+  }
+
+  if (!galleryState.videoItems || !galleryState.videoItems.length) {
+    panel.innerHTML = '<div style="padding:10px;font-size:12px;color:var(--text-muted)">No Videos</div>';
+    return;
+  }
+
+  var hasDirs = false;
+  for (var v = 0; v < galleryState.videoItems.length; v++) {
+    if ((galleryState.videoItems[v].path || '').indexOf('/') !== -1) {
+      hasDirs = true;
+      break;
+    }
+  }
+
+  var html = '';
+  if (!hasDirs) {
+    for (var i = 0; i < galleryState.videoItems.length; i++) {
+      var item = galleryState.videoItems[i];
+      var vName = item.name || item.path || ('Video ' + (i + 1));
+      var isAct = (i === galleryState.videoIndex) ? ' active' : '';
+      html += '<div class="gallery-tree-node' + isAct + '" data-vid-idx="' + i + '" style="padding-left:8px" data-tooltip="' + escapeHtml(vName) + '">' +
+                '<span class="tree-icon">🎬</span>' +
+                '<span class="tree-name">' + escapeHtml(vName) + '</span>' +
+              '</div>';
+    }
+  } else {
+    var vDirMap = {};
+    var vDirList = [];
+    for (var j = 0; j < galleryState.videoItems.length; j++) {
+      var vp = galleryState.videoItems[j].path || '';
+      var parts = vp.split('/');
+      var dPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
+      if (!vDirMap[dPath]) {
+        vDirMap[dPath] = [];
+        vDirList.push(dPath);
+      }
+      vDirMap[dPath].push(j);
+    }
+
+    for (var d = 0; d < vDirList.length; d++) {
+      var dirKey = vDirList[d];
+      var vIndices = vDirMap[dirKey];
+      if (dirKey) {
+        var dParts = dirKey.split('/');
+        var dName = dParts[dParts.length - 1];
+        var dIndent = (dParts.length - 1) * 12 + 8;
+        html += '<div class="gallery-tree-node tree-folder-node" style="padding-left:' + dIndent + 'px;font-weight:600" data-tooltip="' + escapeHtml(dirKey) + '">' +
+                  '<span class="tree-icon">📁</span>' +
+                  '<span class="tree-name">' + escapeHtml(dName) + '</span>' +
+                  '<span class="tree-count">' + vIndices.length + '</span>' +
+                '</div>';
+      }
+      var fileIndent = (dirKey ? dirKey.split('/').length * 12 : 0) + 8;
+      for (var k = 0; k < vIndices.length; k++) {
+        var vIdx = vIndices[k];
+        var vItem = galleryState.videoItems[vIdx];
+        var fName = vItem.name || (vItem.path ? vItem.path.split('/').pop() : ('Video ' + (vIdx + 1)));
+        var vAct = (vIdx === galleryState.videoIndex) ? ' active' : '';
+        html += '<div class="gallery-tree-node' + vAct + '" data-vid-idx="' + vIdx + '" style="padding-left:' + fileIndent + 'px" data-tooltip="' + escapeHtml(fName) + '">' +
+                  '<span class="tree-icon">🎬</span>' +
+                  '<span class="tree-name">' + escapeHtml(fName) + '</span>' +
+                '</div>';
+      }
+    }
+  }
+  panel.innerHTML = html;
+}
+
+// updateVideoTreeActive 仅对视频目录树执行 O(1) 局部高亮切换并保持滚动位置，
+// 不重写 innerHTML、不触碰图片树，也不依赖 galleryState.focus。
+function updateVideoTreeActive(index) {
+  var panel = document.getElementById('gallery-video-tree-panel');
+  if (!panel) return;
+  if (galleryState.videoItems && galleryState.videoItems.length > 0 && !panel.querySelector('[data-vid-idx]')) {
+    renderVideoTreePanel();
+  }
+  var prev = panel.querySelector('.gallery-tree-node.active');
+  if (prev) prev.classList.remove('active');
+  var next = panel.querySelector('[data-vid-idx="' + index + '"]');
+  if (next) {
+    next.classList.add('active');
+    if ((!panel.classList || !panel.classList.contains('hidden')) && typeof next.scrollIntoView === 'function') {
+      next.scrollIntoView({ block: 'nearest' });
+    }
+  }
+}
+
 function renderTreePanel() {
   var isVidActive = (galleryState.viewMode === 'split') ? (galleryState.focus === 'video') : (galleryState.mediaType === 'video');
-  var panel = document.getElementById(isVidActive ? 'gallery-video-tree-panel' : 'gallery-tree-panel');
-  if (!panel) panel = document.getElementById('gallery-tree-panel');
+  if (isVidActive) {
+    renderVideoTreePanel();
+    return;
+  }
+  var panel = document.getElementById('gallery-tree-panel');
   if (!panel) return;
 
   var rs = galleryState.reviewState;
   var headerHTML = '';
 
-  if (!isVidActive && rs.selectMode) {
+  if (rs.selectMode) {
     // 1. 节点选择模式 Header
     var allSelected = galleryState.dirPathList.length > 0 && rs.selectedNodes.length >= galleryState.dirPathList.length;
     var toggleLabel = allSelected ? (T('galleryReviewDeselect') || 'Deselect') : (T('galleryReviewSelectAll') || 'Select All');
@@ -173,105 +286,30 @@ function renderTreePanel() {
       '<button class="gallery-tree-clear-btn gallery-review-start-active" type="button" id="gallery-review-start-selected-btn">' + escapeHtml(T('galleryReviewStartSelected') || 'Start') + '</button>' +
       '<button class="gallery-tree-clear-btn" type="button" id="gallery-review-cancel-select-btn">' + escapeHtml(T('cancel') || 'Cancel') + '</button>' +
       '</div>';
-  } else if (!isVidActive && rs.active) {
+  } else if (rs.active) {
     // 2. 审核中/已完成 Header
     headerHTML = '<div class="gallery-tree-header">' +
       '<button class="gallery-tree-clear-btn" type="button" id="gallery-review-exit-btn" data-tooltip="' + escapeHtml(T('cancel') || 'Cancel') + '">' + escapeHtml(T('cancel') || 'Cancel') + '</button>' +
       '</div>';
   } else {
     // 3. 标准 Header
-    if (isVidActive) {
-      headerHTML = '';
-    } else {
-      var exOn = !!(galleryState.exclude && galleryState.exclude.config && galleryState.exclude.config.enabled);
-      var exTip = (typeof getExcludeButtonTooltip === 'function') ? getExcludeButtonTooltip() : (T('galleryExcludeBtn') || 'Exclude Hash');
-      headerHTML = '<div class="gallery-tree-header">' +
-        '<button class="gallery-tree-clear-btn" type="button" id="gallery-tree-batch-btn" data-tooltip="' + escapeHtml(T('geTreeBatchConvert') || 'Batch Convert') + '">' + GALLERY_ICONS.batchConvert + '</button>' +
-        '<button class="gallery-tree-clear-btn' + (exOn ? ' active' : '') + '" type="button" id="gallery-exclude-btn" style="margin-right:auto" data-tooltip="' + escapeHtml(exTip) + '">' + GALLERY_ICONS.excludeHash + '</button>' +
-        '<button class="gallery-tree-clear-btn' + (rs.selectMode ? ' active' : '') + '" type="button" id="gallery-ai-review-btn" data-tooltip="' + T('galleryReviewBtn') + '">' + GALLERY_ICONS.aiReview + '</button>' +
-        buildTreeSortControlHTML() +
-        '</div>';
-    }
+    var exOn = !!(galleryState.exclude && galleryState.exclude.config && galleryState.exclude.config.enabled);
+    var exTip = (typeof getExcludeButtonTooltip === 'function') ? getExcludeButtonTooltip() : (T('galleryExcludeBtn') || 'Exclude Hash');
+    headerHTML = '<div class="gallery-tree-header">' +
+      '<button class="gallery-tree-clear-btn" type="button" id="gallery-tree-batch-btn" data-tooltip="' + escapeHtml(T('geTreeBatchConvert') || 'Batch Convert') + '">' + GALLERY_ICONS.batchConvert + '</button>' +
+      '<button class="gallery-tree-clear-btn' + (exOn ? ' active' : '') + '" type="button" id="gallery-exclude-btn" style="margin-right:auto" data-tooltip="' + escapeHtml(exTip) + '">' + GALLERY_ICONS.excludeHash + '</button>' +
+      '<button class="gallery-tree-clear-btn' + (rs.selectMode ? ' active' : '') + '" type="button" id="gallery-ai-review-btn" data-tooltip="' + T('galleryReviewBtn') + '">' + GALLERY_ICONS.aiReview + '</button>' +
+      buildTreeSortControlHTML() +
+      '</div>';
   }
 
   var contentHTML = '';
-  var needVideoNodeBinding = false;
   var needImageNodeBinding = false;
 
-  if (isVidActive) {
-    if (!galleryState.videoItems || !galleryState.videoItems.length) {
-      contentHTML = '<div style="padding:10px;font-size:12px;color:var(--text-muted)">No Videos</div>';
-    } else {
-      // Check if all videos are in root
-      var hasDirs = false;
-      for (var v = 0; v < galleryState.videoItems.length; v++) {
-        if ((galleryState.videoItems[v].path || '').indexOf('/') !== -1) {
-          hasDirs = true;
-          break;
-        }
-      }
-
-      var html = '';
-      if (!hasDirs) {
-        // Flat list of individual video files
-        for (var i = 0; i < galleryState.videoItems.length; i++) {
-          var item = galleryState.videoItems[i];
-          var vName = item.name || item.path || ('Video ' + (i + 1));
-          var isAct = (i === galleryState.videoIndex) ? ' active' : '';
-          html += '<div class="gallery-tree-node' + isAct + '" data-vid-idx="' + i + '" style="padding-left:8px" data-tooltip="' + escapeHtml(vName) + '">' +
-                    '<span class="tree-icon">🎬</span>' +
-                    '<span class="tree-name">' + escapeHtml(vName) + '</span>' +
-                  '</div>';
-        }
-      } else {
-        // Grouped by directory with individual video items
-        var vDirMap = {};
-        var vDirList = [];
-        for (var j = 0; j < galleryState.videoItems.length; j++) {
-          var vp = galleryState.videoItems[j].path || '';
-          var parts = vp.split('/');
-          var dPath = parts.length > 1 ? parts.slice(0, -1).join('/') : '';
-          if (!vDirMap[dPath]) {
-            vDirMap[dPath] = [];
-            vDirList.push(dPath);
-          }
-          vDirMap[dPath].push(j);
-        }
-
-        for (var d = 0; d < vDirList.length; d++) {
-          var dirKey = vDirList[d];
-          var vIndices = vDirMap[dirKey];
-          if (dirKey) {
-            var dParts = dirKey.split('/');
-            var dName = dParts[dParts.length - 1];
-            var dIndent = (dParts.length - 1) * 12 + 8;
-            html += '<div class="gallery-tree-node tree-folder-node" style="padding-left:' + dIndent + 'px;font-weight:600" data-tooltip="' + escapeHtml(dirKey) + '">' +
-                      '<span class="tree-icon">📁</span>' +
-                      '<span class="tree-name">' + escapeHtml(dName) + '</span>' +
-                      '<span class="tree-count">' + vIndices.length + '</span>' +
-                    '</div>';
-          }
-          var fileIndent = (dirKey ? dirKey.split('/').length * 12 : 0) + 8;
-          for (var k = 0; k < vIndices.length; k++) {
-            var vIdx = vIndices[k];
-            var vItem = galleryState.videoItems[vIdx];
-            var fName = vItem.name || (vItem.path ? vItem.path.split('/').pop() : ('Video ' + (vIdx + 1)));
-            var vAct = (vIdx === galleryState.videoIndex) ? ' active' : '';
-            html += '<div class="gallery-tree-node' + vAct + '" data-vid-idx="' + vIdx + '" style="padding-left:' + fileIndent + 'px" data-tooltip="' + escapeHtml(fName) + '">' +
-                      '<span class="tree-icon">🎬</span>' +
-                      '<span class="tree-name">' + escapeHtml(fName) + '</span>' +
-                    '</div>';
-          }
-        }
-      }
-      contentHTML = html;
-      needVideoNodeBinding = true;
-    }
+  // Image & Zip Tree rendering
+  if (!galleryState.items || !galleryState.items.length) {
+    contentHTML = '<div style="padding:10px;font-size:12px;color:var(--text-muted)">No Images</div>';
   } else {
-    // Image & Zip Tree rendering
-    if (!galleryState.items || !galleryState.items.length) {
-      contentHTML = '<div style="padding:10px;font-size:12px;color:var(--text-muted)">No Images</div>';
-    } else {
       // Build hierarchical tree structure for images & zips
       var treeMap = {};
       var treeOrder = [];
@@ -369,13 +407,12 @@ function renderTreePanel() {
       }
       contentHTML = htmlImg;
       needImageNodeBinding = true;
-    }
   }
 
   panel.innerHTML = headerHTML + contentHTML;
 
   // ---- AI Review Section ----
-  if (typeof window.renderReviewPanel === 'function' && !isVidActive) {
+  if (typeof window.renderReviewPanel === 'function') {
     window.renderReviewPanel(panel);
     var reviewSection = document.getElementById('gallery-review-section');
     if (reviewSection) {
@@ -384,7 +421,7 @@ function renderTreePanel() {
   }
 
   // 绑定 Header 按钮事件
-  if (!isVidActive && rs.selectMode) {
+  if (rs.selectMode) {
     // 全选 / 取消全选
     var toggleBtn = panel.querySelector('#gallery-review-toggle-all-btn');
     if (toggleBtn) {
@@ -424,7 +461,7 @@ function renderTreePanel() {
         renderTreePanel();
       };
     }
-  } else if (!isVidActive && rs.active) {
+  } else if (rs.active) {
     // 退出审核模式
     var exitBtn = panel.querySelector('#gallery-review-exit-btn');
     if (exitBtn) {
@@ -487,17 +524,6 @@ function renderTreePanel() {
         }
       };
     }
-  }
-
-  if (needVideoNodeBinding) {
-    var vNodes = panel.querySelectorAll('[data-vid-idx]');
-    vNodes.forEach(function(node) {
-      node.onclick = function(e) {
-        if (e) { e.preventDefault(); e.stopPropagation(); }
-        var idx = parseInt(node.getAttribute('data-vid-idx'), 10);
-        if (!isNaN(idx)) setVideoActive(idx);
-      };
-    });
   }
 
   if (needImageNodeBinding) {
@@ -622,6 +648,7 @@ function clearActiveSideTree(forceVid) {
     : ((galleryState.viewMode === 'split') ? (galleryState.focus === 'video') : (galleryState.mediaType === 'video'));
 
   if (isVidActive) {
+    if (typeof cancelVideoPreload === 'function') cancelVideoPreload();
     for (var i = 0; i < galleryState.videoItems.length; i++) {
       var vi = galleryState.videoItems[i];
       if (vi && vi.mainURL && String(vi.mainURL).indexOf('blob:') === 0) FsApi.BlobTracker.revoke(vi.mainURL);
@@ -631,24 +658,31 @@ function clearActiveSideTree(forceVid) {
     galleryState.videoIndex = -1;
     galleryState.videoURL = null;
     galleryState.videoPlayingState = false;
+    galleryState._restoreVideoTime = null;
+    galleryState._restoreVideoPaused = null;
+    galleryState._restoreVideoSrc = null;
+    galleryState._restoreVideoIndex = null;
     galleryState.videoCurDirPath = '';
     galleryState.videoDirMap = {};
     galleryState.videoDirPathList = [];
     galleryState.currentVideoFolderIndices = [];
     galleryState.currentVideoSubIndex = -1;
     var vidEl = document.getElementById('gallery-main-video');
-    if (vidEl) {
+    if (typeof resetVideoElement === 'function') {
+      resetVideoElement(vidEl);
+    } else if (vidEl) {
       try { vidEl.pause(); } catch (e2) {}
       vidEl.removeAttribute('src');
       try { vidEl.load(); } catch (e3) {}
     }
     var animEl = document.getElementById('gallery-main-anim');
     if (animEl) animEl.removeAttribute('src');
+    if (typeof resetVideoUIControls === 'function') resetVideoUIControls();
     var vPath = document.getElementById('gallery-video-path') || document.getElementById('gallery-path');
     var vInfo = document.getElementById('gallery-video-info') || document.getElementById('gallery-info');
     if (vPath) { vPath.textContent = '-'; vPath.removeAttribute('data-tooltip'); }
     if (vInfo) vInfo.textContent = '0 / 0 | Video';
-    renderTreePanel();
+    renderVideoTreePanel();
     return;
   }
 

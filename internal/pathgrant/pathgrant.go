@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,6 +48,18 @@ const DefaultTTL = 30 * time.Minute
 // a single session cannot grow the registry without bound.
 const maxGrantsPerOwner = 256
 
+// 只读子路径规范化缓存边界：同一目录 grant 在短时间内被高频 Range 请求同一文件时，
+// 避免在 Windows 上重复执行逐级 filepath.EvalSymlinks。
+const (
+	childCacheMaxEntries = 256
+	childCacheTTL        = 5 * time.Second
+)
+
+type cachedChild struct {
+	full      string
+	expiresAt int64
+}
+
 // ErrDenied reports a failed authorization: unknown grant, expired grant,
 // owner mismatch, or operation not granted. It deliberately does not say
 // which, so callers cannot probe the registry.
@@ -68,11 +81,64 @@ type Grant struct {
 	Dir       bool // directory grant: children resolved via ResolveChild
 	OneShot   bool // revoked after the first successful resolution
 	ExpiresAt time.Time
+
+	// expiresAtNano 以原子时间戳承载滑动 TTL 续期，允许读路径在 RLock 下无写锁争用地续期。
+	expiresAtNano atomic.Int64
+
+	// childCache 为目录 grant 缓存只读子路径的规范化结果（仅用于 OpRead）。
+	childCacheMu sync.RWMutex
+	childCache   map[string]cachedChild
+}
+
+func (g *Grant) expiresAtTime() time.Time {
+	if ns := g.expiresAtNano.Load(); ns > 0 {
+		return time.Unix(0, ns)
+	}
+	return g.ExpiresAt
+}
+
+func (g *Grant) lookupChildCache(clean string, nowNano int64) (string, bool) {
+	g.childCacheMu.RLock()
+	if g.childCache == nil {
+		g.childCacheMu.RUnlock()
+		return "", false
+	}
+	entry, ok := g.childCache[clean]
+	g.childCacheMu.RUnlock()
+	if !ok || nowNano > entry.expiresAt {
+		return "", false
+	}
+	return entry.full, true
+}
+
+func (g *Grant) storeChildCache(clean, full string, expiresAt int64, nowNano int64) {
+	g.childCacheMu.Lock()
+	defer g.childCacheMu.Unlock()
+	if g.childCache == nil {
+		g.childCache = make(map[string]cachedChild, 16)
+	}
+	if len(g.childCache) >= childCacheMaxEntries {
+		for k, v := range g.childCache {
+			if nowNano > v.expiresAt {
+				delete(g.childCache, k)
+			}
+		}
+		if len(g.childCache) >= childCacheMaxEntries {
+			clear(g.childCache)
+		}
+	}
+	g.childCache[clean] = cachedChild{full: full, expiresAt: expiresAt}
+}
+
+func (g *Grant) clearChildCache() {
+	g.childCacheMu.Lock()
+	g.childCache = nil
+	g.childCacheMu.Unlock()
 }
 
 // Store is a thread-safe, bounded registry of owner-bound path grants.
 type Store struct {
-	mu     sync.Mutex
+	mu     sync.RWMutex
 	ttl    time.Duration
 	grants map[string]*Grant
 }
@@ -121,9 +187,10 @@ func (s *Store) Grant(owner string, ops []Operation, path string, dir, oneShot b
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	nowNano := now.UnixNano()
 	// Prune this owner's expired grants before enforcing the cap.
 	for id, g := range s.grants {
-		if g.Owner == owner && now.After(g.ExpiresAt) {
+		if g.Owner == owner && nowNano > g.expiresAtNano.Load() {
 			delete(s.grants, id)
 		}
 	}
@@ -145,6 +212,7 @@ func (s *Store) Grant(owner string, ops []Operation, path string, dir, oneShot b
 	for _, op := range ops {
 		opSet[op] = true
 	}
+	exp := now.Add(s.ttl)
 	g := &Grant{
 		ID:        id,
 		Owner:     owner,
@@ -152,8 +220,9 @@ func (s *Store) Grant(owner string, ops []Operation, path string, dir, oneShot b
 		Ops:       opSet,
 		Dir:       dir,
 		OneShot:   oneShot,
-		ExpiresAt: now.Add(s.ttl),
+		ExpiresAt: exp,
 	}
+	g.expiresAtNano.Store(exp.UnixNano())
 	s.grants[id] = g
 	return g, nil
 }
@@ -162,16 +231,11 @@ func (s *Store) Grant(owner string, ops []Operation, path string, dir, oneShot b
 // given operation and the grant has not expired. One-shot grants are revoked
 // on first successful use.
 func (s *Store) Resolve(owner, id string, op Operation) (string, error) {
-	s.mu.Lock()
-	g, ok := s.validLocked(owner, id, op)
-	if ok && g.OneShot {
-		delete(s.grants, id)
-	}
-	s.mu.Unlock()
+	_, path, ok := s.resolveGrant(owner, id, op, false)
 	if !ok {
 		return "", ErrDenied
 	}
-	return g.Path, nil
+	return path, nil
 }
 
 // Rebind updates a non-directory grant's canonical path after the owning
@@ -201,6 +265,7 @@ func (s *Store) Rebind(owner, id, path string) error {
 		return ErrDenied
 	}
 	g.Path = real
+	g.clearChildCache()
 	return nil
 }
 
@@ -210,23 +275,22 @@ func (s *Store) Rebind(owner, id, path string) error {
 // when its real parent stays inside the root (write/delete targets). One-shot
 // grants are revoked on first successful use.
 func (s *Store) ResolveChild(owner, id, rel string, op Operation) (string, error) {
-	s.mu.Lock()
-	g, ok := s.validLocked(owner, id, op)
-	if ok && g.OneShot {
-		delete(s.grants, id)
-	}
-	s.mu.Unlock()
+	g, rootPath, ok := s.resolveGrant(owner, id, op, true)
 	if !ok {
-		return "", ErrDenied
-	}
-	if !g.Dir {
 		return "", ErrDenied
 	}
 	clean, err := strictRel(rel)
 	if err != nil {
 		return "", err
 	}
-	full := filepath.Join(g.Path, filepath.FromSlash(clean))
+	// 仅 OpRead 且非 OneShot 的目录 grant 使用短 TTL 规范化缓存，避免写/删路径降级安全边界。
+	nowNano := time.Now().UnixNano()
+	if op == OpRead && !g.OneShot {
+		if cached, hit := g.lookupChildCache(clean, nowNano); hit {
+			return cached, nil
+		}
+	}
+	full := filepath.Join(rootPath, filepath.FromSlash(clean))
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		// The leaf may not exist yet (new write target). Containment must
@@ -235,15 +299,67 @@ func (s *Store) ResolveChild(owner, id, rel string, op Operation) (string, error
 		if perr != nil {
 			return "", ErrDenied
 		}
-		if !within(realParent, g.Path) {
+		if !within(realParent, rootPath) {
 			return "", ErrDenied
 		}
 		return full, nil
 	}
-	if !within(real, g.Path) {
+	if !within(real, rootPath) {
 		return "", ErrDenied
 	}
-	return full, nil
+	if op == OpRead && !g.OneShot {
+		// 缓存规范化真实路径 real（而非未解引用的 full），降低路径漂移面
+		g.storeChildCache(clean, real, nowNano+int64(childCacheTTL), nowNano)
+	}
+	return real, nil
+}
+
+// resolveGrant 优先走 RLock + 原子滑动 TTL 续期，消除高频 Range 请求对全局写锁的争用；
+// 仅在 OneShot 消费或清理过期 grant 时获取写锁。
+func (s *Store) resolveGrant(owner, id string, op Operation, requireDir bool) (*Grant, string, bool) {
+	now := time.Now()
+	nowNano := now.UnixNano()
+
+	s.mu.RLock()
+	g, ok := s.grants[id]
+	if !ok || g.Owner != owner || !g.Ops[op] || (requireDir && !g.Dir) {
+		s.mu.RUnlock()
+		return nil, "", false
+	}
+	expNano := g.expiresAtNano.Load()
+	if nowNano > expNano {
+		s.mu.RUnlock()
+		// 延迟清理过期条目
+		s.mu.Lock()
+		if cur, exists := s.grants[id]; exists && nowNano > cur.expiresAtNano.Load() {
+			delete(s.grants, id)
+		}
+		s.mu.Unlock()
+		return nil, "", false
+	}
+	if !g.OneShot {
+		// 仅当剩余有效期不足 TTL/2 时以原子 CAS 滑动续期，避免每次 Range 都写入共享缓存行。
+		if s.ttl > 0 && (expNano-nowNano) < int64(s.ttl/2) {
+			g.expiresAtNano.CompareAndSwap(expNano, nowNano+int64(s.ttl))
+		}
+		path := g.Path
+		s.mu.RUnlock()
+		return g, path, true
+	}
+	s.mu.RUnlock()
+
+	// OneShot grant 走写锁确保至多成功消费一次。
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	g, ok = s.validLocked(owner, id, op)
+	if !ok || (requireDir && !g.Dir) {
+		return nil, "", false
+	}
+	path := g.Path
+	if g.OneShot {
+		delete(s.grants, id)
+	}
+	return g, path, true
 }
 
 // Revoke removes a grant owned by owner. Returns false when the grant was
@@ -255,8 +371,21 @@ func (s *Store) Revoke(owner, id string) bool {
 	if !ok || g.Owner != owner {
 		return false
 	}
+	g.clearChildCache()
 	delete(s.grants, id)
 	return true
+}
+
+// InvalidateChildCache 清空指定目录 grant 的只读子路径缓存（如删除目录内文件后立即生效）。
+func (s *Store) InvalidateChildCache(owner, id string) {
+	s.mu.RLock()
+	g, ok := s.grants[id]
+	if !ok || g.Owner != owner {
+		s.mu.RUnlock()
+		return
+	}
+	s.mu.RUnlock()
+	g.clearChildCache()
 }
 
 // Scavenge removes every grant expired before now and returns the count
@@ -264,9 +393,10 @@ func (s *Store) Revoke(owner, id string) bool {
 func (s *Store) Scavenge(now time.Time) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	nowNano := now.UnixNano()
 	n := 0
 	for id, g := range s.grants {
-		if now.After(g.ExpiresAt) {
+		if nowNano > g.expiresAtNano.Load() {
 			delete(s.grants, id)
 			n++
 		}
@@ -274,19 +404,29 @@ func (s *Store) Scavenge(now time.Time) int {
 	return n
 }
 
-// validLocked resolves a grant under the lock and checks owner, operation,
-// and expiry. Caller must hold s.mu.
+// validLocked resolves a grant under the write lock and checks owner, operation,
+// and expiry. Caller must hold s.mu.Lock().
 func (s *Store) validLocked(owner, id string, op Operation) (*Grant, bool) {
 	g, ok := s.grants[id]
 	if !ok || g.Owner != owner {
 		return nil, false
 	}
-	if time.Now().After(g.ExpiresAt) {
+	now := time.Now()
+	nowNano := now.UnixNano()
+	expNano := g.expiresAtNano.Load()
+	if nowNano > expNano {
 		delete(s.grants, id)
 		return nil, false
 	}
 	if !g.Ops[op] {
 		return nil, false
+	}
+	// Sliding TTL renewal for reusable grants so long-lived media sessions
+	// (e.g. browsing/seeking a video folder past 30m) do not suddenly 403.
+	if !g.OneShot && s.ttl > 0 && (expNano-nowNano) < int64(s.ttl/2) {
+		newExp := now.Add(s.ttl)
+		g.ExpiresAt = newExp
+		g.expiresAtNano.Store(newExp.UnixNano())
 	}
 	return g, true
 }

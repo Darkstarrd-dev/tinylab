@@ -80,6 +80,9 @@ type Handler struct {
 	tempFiles *tempRegistry
 
 	excludeStore *gallerylib.ExcludeStore
+	// entryCache 为 sourceId+entryPath 的 Range 请求提供有界 LRU 字节缓存，
+	// 避免拖动归档内视频/动图时每次 Range 重复全量解压。
+	entryCache *archiveEntryCache
 
 	assetsOnce sync.Once
 	assets     *archive.TempStore
@@ -112,6 +115,7 @@ func NewHandler(d *apibase.Deps) *Handler {
 		uploadSem:    make(chan struct{}, galleryMaxConcurrentUploads),
 		tempFiles:    newTempRegistry(),
 		excludeStore: excludeStore,
+		entryCache:   newArchiveEntryCache(),
 	}
 }
 
@@ -138,6 +142,11 @@ func (h *Handler) SetArchive(b archiveBridge) {
 	h.archive = b
 }
 
+// Grants 返回当前 handler 的 pathgrant Store，供同模块压测/诊断工具注册受控测试授权。
+func (h *Handler) Grants() *pathgrant.Store {
+	return h.grants
+}
+
 // Register registers the gallery routes on the given router.
 func (h *Handler) Register(r chi.Router) {
 	// Owner middleware binds every gallery resource (zip sessions, assets,
@@ -156,6 +165,7 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/open-dir", h.galleryOpenDir)
 	r.Post("/list-dir", h.galleryListDir)
 	r.Get("/file", h.galleryServeFile)
+	r.Head("/file", h.galleryServeFile)
 	r.Post("/open-folder", h.galleryOpenFolder)
 	r.Delete("/fs", h.galleryDeleteFs)
 	r.Post("/zip-from-path", h.galleryZipFromPath)
@@ -184,6 +194,9 @@ func (h *Handler) galleryClear(w http.ResponseWriter, r *http.Request) {
 	ownerID := owner.From(r.Context())
 	if h.sessions != nil {
 		h.sessions.clearOwner(ownerID)
+	}
+	if h.entryCache != nil {
+		h.entryCache.clearOwner(ownerID)
 	}
 	if h.tempFiles != nil {
 		h.tempFiles.sweep(time.Now())

@@ -601,6 +601,8 @@ async function processCollectedEntries(collected) {
         updateLayoutMode();
       }
       setVideoActive(0);
+    } else if (typeof renderVideoTreePanel === 'function') {
+      renderVideoTreePanel();
     } else {
       renderTreePanel();
     }
@@ -817,6 +819,8 @@ function appendVideoItems(outVid) {
       updateLayoutMode();
     }
     setVideoActive(0);
+  } else if (typeof renderVideoTreePanel === 'function') {
+    renderVideoTreePanel();
   } else {
     renderTreePanel();
   }
