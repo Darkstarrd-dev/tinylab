@@ -120,17 +120,49 @@ function stopProcessingTimer() {
 var usageReconnectTimer = null;
 var usageReconnectDelay = 1000;
 
+var usageSSEUnsub = null;
+
 function connectUsageSSE() {
   if (usageReconnectTimer) {
     clearTimeout(usageReconnectTimer);
     usageReconnectTimer = null;
   }
+  if (usageSSEUnsub) {
+    try { usageSSEUnsub(); } catch(e) {}
+    usageSSEUnsub = null;
+  }
   if (usageEventSource) {
     usageEventSource.close();
     usageEventSource = null;
   }
-  if (typeof EventSource === 'undefined') return;
   lastSseVersion = 0;
+
+  // P0: 优先复用 headerStats 的共享 /api/monitor/events 连接，避免单页重复建连占满 HTTP/1.1 6 连接池
+  if (typeof window !== 'undefined' && typeof window.__monitorSSESubscribe === 'function') {
+    var virtualES = { _trWrapped: true, readyState: 1 };
+    applyUsageSSEHandlers(virtualES);
+    var listener = {
+      onmessage: function(ev) {
+        if (currentPage !== 'monitor') return;
+        if (typeof virtualES.onmessage === 'function') virtualES.onmessage(ev);
+      },
+      onopen: function() {
+        var status = document.getElementById('console-status');
+        if (status) status.textContent = t('connected');
+      },
+      onerror: function() {
+        var status = document.getElementById('console-status');
+        if (status) status.textContent = t('disconnected');
+        if (currentPage === 'monitor' && typeof refreshQuotaData === 'function') {
+          refreshQuotaData();
+        }
+      }
+    };
+    usageSSEUnsub = window.__monitorSSESubscribe(listener);
+    return;
+  }
+
+  if (typeof EventSource === 'undefined') return;
   var es = new EventSource('/api/monitor/events');
   usageEventSource = es;
   es._trWrapped = true;
@@ -216,6 +248,10 @@ function stopUsageRefresh() {
     clearTimeout(usageReconnectTimer);
     usageReconnectTimer = null;
   }
+  if (usageSSEUnsub) {
+    try { usageSSEUnsub(); } catch(e) {}
+    usageSSEUnsub = null;
+  }
   if (usageEventSource) {
     usageEventSource.close();
     usageEventSource = null;
@@ -230,6 +266,11 @@ function stopUsageRefresh() {
   }
   lockCountdownTimerStarted = false;
   stopProcessingTimer();
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('beforeunload', stopUsageRefresh);
+  window.addEventListener('pagehide', stopUsageRefresh);
 }
 
 async function clearUsage() {

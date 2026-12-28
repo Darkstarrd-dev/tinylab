@@ -315,12 +315,16 @@
       if (overlayRoot) overlayRoot.style.display = 'none';
       if (renderer) renderer.update({ resolved: null });
       activeModelKey = '';
+      disconnectPetSSE();
       return;
     }
 
     ensureOverlayDOM();
     if (!overlayRoot) return;
     overlayRoot.style.display = '';
+    if (!hubUnsub && !eventSource && !reconnectTimer) {
+      connectPetSSE();
+    }
 
     var cfg = snap.config || {};
     currentSize = Math.min(Pet.PET_SIZE_MAX, Math.max(Pet.PET_SIZE_MIN, cfg.size || Pet.PET_SIZE_DEFAULT));
@@ -357,10 +361,36 @@
     }).catch(function() { return null; });
   }
 
-  function connectPetSSE() {
+  var hubUnsub = null;
+
+  function disconnectPetSSE() {
+    if (hubUnsub) {
+      try { hubUnsub(); } catch (_) {}
+      hubUnsub = null;
+    }
     if (eventSource) {
       try { eventSource.close(); } catch (_) {}
       eventSource = null;
+    }
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function connectPetSSE() {
+    disconnectPetSSE();
+    if (typeof window !== 'undefined' && window.TinyLabSSEHub && typeof window.TinyLabSSEHub.subscribe === 'function') {
+      hubUnsub = window.TinyLabSSEHub.subscribe('pet', {
+        onEvent: function(evName, dataStr) {
+          if (evName !== 'state') return;
+          try {
+            var snap = JSON.parse(dataStr);
+            applySnapshot(snap);
+          } catch (_) {}
+        }
+      });
+      return;
     }
     if (typeof EventSource === 'undefined') return;
     eventSource = new EventSource('/api/pet/events');
@@ -378,7 +408,9 @@
       if (!reconnectTimer) {
         reconnectTimer = setTimeout(function() {
           reconnectTimer = null;
-          connectPetSSE();
+          if (!currentSnapshot || shouldShowInWindow(currentSnapshot)) {
+            connectPetSSE();
+          }
         }, 3000);
       }
     };
@@ -391,15 +423,17 @@
       window.PetChat.on('open', dockPetToChatDialog);
       window.PetChat.on('close', undockPetFromChatDialog);
     }
+    // P0: 先拉取 /pet/state，仅在窗口内浮层需要展示时建立 /api/pet/events 长连接
     refreshPetState();
-    connectPetSSE();
   }
 
-  window.addEventListener('beforeunload', function() {
-    if (eventSource) { try { eventSource.close(); } catch (_) {} eventSource = null; }
-    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  function handleUnload() {
+    disconnectPetSSE();
     destroyOverlayDOM();
-  });
+  }
+
+  window.addEventListener('beforeunload', handleUnload);
+  window.addEventListener('pagehide', handleUnload);
 
   window.initPetOverlay = initPetOverlay;
   window.refreshPetState = refreshPetState;

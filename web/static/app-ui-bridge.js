@@ -771,6 +771,22 @@
     };
   }
 
+  function disconnectSSE() {
+    bridgeState.clientId = '';
+    if (bridgeState.reconnectTimer) {
+      clearTimeout(bridgeState.reconnectTimer);
+      bridgeState.reconnectTimer = null;
+    }
+    if (bridgeState.es) {
+      try { bridgeState.es.close(); } catch (e) {}
+      bridgeState.es = null;
+    }
+    if (bridgeState.streamAbort) {
+      try { bridgeState.streamAbort.abort(); } catch (e) {}
+      bridgeState.streamAbort = null;
+    }
+  }
+
   function initUIBridge() {
     if (bridgeState.started) return;
     if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -790,10 +806,16 @@
       win.navigateTo = wrappedNav;
     }
 
-    win.addEventListener('focus', function () { postStateThrottled(win, doc); });
-    doc.addEventListener('visibilitychange', function () {
-      if (!doc.hidden) postStateThrottled(win, doc);
-    });
+    if (typeof win.addEventListener === 'function') {
+      win.addEventListener('focus', function () { postStateThrottled(win, doc); });
+      win.addEventListener('beforeunload', disconnectSSE);
+      win.addEventListener('pagehide', disconnectSSE);
+    }
+    if (typeof doc.addEventListener === 'function') {
+      doc.addEventListener('visibilitychange', function () {
+        if (!doc.hidden) postStateThrottled(win, doc);
+      });
+    }
 
     connectSSE(win, doc);
   }
@@ -801,6 +823,7 @@
   return {
     initUIBridge: initUIBridge,
     connectSSE: connectSSE,
+    disconnectSSE: disconnectSSE,
     drainSSEFrames: drainSSEFrames,
     executeCommand: executeCommand,
     collectUIState: collectUIState,

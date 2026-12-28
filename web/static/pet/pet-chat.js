@@ -3082,10 +3082,26 @@
     }
     var current = state.configuredModel ||
       (root.__petStateSnapshot && root.__petStateSnapshot.config && root.__petStateSnapshot.config.model) || '';
-    root.openPetModelPicker({
+    var needsReload = !state.models || state.models.length === 0;
+    var pickerHandle = null;
+    var reloadIntoPicker = function () {
+      var applyLoaded = function () {
+        if (pickerHandle && typeof pickerHandle.update === 'function') {
+          pickerHandle.update({
+            models: state.models,
+            quickslots: state.quickslots,
+            loading: false,
+          });
+        }
+      };
+      refreshModelsAndCapabilities().then(applyLoaded, applyLoaded);
+    };
+    pickerHandle = root.openPetModelPicker({
       currentModel: current,
       models: state.models,
       quickslots: state.quickslots,
+      loading: needsReload,
+      onRetry: reloadIntoPicker,
       onSelect: function (selectedModel) {
         var nextModel = selectedModel || '';
         defaultPatch('/pet/config', { model: nextModel }).then(function (snap) {
@@ -3105,6 +3121,9 @@
         });
       },
     });
+    if (needsReload) {
+      reloadIntoPicker();
+    }
   }
 
   function closeCapabilitiesOverlay() {

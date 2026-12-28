@@ -309,6 +309,8 @@
     var currentModel = String(opts.currentModel == null ? '' : opts.currentModel).trim();
     var models = opts.models || [];
     var quickslots = opts.quickslots || [];
+    var isLoading = !!opts.loading;
+    var onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null;
     var onSelect = typeof opts.onSelect === 'function' ? opts.onSelect : function () {};
 
     closeExistingOverlay();
@@ -427,6 +429,27 @@
         });
       });
 
+      if (isLoading && groups.length === 0) {
+        var loadingEl = document.createElement('div');
+        loadingEl.className = 'pet-model-picker-empty';
+        loadingEl.textContent = tr('loading', 'Loading models...');
+        listEl.appendChild(loadingEl);
+      } else if (!isLoading && groups.length === 0 && onRetry) {
+        var retryWrap = document.createElement('div');
+        retryWrap.className = 'pet-model-picker-empty';
+        var retryBtn = document.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'btn btn-sm btn-ghost';
+        retryBtn.textContent = tr('retry', 'Retry loading models');
+        retryBtn.addEventListener('click', function () {
+          isLoading = true;
+          render(searchInput.value);
+          onRetry();
+        });
+        retryWrap.appendChild(retryBtn);
+        listEl.appendChild(retryWrap);
+      }
+
       if (totalMatches === 0) {
         var empty = document.createElement('div');
         empty.className = 'pet-model-picker-empty';
@@ -438,6 +461,17 @@
         activeIdx = curIdx >= 0 ? curIdx : 0;
         updateHighlight();
       }
+    }
+
+    function update(nextOpts) {
+      if (!overlay.parentNode) return;
+      nextOpts = nextOpts || {};
+      if (nextOpts.models !== undefined) models = nextOpts.models || [];
+      if (nextOpts.quickslots !== undefined) quickslots = nextOpts.quickslots || [];
+      if (nextOpts.loading !== undefined) isLoading = !!nextOpts.loading;
+      resolved = petResolveModel('', models, quickslots, { activeQuickSlotId: opts.activeQuickSlotId });
+      groups = buildPickerGroups(models, quickslots, opts.activeQuickSlotId);
+      render(searchInput.value);
     }
 
     function onKeyDown(e) {
@@ -487,6 +521,7 @@
       overlay: overlay,
       close: destroy,
       filter: render,
+      update: update,
       getOptions: function () { return flatOptions.slice(); },
     };
   }

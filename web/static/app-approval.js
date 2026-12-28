@@ -313,39 +313,64 @@
       } catch (_) {}
     }
 
+    let hubUnsub = null;
+
+    function handleApprovalRequired(dataStr) {
+      try {
+        const ev = JSON.parse(dataStr);
+        if (ev && ev.request) {
+          store.enqueue(ev.request);
+          render();
+        }
+      } catch (_) {}
+    }
+
+    function handleApprovalResolved(dataStr) {
+      try {
+        const ev = JSON.parse(dataStr);
+        if (ev && ev.approvalId) {
+          const wasCurrent = renderedApprovalId === ev.approvalId;
+          if (store.remove(ev.approvalId)) {
+            if (wasCurrent) {
+              checkedL3 = false;
+              renderedApprovalId = null;
+            }
+            render();
+          }
+        }
+      } catch (_) {}
+    }
+
     function connect() {
+      if (hubUnsub) {
+        try { hubUnsub(); } catch (_) {}
+        hubUnsub = null;
+      }
       if (es) {
         try { es.close(); } catch (_) {}
+        es = null;
+      }
+      // P1: 优先接入统一多路复用 SSE Hub，避免高危审批单独占用 1 条 HTTP/1.1 连接
+      if (typeof window !== 'undefined' && window.TinyLabSSEHub && typeof window.TinyLabSSEHub.subscribe === 'function') {
+        hubUnsub = window.TinyLabSSEHub.subscribe('approvals', {
+          onOpen: () => {
+            reconnectDelay = 1000;
+            syncPending();
+          },
+          onEvent: (evName, dataStr) => {
+            if (evName === 'approval-required') handleApprovalRequired(dataStr);
+            else if (evName === 'approval-resolved') handleApprovalResolved(dataStr);
+          },
+        });
+        return;
       }
       es = new EventSource('/api/approvals/events');
       es.onopen = () => {
         reconnectDelay = 1000;
         syncPending();
       };
-      es.addEventListener('approval-required', (e) => {
-        try {
-          const ev = JSON.parse(e.data);
-          if (ev && ev.request) {
-            store.enqueue(ev.request);
-            render();
-          }
-        } catch (_) {}
-      });
-      es.addEventListener('approval-resolved', (e) => {
-        try {
-          const ev = JSON.parse(e.data);
-          if (ev && ev.approvalId) {
-            const wasCurrent = renderedApprovalId === ev.approvalId;
-            if (store.remove(ev.approvalId)) {
-              if (wasCurrent) {
-                checkedL3 = false;
-                renderedApprovalId = null;
-              }
-              render();
-            }
-          }
-        } catch (_) {}
-      });
+      es.addEventListener('approval-required', (e) => handleApprovalRequired(e.data));
+      es.addEventListener('approval-resolved', (e) => handleApprovalResolved(e.data));
       es.onerror = () => {
         try { es.close(); } catch (_) {}
         if (reconnectTimer) clearTimeout(reconnectTimer);
@@ -355,11 +380,25 @@
     }
 
     function destroy() {
-      if (countdownTimer) clearInterval(countdownTimer);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('beforeunload', destroy);
+        window.removeEventListener('pagehide', destroy);
+      }
+      if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      if (hubUnsub) {
+        try { hubUnsub(); } catch (_) {}
+        hubUnsub = null;
+      }
       if (es) {
         try { es.close(); } catch (_) {}
+        es = null;
       }
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('beforeunload', destroy);
+      window.addEventListener('pagehide', destroy);
     }
 
     countdownTimer = setInterval(() => {

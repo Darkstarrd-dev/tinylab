@@ -43,13 +43,78 @@ function scheduleHeaderStatsReconnect() {
   headerStatsReconnectTimer = headerStatsBackoffState.timer;
 }
 
+var _monitorSSEListeners = [];
+
+function _emitMonitorSSE(kind, payload) {
+  for (var i = 0; i < _monitorSSEListeners.length; i++) {
+    var l = _monitorSSEListeners[i];
+    if (!l) continue;
+    try {
+      if (kind === 'message' && typeof l.onmessage === 'function') l.onmessage(payload);
+      else if (kind === 'open' && typeof l.onopen === 'function') l.onopen();
+      else if (kind === 'error' && typeof l.onerror === 'function') l.onerror();
+    } catch (e) {}
+  }
+}
+
+window.__monitorSSESubscribe = function(listener) {
+  if (!listener) return function() {};
+  if (_monitorSSEListeners.indexOf(listener) < 0) {
+    _monitorSSEListeners.push(listener);
+  }
+  if (!headerStatsHubUnsub && !headerStatsEventSource && !headerStatsReconnectTimer) {
+    startHeaderStatsSSE();
+  } else if (
+    (headerStatsHubUnsub && typeof window !== 'undefined' && window.TinyLabSSEHub && typeof window.TinyLabSSEHub.isConnected === 'function' && window.TinyLabSSEHub.isConnected()) ||
+    (headerStatsEventSource && headerStatsEventSource.readyState === 1)
+  ) {
+    if (typeof listener.onopen === 'function') {
+      try { listener.onopen(); } catch (e) {}
+    }
+  }
+  return function() {
+    var idx = _monitorSSEListeners.indexOf(listener);
+    if (idx >= 0) _monitorSSEListeners.splice(idx, 1);
+  };
+};
+
+var headerStatsHubUnsub = null;
+
 function startHeaderStatsSSE() {
   clearTimeout(headerStatsReconnectTimer);
   headerStatsReconnectTimer = null;
+  if (headerStatsHubUnsub) {
+    try { headerStatsHubUnsub(); } catch(e) {}
+    headerStatsHubUnsub = null;
+  }
   if (headerStatsEventSource) {
     try { headerStatsEventSource.close(); } catch(e) {}
     headerStatsEventSource = null;
   }
+
+  // P1: 优先接入统一多路复用 SSE Hub，与 pet/console/approvals 共用 1 条长连接
+  if (typeof window !== 'undefined' && window.TinyLabSSEHub && typeof window.TinyLabSSEHub.subscribe === 'function') {
+    headerStatsHubUnsub = window.TinyLabSSEHub.subscribe('monitor', {
+      onOpen: function() {
+        _emitMonitorSSE('open');
+      },
+      onError: function() {
+        _emitMonitorSSE('error');
+      },
+      onEvent: function(evName, dataStr) {
+        if (evName !== 'event') return;
+        _emitMonitorSSE('message', { data: dataStr });
+        try {
+          var data = JSON.parse(dataStr);
+          if (data.type === 'usage-updated' || data.type === 'key-inflight') {
+            scheduleHeaderStatsRefresh();
+          }
+        } catch(e) {}
+      }
+    });
+    return;
+  }
+
   if (typeof EventSource === 'undefined') return;
   var es = new EventSource('/api/monitor/events');
   headerStatsEventSource = es;
@@ -57,13 +122,16 @@ function startHeaderStatsSSE() {
     window.sseBackoff.reset(headerStatsBackoffState);
     clearTimeout(headerStatsReconnectTimer);
     headerStatsReconnectTimer = null;
+    _emitMonitorSSE('open');
   };
   es.onerror = function() {
     try { es.close(); } catch(e) {}
     if (headerStatsEventSource === es) headerStatsEventSource = null;
+    _emitMonitorSSE('error');
     if (!headerStatsReconnectTimer) scheduleHeaderStatsReconnect();
   };
   es.onmessage = function(ev) {
+    _emitMonitorSSE('message', ev);
     try {
       var data = JSON.parse(ev.data);
       if (data.type === 'usage-updated' || data.type === 'key-inflight') {
@@ -74,11 +142,16 @@ function startHeaderStatsSSE() {
 }
 
 window.addEventListener('beforeunload', stopHeaderStatsSSE);
+window.addEventListener('pagehide', stopHeaderStatsSSE);
 
 function stopHeaderStatsSSE() {
   if (headerStatsReconnectTimer) {
     clearTimeout(headerStatsReconnectTimer);
     headerStatsReconnectTimer = null;
+  }
+  if (headerStatsHubUnsub) {
+    try { headerStatsHubUnsub(); } catch(e) {}
+    headerStatsHubUnsub = null;
   }
   if (headerStatsEventSource) {
     try { headerStatsEventSource.close(); } catch(e) {}

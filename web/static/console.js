@@ -115,7 +115,13 @@ function clearCurrentView() {
 
 // ===================== Log streaming =====================
 
+var consoleHubUnsub = null;
+
 function closeConsoleStream() {
+  if (consoleHubUnsub) {
+    try { consoleHubUnsub(); } catch(e) {}
+    consoleHubUnsub = null;
+  }
   if (consoleEventSource) {
     consoleEventSource.close();
     consoleEventSource = null;
@@ -142,17 +148,83 @@ function scheduleConsoleReconnect() {
   }, delay);
 }
 
+var consoleHistoryLoaded = false;
+
 function startConsoleStream() {
   if (consoleReconnectTimer) {
     clearTimeout(consoleReconnectTimer);
     consoleReconnectTimer = null;
   }
+  if (consoleHubUnsub) {
+    try { consoleHubUnsub(); } catch(e) {}
+    consoleHubUnsub = null;
+  }
   if (consoleEventSource) {
     try { consoleEventSource.close(); } catch(e) {}
     consoleEventSource = null;
   }
+  consoleHistoryLoaded = consoleAllLines.length > 0;
   var container = document.getElementById('log-container');
   var status = document.getElementById('console-status');
+
+  // P1: 优先接入统一多路复用 SSE Hub，避免控制台日志额外占用 1 条 HTTP/1.1 连接
+  if (typeof window !== 'undefined' && window.TinyLabSSEHub && typeof window.TinyLabSSEHub.subscribe === 'function') {
+    var sawBacklogThisAttach = false;
+    var alreadyConnected = typeof window.TinyLabSSEHub.isConnected === 'function' && window.TinyLabSSEHub.isConnected();
+    consoleHubUnsub = window.TinyLabSSEHub.subscribe('console', {
+      onOpen: function() {
+        var st = document.getElementById('console-status');
+        if (st) st.textContent = t('connected');
+      },
+      onError: function() {
+        var st = document.getElementById('console-status');
+        if (st) st.textContent = t('disconnected');
+      },
+      onEvent: function(evName, dataStr) {
+        if (evName !== 'line') return;
+        try {
+          var msg = JSON.parse(dataStr);
+          if (msg.type === 'line' && msg.line) {
+            // 服务端在 Hub 因其他 topic 变化重连时会重新推送 backlog=true 的全量历史行：
+            // 首次挂载尚未加载历史时正常消费；已加载历史后的重连回放直接跳过，避免重复追加。
+            if (msg.backlog) {
+              if (consoleHistoryLoaded && !sawBacklogThisAttach) return;
+              sawBacklogThisAttach = true;
+              consoleHistoryLoaded = true;
+            }
+            appendLogLine(document.getElementById('log-container') || container, msg.line);
+          }
+        } catch (err) {}
+      }
+    });
+    // 若作为 follower 标签页加入已连接的 Hub，历史 backlog 不会重放，按 consoleHistoryLoaded 独立判定补拉快照
+    // （不再因期间到达单条实时日志就放弃补拉，并与已收到的实时日志去重合并）。
+    if (alreadyConnected && !consoleHistoryLoaded && typeof apiGet === 'function') {
+      setTimeout(function() {
+        if (consoleHistoryLoaded || consoleSubView !== 'logs') return;
+        apiGet('/console-logs').then(function(data) {
+          if (consoleHistoryLoaded || consoleSubView !== 'logs') return;
+          consoleHistoryLoaded = true;
+          var lines = (data && Array.isArray(data.lines)) ? data.lines : [];
+          if (!lines.length) return;
+          var liveTail = consoleAllLines.slice();
+          var seen = {};
+          for (var i = 0; i < lines.length; i++) seen[lines[i]] = true;
+          var merged = lines.slice();
+          for (var j = 0; j < liveTail.length; j++) {
+            if (!seen[liveTail[j]]) merged.push(liveTail[j]);
+          }
+          consoleAllLines = [];
+          var c = document.getElementById('log-container') || container;
+          if (c) c.innerHTML = '';
+          for (var k = 0; k < merged.length; k++) {
+            appendLogLine(c, merged[k]);
+          }
+        }).catch(function() {});
+      }, 150);
+    }
+    return;
+  }
 
   // Don't fetch existing lines via REST here: the SSE stream below already
   // sends the backlog before live updates (see console_logs.go streamConsoleLogs

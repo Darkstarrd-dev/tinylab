@@ -12,13 +12,30 @@ function handleUnauthorizedResponse(r) {
   });
 }
 
-async function apiGet(path, signal) {
-  const r = await fetch(API + path, { signal: signal });
-  var data;
-  try { data = await r.json(); } catch(e) { return { error: 'HTTP ' + r.status + ' (non-JSON body)' }; }
-  if (!r.ok) handleUnauthorizedResponse(r);
-  if (!r.ok && !data.error) data.error = 'HTTP ' + r.status;
-  return data;
+var DEFAULT_API_GET_TIMEOUT_MS = 15000;
+
+async function apiGet(path, signal, timeoutMs) {
+  var controller = null;
+  var timer = null;
+  var effectiveSignal = signal;
+  var effectiveTimeout = (typeof timeoutMs === 'number') ? timeoutMs : DEFAULT_API_GET_TIMEOUT_MS;
+  if (!effectiveSignal && effectiveTimeout > 0 && typeof AbortController !== 'undefined') {
+    controller = new AbortController();
+    effectiveSignal = controller.signal;
+    timer = setTimeout(function() {
+      try { controller.abort(); } catch (e) {}
+    }, effectiveTimeout);
+  }
+  try {
+    const r = await fetch(API + path, { signal: effectiveSignal });
+    var data;
+    try { data = await r.json(); } catch(e) { return { error: 'HTTP ' + r.status + ' (non-JSON body)' }; }
+    if (!r.ok) handleUnauthorizedResponse(r);
+    if (!r.ok && !data.error) data.error = 'HTTP ' + r.status;
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 async function apiPost(path, body, signal) {
   const r = await fetch(API + path, {

@@ -7,6 +7,9 @@
 window.addEventListener('beforeunload', () => {
     if (typeof closeConsoleStream === 'function') closeConsoleStream();
 });
+window.addEventListener('pagehide', () => {
+    if (typeof closeConsoleStream === 'function') closeConsoleStream();
+});
 document.addEventListener('DOMContentLoaded', async function() {
   initTheme();
   ThemeSystem.init();

@@ -3,6 +3,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -499,6 +501,12 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	if rt.harnessService != nil && rt.harnessService.ApprovalBroker() == nil {
 		rt.harnessService.SetApprovalBroker(rt.approvalBroker)
 	}
+	if rt.petService != nil {
+		sseHandler.SetPetSource(petSSEAdapter{svc: rt.petService})
+	}
+	if rt.approvalBroker != nil {
+		sseHandler.SetApprovalSource(approvalSSEAdapter{broker: rt.approvalBroker})
+	}
 	if rt.uiBridge == nil {
 		rt.uiBridge = uibridge.NewBridge()
 	}
@@ -847,6 +855,114 @@ func pprofRouter() chi.Router {
 	r.HandleFunc("/mutex", pprof.Handler("mutex").ServeHTTP)
 	r.HandleFunc("/threadcreate", pprof.Handler("threadcreate").ServeHTTP)
 	return r
+}
+
+type petSSEAdapter struct {
+	svc *domainpet.Service
+}
+
+func (a petSSEAdapter) SnapshotJSON() ([]byte, error) {
+	return json.Marshal(a.svc.Snapshot())
+}
+
+func (a petSSEAdapter) SubscribeJSON() (<-chan []byte, func()) {
+	ch, unsub := a.svc.Subscribe()
+	out := make(chan []byte, 8)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case snap, open := <-ch:
+				if !open {
+					return
+				}
+				raw, err := json.Marshal(snap)
+				if err != nil {
+					continue
+				}
+				select {
+				case out <- raw:
+				case <-done:
+					return
+				default:
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			close(done)
+			unsub()
+		})
+	}
+}
+
+type approvalSSEAdapter struct {
+	broker *approval.Broker
+}
+
+func (a approvalSSEAdapter) ValidateWindowToken(tok string) bool {
+	return a.broker.ValidateWindowToken(tok)
+}
+
+func (a approvalSSEAdapter) ValidateUISession(sid string) bool {
+	return a.broker.ValidateUISession(sid)
+}
+
+func (a approvalSSEAdapter) PendingFrames() []sse.ApprovalSSEFrame {
+	pending := a.broker.PendingUI()
+	out := make([]sse.ApprovalSSEFrame, 0, len(pending))
+	for _, req := range pending {
+		reqCopy := req
+		raw, err := json.Marshal(approval.Event{
+			Type:    "approval-required",
+			Request: &reqCopy,
+		})
+		if err != nil {
+			continue
+		}
+		out = append(out, sse.ApprovalSSEFrame{Event: "approval-required", Data: raw})
+	}
+	return out
+}
+
+func (a approvalSSEAdapter) SubscribeFrames() (<-chan sse.ApprovalSSEFrame, func()) {
+	ch, unsub := a.broker.Subscribe()
+	out := make(chan sse.ApprovalSSEFrame, 16)
+	done := make(chan struct{})
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-done:
+				return
+			case ev, open := <-ch:
+				if !open {
+					return
+				}
+				raw, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				select {
+				case out <- sse.ApprovalSSEFrame{Event: ev.Type, Data: raw}:
+				case <-done:
+					return
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return out, func() {
+		once.Do(func() {
+			close(done)
+			unsub()
+		})
+	}
 }
 
 // isLocalEngineModel reports whether model resolves through TinyLab's routing

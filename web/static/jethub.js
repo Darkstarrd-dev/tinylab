@@ -568,7 +568,7 @@ async function __jethubLoadCredits(provider) {
   for (var i = 0; i < accounts.length; i++) {
     var a = accounts[i];
     try {
-      var data = await apiGet('/jethub/' + encodeURIComponent(pid) + '/balance?accountId=' + encodeURIComponent(a.id));
+      var data = await apiGet('/jethub/' + encodeURIComponent(pid) + '/balance?accountId=' + encodeURIComponent(a.id), null, 60000);
       __jethubState.credits[a.id] = {
         // 整个 balance 都要留着：分桶 / 明细 / 失效额度都要读 packages，
         // 只留 total 会让这些信息在卡片上无法恢复（原版同样整份带回）。
@@ -599,7 +599,7 @@ async function jethubRefreshCredits(providerId) {
   __jethubState.creditsLoading = false; // allow a fresh run
   __jethubSetNotice({ tone: 'info', text: t('freeHubCreditsLoading') });
   try {
-    var modelsData = await apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1');
+    var modelsData = await apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1', null, 60000);
     if (modelsData && modelsData.models) {
       __jethubState.models = modelsData.models;
       var modelsSec = document.getElementById('free-hub-models-section');
@@ -1222,7 +1222,7 @@ function __jethubLoginWaitingModal(providerId, created) {
       if (st.done === true) {
         if (st.success) {
           finish(t('freeHubLoginOk'), 'success');
-          apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1').then(function(m) {
+          apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1', null, 60000).then(function(m) {
             if (m && m.models) {
               __jethubState.models = m.models;
               var modelsSec = document.getElementById('free-hub-models-section');
@@ -1587,7 +1587,7 @@ function jethubModelFilter(value) {
 
 async function jethubRefreshModels(providerId) {
   try {
-    var d = await apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1');
+    var d = await apiGet('/jethub/providers/' + encodeURIComponent(providerId) + '/models?refresh=1', null, 60000);
     if (d && d.models) __jethubState.models = d.models;
     __jethubRerenderModels();
     toast(t('freeHubModelsRefreshed'), 'success');
@@ -1792,7 +1792,7 @@ async function jethubBackup() {
   var passphrase = await promptModal(t('freeHubBackupPwd'), '', t('freeHubBackupPwdHint'));
   if (passphrase === null || passphrase === '') return;
   try {
-    var data = await apiGet('/jethub/backup/export');
+    var data = await apiGet('/jethub/backup/export', null, 60000);
     var container = await __jethubEncryptBackup(data.payload, passphrase);
     var blob = new Blob([JSON.stringify(container, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');

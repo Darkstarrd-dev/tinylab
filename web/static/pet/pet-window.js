@@ -150,8 +150,19 @@
   var es = null;
   var reconnectTimer = null;
 
+  function disconnectSSE() {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (es) {
+      try { es.close(); } catch (_) {}
+      es = null;
+    }
+  }
+
   function connectSSE() {
-    if (es) { try { es.close(); } catch (_) {} es = null; }
+    disconnectSSE();
     es = new EventSource(withToken('/api/pet/events'));
     es.addEventListener('state', function(e) {
       try {
@@ -169,6 +180,9 @@
       }
     };
   }
+
+  window.addEventListener('beforeunload', disconnectSSE);
+  window.addEventListener('pagehide', disconnectSSE);
 
   fetchInitial();
   connectSSE();

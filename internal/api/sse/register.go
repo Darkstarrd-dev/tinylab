@@ -14,9 +14,11 @@ import (
 	"github.com/tinylab/tinylab/internal/proxy"
 )
 
-// Handler wires up the SSE event stream route.
+// Handler wires up the SSE event stream routes.
 type Handler struct {
-	d *apibase.Deps
+	d              *apibase.Deps
+	petSource      PetEventSource
+	approvalSource ApprovalEventSource
 }
 
 // NewHandler creates a new SSE handler.
@@ -24,9 +26,53 @@ func NewHandler(d *apibase.Deps) *Handler {
 	return &Handler{d: d}
 }
 
+// SetPetSource injects the desktop pet event source for /api/events.
+func (h *Handler) SetPetSource(src PetEventSource) {
+	h.petSource = src
+}
+
+// SetApprovalSource injects the UI-guarded approval event source for /api/events.
+func (h *Handler) SetApprovalSource(src ApprovalEventSource) {
+	h.approvalSource = src
+}
+
 // Register adds the SSE routes to the given router.
 func (h *Handler) Register(r chi.Router) {
 	r.Get("/monitor/events", h.streamUsageEvents)
+	r.Get("/events", h.streamMultiplexedEvents)
+}
+
+func writeMuxAPIError(w http.ResponseWriter, status int, msg string) {
+	apibase.WriteAPIError(w, status, msg)
+}
+
+func (h *Handler) inflightStartFrames(seq *uint64) [][]byte {
+	if h.d == nil || h.d.ProxyHandler == nil || h.d.ProxyHandler.EntryTracker == nil {
+		return nil
+	}
+	var out [][]byte
+	for _, e := range h.d.ProxyHandler.EntryTracker.All() {
+		raw := proxy.MarshalEntryJSONLight(e)
+		if raw != nil {
+			*seq++
+			frame := fmt.Sprintf(`{"type":"request-start","id":%s,"entry":%s,"version":%d}`,
+				json.RawMessage(mustJSON(e.ID)), raw, *seq)
+			out = append(out, []byte(frame))
+		}
+	}
+	return out
+}
+
+func marshalProxyRequestEvent(ev any, seq uint64) ([]byte, bool) {
+	reqEv, ok := ev.(proxy.RequestEvent)
+	if !ok {
+		return nil, false
+	}
+	data, err := json.Marshal(reqEv)
+	if err != nil {
+		return nil, false
+	}
+	return appendVersion(data, seq), true
 }
 
 // streamUsageEvents pushes the combined usage/inflight/request event streams to
