@@ -96,3 +96,6 @@ tools/editor-v2/node_modules/
 # Assistant Advanced Mode runtime workspace & shell overflow logs
 /workspace/
 /assistant-shell-out/
+
+# Unrelated local runtime/tool directory
+/Microsoft/
