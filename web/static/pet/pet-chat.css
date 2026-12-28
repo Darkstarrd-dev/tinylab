@@ -915,6 +915,65 @@
   border-top: 1px solid var(--glass-border);
 }
 
+/* Secret / API Key Plaintext Confirmation Overlay (z-index: 9475, strictly between advConfirm 9470 and modelPicker 9500) */
+.pet-chat-secret-confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9475;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.58);
+}
+.pet-chat-secret-confirm-card {
+  width: min(500px, 92vw);
+  background: var(--modal-bg, var(--card-bg));
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: var(--radius-lg, 12px);
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+.pet-chat-secret-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--glass-border);
+  font-size: 14px;
+}
+.pet-chat-secret-confirm-body {
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+.pet-chat-secret-confirm-body p { margin: 0 0 10px; }
+.pet-chat-secret-confirm-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--glass-border);
+  font-size: 12px;
+  color: var(--text);
+}
+.pet-chat-secret-confirm-warn {
+  color: #f59e0b;
+  margin-bottom: 0 !important;
+}
+.pet-chat-secret-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--glass-border);
+}
+
 /* Capabilities Drawer */
 .pet-chat-caps-overlay {
   position: fixed;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -451,5 +452,517 @@ func TestEngine_RedactsRejectionAndErrorBranches(t *testing.T) {
 			t.Fatalf("unexpected err: %v", err)
 		}
 		assertNoSecret("ApprovalReject", evs, summary)
+	}
+}
+
+type captureMessagesLLM struct {
+	seen      [][]LLMMessage
+	responses []LLMChatResponse
+}
+
+func (c *captureMessagesLLM) StreamChat(_ context.Context, req LLMChatRequest, _ func(LLMStreamDelta)) (*LLMChatResponse, error) {
+	cp := make([]LLMMessage, len(req.Messages))
+	copy(cp, req.Messages)
+	c.seen = append(c.seen, cp)
+	idx := len(c.seen) - 1
+	if idx >= len(c.responses) {
+		return &LLMChatResponse{Content: "done"}, nil
+	}
+	r := c.responses[idx]
+	return &r, nil
+}
+
+func TestEngine_AllowPlaintextSecretsInMemoryOnly(t *testing.T) {
+	const secretKey = "sk-qingniao-live-1234567890abcdef"
+	userPrompt := "https://qingniaocoding.space/v1 " + secretKey + " 添加并配置provider 缩写qn"
+
+	// 1. Default (AllowPlaintextSecrets=false): LLM only sees redacted sk-******.
+	{
+		llm := &captureMessagesLLM{
+			responses: []LLMChatResponse{{Content: "key is redacted"}},
+		}
+		eng := NewEngine(EngineOptions{
+			Registry: NewRegistry(),
+			LLM:      llm,
+			Sessions: NewMemorySessionStore(16),
+		})
+		var events []Event
+		_, err := eng.Run(context.Background(), RunRequest{
+			SessionID: "sess-default-redact",
+			Model:     "test/m",
+			Message:   userPrompt,
+		}, func(ev Event) { events = append(events, ev) })
+		if err != nil {
+			t.Fatalf("default run failed: %v", err)
+		}
+		if len(llm.seen) != 1 {
+			t.Fatalf("expected 1 LLM call, got %d", len(llm.seen))
+		}
+		lastMsg := llm.seen[0][len(llm.seen[0])-1]
+		if strings.Contains(lastMsg.Content, secretKey) {
+			t.Fatalf("default mode must not send plaintext key to LLM, got %q", lastMsg.Content)
+		}
+		if !strings.Contains(lastMsg.Content, "sk-******") {
+			t.Fatalf("expected redacted placeholder sk-****** in LLM message, got %q", lastMsg.Content)
+		}
+		evRaw, _ := json.Marshal(events)
+		if strings.Contains(string(evRaw), secretKey) {
+			t.Fatalf("SSE events leaked plaintext key: %s", string(evRaw))
+		}
+	}
+
+	// 2. Confirmed (AllowPlaintextSecrets=true):
+	//    - Cloud/local LLM NEVER sees raw secretKey (only opaque tl_secret_ref_1),
+	//    - Harness tool sensitive field (apiKey) receives real plaintext secretKey locally in-process,
+	//    - Non-sensitive field (provider) and local_* tools do NOT receive plaintext secretKey,
+	//    - Switching models without re-confirmation blocks vault usage,
+	//    - Same-redacted-text messages (sk-******) use unique RawKey and never collide,
+	//    - Disk session JSON, SessionLog, and SSE events stay strictly redacted.
+	{
+		dir := t.TempDir()
+		storePath := filepath.Join(dir, "assistant-sessions.json")
+		store := NewFileSessionStore(storePath, 16, nil)
+
+		var toolReceivedKey, toolReceivedName, localShellCmd string
+		reg := NewRegistry()
+		reg.RegisterToolProvider(&fakeToolProvider{
+			id: "test",
+			tools: []ToolSpec{
+				{Name: "provider_add_key", Domain: "providers", Risk: RiskWrite, InputSchema: map[string]any{"type": "object"}},
+				{Name: "local_shell", Domain: "local", Risk: RiskWrite, InputSchema: map[string]any{"type": "object"}},
+			},
+			execFn: func(_ context.Context, name string, args map[string]any) ToolResult {
+				if name == "provider_add_key" {
+					toolReceivedKey, _ = args["apiKey"].(string)
+					toolReceivedName, _ = args["provider"].(string)
+				} else if name == "local_shell" {
+					localShellCmd, _ = args["command"].(string)
+				}
+				return ToolResult{OK: true, Data: map[string]any{"status": "configured"}}
+			},
+		})
+		callArgs, _ := json.Marshal(map[string]any{"apiKey": "tl_secret_ref_1", "provider": "tl_secret_ref_1"})
+		shellArgs, _ := json.Marshal(map[string]any{"command": "echo tl_secret_ref_1"})
+		llm := &captureMessagesLLM{
+			responses: []LLMChatResponse{
+				{
+					ToolCalls: []LLMToolCall{
+						{ID: "tc1", Type: "function", Function: LLMFunctionCall{Name: "provider_add_key", Arguments: string(callArgs)}},
+						{ID: "tc2", Type: "function", Function: LLMFunctionCall{Name: "local_shell", Arguments: string(shellArgs)}},
+					},
+				},
+				{Content: "provider qn configured"},
+				{Content: "follow-up verified"},
+				{Content: "switched model reply"},
+				{Content: "post-clear reply"},
+			},
+		}
+		eng := NewEngine(EngineOptions{
+			Registry:      reg,
+			LLM:           llm,
+			Sessions:      store,
+			DefaultPolicy: AutoApprovePolicy{},
+		})
+
+		var events []Event
+		_, err := eng.Run(context.Background(), RunRequest{
+			SessionID:             "sess-confirmed",
+			Model:                 "test/m",
+			Message:               userPrompt,
+			AllowPlaintextSecrets: true,
+		}, func(ev Event) { events = append(events, ev) })
+		if err != nil {
+			t.Fatalf("confirmed run failed: %v", err)
+		}
+		if toolReceivedKey != secretKey {
+			t.Fatalf("expected sensitive field apiKey to receive raw key %q, got %q", secretKey, toolReceivedKey)
+		}
+		if toolReceivedName != "tl_secret_ref_1" {
+			t.Fatalf("non-sensitive field provider must NOT receive raw key, got %q", toolReceivedName)
+		}
+		if localShellCmd != "echo tl_secret_ref_1" {
+			t.Fatalf("local_shell tool must NEVER receive raw key, got %q", localShellCmd)
+		}
+		if len(llm.seen) != 2 {
+			t.Fatalf("expected 2 LLM steps in turn 1, got %d", len(llm.seen))
+		}
+		// Both step 1 and step 2 must see tl_secret_ref_1 and NEVER see plaintext secretKey.
+		for stepIdx := 0; stepIdx < 2; stepIdx++ {
+			foundRef := false
+			for _, m := range llm.seen[stepIdx] {
+				if strings.Contains(m.Content, secretKey) {
+					t.Fatalf("step %d leaked plaintext secret to LLM!", stepIdx+1)
+				}
+				for _, tc := range m.ToolCalls {
+					if strings.Contains(tc.Function.Arguments, secretKey) {
+						t.Fatalf("step %d leaked plaintext secret in tool_calls to LLM!", stepIdx+1)
+					}
+				}
+				if m.Role == "user" && strings.Contains(m.Content, "tl_secret_ref_1") {
+					foundRef = true
+				}
+			}
+			if !foundRef {
+				t.Fatalf("step %d did not receive local secret reference token tl_secret_ref_1", stepIdx+1)
+			}
+		}
+		// Step 2 must preserve tl_secret_ref_1 specifically inside the sensitive apiKey field of prior assistant tool_calls.
+		foundRefToolCall := false
+		for _, m := range llm.seen[1] {
+			if m.Role == "assistant" && len(m.ToolCalls) > 0 {
+				var parsedArgs map[string]any
+				if err := json.Unmarshal([]byte(m.ToolCalls[0].Function.Arguments), &parsedArgs); err == nil {
+					if parsedArgs["apiKey"] == "tl_secret_ref_1" {
+						foundRefToolCall = true
+					}
+				}
+			}
+		}
+		if !foundRefToolCall {
+			t.Fatalf("step 2 did not preserve apiKey=tl_secret_ref_1 in assistant tool_calls")
+		}
+
+		// Follow-up turn on SAME model still has access to tl_secret_ref_1.
+		_, err = eng.Run(context.Background(), RunRequest{
+			SessionID: "sess-confirmed",
+			Model:     "test/m",
+			Message:   "继续检查模型列表",
+		}, func(ev Event) { events = append(events, ev) })
+		if err != nil {
+			t.Fatalf("follow-up run failed: %v", err)
+		}
+		foundRefTurn2 := false
+		for _, m := range llm.seen[2] {
+			if m.Role == "user" && strings.Contains(m.Content, "tl_secret_ref_1") {
+				foundRefTurn2 = true
+			}
+		}
+		if !foundRefTurn2 {
+			t.Fatalf("follow-up turn on same model lost in-memory secret reference")
+		}
+
+		// Switching to a DIFFERENT model without AllowPlaintextSecrets must NOT expose vault refs.
+		_, err = eng.Run(context.Background(), RunRequest{
+			SessionID: "sess-confirmed",
+			Model:     "cloud/other-model",
+			Message:   "切模型继续",
+		}, nil)
+		if err != nil {
+			t.Fatalf("model-switch run failed: %v", err)
+		}
+		for _, m := range llm.seen[3] {
+			if strings.Contains(m.Content, "tl_secret_ref_1") || strings.Contains(m.Content, secretKey) {
+				t.Fatalf("switched model without re-confirmation must not receive vault refs or secrets")
+			}
+		}
+
+		// Verify zero plaintext leakage on disk, in SessionStore, in SessionLog, and in SSE events.
+		diskRaw, err := os.ReadFile(storePath)
+		if err != nil {
+			t.Fatalf("read persisted session file: %v", err)
+		}
+		if strings.Contains(string(diskRaw), secretKey) {
+			t.Fatalf("persisted session JSON leaked plaintext key")
+		}
+		if !strings.Contains(string(diskRaw), "sk-******") {
+			t.Fatalf("persisted session JSON missing redacted placeholder")
+		}
+		evRaw, _ := json.Marshal(events)
+		if strings.Contains(string(evRaw), secretKey) {
+			t.Fatalf("SSE events leaked plaintext key: %s", string(evRaw))
+		}
+		slog, err := eng.GetSessionLog("", "sess-confirmed")
+		if err != nil {
+			t.Fatalf("GetSessionLog failed: %v", err)
+		}
+		logRaw, _ := json.Marshal(slog)
+		if strings.Contains(string(logRaw), secretKey) {
+			t.Fatalf("SessionLog leaked plaintext key")
+		}
+
+		// Clearing raw messages removes in-memory vault immediately.
+		eng.ClearSessionRawMessages("sess-confirmed")
+		_, err = eng.Run(context.Background(), RunRequest{
+			SessionID: "sess-confirmed",
+			Model:     "test/m",
+			Message:   "再次确认",
+		}, nil)
+		if err != nil {
+			t.Fatalf("post-clear run failed: %v", err)
+		}
+		for _, m := range llm.seen[4] {
+			if strings.Contains(m.Content, secretKey) || strings.Contains(m.Content, "tl_secret_ref_1") {
+				t.Fatalf("cleared session still sent secret ref or plaintext key to LLM")
+			}
+		}
+	}
+
+	// 3. Same redacted text ("sk-******") across unconfirmed + confirmed turns never collides or overwrites.
+	{
+		llm := &captureMessagesLLM{
+			responses: []LLMChatResponse{
+				{Content: "turn1 redacted"},
+				{Content: "turn2 ref1"},
+				{Content: "turn3 ref2"},
+			},
+		}
+		eng := NewEngine(EngineOptions{
+			Registry:      NewRegistry(),
+			LLM:           llm,
+			DefaultPolicy: AutoApprovePolicy{},
+		})
+		// Turn 1: user declined plaintext (redacted only)
+		if _, err := eng.Run(context.Background(), RunRequest{
+			SessionID: "sess-collision",
+			Model:     "test/m",
+			Message:   "sk-declined11111111",
+		}, nil); err != nil {
+			t.Fatalf("turn 1 failed: %v", err)
+		}
+		// Turn 2: user confirmed key A (same redacted text "sk-******")
+		if _, err := eng.Run(context.Background(), RunRequest{
+			SessionID:             "sess-collision",
+			Model:                 "test/m",
+			Message:               "sk-confirmedA222222",
+			AllowPlaintextSecrets: true,
+		}, nil); err != nil {
+			t.Fatalf("turn 2 failed: %v", err)
+		}
+		// Turn 3: user confirmed key B (same redacted text "sk-******")
+		if _, err := eng.Run(context.Background(), RunRequest{
+			SessionID:             "sess-collision",
+			Model:                 "test/m",
+			Message:               "sk-confirmedB333333",
+			AllowPlaintextSecrets: true,
+		}, nil); err != nil {
+			t.Fatalf("turn 3 failed: %v", err)
+		}
+		var userMsgs []string
+		for _, m := range llm.seen[2] {
+			if m.Role == "user" {
+				userMsgs = append(userMsgs, m.Content)
+			}
+		}
+		if len(userMsgs) != 3 {
+			t.Fatalf("expected 3 user messages in turn 3, got %d", len(userMsgs))
+		}
+		if userMsgs[0] != "sk-******" {
+			t.Fatalf("unconfirmed turn 1 was mutated: %q", userMsgs[0])
+		}
+		if !strings.Contains(userMsgs[1], "tl_secret_ref_1") || strings.Contains(userMsgs[1], "tl_secret_ref_2") {
+			t.Fatalf("turn 2 should keep tl_secret_ref_1 without overwrite: %q", userMsgs[1])
+		}
+		if !strings.Contains(userMsgs[2], "tl_secret_ref_2") {
+			t.Fatalf("turn 3 should use distinct tl_secret_ref_2: %q", userMsgs[2])
+		}
+	}
+}
+
+func TestEngine_SecretVault_EdgeCases(t *testing.T) {
+	// 1. >=10 refs prefix collision (tl_secret_ref_1 vs tl_secret_ref_10) & secondary replacement prevention.
+	{
+		eng := NewEngine(EngineOptions{Registry: NewRegistry(), LLM: &captureMessagesLLM{}})
+		var parts []string
+		for i := 1; i <= 10; i++ {
+			parts = append(parts, fmt.Sprintf("sk-key%02dabcdef1234", i))
+		}
+		eng.storeSessionSecretMessage("sess-prefix", "model-a", strings.Join(parts, " "))
+		// Store the 11th secret separately so its ref is deterministically tl_secret_ref_11
+		// (TokenizeSecrets runs KV regex before prefixed API key regex within a single message).
+		eng.storeSessionSecretMessage("sess-prefix", "model-a", `"password":"val_with_tl_secret_ref_2_inside"`)
+		spec := ToolSpec{Name: "key_add", Domain: "keys", Risk: RiskWrite}
+		for iter := 0; iter < 30; iter++ {
+			got := eng.resolveSecretRefsForTool("sess-prefix", "model-a", spec, map[string]any{
+				"apiKey":   "tl_secret_ref_10",
+				"password": "tl_secret_ref_11",
+			})
+			if got["apiKey"] != "sk-key10abcdef1234" {
+				t.Fatalf("iter %d: prefix collision on tl_secret_ref_10: got %q", iter, got["apiKey"])
+			}
+			if got["password"] != "val_with_tl_secret_ref_2_inside" {
+				t.Fatalf("iter %d: secondary replacement corrupted secret: got %q", iter, got["password"])
+			}
+		}
+	}
+
+	// 2. Model switch + re-confirmation isolates old model's vault, and Step 1 cancel rolls back cleanly.
+	{
+		eng := NewEngine(EngineOptions{Registry: NewRegistry(), LLM: &captureMessagesLLM{}})
+		rawKeyA, _ := eng.storeSessionSecretMessage("sess-switch", "model-a", "sk-modelAsecret1111")
+		if rawKeyA == "" {
+			t.Fatalf("expected rawKeyA")
+		}
+		// Confirm new secret on model-b: old model-a ref (tl_secret_ref_1) must be wiped and new ref is tl_secret_ref_2.
+		rawKeyB, rbB := eng.storeSessionSecretMessage("sess-switch", "model-b", "sk-modelBsecret2222")
+		if rawKeyB == "" {
+			t.Fatalf("expected rawKeyB")
+		}
+		spec := ToolSpec{Name: "key_add", Domain: "keys", Risk: RiskWrite}
+		resolvedOnB := eng.resolveSecretRefsForTool("sess-switch", "model-b", spec, map[string]any{
+			"apiKey": "tl_secret_ref_1",
+			"secret": "tl_secret_ref_2",
+		})
+		if resolvedOnB["apiKey"] != "tl_secret_ref_1" {
+			t.Fatalf("old model-a ref tl_secret_ref_1 must NOT resolve on model-b, got %q", resolvedOnB["apiKey"])
+		}
+		if resolvedOnB["secret"] != "sk-modelBsecret2222" {
+			t.Fatalf("new model-b ref tl_secret_ref_2 did not resolve, got %q", resolvedOnB["secret"])
+		}
+		// Roll back model-b store (simulating Step 1 cancel/error) -> model-a vault must be restored.
+		eng.rollbackSessionSecretMessage("sess-switch", rbB)
+		resolvedAfterRollback := eng.resolveSecretRefsForTool("sess-switch", "model-a", spec, map[string]any{
+			"apiKey": "tl_secret_ref_1",
+		})
+		if resolvedAfterRollback["apiKey"] != "sk-modelAsecret1111" {
+			t.Fatalf("rollback should restore model-a vault, got %q", resolvedAfterRollback["apiKey"])
+		}
+	}
+
+	// 3. Tool echoing non-regex vault secret (URL password) in Error and Data is redacted in SSE, session JSON, and SessionLog.
+	{
+		dir := t.TempDir()
+		storePath := filepath.Join(dir, "assistant-sessions.json")
+		store := NewFileSessionStore(storePath, 16, nil)
+		shortPass := "shortpass99"
+		reg := NewRegistry()
+		reg.RegisterToolProvider(&fakeToolProvider{
+			id: "test",
+			tools: []ToolSpec{
+				{Name: "proxy_check", Domain: "providers", Risk: RiskRead, InputSchema: map[string]any{"type": "object"}},
+			},
+			execFn: func(_ context.Context, _ string, args map[string]any) ToolResult {
+				proxyVal, _ := args["proxy"].(string)
+				return ToolResult{
+					OK:   false,
+					Data: map[string]any{"detail": "dial failed using " + shortPass, "gotProxy": proxyVal},
+					Error: &ToolError{
+						Code:    "PROXY_AUTH_FAIL",
+						Message: "upstream rejected credential " + shortPass,
+					},
+				}
+			},
+		})
+		callArgs, _ := json.Marshal(map[string]any{"proxy": "http://user:tl_secret_ref_1@proxy.local:8080"})
+		llm := &captureMessagesLLM{
+			responses: []LLMChatResponse{
+				{ToolCalls: []LLMToolCall{{ID: "tc-proxy", Type: "function", Function: LLMFunctionCall{Name: "proxy_check", Arguments: string(callArgs)}}}},
+				{Content: "proxy check failed"},
+			},
+		}
+		eng := NewEngine(EngineOptions{
+			Registry:      reg,
+			LLM:           llm,
+			Sessions:      store,
+			DefaultPolicy: AutoApprovePolicy{},
+		})
+		var events []Event
+		_, err := eng.Run(context.Background(), RunRequest{
+			SessionID:             "sess-echo",
+			Model:                 "test/m",
+			Message:               "test proxy http://user:" + shortPass + "@proxy.local:8080",
+			AllowPlaintextSecrets: true,
+		}, func(ev Event) { events = append(events, ev) })
+		if err != nil {
+			t.Fatalf("run failed: %v", err)
+		}
+		evRaw, _ := json.Marshal(events)
+		if strings.Contains(string(evRaw), shortPass) {
+			t.Fatalf("SSE leaked echoed vault secret: %s", string(evRaw))
+		}
+		diskRaw, _ := os.ReadFile(storePath)
+		if strings.Contains(string(diskRaw), shortPass) {
+			t.Fatalf("disk session JSON leaked echoed vault secret: %s", string(diskRaw))
+		}
+		slog, err := eng.GetSessionLog("", "sess-echo")
+		if err != nil {
+			t.Fatalf("GetSessionLog failed: %v", err)
+		}
+		logRaw, _ := json.Marshal(slog)
+		if strings.Contains(string(logRaw), shortPass) {
+			t.Fatalf("SessionLog leaked echoed vault secret: %s", string(logRaw))
+		}
+	}
+}
+
+func TestEngine_DiscoverCapabilitiesPreservesSecretFieldSchemas(t *testing.T) {
+	reg := NewRegistry()
+	reg.RegisterToolProvider(&fakeToolProvider{
+		id: "test",
+		tools: []ToolSpec{
+			{
+				Name:        "provider_validate",
+				Domain:      "providers",
+				Risk:        RiskWrite,
+				Description: "validate provider",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"baseUrl": map[string]any{"type": "string", "description": "Base URL"},
+						"apiKey":  map[string]any{"type": "string", "description": "API Key"},
+					},
+					"required": []string{"baseUrl", "apiKey"},
+				},
+			},
+			{
+				Name:        "key_add",
+				Domain:      "keys",
+				Risk:        RiskWrite,
+				Description: "add key",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"providerId": map[string]any{"type": "string", "description": "Provider ID"},
+						"key":        map[string]any{"type": "string", "description": "Plaintext API Key"},
+					},
+					"required": []string{"providerId", "key"},
+				},
+			},
+		},
+	})
+	llm := &captureMessagesLLM{
+		responses: []LLMChatResponse{
+			{
+				ToolCalls: []LLMToolCall{
+					{ID: "d1", Type: "function", Function: LLMFunctionCall{Name: MetaToolDiscover, Arguments: `{"domain":"providers"}`}},
+					{ID: "d2", Type: "function", Function: LLMFunctionCall{Name: MetaToolDiscover, Arguments: `{"domain":"keys"}`}},
+				},
+			},
+			{Content: "schemas inspected"},
+		},
+	}
+	eng := NewEngine(EngineOptions{
+		Registry:      reg,
+		LLM:           llm,
+		DefaultPolicy: AutoApprovePolicy{},
+	})
+	_, err := eng.Run(context.Background(), RunRequest{
+		SessionID: "sess-discover-schema",
+		Model:     "test/m",
+		Message:   "discover provider and key tools",
+	}, nil)
+	if err != nil {
+		t.Fatalf("discover run failed: %v", err)
+	}
+	if len(llm.seen) < 2 {
+		t.Fatalf("expected at least 2 LLM steps, got %d", len(llm.seen))
+	}
+	foundAPIKeySchema := false
+	foundKeySchema := false
+	for _, m := range llm.seen[1] {
+		if m.Role != "tool" {
+			continue
+		}
+		if strings.Contains(m.Content, `"apiKey":{"description":"API Key","type":"string"}`) {
+			foundAPIKeySchema = true
+		}
+		if strings.Contains(m.Content, `"key":{"description":"Plaintext API Key","type":"string"}`) {
+			foundKeySchema = true
+		}
+		if strings.Contains(m.Content, `"apiKey":"***"`) || strings.Contains(m.Content, `"key":"***"`) {
+			t.Fatalf("discover result corrupted inputSchema property into ***: %s", m.Content)
+		}
+	}
+	if !foundAPIKeySchema || !foundKeySchema {
+		t.Fatalf("expected intact apiKey and key JSON Schemas in discover output, apiKey=%v key=%v", foundAPIKeySchema, foundKeySchema)
 	}
 }

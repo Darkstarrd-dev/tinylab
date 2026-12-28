@@ -109,3 +109,25 @@ func TestRedactText_PreservesNaturalLanguageAndRedactsSecrets(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactText_PreservesSecretRefsAndRuneMask(t *testing.T) {
+	preserved := []string{
+		`{"baseUrl":"https://example.com","apiKey":"tl_secret_ref_1"}`,
+		`http://user:tl_secret_ref_1@proxy.local:8080`,
+		`Authorization: Bearer tl_secret_ref_1`,
+		`api_key=tl_secret_ref_1`,
+	}
+	for _, s := range preserved {
+		if got := RedactText(s); got != s {
+			t.Fatalf("RedactText altered tl_secret_ref token:\ngot:  %q\nwant: %q", got, s)
+		}
+	}
+
+	// Single Unicode bullet (3 UTF-8 bytes, 1 rune) must NOT be treated as an existing mask.
+	if got := RedactText(`{"password":"•"}`); got != `{"password":"******"}` {
+		t.Fatalf("single bullet rune should be redacted, got %q", got)
+	}
+	if got := RedactText(`{"password":"••"}`); got != `{"password":"••"}` {
+		t.Fatalf("two bullet runes should stay preserved, got %q", got)
+	}
+}

@@ -1066,6 +1066,9 @@ func (s *Service) KeyAdd(providerID string, req KeyAddRequest) (*KeyMetaDTO, *AP
 	if strings.TrimSpace(req.Key) == "" {
 		return nil, NewAPIError(ErrCodeValidation, "key is required")
 	}
+	if IsRedactedSecretPlaceholder(req.Key) {
+		return nil, NewAPIError(ErrCodeValidation, "key looks like a redacted placeholder (e.g. *** or sk-******); provide the full plaintext API key")
+	}
 	active := true
 	if req.IsActive != nil {
 		active = *req.IsActive
@@ -1138,6 +1141,9 @@ func (s *Service) KeyUpdate(providerID, keyID string, req KeyUpdateRequest) (*Ke
 		merged.IsActive = *req.IsActive
 	}
 	if req.Key != nil && *req.Key != "" {
+		if IsRedactedSecretPlaceholder(*req.Key) {
+			return nil, NewAPIError(ErrCodeValidation, "key looks like a redacted placeholder (e.g. *** or sk-******); provide the full plaintext API key")
+		}
 		merged.Key = *req.Key
 	}
 	if req.Account != nil {

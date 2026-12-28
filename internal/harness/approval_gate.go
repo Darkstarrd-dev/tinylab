@@ -6,8 +6,10 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tinylab/tinylab/internal/approval"
+	"github.com/tinylab/tinylab/internal/logredact"
 )
 
 // ApprovalWaitOptions 控制同步/异步审批等待行为（REST 与 MCP 共用）。
@@ -191,7 +193,7 @@ func sanitizeNormalized(v any) any {
 		}
 		return out
 	case string:
-		return redactURLPassword(val)
+		return logredact.RedactText(redactURLPassword(val))
 	default:
 		return v
 	}
@@ -214,6 +216,11 @@ func isSafeMetadataField(key string) bool {
 	}
 }
 
+// IsSensitiveFieldName 判断参数字段名是否属于敏感凭据字段（如 apiKey、key、password、token、secret 等）。
+func IsSensitiveFieldName(key string) bool {
+	return isSensitiveFieldName(key)
+}
+
 func isSensitiveFieldName(key string) bool {
 	if isSafeMetadataField(key) {
 		return false
@@ -232,6 +239,71 @@ func isSensitiveFieldName(key string) bool {
 	} {
 		if strings.Contains(compact, needle) {
 			return true
+		}
+	}
+	return false
+}
+
+// IsRedactedSecretPlaceholder 判断传入的密钥值是否为明显的脱敏占位符（如 ***、******、sk-***、
+// sk-******、Basic ******、Token ******、sk-1234****5678、[REDACTED]）或未解析的本地引用令牌，
+// 防止模型误将脱敏掩码或过期引用写入配置或用于连通性探测。
+func IsRedactedSecretPlaceholder(s string) bool {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "[redacted]" || lower == "<redacted>" || lower == "redacted" ||
+		strings.HasPrefix(lower, "tl_secret_ref_") {
+		return true
+	}
+	for _, scheme := range []string{"bearer ", "basic ", "token "} {
+		if strings.HasPrefix(lower, scheme) {
+			rest := strings.TrimSpace(trimmed[len(scheme):])
+			if utf8.RuneCountInString(rest) >= 2 && isAllMaskChars(rest) {
+				return true
+			}
+		}
+	}
+	if utf8.RuneCountInString(trimmed) >= 2 && isAllMaskChars(trimmed) {
+		return true
+	}
+	// 包含连续 4 个及以上星号或圆点（例如 sk-1234****5678、sk-****abcd）
+	if hasMaskRun(trimmed, 4) {
+		return true
+	}
+	// 带常见前缀但主体全为 3 个及以上掩码字符（例如 sk-***、sk-•••、sk-******）
+	if idx := strings.LastIndexAny(trimmed, "-_:"); idx >= 0 && idx+1 < len(trimmed) {
+		suffix := trimmed[idx+1:]
+		if utf8.RuneCountInString(suffix) >= 3 && isAllMaskChars(suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isAllMaskChars(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r != '*' && r != '•' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasMaskRun(s string, minRun int) bool {
+	run := 0
+	for _, r := range s {
+		if r == '*' || r == '•' {
+			run++
+			if run >= minRun {
+				return true
+			}
+		} else {
+			run = 0
 		}
 	}
 	return false

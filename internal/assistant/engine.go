@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -83,7 +85,38 @@ type Engine struct {
 	runsMu      sync.Mutex
 	activeRuns  map[string]activeRun // runID -> activeRun
 	sessionBusy map[string]string    // sessionID -> runID
+
+	// secretVaultMu 保护按会话隔离的本地仅内存凭据保险库：
+	// 用户显式确认后将明文密钥映射为不透明引用令牌（tl_secret_ref_N），
+	// 云端与本地 LLM 均只看到引用令牌、绝不接触明文；仅在本地非 local_* 工具执行前
+	// 对敏感凭据字段（apiKey/key/password/token/secret/proxy 等）在进程内存内完成替换。
+	// 绝不落盘、绝不写入 SessionLog、绝不回传前端或 SSE 事件。
+	secretVaultMu    sync.RWMutex
+	secretVaultOrder []string
+	secretVaults     map[string]*sessionSecretVault
 }
+
+type sessionSecretVault struct {
+	confirmedModel string
+	msgOrder       []string
+	msgs           map[string]string // rawKey -> tokenizedMessage（仅含 tl_secret_ref_N，不含明文）
+	refOrder       []string
+	refs           map[string]string // tl_secret_ref_N -> rawSecret（仅进程内存，绝不发给 LLM）
+	secretToRef    map[string]string // rawSecret -> tl_secret_ref_N
+	tcOrder        []string
+	toolCallArgs   map[string]string // callID -> rawArgs（仅含模型输出的 tl_secret_ref_N，不含明文）
+	nextRefSeq     int
+}
+
+type secretStoreRollback struct {
+	rawKey       string
+	addedRefs    []string
+	prevModel    string
+	replacedOld  bool
+	prevVault    *sessionSecretVault
+}
+
+var secretRefTokenRe = regexp.MustCompile(`\btl_secret_ref_\d+\b`)
 
 // NewEngine constructs an Engine with sensible production defaults for omitted
 // optional dependencies.
@@ -105,8 +138,9 @@ func NewEngine(opts EngineOptions) *Engine {
 	if logs == nil {
 		logs = NewSessionLogStore(DefaultMaxSessionLogs)
 	}
-	if evictor, ok := sessions.(interface{ SetEvictHook(func([]string)) }); ok {
-		evictor.SetEvictHook(logs.DeleteMany)
+	var evictor interface{ SetEvictHook(func([]string)) }
+	if ev, ok := sessions.(interface{ SetEvictHook(func([]string)) }); ok {
+		evictor = ev
 	}
 	strategy := opts.DefaultStrategy
 	if strategy == nil {
@@ -151,8 +185,15 @@ func NewEngine(opts EngineOptions) *Engine {
 		maxSteps:           maxSteps,
 		maxRepeatToolCalls: maxRepeat,
 		hooks:              append([]Hook(nil), opts.Hooks...),
-		activeRuns:         make(map[string]activeRun),
-		sessionBusy:        make(map[string]string),
+		activeRuns:   make(map[string]activeRun),
+		sessionBusy:  make(map[string]string),
+		secretVaults: make(map[string]*sessionSecretVault),
+	}
+	if evictor != nil {
+		evictor.SetEvictHook(func(ids []string) {
+			logs.DeleteMany(ids)
+			eng.clearSessionRawMessagesMany(ids)
+		})
 	}
 	// 幂等注册分析会话上下文注入器（Priority=45，位于 CoreInstruction 与 Catalog 之后）。
 	reg.RegisterContextProvider(AttachedSessionLogContextProvider{
@@ -180,6 +221,359 @@ func (e *Engine) Logs() *SessionLogStore { return e.logs }
 
 // Media returns the optional MediaStore backing multimodal attachments.
 func (e *Engine) Media() *MediaStore { return e.media }
+
+const (
+	maxRawMessagesPerSession  = 16
+	maxRawRefsPerSession      = 32
+	maxRawToolCallsPerSession = 64
+)
+
+func removeStringSliceItem(s []string, target string) []string {
+	for i, v := range s {
+		if v == target {
+			return append(s[:i], s[i+1:]...)
+		}
+	}
+	return s
+}
+
+// ClearSessionRawMessages 清理指定会话在内存中缓存的本地凭据保险库与工具引用映射。
+func (e *Engine) ClearSessionRawMessages(sessionID string) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return
+	}
+	e.secretVaultMu.Lock()
+	delete(e.secretVaults, sessionID)
+	e.secretVaultOrder = removeStringSliceItem(e.secretVaultOrder, sessionID)
+	e.secretVaultMu.Unlock()
+}
+
+func (e *Engine) clearSessionRawMessagesMany(ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	e.secretVaultMu.Lock()
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		delete(e.secretVaults, trimmed)
+		e.secretVaultOrder = removeStringSliceItem(e.secretVaultOrder, trimmed)
+	}
+	e.secretVaultMu.Unlock()
+}
+
+func (e *Engine) hasConfirmedSecretVaultForModel(sessionID, model string) bool {
+	if sessionID == "" {
+		return false
+	}
+	e.secretVaultMu.RLock()
+	v := e.secretVaults[sessionID]
+	ok := v != nil && v.confirmedModel != "" && v.confirmedModel == model && len(v.refs) > 0
+	e.secretVaultMu.RUnlock()
+	return ok
+}
+
+// storeSessionSecretMessage 将用户显式确认的明文凭据提取到本地仅内存保险库，
+// 生成不透明引用令牌（tl_secret_ref_N）替代明文发送给模型，并绑定当前模型名与唯一 rawKey。
+// 若当前会话已存在其他模型下确认的保险库，则隔离替换为新模型专属保险库，避免旧模型凭据被连带激活。
+// 返回的 rollback 句柄用于首步失败/取消时的原子回滚。
+func (e *Engine) storeSessionSecretMessage(sessionID, model, rawMsg string) (string, secretStoreRollback) {
+	if sessionID == "" || rawMsg == "" {
+		return "", secretStoreRollback{}
+	}
+	e.secretVaultMu.Lock()
+	defer e.secretVaultMu.Unlock()
+	if e.secretVaults == nil {
+		e.secretVaults = make(map[string]*sessionSecretVault)
+	}
+	existing := e.secretVaults[sessionID]
+	switchingModel := existing != nil && existing.confirmedModel != "" && existing.confirmedModel != model
+
+	var target *sessionSecretVault
+	if existing == nil || switchingModel {
+		startSeq := 0
+		if existing != nil {
+			// 保持令牌序号单调递增，避免新模型下的 tl_secret_ref_N 与历史消息里的旧编号撞号。
+			startSeq = existing.nextRefSeq
+		}
+		target = &sessionSecretVault{
+			msgs:         make(map[string]string),
+			refs:         make(map[string]string),
+			secretToRef:  make(map[string]string),
+			toolCallArgs: make(map[string]string),
+			nextRefSeq:   startSeq,
+		}
+	} else {
+		target = existing
+	}
+
+	var refList []string
+	var addedRefs []string
+	seenRef := make(map[string]bool)
+	tokenized, count := logredact.TokenizeSecrets(rawMsg, func(secret string) string {
+		if prevRef, ok := target.secretToRef[secret]; ok {
+			if !seenRef[prevRef] {
+				seenRef[prevRef] = true
+				refList = append(refList, prevRef)
+			}
+			return prevRef
+		}
+		for len(target.refs) >= maxRawRefsPerSession && len(target.refOrder) > 0 {
+			oldestRef := target.refOrder[0]
+			target.refOrder = target.refOrder[1:]
+			if oldSec, ok := target.refs[oldestRef]; ok {
+				delete(target.secretToRef, oldSec)
+			}
+			delete(target.refs, oldestRef)
+		}
+		target.nextRefSeq++
+		ref := fmt.Sprintf("tl_secret_ref_%d", target.nextRefSeq)
+		target.refs[ref] = secret
+		target.secretToRef[secret] = ref
+		target.refOrder = append(target.refOrder, ref)
+		addedRefs = append(addedRefs, ref)
+		if !seenRef[ref] {
+			seenRef[ref] = true
+			refList = append(refList, ref)
+		}
+		return ref
+	})
+	if count == 0 {
+		return "", secretStoreRollback{}
+	}
+
+	rb := secretStoreRollback{
+		addedRefs: addedRefs,
+	}
+	if existing == nil {
+		for len(e.secretVaults) >= DefaultMaxSessions && len(e.secretVaultOrder) > 0 {
+			oldest := e.secretVaultOrder[0]
+			e.secretVaultOrder = e.secretVaultOrder[1:]
+			delete(e.secretVaults, oldest)
+		}
+		e.secretVaults[sessionID] = target
+		e.secretVaultOrder = append(e.secretVaultOrder, sessionID)
+	} else if switchingModel {
+		rb.replacedOld = true
+		rb.prevVault = existing
+		e.secretVaults[sessionID] = target
+	} else {
+		rb.prevModel = target.confirmedModel
+	}
+
+	target.confirmedModel = model
+	rawKey := newRandomID("raw")
+	rb.rawKey = rawKey
+	for len(target.msgs) >= maxRawMessagesPerSession && len(target.msgOrder) > 0 {
+		oldestKey := target.msgOrder[0]
+		target.msgOrder = target.msgOrder[1:]
+		delete(target.msgs, oldestKey)
+	}
+	wireMsg := tokenized + fmt.Sprintf(
+		"\n[System note: The user has authorized local-only secret reference(s): %s. Pass the exact reference string verbatim as the apiKey/key/secret argument when calling TinyLab tools (such as provider_validate, key_add, key_update); TinyLab will inject the real credential locally inside the tool without exposing it to the LLM. Do not ask for the raw key again.]",
+		strings.Join(refList, ", "),
+	)
+	target.msgs[rawKey] = wireMsg
+	target.msgOrder = append(target.msgOrder, rawKey)
+	return rawKey, rb
+}
+
+func (e *Engine) rollbackSessionSecretMessage(sessionID string, rb secretStoreRollback) {
+	if sessionID == "" || rb.rawKey == "" {
+		return
+	}
+	e.secretVaultMu.Lock()
+	defer e.secretVaultMu.Unlock()
+	if rb.replacedOld {
+		if rb.prevVault != nil {
+			e.secretVaults[sessionID] = rb.prevVault
+		} else {
+			delete(e.secretVaults, sessionID)
+			e.secretVaultOrder = removeStringSliceItem(e.secretVaultOrder, sessionID)
+		}
+		return
+	}
+	v := e.secretVaults[sessionID]
+	if v == nil {
+		return
+	}
+	delete(v.msgs, rb.rawKey)
+	v.msgOrder = removeStringSliceItem(v.msgOrder, rb.rawKey)
+	for _, ref := range rb.addedRefs {
+		if sec, ok := v.refs[ref]; ok {
+			delete(v.secretToRef, sec)
+		}
+		delete(v.refs, ref)
+		v.refOrder = removeStringSliceItem(v.refOrder, ref)
+	}
+	v.confirmedModel = rb.prevModel
+	if len(v.msgs) == 0 && len(v.refs) == 0 {
+		delete(e.secretVaults, sessionID)
+		e.secretVaultOrder = removeStringSliceItem(e.secretVaultOrder, sessionID)
+	}
+}
+
+func (e *Engine) rememberSessionRawToolCalls(sessionID, model string, rawCalls, sanitizedCalls []LLMToolCall) {
+	if sessionID == "" || len(rawCalls) == 0 || len(rawCalls) != len(sanitizedCalls) {
+		return
+	}
+	e.secretVaultMu.Lock()
+	defer e.secretVaultMu.Unlock()
+	v := e.secretVaults[sessionID]
+	if v == nil || v.confirmedModel == "" || v.confirmedModel != model || len(v.refs) == 0 {
+		return
+	}
+	for i := range rawCalls {
+		callID := strings.TrimSpace(rawCalls[i].ID)
+		// 对模型输出参数仍做一次 RedactText 兜底（保留 tl_secret_ref_N，剥离任何意外明文）。
+		safeRefArgs := logredact.RedactText(strings.TrimSpace(rawCalls[i].Function.Arguments))
+		sanArgs := strings.TrimSpace(sanitizedCalls[i].Function.Arguments)
+		if callID == "" || safeRefArgs == "" || safeRefArgs == sanArgs {
+			continue
+		}
+		if _, exists := v.toolCallArgs[callID]; !exists {
+			for len(v.toolCallArgs) >= maxRawToolCallsPerSession && len(v.tcOrder) > 0 {
+				oldestID := v.tcOrder[0]
+				v.tcOrder = v.tcOrder[1:]
+				delete(v.toolCallArgs, oldestID)
+			}
+			v.tcOrder = append(v.tcOrder, callID)
+		}
+		v.toolCallArgs[callID] = safeRefArgs
+	}
+}
+
+// applyConfirmedRawMessages 仅在构造发往 LLM 的只读消息副本时，将本会话当前已确认模型下
+// 带有 RawKey 的用户消息替换为仅含 tl_secret_ref_N 的本地引用文本（不含明文），
+// 并在多步工具调用中保留引用令牌，绝不修改 sess.Messages 或向 LLM 发送明文密钥。
+func (e *Engine) applyConfirmedRawMessages(sessionID, model string, src []LLMMessage) []LLMMessage {
+	if sessionID == "" || len(src) == 0 {
+		return src
+	}
+	e.secretVaultMu.RLock()
+	v := e.secretVaults[sessionID]
+	if v == nil || v.confirmedModel == "" || v.confirmedModel != model || (len(v.msgs) == 0 && len(v.toolCallArgs) == 0) {
+		e.secretVaultMu.RUnlock()
+		return src
+	}
+	out := make([]LLMMessage, len(src))
+	copy(out, src)
+	for i := range out {
+		switch out[i].Role {
+		case "user":
+			if out[i].RawKey != "" && len(v.msgs) > 0 {
+				if wireMsg, ok := v.msgs[out[i].RawKey]; ok && wireMsg != "" {
+					out[i].Content = wireMsg
+				}
+			}
+		case "assistant":
+			if len(v.toolCallArgs) > 0 && len(out[i].ToolCalls) > 0 {
+				var cloned []LLMToolCall
+				for j, tc := range out[i].ToolCalls {
+					if refArgs, ok := v.toolCallArgs[tc.ID]; ok && refArgs != "" {
+						if cloned == nil {
+							cloned = make([]LLMToolCall, len(out[i].ToolCalls))
+							copy(cloned, out[i].ToolCalls)
+						}
+						cloned[j].Function.Arguments = refArgs
+					}
+				}
+				if cloned != nil {
+					out[i].ToolCalls = cloned
+				}
+			}
+		}
+	}
+	e.secretVaultMu.RUnlock()
+	return out
+}
+
+// resolveSecretRefsForTool 仅在本地非 local_* 工具执行前，在参数副本的敏感凭据字段内
+// 将不透明引用令牌（tl_secret_ref_N）替换为内存中的真实明文凭据；
+// 不修改原始 args，绝不向 local_shell/local_write 等本地命令/文件工具或普通字段注入明文。
+func (e *Engine) resolveSecretRefsForTool(sessionID, model string, spec ToolSpec, args map[string]any) map[string]any {
+	if sessionID == "" || len(args) == 0 || spec.Domain == "local" {
+		return args
+	}
+	e.secretVaultMu.RLock()
+	v := e.secretVaults[sessionID]
+	if v == nil || v.confirmedModel == "" || v.confirmedModel != model || len(v.refs) == 0 {
+		e.secretVaultMu.RUnlock()
+		return args
+	}
+	refsSnapshot := make(map[string]string, len(v.refs))
+	for k, val := range v.refs {
+		refsSnapshot[k] = val
+	}
+	e.secretVaultMu.RUnlock()
+
+	resolved, changed := replaceSecretRefsInMap(args, refsSnapshot, false)
+	if !changed {
+		return args
+	}
+	return resolved
+}
+
+func replaceSecretRefsInMap(m map[string]any, refs map[string]string, inSensitive bool) (map[string]any, bool) {
+	var out map[string]any
+	changed := false
+	for k, val := range m {
+		childSensitive := inSensitive || harness.IsSensitiveFieldName(k) || strings.EqualFold(strings.TrimSpace(k), "proxy")
+		newVal, itemChanged := replaceSecretRefsInValue(val, refs, childSensitive)
+		if itemChanged {
+			if !changed {
+				out = make(map[string]any, len(m))
+				for ok, ov := range m {
+					out[ok] = ov
+				}
+				changed = true
+			}
+			out[k] = newVal
+		}
+	}
+	if !changed {
+		return m, false
+	}
+	return out, true
+}
+
+func replaceSecretRefsInValue(v any, refs map[string]string, inSensitive bool) (any, bool) {
+	switch tv := v.(type) {
+	case string:
+		if !inSensitive || !strings.Contains(tv, "tl_secret_ref_") {
+			return tv, false
+		}
+		replaced := secretRefTokenRe.ReplaceAllStringFunc(tv, func(tok string) string {
+			if secret, ok := refs[tok]; ok {
+				return secret
+			}
+			return tok
+		})
+		return replaced, replaced != tv
+	case map[string]any:
+		return replaceSecretRefsInMap(tv, refs, inSensitive)
+	case []any:
+		var out []any
+		changed := false
+		for i, elem := range tv {
+			newElem, elemChanged := replaceSecretRefsInValue(elem, refs, inSensitive)
+			if elemChanged {
+				if !changed {
+					out = make([]any, len(tv))
+					copy(out, tv)
+					changed = true
+				}
+				out[i] = newElem
+			}
+		}
+		if !changed {
+			return tv, false
+		}
+		return out, true
+	default:
+		return v, false
+	}
+}
 
 // GetSessionLog 返回指定会话的完整内存日志；若进程重启内存未命中则由持久化消息重建降级日志。
 func (e *Engine) GetSessionLog(ownerID, sessionID string) (*SessionLog, error) {
@@ -649,6 +1043,9 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		StartedAt:    startedAt,
 	}
 
+	// Persist the user message into the working session copy (sanitize text credentials only; never scan image bytes).
+	redactedMsg := logredact.RedactText(req.Message)
+
 	if e.logs != nil {
 		e.logs.RecordRunStart(sess.ID, effectiveOwner, RunLogEntry{
 			RunID:           runID,
@@ -656,7 +1053,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			Strategy:        strategy.Name(),
 			Policy:          policy.Name(),
 			AdvancedMode:    req.AdvancedMode,
-			UserMessage:     req.Message,
+			UserMessage:     redactedMsg,
 			AttachmentCount: len(attachments),
 			StartedAt:       startedAt,
 			Status:          "running",
@@ -680,7 +1077,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		RunID:     runID,
 		SessionID: sess.ID,
 		Model:     req.Model,
-		Message:   req.Message,
+		Message:   redactedMsg,
 		Strategy:  strategy.Name(),
 		Policy:    policy.Name(),
 	}
@@ -706,8 +1103,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 	}()
 
-	// Persist the user message into the working session copy (sanitize text credentials only; never scan image bytes).
-	redactedMsg := logredact.RedactText(req.Message)
+	rawKey := ""
+	var secretRollback secretStoreRollback
+	if req.AllowPlaintextSecrets && req.Message != "" && req.Message != redactedMsg {
+		rawKey, secretRollback = e.storeSessionSecretMessage(sess.ID, req.Model, req.Message)
+	}
 	if sess.OwnerID == "" && req.OwnerID != "" {
 		sess.OwnerID = req.OwnerID
 	}
@@ -720,6 +1120,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		Role:        "user",
 		Content:     redactedMsg,
 		Attachments: attachments,
+		RawKey:      rawKey,
 	})
 	e.sessions.Save(sess)
 	attachmentsSaved = true
@@ -737,13 +1138,16 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			"activeDomains": sortedDomains(sess.ActiveDomains),
 		},
 	})
-	if len(attachments) > 0 {
+	if len(attachments) > 0 || redactedMsg != req.Message {
+		userEvData := map[string]any{
+			"message": redactedMsg,
+		}
+		if len(attachments) > 0 {
+			userEvData["attachments"] = attachments
+		}
 		safeEmit(Event{
 			Type: EventUserMessage,
-			Data: map[string]any{
-				"message":     redactedMsg,
-				"attachments": attachments,
-			},
+			Data: userEvData,
 		})
 	}
 
@@ -809,11 +1213,12 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			},
 		})
 
-		msgs := make([]LLMMessage, 0, len(sess.Messages)+1)
+		wireHistory := e.applyConfirmedRawMessages(sess.ID, req.Model, sess.Messages)
+		msgs := make([]LLMMessage, 0, len(wireHistory)+1)
 		if sysPrompt != "" {
 			msgs = append(msgs, LLMMessage{Role: "system", Content: sysPrompt})
 		}
-		msgs = append(msgs, sess.Messages...)
+		msgs = append(msgs, wireHistory...)
 
 		stepCtx, stepCancel := context.WithCancel(runCtx)
 		loopDetector := newReasoningLoopDetector()
@@ -849,10 +1254,10 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 					stepCancel()
 					return
 				}
-				safeEmit(Event{Type: EventThinkingDelta, Step: step, Data: map[string]any{"delta": d.ThinkingDelta}})
+				safeEmit(Event{Type: EventThinkingDelta, Step: step, Data: map[string]any{"delta": logredact.RedactText(d.ThinkingDelta)}})
 			}
 			if d.TextDelta != "" {
-				safeEmit(Event{Type: EventTextDelta, Step: step, Data: map[string]any{"delta": d.TextDelta}})
+				safeEmit(Event{Type: EventTextDelta, Step: step, Data: map[string]any{"delta": logredact.RedactText(d.TextDelta)}})
 			}
 		})
 		stepCancel()
@@ -875,6 +1280,14 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			stepLog.TTFTMs = stepDurMs
 		}
 		if err != nil {
+			// 首步 LLM 失败或取消（尚未产生助手回复）时回滚刚追加的用户消息与内存凭据引用。
+			if step == 1 && userMsgIdx >= 0 && userMsgIdx < len(sess.Messages) && sess.Messages[userMsgIdx].Role == "user" {
+				sess.Messages = sess.Messages[:userMsgIdx]
+				e.sessions.Save(sess)
+				if secretRollback.rawKey != "" {
+					e.rollbackSessionSecretMessage(sess.ID, secretRollback)
+				}
+			}
 			if gErr == nil && (errors.Is(err, context.Canceled) || runCtx.Err() != nil) {
 				stepLog.Error = "run canceled"
 				if e.logs != nil {
@@ -884,11 +1297,6 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 				summary.Error = "run canceled"
 				safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
 				return summary, nil
-			}
-			// 首步 LLM 即失败（如非视觉模型拒收图片）时回滚刚追加的用户消息，避免用户换模型重发导致重复消息。
-			if step == 1 && userMsgIdx >= 0 && userMsgIdx < len(sess.Messages) && sess.Messages[userMsgIdx].Role == "user" {
-				sess.Messages = sess.Messages[:userMsgIdx]
-				e.sessions.Save(sess)
 			}
 			redactedErr := logredact.RedactText(err.Error())
 			stepLog.Error = redactedErr
@@ -921,11 +1329,17 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 
 		// Record assistant message in session history (sanitize text & tool-call args before persisting).
+		sanitizedCalls := sanitizeToolCallsForStorage(resp.ToolCalls)
+		if len(resp.ToolCalls) > 0 && e.hasConfirmedSecretVaultForModel(sess.ID, req.Model) {
+			e.rememberSessionRawToolCalls(sess.ID, req.Model, resp.ToolCalls, sanitizedCalls)
+		}
+		redactedContent := logredact.RedactText(resp.Content)
+		redactedReasoning := logredact.RedactText(resp.Reasoning)
 		sess.Messages = append(sess.Messages, LLMMessage{
 			Role:      "assistant",
-			Content:   logredact.RedactText(resp.Content),
-			Reasoning: logredact.RedactText(resp.Reasoning),
-			ToolCalls: sanitizeToolCallsForStorage(resp.ToolCalls),
+			Content:   redactedContent,
+			Reasoning: redactedReasoning,
+			ToolCalls: sanitizedCalls,
 		})
 		e.sessions.Save(sess)
 
@@ -934,8 +1348,8 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			if e.logs != nil {
 				e.logs.RecordStep(sess.ID, runID, stepLog)
 			}
-			summary.FinalContent = resp.Content
-			summary.FinalReason = resp.Reasoning
+			summary.FinalContent = redactedContent
+			summary.FinalReason = redactedReasoning
 			summary.Status = "completed"
 			safeEmit(Event{Type: EventRunDone, Step: step, Data: summaryToMap(summary)})
 			return summary, nil
@@ -1007,7 +1421,16 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 			}
 			stepLog.ToolCalls = append(stepLog.ToolCalls, tcLog)
 
-			toolJSON, _ := json.Marshal(sanitizeToolResultForStorage(res))
+			var storedRes ToolResult
+			if res.OK && (call.Function.Name == MetaToolDiscover || tcLog.Name == MetaToolDiscover) {
+				storedRes = res
+				if res.Error != nil {
+					storedRes = e.sanitizeToolResultWithVault(sess.ID, res)
+				}
+			} else {
+				storedRes = e.sanitizeToolResultWithVault(sess.ID, res)
+			}
+			toolJSON, _ := json.Marshal(storedRes)
 			sess.Messages = append(sess.Messages, LLMMessage{
 				Role:       "tool",
 				ToolCallID: call.ID,
@@ -1250,7 +1673,7 @@ func (e *Engine) execMetaDiscover(ctx context.Context, reg *Registry, sess *Sess
 			"name":       MetaToolDiscover,
 			"ok":         true,
 			"durationMs": dur,
-			"result":     sanitizeToolResultForStorage(res),
+			"result":     res,
 		},
 	})
 	rawJSON, _ := json.Marshal(res)
@@ -1564,8 +1987,9 @@ func (e *Engine) executeRegisteredTool(
 		}
 	}
 
-	// 3. Execute tool via Registry.
-	res := reg.Execute(execCtx, name, args)
+	// 3. Execute tool via Registry (inject confirmed local-only secret refs into sensitive fields on a copy).
+	execArgs := e.resolveSecretRefsForTool(sess.ID, sess.Model, spec, args)
+	res := reg.Execute(execCtx, name, execArgs)
 	rawJSON, _ := json.Marshal(res)
 	rawResultBytes := len(rawJSON)
 
@@ -1580,6 +2004,7 @@ func (e *Engine) executeRegisteredTool(
 			durMs = v
 		}
 	}
+	safeRes := e.sanitizeToolResultWithVault(sess.ID, res)
 	emit(Event{
 		Type: EventToolCallResult,
 		Step: step,
@@ -1590,7 +2015,7 @@ func (e *Engine) executeRegisteredTool(
 			"rejected":   res.Rejected,
 			"truncated":  res.Truncated,
 			"durationMs": durMs,
-			"result":     sanitizeToolResultForStorage(res),
+			"result":     safeRes,
 		},
 	})
 	tcLog.OK = res.OK
@@ -1598,8 +2023,8 @@ func (e *Engine) executeRegisteredTool(
 	tcLog.Truncated = res.Truncated
 	tcLog.RawResultBytes = rawResultBytes
 	tcLog.DurationMs = durMs
-	tcLog.ResultPreview = buildToolResultPreview(res)
-	tcLog.Error = sanitizeToolErrorForLog(res.Error)
+	tcLog.ResultPreview = buildToolResultPreview(safeRes)
+	tcLog.Error = sanitizeToolErrorForLog(safeRes.Error)
 	return res, tcLog
 }
 
@@ -1661,6 +2086,93 @@ func sanitizeToolResultForStorage(res ToolResult) ToolResult {
 		errCp.Message = logredact.RedactText(errCp.Message)
 		if errCp.Details != nil {
 			errCp.Details = harness.SanitizeArgsPreview(errCp.Details)
+		}
+		cp.Error = &errCp
+	}
+	return cp
+}
+
+// vaultSecretsForRedaction 返回当前会话内存保险库中长度 >= 4 的原始凭据（按长度降序），
+// 用于对工具返回体与报错体做二次兜底脱敏，拦截无前缀/非正则形态密码的回显。
+func (e *Engine) vaultSecretsForRedaction(sessionID string) []string {
+	if sessionID == "" {
+		return nil
+	}
+	e.secretVaultMu.RLock()
+	v := e.secretVaults[sessionID]
+	if v == nil || len(v.refs) == 0 {
+		e.secretVaultMu.RUnlock()
+		return nil
+	}
+	secrets := make([]string, 0, len(v.refs))
+	for _, sec := range v.refs {
+		if len(sec) >= 4 {
+			secrets = append(secrets, sec)
+		}
+	}
+	e.secretVaultMu.RUnlock()
+	if len(secrets) > 1 {
+		sort.Slice(secrets, func(i, j int) bool {
+			return len(secrets[i]) > len(secrets[j])
+		})
+	}
+	return secrets
+}
+
+func maskVaultSecretsInString(s string, secrets []string) string {
+	if s == "" || len(secrets) == 0 {
+		return s
+	}
+	out := s
+	for _, sec := range secrets {
+		out = logredact.MaskString(out, sec)
+	}
+	return out
+}
+
+func maskVaultSecretsInValue(v any, secrets []string) any {
+	if v == nil || len(secrets) == 0 {
+		return v
+	}
+	switch tv := v.(type) {
+	case string:
+		return maskVaultSecretsInString(tv, secrets)
+	case map[string]any:
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			out[k] = maskVaultSecretsInValue(val, secrets)
+		}
+		return out
+	case []any:
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			out[i] = maskVaultSecretsInValue(elem, secrets)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func (e *Engine) sanitizeToolResultWithVault(sessionID string, res ToolResult) ToolResult {
+	cp := sanitizeToolResultForStorage(res)
+	secrets := e.vaultSecretsForRedaction(sessionID)
+	if len(secrets) == 0 {
+		return cp
+	}
+	if cp.Data != nil {
+		cp.Data = maskVaultSecretsInValue(cp.Data, secrets)
+	}
+	if cp.Metadata != nil {
+		if m, ok := maskVaultSecretsInValue(cp.Metadata, secrets).(map[string]any); ok {
+			cp.Metadata = m
+		}
+	}
+	if cp.Error != nil {
+		errCp := *cp.Error
+		errCp.Message = maskVaultSecretsInString(errCp.Message, secrets)
+		if errCp.Details != nil {
+			errCp.Details = maskVaultSecretsInValue(errCp.Details, secrets)
 		}
 		cp.Error = &errCp
 	}

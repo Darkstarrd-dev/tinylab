@@ -202,6 +202,8 @@ type LLMMessage struct {
 	ToolCalls   []LLMToolCall     `json:"tool_calls,omitempty"`
 	ToolCallID  string            `json:"tool_call_id,omitempty"`
 	Name        string            `json:"name,omitempty"`
+	// RawKey 仅在进程内存中关联用户显式确认后的本地密文引用视图，绝不序列化落盘。
+	RawKey string `json:"-"`
 }
 
 // MarshalJSON ensures OpenAI tool-calling wire compatibility:
@@ -306,6 +308,10 @@ type RunRequest struct {
 	AdvancedMode  bool           `json:"advancedMode,omitempty"`
 	WorkspaceDir  string         `json:"workspaceDir,omitempty"`
 	MaxSteps      int            `json:"maxSteps,omitempty"`
+	// AllowPlaintextSecrets 允许将本轮用户输入中的明文密钥/凭据存入本地仅内存凭据保险库并映射为不透明引用令牌（tl_secret_ref_N），
+	// 云端与本地 LLM 均仅见引用令牌、不接触明文；仅在本地非 local_* 工具的敏感凭据字段执行前就地解析注入，
+	// 会话落盘、SessionLog 与 SSE 事件强制保持脱敏，默认关闭且需用户显式确认。
+	AllowPlaintextSecrets bool `json:"allowPlaintextSecrets,omitempty"`
 	// OwnerID 由服务端从 owner.Middleware 注入，禁止从客户端 JSON 读取。
 	OwnerID string `json:"-"`
 }

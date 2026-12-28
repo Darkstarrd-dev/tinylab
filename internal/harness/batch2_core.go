@@ -111,6 +111,9 @@ func (s *Service) ProviderValidate(ctx context.Context, req ProviderValidateRequ
 	if baseURL == "" || strings.TrimSpace(apiKey) == "" {
 		return nil, NewAPIError(ErrCodeValidation, "baseUrl and apiKey are required")
 	}
+	if IsRedactedSecretPlaceholder(apiKey) {
+		return nil, NewAPIError(ErrCodeValidation, "apiKey looks like a redacted placeholder (e.g. *** or sk-******); provide the full plaintext API key")
+	}
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
 		return nil, NewAPIError(ErrCodeValidation, "baseUrl must be an http(s) URL")
 	}

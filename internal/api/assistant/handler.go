@@ -194,6 +194,7 @@ func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	deleted := eng.Sessions().Delete(id)
+	eng.ClearSessionRawMessages(id)
 	if logs := eng.Logs(); logs != nil {
 		logs.DeleteForOwner(reqOwner, id)
 	}

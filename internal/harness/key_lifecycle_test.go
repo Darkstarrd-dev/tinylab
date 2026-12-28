@@ -3,6 +3,7 @@
 package harness
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -283,4 +284,45 @@ func quotaHas(env *testEnv, keyID string) bool {
 		}
 	}
 	return false
+}
+
+// TestRedactedSecretPlaceholderRejected 验证 key_add、key_update 与 provider_validate
+// 拒绝 "***"、"sk-***"、"sk-******"、"Basic ******"、"Token ******"、"sk-1234****5678"、
+// "sk-••••" 及未解析的本地引用令牌 "tl_secret_ref_1"，避免将掩码误写入配置。
+func TestRedactedSecretPlaceholderRejected(t *testing.T) {
+	for _, bad := range []string{
+		"***", "******", "sk-***", "sk-******", "sk-ant-******",
+		"sk-1234****5678", "sk-****abcd", "sk-•••", "sk-••••",
+		"[REDACTED]", "Bearer ******", "Basic ******", "Token ******",
+		"tl_secret_ref_1", "TL_SECRET_REF_42",
+	} {
+		if !IsRedactedSecretPlaceholder(bad) {
+			t.Fatalf("IsRedactedSecretPlaceholder(%q) = false, want true", bad)
+		}
+	}
+	for _, good := range []string{
+		"sk-1234567890abcdef", "sk-x", "sk-x1", "sk-real-key-with-*star",
+		"AIzaSyD-1234567890abcdef1234567890", "gsk_1234567890abcdef1234567890", "xai-1234567890abcdef1234567890",
+	} {
+		if IsRedactedSecretPlaceholder(good) {
+			t.Fatalf("IsRedactedSecretPlaceholder(%q) = true, want false", good)
+		}
+	}
+
+	env := newTestEnv(t, testEnvOpts{FakeProxy: true})
+	for _, bad := range []string{"***", "sk-***", "sk-******", "sk-1234****5678", "tl_secret_ref_1"} {
+		if _, apiErr := env.Svc.KeyAdd("prov-test", KeyAddRequest{Key: bad}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("KeyAdd(%q) = %v, want VALIDATION_ERROR", bad, apiErr)
+		}
+		badCopy := bad
+		if _, apiErr := env.Svc.KeyUpdate("prov-test", "key-a", KeyUpdateRequest{Key: &badCopy}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("KeyUpdate(%q) = %v, want VALIDATION_ERROR", bad, apiErr)
+		}
+		if _, apiErr := env.Svc.ProviderValidate(context.Background(), ProviderValidateRequest{
+			BaseURL: "https://example.com/v1",
+			APIKey:  bad,
+		}); apiErr == nil || apiErr.Code != ErrCodeValidation {
+			t.Fatalf("ProviderValidate(%q) = %v, want VALIDATION_ERROR", bad, apiErr)
+		}
+	}
 }

@@ -7,16 +7,56 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
-	textAuthHeaderRe = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s"',;}\]]{4,})`)
-	textBearerRe     = regexp.MustCompile(`(?i)\b(bearer)\s+([^\s"',;}\]]{8,})`)
-	textBasicTokenRe = regexp.MustCompile(`(?i)\b(basic|token)\s+([^\s"',;}\]]{16,})`)
-	textAPIKeyRe     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}\b`)
-	textURLCredRe    = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'<>]+):([^/\s@"'<>]+)@`)
-	textKVSecretRe   = regexp.MustCompile(`(?i)("?(?:api[_-]?key|password|passphrase|secret|token|cookie|set-cookie|credential|x-ui-approval-token|uiconfirmnonce)"?\s*[:=]\s*")([^"]*)(")`)
+	textAuthHeaderRe       = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s"',;}\]]{4,})`)
+	textBearerRe           = regexp.MustCompile(`(?i)\b(bearer)\s+([^\s"',;}\]]{8,})`)
+	textBasicTokenRe       = regexp.MustCompile(`(?i)\b(basic|token)\s+([^\s"',;}\]]{16,})`)
+	textAPIKeyRe           = regexp.MustCompile(`\b(sk-|AIza|gsk_|xai-|pplx-|hf_|ghp_|github_pat_|AKIA)([A-Za-z0-9_-]{8,})\b`)
+	textURLCredRe          = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@"'<>]+):([^/\s@"'<>]+)@`)
+	textKVSecretRe         = regexp.MustCompile(`(?i)("?(?:api[_-]?key|password|passphrase|secret|token|cookie|set-cookie|credential|x-ui-approval-token|uiconfirmnonce)"?\s*[:=]\s*")([^"]*)(")`)
+	textUnquotedKVSecretRe = regexp.MustCompile(`(?i)\b((?:api[_-]?key|password|passphrase|secret|access[_-]?token|auth[_-]?token|credential)\s*[:=]\s*)([^\s"',;}\]]{8,})`)
 )
+
+func isValidPrefixedAPIKey(prefix, body string) bool {
+	switch prefix {
+	case "sk-":
+		return len(body) >= 8
+	case "AIza":
+		return len(body) >= 20
+	case "AKIA":
+		if len(body) != 16 {
+			return false
+		}
+		for i := 0; i < len(body); i++ {
+			c := body[i]
+			if !((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) {
+				return false
+			}
+		}
+		return true
+	case "ghp_", "github_pat_":
+		return len(body) >= 20
+	default: // gsk_, xai-, pplx-, hf_
+		return len(body) >= 16
+	}
+}
+
+func isAlreadyMaskedOrRef(val string) bool {
+	if val == "" || val == MaskedValue || strings.HasPrefix(val, "tl_secret_ref_") {
+		return true
+	}
+	allMask := true
+	for _, r := range val {
+		if r != '*' && r != '•' {
+			allMask = false
+			break
+		}
+	}
+	return allMask && utf8.RuneCountInString(val) >= 2
+}
 
 func looksLikeBearerToken(val string) bool {
 	if len(val) < 8 {
@@ -65,31 +105,127 @@ func looksLikeHighEntropyToken(val string) bool {
 
 // RedactText 对自由文本（错误消息、截断参数、对话历史）执行基础敏感凭据脱敏：
 // 覆盖 Authorization 上下文中的 Bearer/Basic/Token、无前缀的典型 Bearer 令牌、
-// 高熵裸 Basic/Token 令牌、sk-... 密钥、URL 内嵌 user:pass@ 以及常见 JSON 凭据键值，
-// 同时保留 "token usage" / "basic settings" 等自然语言表达。
+// 高熵裸 Basic/Token 令牌、主流提供商 API Key 前缀（sk-/AIza/gsk_/xai-/pplx-/hf_/ghp_/AKIA）、
+// URL 内嵌 user:pass@ 以及常见 JSON/无引号凭据键值，同时保留自然语言表达。
 func RedactText(s string) string {
 	if s == "" {
 		return ""
 	}
-	out := textURLCredRe.ReplaceAllString(s, "$1:"+MaskedValue+"@")
-	out = textKVSecretRe.ReplaceAllString(out, "$1"+MaskedValue+"$3")
-	out = textAuthHeaderRe.ReplaceAllString(out, "$1"+MaskedValue)
+	out := textURLCredRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := textURLCredRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) {
+			return m
+		}
+		return parts[1] + ":" + MaskedValue + "@"
+	})
+	out = textKVSecretRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textKVSecretRe.FindStringSubmatch(m)
+		if len(parts) < 4 || isAlreadyMaskedOrRef(parts[2]) {
+			return m
+		}
+		return parts[1] + MaskedValue + parts[3]
+	})
+	out = textUnquotedKVSecretRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textUnquotedKVSecretRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) || !looksLikeBearerToken(parts[2]) {
+			return m
+		}
+		return parts[1] + MaskedValue
+	})
+	out = textAuthHeaderRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textAuthHeaderRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) {
+			return m
+		}
+		return parts[1] + MaskedValue
+	})
 	out = textBearerRe.ReplaceAllStringFunc(out, func(m string) string {
 		parts := textBearerRe.FindStringSubmatch(m)
-		if len(parts) < 3 || !looksLikeBearerToken(parts[2]) {
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) || !looksLikeBearerToken(parts[2]) {
 			return m
 		}
 		return parts[1] + " " + MaskedValue
 	})
 	out = textBasicTokenRe.ReplaceAllStringFunc(out, func(m string) string {
 		parts := textBasicTokenRe.FindStringSubmatch(m)
-		if len(parts) < 3 || !looksLikeHighEntropyToken(parts[2]) {
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) || !looksLikeHighEntropyToken(parts[2]) {
 			return m
 		}
 		return parts[1] + " " + MaskedValue
 	})
-	out = textAPIKeyRe.ReplaceAllString(out, "sk-"+MaskedValue)
+	out = textAPIKeyRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textAPIKeyRe.FindStringSubmatch(m)
+		if len(parts) < 3 || !isValidPrefixedAPIKey(parts[1], parts[2]) {
+			return m
+		}
+		return parts[1] + MaskedValue
+	})
 	return out
+}
+
+// TokenizeSecrets 使用与 RedactText 相同的识别规则提取文本中的敏感凭据，
+// 并将其替换为 alloc 返回的不透明本地引用令牌（如 tl_secret_ref_1），
+// 使云端/本地模型无需接触明文即可在本地工具执行阶段完成凭据注入。
+func TokenizeSecrets(s string, alloc func(secret string) string) (string, int) {
+	if s == "" || alloc == nil {
+		return s, 0
+	}
+	count := 0
+	issue := func(secret string) string {
+		ref := alloc(secret)
+		count++
+		return ref
+	}
+	out := textURLCredRe.ReplaceAllStringFunc(s, func(m string) string {
+		parts := textURLCredRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) {
+			return m
+		}
+		return parts[1] + ":" + issue(parts[2]) + "@"
+	})
+	out = textKVSecretRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textKVSecretRe.FindStringSubmatch(m)
+		if len(parts) < 4 || isAlreadyMaskedOrRef(parts[2]) {
+			return m
+		}
+		return parts[1] + issue(parts[2]) + parts[3]
+	})
+	out = textUnquotedKVSecretRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textUnquotedKVSecretRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) || !looksLikeBearerToken(parts[2]) {
+			return m
+		}
+		return parts[1] + issue(parts[2])
+	})
+	out = textAuthHeaderRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textAuthHeaderRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) {
+			return m
+		}
+		return parts[1] + issue(parts[2])
+	})
+	out = textBearerRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textBearerRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) || !looksLikeBearerToken(parts[2]) {
+			return m
+		}
+		return parts[1] + " " + issue(parts[2])
+	})
+	out = textBasicTokenRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textBasicTokenRe.FindStringSubmatch(m)
+		if len(parts) < 3 || isAlreadyMaskedOrRef(parts[2]) || !looksLikeHighEntropyToken(parts[2]) {
+			return m
+		}
+		return parts[1] + " " + issue(parts[2])
+	})
+	out = textAPIKeyRe.ReplaceAllStringFunc(out, func(m string) string {
+		parts := textAPIKeyRe.FindStringSubmatch(m)
+		if len(parts) < 3 || !isValidPrefixedAPIKey(parts[1], parts[2]) {
+			return m
+		}
+		return issue(m)
+	})
+	return out, count
 }
 
 // MaskedValue is the fixed replacement used for credential values.

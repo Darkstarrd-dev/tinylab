@@ -1104,3 +1104,166 @@ test('pet-chat background overlay opacity slider updates CSS vars, clears blur a
   assert.ok(src.includes('class="pet-chat-adv-banner-text"'), 'adv banner text must carry .pet-chat-adv-banner-text');
   assert.ok(src.includes('pet-chat-adv-banner-close'), 'adv banner must provide quick-disable close button');
 });
+
+test('pet-chat secret input prompts once for risk confirmation, keeps UI redacted, and forwards allowPlaintextSecrets when confirmed', () => {
+  const elements = {};
+  const makeEl = (tag, id) => {
+    const listeners = {};
+    const children = [];
+    const attrs = new Map();
+    const classes = new Set();
+    const node = {
+      tagName: (tag || 'div').toUpperCase(),
+      id: id || '',
+      hidden: false,
+      disabled: false,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      focus() {},
+      style: { setProperty() {} },
+      parentNode: null,
+      children,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) { if (force) classes.add(c); else classes.delete(c); return !!force; },
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      addEventListener(ev, fn) {
+        if (!listeners[ev]) listeners[ev] = [];
+        listeners[ev].push(fn);
+      },
+      dispatch(ev, payload) {
+        (listeners[ev] || []).forEach((fn) => fn(payload || {}));
+      },
+      appendChild(child) {
+        child.parentNode = node;
+        children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = children.indexOf(child);
+        if (idx >= 0) children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+      querySelector(sel) {
+        if (!sel || !sel.startsWith('#')) return null;
+        const targetId = sel.slice(1);
+        if (!node._subEls) node._subEls = {};
+        if (!node._subEls[targetId]) node._subEls[targetId] = makeEl('button', targetId);
+        return node._subEls[targetId];
+      },
+    };
+    return node;
+  };
+
+  const mockBody = makeEl('body', 'body');
+  elements['pet-chat-input'] = makeEl('textarea', 'pet-chat-input');
+  elements['pet-chat-messages'] = makeEl('div', 'pet-chat-messages');
+
+  const fetchCalls = [];
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    petResolveModel: (preferred) => ({ model: preferred || 'cloud/deepseek-v3', source: 'configured', invalidConfigured: false }),
+    fetch: (url, opts) => {
+      fetchCalls.push({ url, body: opts && opts.body ? JSON.parse(opts.body) : null });
+      return new Promise(() => {});
+    },
+    document: {
+      body: mockBody,
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      addEventListener: () => {},
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+
+  const chat = sb.PetChat;
+  const st = chat.getState();
+  st.open = true;
+  st.configuredModel = 'cloud/deepseek-v3';
+
+  // 1. z-index ladder check for secret confirm overlay (9470 < 9475 < 9500)
+  const chatCSS = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.css'), 'utf8');
+  const settingsCSS = fs.readFileSync(path.join(__dirname, 'static/style-settings.css'), 'utf8');
+  const zAdv = Number(chatCSS.match(/\.pet-chat-adv-confirm-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)[1]);
+  const zSecret = Number(chatCSS.match(/\.pet-chat-secret-confirm-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)[1]);
+  const zPicker = Number(settingsCSS.match(/\.pet-model-picker-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/)[1]);
+  assert.ok(zSecret > zAdv && zSecret < zPicker, `secret overlay z-index (${zSecret}) must sit between advConfirm (${zAdv}) and modelPicker (${zPicker})`);
+
+  // 2. Redaction & detection helpers
+  const rawPrompt = 'https://qingniaocoding.space/v1 sk-qingniao1234567890 添加并配置provider 缩写qn';
+  assert.equal(chat.hasSensitiveSecrets(rawPrompt), true);
+  assert.equal(chat.redactTextForDisplay(rawPrompt), 'https://qingniaocoding.space/v1 sk-****** 添加并配置provider 缩写qn');
+  assert.equal(chat.hasSensitiveSecrets('https://qingniaocoding.space/v1 sk-****** 已脱敏'), false);
+  assert.equal(chat.hasSensitiveSecrets('普通对话内容'), false);
+
+  // 3. Sending a prompt with sk- opens confirmation modal without sending yet; Escape cancels and preserves draft
+  elements['pet-chat-input'].value = rawPrompt;
+  chat.sendMessage(rawPrompt);
+  assert.equal(fetchCalls.length, 0, 'must wait for user confirmation before sending');
+  assert.ok(st.secretConfirmOverlay, 'secret confirmation overlay must open');
+  assert.ok(st.secretConfirmOverlay.el.innerHTML.includes('cloud/deepseek-v3'), 'modal must display current model');
+  assert.equal(elements['pet-chat-input'].value, rawPrompt, 'draft must stay intact while awaiting confirmation');
+
+  const escHandled = chat.handleGlobalEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(escHandled, true);
+  assert.equal(st.secretConfirmOverlay, null, 'Escape must close secret confirmation overlay');
+  assert.equal(st.open, true, 'chat modal must remain open');
+  assert.equal(fetchCalls.length, 0);
+
+  // 4. Choosing "Send Redacted Only" sends redacted message without allowPlaintextSecrets and shows redacted text in UI
+  chat.sendMessage(rawPrompt);
+  st.secretConfirmOverlay.el.querySelector('#pet-chat-secret-confirm-redacted').dispatch('click');
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].body.allowPlaintextSecrets, undefined);
+  assert.equal(fetchCalls[0].body.message, 'https://qingniaocoding.space/v1 sk-****** 添加并配置provider 缩写qn', 'redacted-only choice must not send plaintext key over HTTP');
+  assert.equal(st.messages[0].content, 'https://qingniaocoding.space/v1 sk-****** 添加并配置provider 缩写qn');
+  assert.ok(!st.sessionTitle.includes('sk-qingniao'), 'session title must not expose plaintext key');
+  assert.equal(st.plaintextSecretsConfirmed, false);
+  chat.stopRun();
+
+  // 5. Choosing "Accept Risk & Allow Secret" sends allowPlaintextSecrets: true, keeps UI redacted, and remembers for current session
+  chat.sendMessage(rawPrompt);
+  st.secretConfirmOverlay.el.querySelector('#pet-chat-secret-confirm-ok').dispatch('click');
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[1].body.allowPlaintextSecrets, true);
+  assert.equal(fetchCalls[1].body.message, rawPrompt);
+  assert.equal(st.messages[st.messages.length - 2].content, 'https://qingniaocoding.space/v1 sk-****** 添加并配置provider 缩写qn');
+  assert.equal(st.plaintextSecretsConfirmed, true);
+  chat.stopRun();
+
+  // 6. Second secret message in same session does not prompt again, still shows redacted UI, and sends allowPlaintextSecrets: true
+  const rawPrompt2 = '再加一个备用 key sk-backupkey9876543210';
+  chat.sendMessage(rawPrompt2);
+  assert.equal(st.secretConfirmOverlay, null, 'already confirmed in this session; should not prompt again');
+  assert.equal(fetchCalls.length, 3);
+  assert.equal(fetchCalls[2].body.allowPlaintextSecrets, true);
+  assert.equal(st.messages[st.messages.length - 2].content, '再加一个备用 key sk-******');
+  chat.stopRun();
+
+  // 7. Switching model via config update resets plaintextSecretsConfirmed and forces re-confirmation
+  chat.onPetConfigUpdate({ model: 'cloud/other-model' });
+  assert.equal(st.plaintextSecretsConfirmed, false, 'model switch must reset plaintext secret confirmation');
+  chat.sendMessage('用 AIzaSyD1234567890abcdefghij1234567890 配个 Gemini');
+  assert.ok(st.secretConfirmOverlay, 'non-sk Gemini key after model switch must prompt for confirmation');
+  assert.equal(fetchCalls.length, 3);
+  chat.handleGlobalEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+
+  // 8. Starting a new session resets plaintextSecretsConfirmed so a fresh session prompts again
+  chat.startNewSession();
+  assert.equal(st.plaintextSecretsConfirmed, false);
+  chat.sendMessage(rawPrompt);
+  assert.ok(st.secretConfirmOverlay, 'new session must prompt again before allowing plaintext secrets');
+  assert.equal(fetchCalls.length, 3);
+});

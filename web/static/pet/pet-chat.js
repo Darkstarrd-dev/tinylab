@@ -43,6 +43,8 @@
     activeDomains: [],
     advancedMode: false,
     advConfirmOverlay: null,
+    secretConfirmOverlay: null,
+    plaintextSecretsConfirmed: false,
     overlayOpacity: 100,
     messages: [],
     pendingImages: [],
@@ -336,7 +338,11 @@
 
   function onPetConfigUpdate(cfg) {
     if (!cfg || typeof cfg !== 'object') return;
-    state.configuredModel = typeof cfg.model === 'string' ? cfg.model.trim() : '';
+    var nextModel = typeof cfg.model === 'string' ? cfg.model.trim() : '';
+    if (nextModel !== state.configuredModel) {
+      state.plaintextSecretsConfirmed = false;
+    }
+    state.configuredModel = nextModel;
     updateHeaderUI();
     updateNoModelBar();
     updateVisionHintBar();
@@ -1227,6 +1233,162 @@
     return false;
   }
 
+  // ===================== 密钥/凭据前端检测、展示脱敏与确认弹窗 =====================
+
+  var SECRET_MASK = '******';
+  var SECRET_URL_CRED_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s:@"'<>]+):([^/\s@"'<>]+)@/g;
+  var SECRET_KV_RE = /("?(?:api[_-]?key|password|passphrase|secret|token|cookie|set-cookie|credential|x-ui-approval-token|uiconfirmnonce)"?\s*[:=]\s*")([^"]*)(")/gi;
+  var SECRET_UNQUOTED_KV_RE = /\b((?:api[_-]?key|password|passphrase|secret|access[_-]?token|auth[_-]?token|credential)\s*[:=]\s*)([^\s"',;}\]]{8,})/gi;
+  var SECRET_AUTH_HEADER_RE = /\b((?:proxy-)?authorization\s*[:=]\s*(?:bearer|basic|token)\s+)([^\s"',;}\]]{4,})/gi;
+  var SECRET_BEARER_RE = /\b(bearer)\s+([^\s"',;}\]]{8,})/gi;
+  var SECRET_BASIC_TOKEN_RE = /\b(basic|token)\s+([^\s"',;}\]]{16,})/gi;
+  var SECRET_API_KEY_RE = /\b(sk-|AIza|gsk_|xai-|pplx-|hf_|ghp_|github_pat_|AKIA)([A-Za-z0-9_-]{8,})\b/g;
+
+  function isValidPrefixedAPIKey(prefix, body) {
+    if (prefix === 'sk-') return body.length >= 8;
+    if (prefix === 'AIza') return body.length >= 20;
+    if (prefix === 'AKIA') return /^[0-9A-Z]{16}$/.test(body);
+    if (prefix === 'ghp_' || prefix === 'github_pat_') return body.length >= 20;
+    return body.length >= 16;
+  }
+
+  function isAlreadyMaskedOrRef(val) {
+    if (!val || val === SECRET_MASK || val.indexOf('tl_secret_ref_') === 0) return true;
+    return val.length >= 2 && /^[*•]+$/.test(val);
+  }
+
+  function looksLikeBearerToken(val) {
+    if (!val || val.length < 8) return false;
+    var hasUpperAfterFirst = false;
+    var hasLower = false;
+    for (var i = 0; i < val.length; i++) {
+      var c = val.charCodeAt(i);
+      if (c >= 48 && c <= 57) return true; // 0-9
+      if (c === 46 || c === 45 || c === 95 || c === 43 || c === 47 || c === 61) return true; // . - _ + / =
+      if (c >= 65 && c <= 90) {
+        if (i > 0) hasUpperAfterFirst = true;
+      } else if (c >= 97 && c <= 122) {
+        hasLower = true;
+      }
+    }
+    return hasUpperAfterFirst && hasLower;
+  }
+
+  function looksLikeHighEntropyToken(val) {
+    if (!val || val.length < 16) return false;
+    var hasLetter = false;
+    var hasDigitOrSym = false;
+    for (var i = 0; i < val.length; i++) {
+      var c = val.charCodeAt(i);
+      if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) {
+        hasLetter = true;
+      } else if ((c >= 48 && c <= 57) || c === 46 || c === 95 || c === 43 || c === 47 || c === 61) {
+        hasDigitOrSym = true;
+      }
+      if (hasLetter && hasDigitOrSym) return true;
+    }
+    return false;
+  }
+
+  // 与后端 internal/logredact.RedactText 保持一致的展示脱敏逻辑，确保界面气泡与标题不回显明文密钥。
+  function redactTextForDisplay(s) {
+    var out = String(s == null ? '' : s);
+    if (!out) return '';
+    out = out.replace(SECRET_URL_CRED_RE, function (m, prefix, pass) {
+      if (isAlreadyMaskedOrRef(pass)) return m;
+      return prefix + ':' + SECRET_MASK + '@';
+    });
+    out = out.replace(SECRET_KV_RE, function (m, prefix, val, suffix) {
+      if (isAlreadyMaskedOrRef(val)) return m;
+      return prefix + SECRET_MASK + suffix;
+    });
+    out = out.replace(SECRET_UNQUOTED_KV_RE, function (m, prefix, val) {
+      if (isAlreadyMaskedOrRef(val) || !looksLikeBearerToken(val)) return m;
+      return prefix + SECRET_MASK;
+    });
+    out = out.replace(SECRET_AUTH_HEADER_RE, function (m, prefix, val) {
+      if (isAlreadyMaskedOrRef(val)) return m;
+      return prefix + SECRET_MASK;
+    });
+    out = out.replace(SECRET_BEARER_RE, function (m, scheme, val) {
+      if (isAlreadyMaskedOrRef(val) || !looksLikeBearerToken(val)) return m;
+      return scheme + ' ' + SECRET_MASK;
+    });
+    out = out.replace(SECRET_BASIC_TOKEN_RE, function (m, scheme, val) {
+      if (isAlreadyMaskedOrRef(val) || !looksLikeHighEntropyToken(val)) return m;
+      return scheme + ' ' + SECRET_MASK;
+    });
+    out = out.replace(SECRET_API_KEY_RE, function (m, prefix, body) {
+      if (!isValidPrefixedAPIKey(prefix, body)) return m;
+      return prefix + SECRET_MASK;
+    });
+    return out;
+  }
+
+  function hasSensitiveSecrets(text) {
+    var raw = String(text == null ? '' : text);
+    if (!raw) return false;
+    return redactTextForDisplay(raw) !== raw;
+  }
+
+  function closeSecretConfirmOverlay() {
+    if (state.secretConfirmOverlay && state.secretConfirmOverlay.el && state.secretConfirmOverlay.el.parentNode) {
+      state.secretConfirmOverlay.el.parentNode.removeChild(state.secretConfirmOverlay.el);
+    }
+    state.secretConfirmOverlay = null;
+  }
+
+  function openSecretConfirmOverlay(modelName, onDecision) {
+    if (typeof document === 'undefined') return false;
+    closeSecretConfirmOverlay();
+    var decided = false;
+    var finish = function (choice) {
+      if (decided) return;
+      decided = true;
+      closeSecretConfirmOverlay();
+      if (typeof onDecision === 'function') onDecision(choice);
+    };
+    var ov = document.createElement('div');
+    ov.id = 'pet-chat-secret-confirm-overlay';
+    ov.className = 'pet-chat-secret-confirm-overlay';
+    ov.setAttribute('role', 'dialog');
+    ov.setAttribute('aria-modal', 'true');
+    ov.setAttribute('aria-label', tr('petChatSecretConfirmTitle', 'Secret / API Key Detected in Message'));
+    ov.innerHTML =
+      '<div class="pet-chat-secret-confirm-card">' +
+        '<div class="pet-chat-secret-confirm-head">' +
+          '<strong>' + esc(tr('petChatSecretConfirmTitle', 'Secret / API Key Detected in Message')) + '</strong>' +
+          '<button type="button" class="pet-chat-icon-btn" id="pet-chat-secret-confirm-close" aria-label="Close">×</button>' +
+        '</div>' +
+        '<div class="pet-chat-secret-confirm-body">' +
+          '<p>' + esc(tr('petChatSecretConfirmDesc', 'Your message will still appear redacted (e.g. sk-******) in chat bubbles, saved history, and session logs. Allowing the assistant to read the plaintext secret enables connectivity checks and configuration writes.')) + '</p>' +
+          '<div class="pet-chat-secret-confirm-meta">' +
+            '<span><strong>' + esc(tr('petChatSecretModelLabel', 'Current Model')) + ':</strong> ' + esc(modelName || '-') + '</span>' +
+          '</div>' +
+          '<p class="pet-chat-secret-confirm-warn">' + esc(tr('petChatSecretConfirmWarn', 'Risk warning: If executed via a cloud/remote model service, sending plaintext credentials may expose your secret. Proceed only if you understand and accept this risk.')) + '</p>' +
+        '</div>' +
+        '<div class="pet-chat-secret-confirm-actions">' +
+          '<button type="button" class="btn btn-sm" id="pet-chat-secret-confirm-cancel">' + esc(tr('Cancel', 'Cancel')) + '</button>' +
+          '<button type="button" class="btn btn-sm" id="pet-chat-secret-confirm-redacted">' + esc(tr('petChatSecretSendRedacted', 'Send Redacted Only')) + '</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="pet-chat-secret-confirm-ok">' + esc(tr('petChatSecretConfirmOk', 'Accept Risk & Allow Secret')) + '</button>' +
+        '</div>' +
+      '</div>';
+    ov.addEventListener('click', function (e) {
+      if (e.target === ov) finish('cancel');
+    });
+    document.body.appendChild(ov);
+    var closeBtn = ov.querySelector('#pet-chat-secret-confirm-close');
+    var cancelBtn = ov.querySelector('#pet-chat-secret-confirm-cancel');
+    var redactedBtn = ov.querySelector('#pet-chat-secret-confirm-redacted');
+    var okBtn = ov.querySelector('#pet-chat-secret-confirm-ok');
+    if (closeBtn) closeBtn.addEventListener('click', function () { finish('cancel'); });
+    if (cancelBtn) cancelBtn.addEventListener('click', function () { finish('cancel'); });
+    if (redactedBtn) redactedBtn.addEventListener('click', function () { finish('redacted'); });
+    if (okBtn) okBtn.addEventListener('click', function () { finish('allow'); });
+    state.secretConfirmOverlay = { el: ov, close: function () { finish('cancel'); } };
+    return true;
+  }
+
   function updateUIBanner() {
     if (typeof document === 'undefined') return;
     var bar = document.getElementById('pet-chat-ui-banner');
@@ -1463,7 +1625,7 @@
     var tOpen = m.status === 'streaming' && !m.content && (!m.steps || !m.steps.length);
     return '<details class="pet-chat-thinking"' + (tOpen ? ' open' : '') + '>' +
       '<summary>' + esc(tr('petChatThinking', 'Thinking')) + '</summary>' +
-      '<div class="pet-chat-thinking-body pet-chat-md">' + renderSafeMarkdown(m.thinking) + '</div>' +
+      '<div class="pet-chat-thinking-body pet-chat-md">' + renderSafeMarkdown(redactTextForDisplay(m.thinking)) + '</div>' +
     '</details>';
   }
 
@@ -1484,8 +1646,8 @@
       return '<div class="pet-chat-bubble">' + esc(tr('petChatRunning', 'Assistant is thinking…')) + '</div>';
     }
     if (m.content || m.error) {
-      var body = m.content ? renderSafeMarkdown(m.content) : '';
-      if (m.error) body += (body ? '<br>' : '') + '<span>[' + esc(tr('error', 'Error')) + '] ' + esc(m.error) + '</span>';
+      var body = m.content ? renderSafeMarkdown(redactTextForDisplay(m.content)) : '';
+      if (m.error) body += (body ? '<br>' : '') + '<span>[' + esc(tr('error', 'Error')) + '] ' + esc(redactTextForDisplay(m.error)) + '</span>';
       return '<div class="pet-chat-bubble pet-chat-md' + (m.status === 'error' ? ' is-error' : '') + '">' + body + '</div>';
     }
     return '';
@@ -1712,23 +1874,31 @@
         updateMessageNode(msgIdx, { body: true });
         break;
       case 'user_message':
-        // 回填服务端落盘的 attachments 元数据并保留前端本地 id 与 dataUrl
-        if (Array.isArray(d.attachments) && d.attachments.length && msgIdx > 0) {
+        // 回填服务端脱敏文本与落盘的 attachments 元数据，并保留前端本地 id 与 dataUrl
+        if (msgIdx > 0) {
           var prevMsg = state.messages[msgIdx - 1];
           if (prevMsg && prevMsg.role === 'user') {
-            var merged = d.attachments.map(function (att, i) {
-              var local = prevMsg.attachments && prevMsg.attachments[i];
-              return {
-                id: local && local.id ? local.id : '',
-                mediaId: att.mediaId,
-                mimeType: att.mimeType,
-                sizeBytes: att.sizeBytes,
-                name: att.name,
-                dataUrl: local && local.dataUrl ? local.dataUrl : '',
-              };
-            });
-            prevMsg.attachments = merged;
-            updateMessageNode(msgIdx - 1);
+            var changed = false;
+            if (typeof d.message === 'string' && d.message && prevMsg.content !== d.message) {
+              prevMsg.content = d.message;
+              changed = true;
+            }
+            if (Array.isArray(d.attachments) && d.attachments.length) {
+              var merged = d.attachments.map(function (att, i) {
+                var local = prevMsg.attachments && prevMsg.attachments[i];
+                return {
+                  id: local && local.id ? local.id : '',
+                  mediaId: att.mediaId,
+                  mimeType: att.mimeType,
+                  sizeBytes: att.sizeBytes,
+                  name: att.name,
+                  dataUrl: local && local.dataUrl ? local.dataUrl : '',
+                };
+              });
+              prevMsg.attachments = merged;
+              changed = true;
+            }
+            if (changed) updateMessageNode(msgIdx - 1);
           }
         }
         break;
@@ -1869,10 +2039,11 @@
     } catch (_) {}
   }
 
-  function sendMessage(text) {
+  function sendMessage(text, opts) {
     if (state.running) return;
+    opts = (opts && typeof opts === 'object') ? opts : {};
     text = String(text || '').trim();
-    var sentImages = state.pendingImages.slice();
+    var sentImages = Array.isArray(opts.sentImages) ? opts.sentImages.slice() : state.pendingImages.slice();
     if (!text && !sentImages.length) return;
     var resolved = resolveCurrentModel();
     if (!resolved.model) {
@@ -1881,12 +2052,35 @@
       return;
     }
 
+    var containsSecret = hasSensitiveSecrets(text);
+    var allowPlaintextSecrets = false;
+    if (containsSecret) {
+      if (opts.secretChoiceMade) {
+        allowPlaintextSecrets = !!opts.allowPlaintextSecrets;
+      } else if (state.plaintextSecretsConfirmed) {
+        allowPlaintextSecrets = true;
+      } else {
+        var snappedImages = sentImages.slice();
+        openSecretConfirmOverlay(resolved.model, function (choice) {
+          if (choice === 'allow') {
+            state.plaintextSecretsConfirmed = true;
+            sendMessage(text, { secretChoiceMade: true, allowPlaintextSecrets: true, sentImages: snappedImages });
+          } else if (choice === 'redacted') {
+            sendMessage(text, { secretChoiceMade: true, allowPlaintextSecrets: false, sentImages: snappedImages });
+          }
+        });
+        return;
+      }
+    }
+
+    var displayText = containsSecret ? redactTextForDisplay(text) : text;
+    var wireText = (containsSecret && !allowPlaintextSecrets) ? displayText : text;
     var input = typeof document !== 'undefined' ? document.getElementById('pet-chat-input') : null;
     if (input) {
       input.value = '';
       autoResizeInput();
     }
-    if (!state.sessionTitle) state.sessionTitle = text ? text.slice(0, 32) : '[Image]';
+    if (!state.sessionTitle) state.sessionTitle = displayText ? displayText.slice(0, 32) : '[Image]';
 
     var myRunSeq = ++state.runSeq;
     state.loadSeq++;
@@ -1902,7 +2096,7 @@
     });
     state.messages.push({
       role: 'user',
-      content: text,
+      content: displayText,
       attachments: localAtts,
       createdAt: now,
     });
@@ -1922,8 +2116,11 @@
     var payload = {
       sessionId: state.sessionId || '',
       model: resolved.model,
-      message: text,
+      message: wireText,
     };
+    if (allowPlaintextSecrets) {
+      payload.allowPlaintextSecrets = true;
+    }
     if (state.advancedMode && isAdvancedAvailable() && !isAnalysisSession()) {
       payload.advancedMode = true;
     }
@@ -2010,7 +2207,7 @@
           m.status = 'error';
           m.error = msg;
         }
-        restoreDraft(text, sentImages);
+        restoreDraft(wireText, sentImages);
       }
       state.running = false;
       state.activeRunId = '';
@@ -2154,6 +2351,8 @@
   function loadSession(id) {
     if (!id) return Promise.resolve(null);
     closeAdvConfirmOverlay();
+    closeSecretConfirmOverlay();
+    state.plaintextSecretsConfirmed = false;
     cancelScheduledRender();
     stopRun();
     var myLoadSeq = ++state.loadSeq;
@@ -2179,6 +2378,8 @@
 
   function startNewSession() {
     closeAdvConfirmOverlay();
+    closeSecretConfirmOverlay();
+    state.plaintextSecretsConfirmed = false;
     cancelScheduledRender();
     stopRun();
     state.loadSeq++;
@@ -2196,7 +2397,7 @@
     updateAttachedContextBanner();
     updateInputPlaceholder();
     var input = typeof document !== 'undefined' ? document.getElementById('pet-chat-input') : null;
-    if (input) input.focus();
+    if (input && typeof input.focus === 'function') input.focus();
   }
 
   function deleteSession(id) {
@@ -2253,6 +2454,8 @@
         return null;
       }
       closeAdvConfirmOverlay();
+      closeSecretConfirmOverlay();
+      state.plaintextSecretsConfirmed = false;
       cancelScheduledRender();
       stopRun();
       state.loadSeq++;
@@ -2386,6 +2589,9 @@
       onSelect: function (selectedModel) {
         var nextModel = selectedModel || '';
         defaultPatch('/pet/config', { model: nextModel }).then(function (snap) {
+          if (nextModel !== state.configuredModel) {
+            state.plaintextSecretsConfirmed = false;
+          }
           state.configuredModel = nextModel;
           if (snap && !snap.error && typeof root.__petApplySnapshot === 'function') {
             root.__petApplySnapshot(snap);
@@ -2468,12 +2674,18 @@
     });
   }
 
-  // 捕获阶段 Escape 处理：model picker / 右键菜单 > Wave 2 advConfirm > 灯箱 > 日志预览 > capabilities > 对话 Modal
+  // 捕获阶段 Escape 处理：model picker / 右键菜单 > secretConfirm > Wave 2 advConfirm > 灯箱 > 日志预览 > capabilities > 对话 Modal
   function handleGlobalEscape(e) {
     if (!e || e.key !== 'Escape' || !state.open) return false;
     if (typeof document !== 'undefined' && document.querySelector) {
       if (document.querySelector('.pet-model-picker-overlay')) return false;
       if (document.querySelector('.pet-context-menu')) return false;
+    }
+    if (state.secretConfirmOverlay && typeof state.secretConfirmOverlay.close === 'function') {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      state.secretConfirmOverlay.close();
+      return true;
     }
     if (state.advConfirmOverlay && typeof state.advConfirmOverlay.close === 'function') {
       if (typeof e.preventDefault === 'function') e.preventDefault();
@@ -2560,6 +2772,7 @@
     if (!state.open) return false;
     cancelScheduledRender();
     state.open = false;
+    closeSecretConfirmOverlay();
     closeAdvConfirmOverlay();
     closeLightbox();
     closeLogPreviewOverlay();
@@ -2616,6 +2829,10 @@
     openAdvConfirmOverlay: openAdvConfirmOverlay,
     closeAdvConfirmOverlay: closeAdvConfirmOverlay,
     updateAdvancedModeUI: updateAdvancedModeUI,
+    redactTextForDisplay: redactTextForDisplay,
+    hasSensitiveSecrets: hasSensitiveSecrets,
+    openSecretConfirmOverlay: openSecretConfirmOverlay,
+    closeSecretConfirmOverlay: closeSecretConfirmOverlay,
     renderApprovalCard: renderApprovalCard,
     submitApproval: submitApproval,
     isAllowedImageMime: isAllowedImageMime,
