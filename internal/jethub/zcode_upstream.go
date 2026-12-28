@@ -634,9 +634,14 @@ func (m *Manager) ReportZcodeActivation(ctx context.Context, cred *ZcodeCredenti
 // merging the billing preview with the marketing deliveries (the 1024-style
 // campaigns live ONLY in marketing/touch — preview reports an empty array for
 // them, indistinguishable from "no campaign today").
+// R14 (ref 3e9c7bb / 3d3c22c): preview 失败时仍尝试 marketing，有营销计划则回退返回。
 func (m *Manager) FetchZcodeClaimablePlans(ctx context.Context, cred *ZcodeCredential) ([]zcodeClaimablePlan, error) {
 	preview, err := m.fetchZcodePreviewPlans(ctx, cred)
 	if err != nil {
+		marketing := m.FetchZcodeMarketingPlans(ctx, cred)
+		if len(marketing) > 0 {
+			return zcodeMergeClaimablePlans(nil, marketing), nil
+		}
 		return nil, err
 	}
 	// 营销是补充来源：失败一律降级为空（绝不影响 preview 主路径）。
@@ -644,6 +649,7 @@ func (m *Manager) FetchZcodeClaimablePlans(ctx context.Context, cred *ZcodeCrede
 }
 
 // fetchZcodePreviewPlans is the billing/preview source (the original path).
+// R14 (ref 3d3c22c / 4ed17e3): 补齐 Authorization Bearer 鉴权头，并对非 0 业务码报错。
 func (m *Manager) fetchZcodePreviewPlans(ctx context.Context, cred *ZcodeCredential) ([]zcodeClaimablePlan, error) {
 	endpoint := zcodeBillingPreviewURL + "?app_version=" + url.QueryEscape(cred.zcodeAppVersion()) + "&platform=win32"
 	status, raw, err := m.zcodeGet(ctx, cred, endpoint, nil)
@@ -652,6 +658,30 @@ func (m *Manager) fetchZcodePreviewPlans(ctx context.Context, cred *ZcodeCredent
 	}
 	if status < 200 || status >= 300 {
 		return nil, fmt.Errorf("zcode: 查询可领活动失败（HTTP %d）：%.200s", status, string(raw))
+	}
+	var env struct {
+		Code    json.RawMessage `json:"code"`
+		Message string          `json:"message"`
+		Msg     string          `json:"msg"`
+		Data    *struct {
+			Plans json.RawMessage `json:"plans"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("zcode: 查询可领活动响应不是有效 JSON：%w", err)
+	}
+	if len(env.Code) > 0 {
+		cs := strings.Trim(strings.TrimSpace(string(env.Code)), `"`)
+		if cs != "" && cs != "0" && cs != "null" {
+			detail := firstNonEmpty(strings.TrimSpace(env.Message), strings.TrimSpace(env.Msg), cs)
+			return nil, fmt.Errorf("zcode: 查询可领活动失败（code=%s）：%.200s", cs, detail)
+		}
+	}
+	if env.Data != nil && len(env.Data.Plans) > 0 {
+		trimmed := strings.TrimSpace(string(env.Data.Plans))
+		if trimmed != "null" && !strings.HasPrefix(trimmed, "[") {
+			return nil, fmt.Errorf("zcode: 查询可领活动响应 data.plans 非数组")
+		}
 	}
 	return zcodeParseClaimablePlans(raw), nil
 }

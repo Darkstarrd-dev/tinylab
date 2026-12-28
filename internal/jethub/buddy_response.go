@@ -243,14 +243,35 @@ func (m *Manager) buddyInterceptResponse(resp *http.Response, upstreamModel stri
 		return nil, 0, fmt.Errorf("buddy: 账号受限（code=%d）：%s（请切换/添加其它账号或检查该账号状态）",
 			buddyAccountRestrictedCode, detail)
 	}
-	// 11133 + Invalid request parameters：会话历史工具调用配对损坏，给出可行动文案。
+	// 11133 + Invalid request parameters（R14, ref bce0444 / Gitee IL4INH）：
+	// 同一个 11133 至少有超窗、工具配对损坏、其它未知成因三种可能，不再无条件断言「历史坏了」：
+	// ① 若上游正文含 `prompt is too long: N tokens > M maximum`（排除 100k 图片预算）⇒ 明确报超窗；
+	// ② 否则给出不武断的诊断提示，避免误导用户无谓换号或重建会话。
 	if buddyIsCorruptToolHistory11133(resp.StatusCode, body) {
 		_ = resp.Body.Close()
-		return nil, 0, fmt.Errorf("buddy: 会话历史里的工具调用配对已损坏（code=%d Invalid request parameters，工具结果找不到对应的调用），本轮请求被上游拒绝；请新建会话后重试，改配置或换账号均无效",
+		if limit, ok := buddyExtractTooLongLimit(body); ok && limit != 100000 {
+			return nil, 0, fmt.Errorf("buddy: 本轮请求的 prompt + max_tokens 超过该模型上下文窗口（code=%d，上限 %d token）；请调小 max_tokens、换更大窗口模型或新建会话",
+				buddyInvalidParamsCode, limit)
+		}
+		return nil, 0, fmt.Errorf("buddy: 上游以 code=%d Invalid request parameters 拒绝本次请求（可能原因：prompt+max_tokens 超出上下文窗口、会话历史工具调用不成对，或其它参数校验失败）；请优先检查上下文预算与工具调用配对",
 			buddyInvalidParamsCode)
 	}
 	// 其它错误：把正文还回 resp.Body，让通用分类照常处理
 	// （6004 额度限流的换号 + 标记行为不得回退）。
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	return nil, 0, nil
+}
+
+var buddyTooLongLimitRe = regexp.MustCompile(`(?i)prompt\s+is\s+too\s+long:\s*[\d,]+\s+tokens\s*>\s*([\d,]+)\s+maximum`)
+
+func buddyExtractTooLongLimit(body string) (int, bool) {
+	m := buddyTooLongLimitRe.FindStringSubmatch(buddyUnescapeGatewayJSON(body))
+	if len(m) < 2 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.ReplaceAll(m[1], ",", ""))
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	return n, true
 }

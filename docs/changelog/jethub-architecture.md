@@ -1,3 +1,11 @@
+## 2026-12-28 — R14 上游同步（pin `badd46fa` → `48f929cd` / `0.3.0-rc.33`）：存量修复 + TRAE `create_agent_task` + 新增 QwenWork 双站与复活 Marvis（28 → 31 家）
+
+- **Wave 1 存量修复与 DisplayName 规范化**：MonkeyCode `deepseek-v4-flash` `max_tokens` 钳位 65536 与 5xx 超窗/`InvalidParameter` 拦截；DevEco `QuotaExhausted` 解析 UTC+8 重置时刻转 `BillingLockError`；Raccoon `200109`/异常调用限制前置优先于 401/403；MiniMax 用户身份判定放宽；Buddy `11133` 区分 `prompt is too long` 超窗（排除 `100000` 图片预算）；WorkBuddy `X-Conversation-ID` 仅限定 `hy4.1-flash`；ZCode `fetchZcodePreviewPlans` 校验非 0 业务码与 `data.plans` 数组结构并回退营销计划；ModelScope `has no provider supported` 15 分钟锁；DisplayName 与域名描述统一（`qwenwork.cn`/`qwenwork.ai`、`QwenWork (国际版)`、`MonkeyCode (国际版)`）。
+- **Wave 2 TRAE `create_agent_task` 升级**：新增 `trae_agent_task.go`（AES-256-GCM 异或掩码密钥封解包、3.4.38 请求头 + `X-Helios`/`X-Medusa`、3 轮 `session_id` 轮换、`403 access_rejected` 与 `[U001]` token 估算阈值判定、`DSH_TRAE_CHAT_TRANSPORT=legacy` 回退、SSE `event:error` 与无 event 错误帧显式报错阻止伪造 `stop`/`[DONE]`）。
+- **Wave 3 QwenWork 双站（`qwenwork`/`qwenworkintl`）**：新增 `qwenwork.go`、`qwenwork_maas.go` 与 `internal/api/jethub/qwenwork.go`（PKCE 授权、PAT 兑换、T1→T2 MaaS 动态路由、动态目录与三档钱包余额）。
+- **Wave 4 复活 Marvis（`marvis`）**：新增纯 Go `marvis_uskey.go`、`marvis_qimei.go`（含 protobuf field 1..4 唯一性与 `uint64` 边界校验）、`marvis.go`（推理/业务双套请求头严格隔离、`4130001`/`4100402`/404 `model_unavailable` 与 `4100404` uskey/QIMEI 门禁文案）与 `internal/api/jethub/marvis.go`（`expiresAt` 透传、balance `accountId` 归属校验）。
+- **测试**：`internal/jethub/r14_sync_test.go` 补充 `traeAgentTaskSSEReader` `event:error` 帧、`[U001]` 阈值、`zcode` 非 0 业务码回退、`marvis` `4130001`/`4100404` 等覆盖。
+
 ## 2026-12-21 — coversToday 裁决续作：视图层 nil→true 归一（存储层如实）
 
 - TinyLab管理员 裁决（设计 §2.2 示例画 coversToday:true；契约 nil=yes 使归一语义准确；与 unit ""→"credit" 视图归一同一模式；面向 AI 消费显式 true/false 比「字段缺失+约定」更不易误读）：harness `lastClaim` 视图把 `coversToday` nil→true 显式化（`effectiveCoversToday`）。**jethub 存储层保持如实**——nil 原样落盘、`ClaimSnapshot` 存储语义与各家 core claim 函数不动；显式 false（qoder 跨天轮次）保留。旧格式快照（无 coversToday 键，如 20102 minimax-7327fc1b）读取 nil→视图显式 true。

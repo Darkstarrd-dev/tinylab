@@ -245,17 +245,20 @@ func parseMinimaxUserIdentity(payload map[string]any) *minimaxUserIdentity {
 	if userInfo == nil {
 		return nil
 	}
-	// ③ 判据核心：name 非空。
+	// ③ 判据拆成两条（R14, ref 69a9745 / issue #275）：
+	//    - name 非空 ⇒ 展示名可用；
+	//    - realUserID 非空且非哨兵 "0" ⇒ 身份可采信（合法账号上游偶发返回空昵称）。
+	//    国际站缺 biz_id=3 的坏数据为 name="" 且 realUserID="0" ⇒ 仍被拒绝。
 	name := strings.TrimSpace(jsonStringField(userInfo, "name"))
-	if name == "" {
+	userID := strings.TrimSpace(jsonStringField(userInfo, "userID"))
+	realUserID := strings.TrimSpace(jsonStringField(userInfo, "realUserID"))
+	trustedRealUserID := realUserID != "" && realUserID != "0"
+	if name == "" && !trustedRealUserID {
 		return nil
 	}
-	id := &minimaxUserIdentity{Name: name}
-	if v := strings.TrimSpace(jsonStringField(userInfo, "userID")); v != "" {
-		id.UserID = v
-	}
-	if v := strings.TrimSpace(jsonStringField(userInfo, "realUserID")); v != "" {
-		id.RealUserID = v
+	id := &minimaxUserIdentity{Name: name, UserID: userID}
+	if trustedRealUserID {
+		id.RealUserID = realUserID
 	}
 	return id
 }

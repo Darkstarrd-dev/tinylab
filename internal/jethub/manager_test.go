@@ -100,14 +100,14 @@ func activateProvider(b *Bridge, provider string) {
 
 func TestProvidersMetadata(t *testing.T) {
 	metas := Providers()
-	if len(metas) != 28 {
-		t.Fatalf("expected 28 providers, got %d", len(metas))
+	if len(metas) != 31 {
+		t.Fatalf("expected 31 providers, got %d", len(metas))
 	}
 	for _, p := range []string{
 		"codearts", "minimax", "minimaxintl", "opencode", "zcode", "officeace", "accio",
 		"modelscope", "autoclaw", "autoclawintl", "codely",
 		"qiniu", "baizhi", "monkeycode", "monkeycodeintl", "magicrew", "magicrewintl",
-		"deveco", "qurwork",
+		"deveco", "qurwork", "qwenwork", "qwenworkintl", "marvis",
 	} {
 		if !ProviderExists(p) {
 			t.Fatalf("%s should be known provider", p)

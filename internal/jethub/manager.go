@@ -41,8 +41,8 @@ var defaultProviders = []ProviderMeta{
 	{ID: "buddy", DisplayName: "CodeBuddy", Description: "腾讯 CodeBuddy（中国版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	{ID: "workbuddy", DisplayName: "WorkBuddy", Description: "腾讯 WorkBuddy（国际版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	{ID: "lobsterai", DisplayName: "LobsterAI", Description: "有道 LobsterAI", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
-	{ID: "qoder", DisplayName: "Qoder", Description: "阿里系 Qoder（国际版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
-	{ID: "qodercn", DisplayName: "Qoder 中国版", Description: "阿里系 Qoder（中国版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
+	{ID: "qoder", DisplayName: "Qoder (国际版)", Description: "阿里系 Qoder（国际版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
+	{ID: "qodercn", DisplayName: "Qoder", Description: "阿里系 Qoder（中国版）", HasCredits: true, HasBalance: true, LoginModes: []string{"url"}},
 	// ⚠️ HasBalance 必须与「余额实现 + `/balance` 路由」同步 —— 它是前端
 	// 渲染额度行与「刷新积分」按钮的**唯一**门控（`provider.hasBalance`）。
 	// 漏登记不会报错，只会让该渠道**永远不显示额度数字**（用户可见损失，
@@ -96,10 +96,15 @@ var defaultProviders = []ProviderMeta{
 	{ID: "baizhi", DisplayName: "百智云", Description: "百智云大模型商店（Anthropic 协议；浏览器捕获或 API Key）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
 	// R12: MonkeyCode（国内/国际站）— Anthropic Messages + HMAC-SHA256 Prompt 签名；Cookie 查钱包与每日 Cap PoW 签到。
 	{ID: "monkeycode", DisplayName: "MonkeyCode", Description: "MonkeyCode 中国版（Anthropic 协议 + Prompt 签名）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
-	{ID: "monkeycodeintl", DisplayName: "MonkeyCode 国际版", Description: "MonkeyCode 国际版（Anthropic 协议 + Prompt 签名）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	{ID: "monkeycodeintl", DisplayName: "MonkeyCode (国际版)", Description: "MonkeyCode 国际版（Anthropic 协议 + Prompt 签名）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
 	// R12: Magicrew（超级麦吉 / MagiCrew 国际版）— OpenAI 兼容 + 2h 网关密钥串行续期 + 多包到期余额 + 每日登录积分。
 	{ID: "magicrew", DisplayName: "超级麦吉", Description: "超级麦吉中国版（letsmagic.cn；每日 +200 积分 + 新人任务）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
-	{ID: "magicrewintl", DisplayName: "MagiCrew", Description: "MagiCrew 国际版（magicrew.ai；每日 +50 积分）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	{ID: "magicrewintl", DisplayName: "MagiCrew (国际版)", Description: "MagiCrew 国际版（magicrew.ai；每日 +50 积分）", HasCredits: true, HasBalance: true, LoginModes: []string{"browser", "apikey"}},
+	// R14: QwenWork（千问办公双站：中国站 / 国际站）— PKCE 浏览器登录 + T1→T2 会话桥 + 钱包余额（无每日签到）。
+	{ID: "qwenwork", DisplayName: "千问办公", Description: "千问办公中国站（qwenwork.cn；PKCE 登录 + OpenAI/Anthropic 双协议）", HasCredits: false, HasBalance: true, LoginModes: []string{"url"}},
+	{ID: "qwenworkintl", DisplayName: "QwenWork (国际版)", Description: "千问办公国际站（qwenwork.ai；PKCE 登录 + OpenAI/Anthropic 双协议）", HasCredits: false, HasBalance: true, LoginModes: []string{"url"}},
+	// R14: 腾讯 Marvis（应用宝 AI 助手）— 纯 Go qimei36 + uskey 现签 + 11 模型静态目录 + 令牌钱包余额（无每日签到）。
+	{ID: "marvis", DisplayName: "腾讯 Marvis", Description: "腾讯应用宝 AI 助手（纯 Go uskey/qimei36 现签 + 令牌钱包）", HasCredits: false, HasBalance: true, LoginModes: []string{"url"}},
 }
 
 // Providers returns the static provider metadata list (a copy).

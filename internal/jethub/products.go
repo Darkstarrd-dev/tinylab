@@ -352,6 +352,29 @@ func RegisterDefaultProducts(b *Bridge) {
 		Models:    qurworkModelTable(qurworkFallbackModels),
 		ModelsFor: QurworkModelsFor,
 	})
+	// R14: qwenwork + qwenworkintl（千问办公双站；T1→T2 MaaS 动态会话路由，InferURL 为兜底声明）。
+	for _, provider := range []string{"qwenwork", "qwenworkintl"} {
+		p := provider
+		qp := qwenworkProductFor(p)
+		b.RegisterProduct(Product{
+			Provider:    p,
+			DisplayName: qp.DisplayName + " (Free Hub)",
+			BaseURL:     qp.GatewayBaseURL,
+			InferURL:    qp.GatewayBaseURL + "/v1/chat/completions",
+			Models: qwenworkFallbackModelTable(p),
+			ModelsFor: func(m *Manager) ModelTable {
+				return QwenworkModelsFor(context.Background(), m, p)
+			},
+		})
+	}
+	// R14: marvis（腾讯 Marvis；纯 Go qimei36 + uskey 现签 + 11 模型静态目录）。
+	b.RegisterProduct(Product{
+		Provider:    "marvis",
+		DisplayName: "腾讯 Marvis (Free Hub)",
+		BaseURL:     marvisBaseURL,
+		InferURL:    marvisBaseURL + marvisChatPath,
+		Models:      marvisFallbackModels(),
+	})
 }
 
 // RegisterProviderAugmenters wires the provider-specific augment hooks into
@@ -382,6 +405,7 @@ func (m *Manager) RegisterProviderAugmenters() {
 	m.SetAugmenter("codely", m.codelyAugment)
 	m.SetAugmenter("deveco", m.devecoAugment)
 	m.SetAugmenter("qurwork", m.qurworkAugment)
+	m.SetAugmenter("marvis", m.marvisAugment)
 }
 
 // MigrateEnableState 运行 B+D 启用态的**一次性**迁移（feat/freehub-adjust，

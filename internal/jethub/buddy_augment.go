@@ -62,6 +62,11 @@ func (m *Manager) buddyAugment(p *BuddyProduct) RequestAugmenterFunc {
 		r.Header.Set("X-IDE-Type", p.AttributionName)
 		r.Header.Set("X-IDE-Version", p.ClientVersion)
 		r.Header.Set(buddyHeaderProduct, p.AttributionName)
+		// R14 (78d50b7, GitHub #234): 仅对 workbuddy 的 hy4.1-flash 注入稳定 X-Conversation-ID
+		// （缓存命中率 4.0% → 95.5%）；绝不可扩大到 hy4flash / hy4flash-free（触发 403 code 11140）。
+		if p.ID == "workbuddy" && upstreamModel == "hy4.1-flash" && r.Header.Get("X-Conversation-ID") == "" {
+			r.Header.Set("X-Conversation-ID", buddyPromptCacheKey(keyID))
+		}
 		r.Header.Set("User-Agent", resolveBuddyUserAgent(p, upstreamModel))
 		return body, nil
 	}

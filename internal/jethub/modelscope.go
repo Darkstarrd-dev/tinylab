@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
 
 // ModelScope (魔搭) 阿里达摩院产品配置、凭据与模型表。
@@ -228,6 +229,30 @@ func (m *Manager) modelscopeAugment(r *http.Request, body []byte, providerID, ke
 		}
 	}
 	return body, nil
+}
+
+const modelscopeNoProviderBackoff = 15 * time.Minute
+
+// modelscopeInterceptResponse 处理上游「无可用服务商」(has no provider supported)：
+// 400/502/503 时对该模型施加 15 分钟冷却，避免把临时无供给误当永久下线或反复撞墙（R14）。
+func (m *Manager) modelscopeInterceptResponse(resp *http.Response, upstreamModel string) (io.Reader, int64, error) {
+	if resp == nil {
+		return nil, 0, nil
+	}
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		rawStr := string(raw)
+		lower := strings.ToLower(rawStr)
+		if strings.Contains(lower, "has no provider supported") {
+			_ = resp.Body.Close()
+			return nil, 0, &upstreamerr.BillingLockError{
+				Until:  time.UnixMilli(nowMillis()).Add(modelscopeNoProviderBackoff),
+				Reason: fmt.Sprintf("modelscope: 模型 %s 当前站点暂无可用服务商（has no provider supported，已冷却 15 分钟）", upstreamModel),
+			}
+		}
+		resp.Body = io.NopCloser(strings.NewReader(rawStr))
+	}
+	return nil, 0, nil
 }
 
 // ModelscopeBalance 查询魔搭魔粒余额（按账号 region 分派 .cn / .ai 站点）。

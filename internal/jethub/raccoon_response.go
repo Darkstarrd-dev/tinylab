@@ -70,19 +70,48 @@ func raccoonExtractFrameError(payload string) (code string, msg string, isErr bo
 	return "", "", false
 }
 
+// isRaccoonAccountPolicyBlock 判断是否为商汤账号级「异常调用行为 / 临时限制使用」
+// 封禁（R14, ref be1ac74，结构化码 200109 或两段强措辞共现，排除否定句）。
+// 与 buddy 11140 同型：绝不写逐模型冷却。
+func isRaccoonAccountPolicyBlock(body string) bool {
+	if body == "" {
+		return false
+	}
+	if strings.Contains(body, "[200109]") ||
+		strings.Contains(body, `"code":200109`) ||
+		strings.Contains(body, `"code": 200109`) ||
+		strings.Contains(body, `"code":"200109"`) ||
+		strings.Contains(body, `"code": "200109"`) {
+		return true
+	}
+	for _, neg := range []string{"未检测到异常调用行为", "没有检测到异常调用行为", "没有异常调用行为", "不存在异常调用行为", "未被限制", "未被临时限制"} {
+		if strings.Contains(body, neg) {
+			return false
+		}
+	}
+	return strings.Contains(body, "检测到异常调用行为") &&
+		(strings.Contains(body, "已被临时限制使用") || strings.Contains(body, "已被限制使用") || strings.Contains(body, "已临时限制使用"))
+}
+
 // raccoonInterceptResponse 拦截 Raccoon HTTP 200 SSE 流内错误帧、非流式业务错误与额度耗尽错误；
 // 正常响应完整还原已 peek 字节透传。
 func (m *Manager) raccoonInterceptResponse(resp *http.Response, upstreamModel string, isStream bool) (io.Reader, int64, error) {
 	if resp == nil || resp.Body == nil {
 		return nil, 0, nil
 	}
-	// ① 非 2xx 分支：401/403 优先按认证放行（不写冷却）；402 或额度文案返回 BillingLockError。
+	// ① 非 2xx 分支：优先识别 200109 账号级异常封禁（绝不写逐模型冷却）；
+	//    401/403 优先按认证放行（不写冷却）；402 或额度文案返回 BillingLockError。
 	if resp.StatusCode >= 400 {
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, 0, nil
-		}
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		text := string(raw)
+		if isRaccoonAccountPolicyBlock(text) {
+			_ = resp.Body.Close()
+			return nil, 0, fmt.Errorf("raccoon: 账号触发异常调用限制（200109，请切换账号或等待官方解除）：%.200s", strings.TrimSpace(text))
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
+			return nil, 0, nil
+		}
 		if resp.StatusCode == http.StatusPaymentRequired || loomyLooksLikeQuotaError(text) {
 			_ = resp.Body.Close()
 			return nil, 0, &upstreamerr.BillingLockError{
@@ -128,6 +157,9 @@ func (m *Manager) raccoonInterceptResponse(resp *http.Response, upstreamModel st
 // raccoonClassifyInStreamError 将 200 流内/信封错误归类为 BillingLockError 或普通错误。
 func raccoonClassifyInStreamError(code, msg, raw, upstreamModel string) error {
 	combined := code + " " + msg + " " + raw
+	if code == "200109" || isRaccoonAccountPolicyBlock(combined) {
+		return fmt.Errorf("raccoon: 账号触发异常调用限制（code=200109）：%s", firstNonEmpty(msg, "account temporarily restricted"))
+	}
 	if code == "200003" || code == "200901" {
 		return fmt.Errorf("raccoon: 认证/会话错误（code=%s）: %s", code, firstNonEmpty(msg, "authorization error"))
 	}

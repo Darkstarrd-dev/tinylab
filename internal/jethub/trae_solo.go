@@ -409,6 +409,11 @@ func traeClassifyStreamError(resp *http.Response, code float64, msg, upstreamMod
 		detail := fmt.Sprintf("%s —— 请求参数或工具 Schema 不符合上游要求", base)
 		traeRewriteAsClientError(resp, detail, "invalid_request_error", intCode)
 		return nil, 0, nil
+	case 4000105:
+		// R14 (GitHub #298): 同一 session_id 第 4 轮起无状态轮次耗尽，属确定性错误，不可重试 5 次。
+		detail := fmt.Sprintf("%s —— 会话轮次已达上限，请重试以自动分配新 session_id", base)
+		traeRewriteAsClientError(resp, detail, "invalid_request_error", intCode)
+		return nil, 0, nil
 	case 4006, 1005, 4008:
 		_ = resp.Body.Close()
 		return nil, 0, &upstreamerr.BillingLockError{
@@ -504,7 +509,7 @@ func traePeekFirstMeaningfulEvent(src io.Reader) (peeked []byte, first *traeSSEE
 			return nil
 		}
 		switch ev.Event {
-		case "error", "output", "token_usage", "done":
+		case "error", "output", "thought", "message", "tool_call", "token_usage", "done", "turn_completion", "chat_done":
 			return ev
 		}
 		return nil
@@ -561,6 +566,27 @@ func (m *Manager) traeInterceptResponse(resp *http.Response, upstreamModel strin
 			return nil, 0, nil
 		}
 		rawBody := string(raw)
+		// R14 (GitHub #292 / #303 / #329): HTTP 403 JSON access_rejected 端点准入拒绝优先拦截：
+		// 快速失败、不刷新 token、不换号、不写冷却；改写为 422（或 [U001] 上下文超限 413）直接返回客户端。
+		if isTraeEndpointRejection(resp.StatusCode, rawBody) {
+			_ = resp.Body.Close()
+			if strings.Contains(rawBody, "[U001]") {
+				est := 0
+				if resp.Request != nil {
+					est = traeMessageTokensFromCtx(resp.Request.Context())
+				}
+				if est >= traeU001ContextThreshold {
+					detail := fmt.Sprintf("trae: 请求输入可能超过端点上下文窗口（估算 %d token，HTTP 403 %s），请压缩对话或开启新会话", est, strings.TrimSpace(rawBody))
+					traeRewriteAsClientError(resp, detail, "context_length_exceeded", 413)
+					resp.StatusCode = http.StatusRequestEntityTooLarge
+					return nil, 0, nil
+				}
+			}
+			detail := fmt.Sprintf("trae: 上游端点准入拒绝（模型 %s，HTTP 403 %s），与凭据无关，请更换账号或稍后重试", firstNonEmpty(upstreamModel, "unknown"), strings.TrimSpace(rawBody))
+			traeRewriteAsClientError(resp, detail, "trae_access_rejected", 403)
+			resp.StatusCode = http.StatusUnprocessableEntity
+			return nil, 0, nil
+		}
 		// 结构化 1005（套餐拒绝）优先于文案表：{"code":1005} 不带 plan 关键词
 		// 也算（ref 0e27657）；两者都命中时行为一致（同一 BillingLockError）。
 		if traeIsPlanLimitBody(rawBody) || traeIsHTTPQuotaError(rawBody) {
@@ -643,6 +669,9 @@ func (m *Manager) traeInterceptResponse(resp *http.Response, upstreamModel strin
 	resp.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
 	resp.Header.Del("Content-Length")
 	resp.ContentLength = -1
+	if traeIsAgentTaskEnabled() {
+		return newTraeAgentTaskSSEReader(src, model), 0, nil
+	}
 	return newTraeOpenAISSEReader(src, model), 0, nil
 }
 

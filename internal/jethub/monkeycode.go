@@ -78,7 +78,7 @@ var monkeycodeProducts = map[string]*monkeycodeProduct{
 	},
 	"monkeycodeintl": {
 		ID:              "monkeycodeintl",
-		DisplayName:     "MonkeyCode 国际版",
+		DisplayName:     "MonkeyCode (国际版)",
 		GatewayBaseURL:  "https://proxy.monkeycode-ai.net/v1",
 		PlatformBaseURL: "https://monkeycode-ai.net",
 		SessionHost:     "monkeycode-ai.net",
@@ -258,6 +258,15 @@ func (m *Manager) monkeycodeAugment(r *http.Request, body []byte, _, keyID, upst
 	// 签名必须基于最终序列化后的 body 计算。
 	var parsed map[string]any
 	_ = json.Unmarshal(out, &parsed)
+	bodyChanged := false
+	// R14 (issue #116): monkeycode-basic/deepseek-v4-flash 硬上限 max_tokens=65536，
+	// 超过会回 502 InvalidParameter: Range of max_tokens should be [1, 65536]。
+	if parsed != nil && upstreamModel == "monkeycode-basic/deepseek-v4-flash" {
+		if mt, ok := parsed["max_tokens"].(float64); ok && mt > 65536 {
+			parsed["max_tokens"] = 65536
+			bodyChanged = true
+		}
+	}
 	prompt := monkeycodeSigningPrompt(parsed)
 	if parsed != nil && strings.TrimSpace(prompt) == "" {
 		// 完全没有 system（含纯空白）⇒ 注入默认值（ref 253bc8a / bf4eb33）：
@@ -265,11 +274,14 @@ func (m *Manager) monkeycodeAugment(r *http.Request, body []byte, _, keyID, upst
 		// `403 invalid ohmyagent request`。注入后重新序列化，签名基于
 		// DEFAULT 计算（≠ 签空白原文）。
 		parsed["system"] = monkeycodeDefaultSystemPrompt
+		bodyChanged = true
+		prompt = monkeycodeDefaultSystemPrompt
+	}
+	if bodyChanged {
 		out, err = json.Marshal(parsed)
 		if err != nil {
 			return nil, err
 		}
-		prompt = monkeycodeDefaultSystemPrompt
 	}
 
 	r.Header.Del("Authorization")
@@ -296,14 +308,27 @@ func (m *Manager) monkeycodeInterceptResponse(clientReq *http.Request, resp *htt
 	}
 	if resp.StatusCode >= 500 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		lower := strings.ToLower(string(raw))
+		rawStr := string(raw)
+		lower := strings.ToLower(rawStr)
 		if strings.Contains(lower, "积分已耗尽") || strings.Contains(lower, "额度已耗尽") || strings.Contains(lower, "insufficient") || strings.Contains(lower, "quota") {
 			return nil, 0, &upstreamerr.BillingLockError{
 				Until:  time.UnixMilli(NextUtc8DayStartMs(nowMillis())),
-				Reason: fmt.Sprintf("monkeycode: 额度已耗尽（HTTP %d）：%.160s", resp.StatusCode, strings.TrimSpace(string(raw))),
+				Reason: fmt.Sprintf("monkeycode: 额度已耗尽（HTTP %d）：%.160s", resp.StatusCode, strings.TrimSpace(rawStr)),
 			}
 		}
-		resp.Body = io.NopCloser(strings.NewReader(string(raw)))
+		// R14 (PR #328, 46d23ab): 5xx 包裹的上下文超限，直接报明确错误而非换号重试。
+		if strings.Contains(lower, "maximum context length") || strings.Contains(lower, "context length is") || strings.Contains(lower, "too many tokens") {
+			_ = resp.Body.Close()
+			return nil, 0, fmt.Errorf("monkeycode: 上下文长度超出模型上限（HTTP %d）：%.200s", resp.StatusCode, strings.TrimSpace(rawStr))
+		}
+		// R14 (PR #328, 44a23b5/46d23ab): 网关把上游 400 InvalidParameter 包成 502，
+		// 仅与参数特征词共现时归参数错（防普通 5xx stackTrace 误伤）。
+		if strings.Contains(lower, "invalidparameter") &&
+			(strings.Contains(lower, "max_tokens") || strings.Contains(lower, "range of") || strings.Contains(lower, "should be") || strings.Contains(lower, "参数")) {
+			_ = resp.Body.Close()
+			return nil, 0, fmt.Errorf("monkeycode: 上游参数校验失败（HTTP %d，请检查 max_tokens 等参数）：%.200s", resp.StatusCode, strings.TrimSpace(rawStr))
+		}
+		resp.Body = io.NopCloser(strings.NewReader(rawStr))
 		return nil, 0, nil
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -316,7 +341,7 @@ func (m *Manager) monkeycodeInterceptResponse(clientReq *http.Request, resp *htt
 func monkeycodeFallbackModels() ModelTable {
 	return ModelTable{
 		{ID: "monkeycode-basic/deepseek-flash", Alias: "DeepSeek Flash（basic 额度）", QuotaType: "limited", Note: "ctx 1048576; max 128000"},
-		{ID: "monkeycode-basic/deepseek-v4-flash", Alias: "DeepSeek V4 Flash（basic 额度）", QuotaType: "limited", Note: "ctx 1048576; max 128000"},
+		{ID: "monkeycode-basic/deepseek-v4-flash", Alias: "DeepSeek V4 Flash（basic 额度）", QuotaType: "limited", Note: "ctx 1048576; max 65536"},
 		{ID: "monkeycode-pro/deepseek-flash", Alias: "DeepSeek Flash（pro 额度）", QuotaType: "limited", Note: "ctx 1048576; max 128000"},
 		{ID: "monkeycode-pro/deepseek-v4-pro", Alias: "DeepSeek V4 Pro（pro 额度）", QuotaType: "limited", Note: "ctx 1048576; max 128000"},
 		{ID: "monkeycode-ultra/deepseek-v4-pro", Alias: "DeepSeek V4 Pro（ultra 额度）", QuotaType: "limited", Note: "ctx 1048576; max 128000"},

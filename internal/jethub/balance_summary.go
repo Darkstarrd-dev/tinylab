@@ -224,6 +224,10 @@ func (m *Manager) balanceForAccount(ctx context.Context, provider, accountID str
 		return m.DevecoBalance(ctx, accountID)
 	case "qurwork":
 		return m.QurworkBalance(ctx, accountID)
+	case "qwenwork", "qwenworkintl":
+		return m.QwenworkBalance(ctx, accountID)
+	case "marvis":
+		return m.MarvisBalance(ctx, accountID)
 	default:
 		return nil, errAccountNotFound(provider)
 	}

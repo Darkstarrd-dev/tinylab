@@ -49,6 +49,11 @@ var expectedInferenceEndpoints = map[string]string{
 	"deveco": devecoAPIBase + devecoChatPath, // ref deveco.ts:222
 	// R13: qurwork 的标准 OpenAI 网关（apiBase 自带 /v1 段）。
 	"qurwork": qurworkAPIBase + "/chat/completions", // ref qurwork.ts qurworkChatUrl
+	// R14: qwenwork / qwenworkintl（真实出站 URL 由 MaaS T2 会话动态下发，这里锁兜底声明）。
+	"qwenwork":     qwenworkProducts["qwenwork"].GatewayBaseURL + "/v1/chat/completions",
+	"qwenworkintl": qwenworkProducts["qwenworkintl"].GatewayBaseURL + "/v1/chat/completions",
+	// R14: marvis 推理端点（ref marvis-product.ts）。
+	"marvis": marvisBaseURL + marvisChatPath,
 }
 
 // newInferenceURLManager wires the real product table onto a throwaway bridge.
@@ -79,11 +84,9 @@ func TestInferenceEndpoints(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: InferURL = %q, want %q", provider, got, want)
 		}
-		// Customize 必须把**完整端点**交给代理（而非靠 urlutil 推导）。
-		// ⚠️ accio 例外：它的 Customize 走 accioCustomize（需要凭据 + 产出带
-		// sg_k 查询串的 per-request URL）——由 accio_test.go 的专用测试覆盖，
-		// 这里只锁声明值。
-		if provider == "accio" {
+		// ⚠️ accio / trae / qwenwork* 例外：accio 产出带 sg_k 查询串的 per-request URL，
+		// trae 走 create_agent_task 加密通道，qwenwork* 走 T1→T2 动态 MaaS 会话——由各自专用测试覆盖。
+		if provider == "accio" || provider == "trae" || provider == "qwenwork" || provider == "qwenworkintl" {
 			continue
 		}
 		outURL, _, err := m.Customize(req, []byte(`{"model":"x","messages":[]}`), ProviderID(provider), "acct", "x")

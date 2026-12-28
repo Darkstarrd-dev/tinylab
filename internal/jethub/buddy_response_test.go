@@ -188,8 +188,32 @@ func TestBuddyInterceptorCorruptToolHistory11133(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected actionable error for 11133 Invalid request parameters")
 	}
-	if !strings.Contains(err.Error(), "11133") || !strings.Contains(err.Error(), "工具调用") || !strings.Contains(err.Error(), "新建会话") {
-		t.Fatalf("11133 error must explain tool-call mismatch and advise new session, got %q", err.Error())
+	if !strings.Contains(err.Error(), "11133") || !strings.Contains(err.Error(), "工具调用") || !strings.Contains(err.Error(), "prompt+max_tokens") {
+		t.Fatalf("11133 error must give non-assertive diagnostic mentioning context window and tool-call mismatch, got %q", err.Error())
+	}
+
+	// R14: 明确包含 `prompt is too long: N tokens > M maximum` 时直接报超窗（排除 100000 图片预算）。
+	tooLongBody := `{"code":11133,"msg":"Invalid request parameters: prompt is too long: 210000 tokens > 200000 maximum"}`
+	respTooLong := &http.Response{
+		StatusCode: 400,
+		Body:       io.NopCloser(strings.NewReader(tooLongBody)),
+		Header:     http.Header{},
+	}
+	_, _, errTooLong := m.buddyInterceptResponse(respTooLong, "deepseek-v4.1-flash")
+	if errTooLong == nil || !strings.Contains(errTooLong.Error(), "200000") || !strings.Contains(errTooLong.Error(), "新建会话") {
+		t.Fatalf("expected over-window error with 200000 limit, got %v", errTooLong)
+	}
+
+	// 反例：100000 属于图片单图预算，不得按上下文超窗报错。
+	imgBudgetBody := `{"code":11133,"msg":"Invalid request parameters: prompt is too long: 120000 tokens > 100000 maximum"}`
+	respImg := &http.Response{
+		StatusCode: 400,
+		Body:       io.NopCloser(strings.NewReader(imgBudgetBody)),
+		Header:     http.Header{},
+	}
+	_, _, errImg := m.buddyInterceptResponse(respImg, "deepseek-v4.1-flash")
+	if errImg == nil || strings.Contains(errImg.Error(), "上限 100000") {
+		t.Fatalf("100000 image budget must fall back to non-assertive 11133 diagnostic, got %v", errImg)
 	}
 
 	// 反例：其它 11133 子原因（如 model_param_invalid）不得被当成历史损坏。

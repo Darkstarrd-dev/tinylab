@@ -113,6 +113,15 @@ func (m *Manager) Customize(r *http.Request, body []byte, providerID, keyID, ups
 	if provider == "modelscope" {
 		return m.modelscopeCustomize(r, body, provider, keyID, upstreamModel)
 	}
+	// R14: trae 默认走 create_agent_task（AES-256-GCM 加密体 + X-Helios/X-Medusa），
+	// 可通过 DSH_TRAE_CHAT_TRANSPORT=legacy 回退旧 llm_utils_chat。
+	if provider == "trae" {
+		return m.traeCustomize(r, body, provider, keyID, upstreamModel)
+	}
+	// R14: qwenwork / qwenworkintl 经 T1→T2 会话桥获取动态 MaaS base_url 并分派 OpenAI / Anthropic 协议。
+	if provider == "qwenwork" || provider == "qwenworkintl" {
+		return m.qwenworkCustomize(r, body, provider, keyID, upstreamModel)
+	}
 	// 显式声明的完整推理端点（见 Product.InferURL 的注释：整族 404/405 缺陷）。
 	if full, declared := m.inferURLFor(provider); declared {
 		// ⚠️ 让**签名类** augmenter 看到上游 URL：代理交给 augmenter 的是客户端
@@ -279,6 +288,12 @@ func (m *Manager) InterceptResponse(clientReq *http.Request, resp *http.Response
 		// qurwork：标准 OpenAI 网关，错误全用 HTTP 状态码表达——只有 402
 		// （积分预算耗尽）需要拦截锁到 UTC+8 次日零点，其余透传代理原生分类。
 		return m.qurworkInterceptResponse(resp, upstreamModel)
+	case "modelscope":
+		return m.modelscopeInterceptResponse(resp, upstreamModel)
+	case "qwenwork", "qwenworkintl":
+		return m.qwenworkInterceptResponse(clientReq, resp, provider, keyID, upstreamModel, isStream)
+	case "marvis":
+		return m.marvisInterceptResponse(resp, upstreamModel)
 	}
 	if provider == "opencode" {
 		// opencode：额度错误带 401/403 也必须按**响应体语义**分类（状态码会

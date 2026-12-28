@@ -115,6 +115,9 @@ func (h *Handler) Register(r chi.Router) {
 		// R12: monkeycode/monkeycodeintl + magicrew/magicrewintl (CDP browser / manual + balance + checkin).
 		h.RegisterMonkeycode(r)
 		h.RegisterMagicrew(r)
+		// R14: qwenwork / qwenworkintl (PKCE browser login / refresh / balance) + marvis (CDP / manual / refresh / balance).
+		h.RegisterQwenwork(r)
+		h.RegisterMarvis(r)
 		// P4.9: backup export/import (original-format payload; the browser
 		// adds/removes the PBKDF2+AES-GCM encrypted shell).
 		r.Get("/backup/export", h.backupExport)

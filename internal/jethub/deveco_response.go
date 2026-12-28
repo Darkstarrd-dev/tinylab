@@ -29,8 +29,46 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/tinylab/tinylab/internal/upstreamerr"
 )
+
+var devecoQuotaResetRe = regexp.MustCompile(`(?i)reset\s+at\s+(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?`)
+
+// devecoQuotaResetAtMs 从 QuotaExhausted 文案解析 UTC+8 重置时刻（ref d2235d1 / #295）；
+// 缺失、非法日期或已过去时兜底到下一个 UTC+8 当日 24:00。
+func devecoQuotaResetAtMs(msg string, nowMs int64) int64 {
+	fallback := NextUtc8DayStartMs(nowMs)
+	m := devecoQuotaResetRe.FindStringSubmatch(msg)
+	if len(m) < 6 {
+		return fallback
+	}
+	year, _ := strconv.Atoi(m[1])
+	month, _ := strconv.Atoi(m[2])
+	day, _ := strconv.Atoi(m[3])
+	hour, _ := strconv.Atoi(m[4])
+	minute, _ := strconv.Atoi(m[5])
+	sec := 0
+	if len(m) >= 7 && m[6] != "" {
+		sec, _ = strconv.Atoi(m[6])
+	}
+	loc := time.FixedZone("UTC+8", 8*3600)
+	t := time.Date(year, time.Month(month), day, hour, minute, sec, 0, loc)
+	// 防止越界日期滚动（如 2026-02-30 → 2026-03-02）。
+	if t.Year() != year || int(t.Month()) != month || t.Day() != day ||
+		t.Hour() != hour || t.Minute() != minute || t.Second() != sec {
+		return fallback
+	}
+	utcMs := t.UnixMilli()
+	if utcMs <= nowMs {
+		return fallback
+	}
+	return utcMs
+}
 
 // devecoInterceptResponse 实现 proxy.ResponseInterceptor 的 DevEco 分支。
 func (m *Manager) devecoInterceptResponse(resp *http.Response, upstreamModel string, isStream bool) (io.Reader, int64, error) {
@@ -94,14 +132,22 @@ func devecoClassifyPayload(payload map[string]any, httpStatus int) *DevecoUpstre
 // 提示）。⚠️ 原文经 devecoDescribeBody 合并 originalMessage，用户看到的不是
 // 「Request failed. Please switch models and retry」这种无信息量通用话术。
 //
-// 全部按**普通错误**上抛（代理通用退避+换号；没有代理特判类型可映射——
-// upstreamerr 的 QueueRetry/BillingLock/ModelSaturation 语义都不匹配：会话限流
-// 换号=换一份新会话额度，比同 key 重发更稳）。
+// 两型 QUOTA_EXCEEDED 分流（R14, ref d2235d1 / #295）：
+//   - QuotaExhausted：账号×模型 free quota 用尽 ⇒ 返回 BillingLockError 写
+//     modelRateLimits 并换号；
+//   - UserSessionLimitExceeded：新建会话闸 ⇒ 不写 BillingLockError。
 func (m *Manager) devecoErrorToProxy(e *DevecoUpstreamError, upstreamModel string) error {
 	if e == nil {
 		return nil
 	}
 	msg := e.Message
+	if e.Type == "QuotaExhausted" {
+		resetAt := devecoQuotaResetAtMs(msg, nowMillis())
+		return &upstreamerr.BillingLockError{
+			Until:  time.UnixMilli(resetAt),
+			Reason: fmt.Sprintf("deveco: 账号免费配额已用尽（模型 %s）：%s", upstreamModel, msg),
+		}
+	}
 	if devecoIsAuthError(e) {
 		return fmt.Errorf("deveco: 凭据已失效（%s），请重新登录该账号（模型 %s）", msg, upstreamModel)
 	}

@@ -4,7 +4,9 @@
 >
 > **上游：** `ref/deepseek-harness-codearts`（gitignored 只读副本，允许 `git fetch`/`git checkout` 同步操作，**禁止手工编辑**），origin `https://gitee.com/iJetLi/deepseek-harness-codearts.git`。
 >
-> **当前 pin：** `badd46fa`（2026-12-20，R13 —— 既有渠道 P0–P2 修复全量落地 + 新增 deveco/qurwork 两家渠道，123 commits 覆盖 `58b94521..badd46fa`；前序 pin：R12 `58b94521`、R10 `9ffd65e`、R7 `b0940ca`、R6 `bca0d8c`、R5 `e73cd2f`、R4 `2e8bb86`、R3 `ff5e37d`、R1/R2 `e06283c`、初版 `cecf376`——**pin 只影响后续同步的判据来源，已移植实现的语义不随 pin 移动**）。
+> **当前 pin：** `48f929cd`（2026-12-28，R14 / `0.3.0-rc.33` —— 既有渠道修复与 DisplayName 规范化 + TRAE `create_agent_task` 加密通道升级 + 新增 `qwenwork`/`qwenworkintl` 双站 + 复活 `marvis`，渠道总数 **28 → 31**；前序 pin：R13 `badd46fa`、R12 `58b94521`、R10 `9ffd65e`、R7 `b0940ca`、R6 `bca0d8c`、R5 `e73cd2f`、R4 `2e8bb86`、R3 `ff5e37d`、R1/R2 `e06283c`、初版 `cecf376`——**pin 只影响后续同步的判据来源，已移植实现的语义不随 pin 移动**）。
+>
+> **本轮侦察与落地（2026-12-28，R14）：** `badd46fa` → `48f929cd`（`0.3.0-rc.33`）。四波全量落地：① **Wave 1 存量修复与命名规范化**：MonkeyCode `deepseek-v4-flash` `max_tokens` 钳位 65536 与 5xx 超窗/`InvalidParameter` 拦截、DevEco `QuotaExhausted` 转 `BillingLockError` 并解析 UTC+8 重置时间、Raccoon `200109`/异常调用限流前置优先于 401/403、MiniMax 用户身份放宽、WorkBuddy `X-Conversation-ID` 精准限定 `hy4.1-flash`（排除 `hy4flash*`）、Buddy `11133` 区分超窗与非武断诊断（排除 100k 图片预算）、ZCode `FetchZcodeClaimablePlans` 营销兜底、ModelScope `has no provider supported` 15 分钟锁、DisplayName 规范化；② **Wave 2 TRAE 升级**：新增 `create_agent_task` AES-256-GCM 加密线协议（异或掩码密钥 + `X-Helios`/`X-Medusa` + 3 轮 `session_id` 轮换 + `403 access_rejected` 快速失败 + CJK 上下文估算 + `4000105` 明确报错 + `DSH_TRAE_CHAT_TRANSPORT=legacy` 回退）；③ **Wave 3 新增 QwenWork 双站**（`qwenwork` / `qwenworkintl`：PKCE 授权 + PAT 兑换 + T1→T2 MaaS 动态会话路由 + 动态目录与三档钱包）；④ **Wave 4 复活 Marvis**（`marvis`：纯 Go 实现 `qimei36` + 504 字符 `uskey` + UAL 签名与推理/业务双套请求头严格分离 + 11 模型静态目录 + CDP/导入登录 + 续期 + 钱包余额）。不搬项延续 §5（`doubao`/`today*`/`agnescode*`/`aggregate`/`openai-gateway`/DSH 宿主与 React 面板）。
 >
 > **本轮侦察与落地（2026-12-20，R13）：** `58b94521` → `badd46fa`（123 commits）。**既有渠道 P0–P2 修复全部落地**：MiniMax 签到官方签名 + `real_user_id`、Trae `X-Device-Id` 15 位数字派生 + 1005 套餐拒绝、MonkeyCode 默认 System 注入、Baizhi 400/422 额度文案优先、Qoder 排队 10s 封顶去除 + 定时器清理、LobsterAI 40302 受限保护 + 并发续期合并 + 报错脱敏、CodeArts 签到严谨判据、Loomy 429 冷却 5min + model 改写告警 + 凭据环境变量覆写、Buddy `WWW-Authenticate` 撤销识别 + 余额失败透出 + 会话头隔离、目录手动强刷失败 keep-on-failure、签到后余额强刷门控。**新增 2 家渠道**：`deveco`（华为 DevEco Code：回环 OAuth + 自研 SSE + 会话池）与 `qurwork`（QuWork：OpenAI 网关 + CDP 捕获 + 402 换号），总数 **26 → 28**。口径：Qoder `COSY_VERSION` 保持 `1.1.79`；Loomy `AccessKeyID/Secret` 改环境变量覆写（`TINYLAB_LOOMY_ACCESS_KEY_ID/SECRET`）；`src/rate-limit.ts` 渠道级最小请求间隔（P3）本轮不引入（§5）。不搬（§5 既有判定延续）：Today/TodayIntl、Doubao、AgnesCode、Marvis、AStudio、Aggregate/OpenAI Gateway/Cordis/React 面板/wreq-js、Gemini。
 >
@@ -154,7 +156,7 @@ git log --oneline <pin>..origin/<branch>                         # 分支单独�
 | R10：minimax 登录强制重登 URL / 续期身份继承 / 登录昵称 | `889769c` / `2278f89` / `cb6ee35` | ① 本端登录已有「浏览器 × 会话模式」（§3.9），新建账号可选独立配置目录 ⇒ 旧会话复用问题已有等价手段；forcedLoginUrl 是更好的默认，但需要新增一个无 cookie 的上游请求与登录页两跳，未实施。② 本端 `MinimaxCredential` **没有** `user_id`/`nickname` 字段（登录从不查 `/v1/api/user/info`）⇒ 续期覆盖不会丢身份（无身份可丢），但也没有同账号去重。③ 昵称属展示增强，未实施。**待办**：若用户报「同一账号可无限建卡」或「卡片只有内部 id」，按 `cb6ee35` + `889769c` 补身份查询、凭据 `user_id`、续期继承与建号去重 |
 | R10：trae 流内 `event:error` 结构化分类 / 多 tool_call 图片排序 | `63a5c3f` / `0cb0140` | ① 流内错误分类（4001/4006/1005）本端无 trae 响应拦截器，SSE 错误帧原样透传（HTTP 200 已发出）；补它需要新写 trae SSE 解析层。② 图片排序缺陷源于上游把「工具结果内嵌图片」抽成 user 消息并插在 `role:tool` 之前 —— 本端 `transformToSOLOBody` **不做图片抽取**，tool 消息形状原样保留 ⇒ **结构免疫**（不是已修，是没有该路径） |
 | R10：credit-expiry / aggregate-expiry 分档与单渠道折算口径 | `301f6bc` / `458ec4e` / `ea3ff34` / `a67d439` / `3ff5163` / `9b9dd45` | 上游是**面板端**聚合（三档合计=total、独立池不进分档、`deductionEndTime` 用 `Number()`）。本端合计在 `balance_summary.go`（按单位分组求和）与前端 `__jethubSplitByExpiry` 各自实现，语义接近但未逐条对齐；改动会同时影响 Monitor 与卡片两处读数，需单独一轮带数据验证。**已确认对齐**：raccoon 图片「默认支持 + 纯文本黑名单」本端 R9 即此形态（`3ff5163` 是对同一结论的再次确认） |
-| **R12 新增不搬：Marvis（`marvis`）** | `58b94521` 前多条实测（2026-11-18 起） | 腾讯 QIMEI `uskey` 硬门禁 24/24 全 403，上游已实质死亡（判据 ③ 无实际收益） |
+| **R12 新增不搬：Marvis（`marvis`）** | `58b94521` 前多条实测 → R14 `48f929cd` 复活 | ~~不搬~~ **R14 已重估并移植（2026-12-28）**：上游已打通纯算法 `qimei36` + 504 字符 `uskey` 现签并拆分推理/业务请求头，本端已完成纯 Go 移植（`marvis_uskey.go`/`marvis_qimei.go`/`marvis.go`），详见 §6 R14 |
 | **R12 新增不搬：AgnesCode（`agnescode` / `agnescodeintl`）** | `src/agnescode-*.ts` | 仅支持读取本机桌面端 DPAPI 加密会话，无独立登录路径，违背硬判据 1 与 R4-1 安全红线 |
 | **R12 新增不搬：Doubao（`doubao`）** | `src/doubao-*.ts` | 签到强依赖 163KB 混淆 JS SDK `bdms` + 私有三行帧协议，扫码已删仅粘 Cookie，维护代价极高 |
 | **R12 新增不搬：Today（`today` / `todayintl`）** | `src/today-*.ts` | 非标准异步轮询 + 全局切模型竞态 + 无原生 tools/vision + 仅 3 模型 8K 输出 |
@@ -162,7 +164,7 @@ git log --oneline <pin>..origin/<branch>                         # 分支单独�
 | **R12 新增不搬：DSH 宿主专属功能簇** | `subagent`（53 commits）、DSH 胶囊 `rotationStartTier`、`openai-gateway`、`token-ledger`、`analyzeImage`/DSML/图片离线折叠 | 强绑定 DSH 宿主/cordis/React 面板；TinyLab 本体即代理网关 |
 | **R12 有意限制：OpenCode 免费通道 Bun TLS JA4 指纹** | 上游 `utls` 伪装路线 | 按用户决策不引入外部 `refraction-networking/utls` 依赖；仅升级 `/inference` 基址、UA `opencode/latest/2.1.1/cli`、官方 `<env>` + 12 内置工具 + `dsh_` 别名与 410 判死 |
 | **R13 新增不搬：渠道级主动最小请求间隔（`src/rate-limit.ts`）** | `rate-limit.ts`（P3） | 用户决策：本轮不引入。本地代理已有 per-key 指数退避 + 429 冷却 + NIM min_interval（rotation 层），渠道级主动间隔与之重叠且会拖慢免费渠道吞吐；若上游后续证明其对某类风控必要，再按本行重估 |
-## 6. 待办与实施记录（R1：`cecf376` → `e06283c`；R2：ZCode 重估；R3：→ `ff5e37d`；R4：→ `2e8bb86`；R5：→ `e73cd2f`；R12：→ `58b94521`；R13：→ `badd46fa`）
+## 6. 待办与实施记录（R1：`cecf376` → `e06283c`；R2：ZCode 重估；R3：→ `ff5e37d`；R4：→ `2e8bb86`；R5：→ `e73cd2f`；R12：→ `58b94521`；R13：→ `badd46fa`；R14：→ `48f929cd`）
 
 > 分诊记录（2026-10-02）：31 个触 `src/` 的提交逐条归类；merge 提交 `4ce4a6e`（= `0ca8256` 族）/`4a62e84`（= cline 面板族）已展开核对。未深读的提交均为面板 / 测试 / 文档 / zcode 类，归 §5。每条 R1 在实施时先读对应 ref 文件与上游测试，再动手。
 >
@@ -610,6 +612,17 @@ Codely 的 401 预检换号作为已知差异记录在架构 §6.17。
 
 **验证**：`go test -count=1 -race ./...` 全绿（58 包）；`node web/jethub.test.js` / `webhub.test.js` / `monitor-quota-balance.test.js` 全绿；`./build.ps1 -Variant default` 构建成功。
 
+## R14（2026-12-28，pin `badd46fa` → `48f929cd`：存量渠道修复 + TRAE `create_agent_task` + 新增 QwenWork 双站与复活 Marvis）
+
+> **范围**：上游 `badd46fa..48f929cd`（`0.3.0-rc.33`）——4 波次全量落地，渠道总数 **28 → 31**（`qwenwork`、`qwenworkintl`、`marvis`）。
+> **不搬项（沿用 §5）**：`doubao`、`today*`、`agnescode*`、`aggregate`、`openai-gateway`、`analyzeImage` 开关、DSH `0.4.0` 宿主兼容与 React 面板 UI。
+
+- [x] **R14-1 Wave 1（存量修复与 DisplayName 规范化）**：MonkeyCode `deepseek-v4-flash` `max_tokens` 钳位 65536 + 5xx 超窗/`InvalidParameter` 拦截；DevEco `QuotaExhausted` 解析 UTC+8 重置时间并转 `BillingLockError`；Raccoon `200109`/异常调用限制前置优先于 401/403；MiniMax 用户身份识别放宽；Buddy `11133` 区分 `prompt is too long` 超窗（排除 100000 图片预算）与非武断诊断；WorkBuddy `X-Conversation-ID` 仅对 `hy4.1-flash` 注入（排除 `hy4flash`/`hy4flash-free`）；ZCode `FetchZcodeClaimablePlans` 失败回退营销计划；ModelScope `has no provider supported` 15 分钟锁；DisplayName 规范化（`qoder`→`Qoder (国际版)`、`qodercn`→`Qoder`、`monkeycodeintl`→`MonkeyCode (国际版)`、`magicrewintl`→`MagiCrew (国际版)`）。
+- [x] **R14-2 Wave 2（TRAE `create_agent_task` 协议升级）**：新增 `internal/jethub/trae_agent_task.go`，落地 AES-256-GCM 加密封包/解包（异或掩码基密钥，仓库零明文）、`X-Helios`/`X-Medusa` 与 3.4.38 请求头、3 轮 `session_id` 自动轮换、`403 access_rejected` 快速失败、CJK 加权上下文估算、`4000105` 明确 400 错误、agent-task SSE→OpenAI 桥接及 `DSH_TRAE_CHAT_TRANSPORT=legacy` 回退开关。
+- [x] **R14-3 Wave 3（新增 QwenWork 双站：`qwenwork` / `qwenworkintl`）**：新增 `internal/jethub/qwenwork.go`、`qwenwork_maas.go` 与 `internal/api/jethub/qwenwork.go`，支持 PKCE 网页授权、PAT 兑换、T1→T2 MaaS 动态会话路由、动态目录与协议缓存、三档积分钱包查询，完成全链路注册与守卫接入。
+- [x] **R14-4 Wave 4（复活 Marvis：`marvis`）**：新增纯 Go `internal/jethub/marvis_uskey.go`（504 字符 TEA 双反馈+自定义 Base64）、`marvis_qimei.go`（protobuf + AES-128-CBC + ChaCha20/MD5 + RSA）、`marvis.go`（11 模型静态目录、业务 UAL 签名与推理头严格分离、CDP/magpie `plugin-auth.json` 导入、续期与字符串数字钱包余额）及 `internal/api/jethub/marvis.go`。
+- [x] **R14-5 测试与文档收口**：新增 `internal/jethub/r14_sync_test.go`（覆盖 4 波核心协议与修复），同步更新 `buddy_response_test.go`、`manager_test.go`、`inference_url_test.go` 与本同步文档 pin。
+
 ## 7. 轮次日志
 | 轮次 | 日期 | pin 前 → 后 | 范围 | 结论 |
 |---|---|---|---|---|
@@ -626,3 +639,4 @@ Codely 的 401 预检换号作为已知差异记录在架构 §6.17。
 | R11 | 2026-10-30 | `9ffd65e`（不变；master 已到 `6fa7472`，未推进 pin） | **报障驱动补做**：codearts 模型表按上游 2026-10-27 真机全表校准补 `deepseek-v4.1-flash-1017` + `kimi-k3`、删 3 条 404；全渠道模型列表核对（其余无漂移）；发现 master 新增 38 commits（Magicrew provider 等）留待下轮 | `codeartsModels` 11 → 10 条（与 ref `DEFAULT_MODELS` 一致），`-1017` ctx 1048576；新增 `TestCodeartsModelTableMatchesMeasuredCatalog`；展示名对账同步；文档架构 §6.4 + 同步文档 R11。`go build ./...` 干净 + `go test ./internal/jethub ./internal/api/jethub` 全绿。⚠️ 静态表变更需重启/重新 SyncKeys 才进 `/v1/models` |
 | R12 | 2026-12-08 | `9ffd65e` → `58b94521` | master 723 commits（612 非 merge）全量同步 + Free Hub 全维度移植审核；**R12-1 底座加固 + R12-2 既有 19 家补齐 + R12-3 新增 7 家（`autoclawintl`/`qiniu`/`baizhi`/`monkeycode`/`monkeycodeintl`/`magicrew`/`magicrewintl`）+ R12-4 前端 UI 修复与死代码清理**；`marvis`/`agnescode*`/`doubao`/`today*`/`astudio` 与 DSH 宿主项入 §5 | 渠道总数 **19 → 26 家**；底座补齐 `tool_schema`/`refresh_helper`/`cap_pow`/`cdp_capture`/`permanent_lock` 真落地与统一目录/续期注册表；19 家既有渠道全部补齐远端目录/流内拦截/续期调度与协议修复；新增 7 家渠道完整落地后端、API、路由/能力守卫与前端双模登录弹窗；清理 `HTTPClient`/`AccountPool`/`CodeArtsQueueStatusBase` 死代码。验证：`go build ./...` + `go vet ./...` + 全量 `go test ./...` + `node web/jethub.test.js`（31 项）+ `monitor-quota-balance.test.js` + `raccoon-qr.test.js` 全绿 |
 | R13 | 2026-12-20 | `58b94521` → `badd46fa` | master 123 commits；既有渠道 P0–P2 修复 + 新增 deveco/qurwork 两家渠道（**26 → 28**）；口径：Qoder `COSY_VERSION` 保持 `1.1.79`、Loomy 凭据环境变量覆写（`TINYLAB_LOOMY_ACCESS_KEY_ID/SECRET`）、`src/rate-limit.ts`（P3）不引入（§5 新行） | P0–P2 全部落地（MiniMax 签到官方签名+`real_user_id`、Trae `X-Device-Id` 15 位数字+1005 套餐拒绝、MonkeyCode 默认 System、Baizhi 额度文案优先、Qoder 排队真等+定时器清理、LobsterAI 40302 受限保护+并发续期合并+脱敏、CodeArts 签到严谨判据、Loomy 429 5min+model 告警、Buddy `WWW-Authenticate` 撤销识别+余额透出+会话头隔离、目录强刷 keep-on-failure、签到余额强刷门控）；deveco（回环 OAuth+自研 SSE+会话池+结构化思考）与 qurwork（OpenAI 网关+CDP 捕获+402 换号）完整接线并通过双向守卫。验证：`go test -count=1 -race ./...` 全绿（58 包）+ 前端三测全绿 + `build.ps1 -Variant default` 构建成功 |
+| R14 | 2026-12-28 | `badd46fa` → `48f929cd` | `0.3.0-rc.33`；4 波全量移植：存量渠道修复与 DisplayName 规范化 + TRAE `create_agent_task` 加密通道 + 新增 `qwenwork`/`qwenworkintl` 双站 + 复活纯 Go `marvis`（**28 → 31**） | 全部 4 波落地并通过 `go test -count=1 ./internal/jethub/... ./internal/api/jethub/...` 全绿（含新增 `r14_sync_test.go` 与双向能力/端点/路由契约守卫） |
