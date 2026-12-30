@@ -1,8 +1,7 @@
 // ===================== TinyLab Desktop Pet Core Engine =====================
 // Vanilla JS 3-tier rendering pipeline & pointer interaction engine, ported
 // from Orca's desktop pet architecture with zero framework dependencies:
-//   - L1: Native image / animated GIF / APNG / WebP / SVG + CSS pet-bob
-//         (stepped `steps(4)` in standalone window for low power).
+//   - L1: Native image / animated GIF / APNG / WebP / SVG + CSS pet-bob.
 //   - L2: .codex-pet manifest spritesheet (192x208, 8x9 standard compatible)
 //         -> dynamic CSS @keyframes (`steps(N)` uniform or `step-end` uneven).
 //   - L3: Manifestless spritesheet -> offscreen Canvas magenta chroma keying
@@ -17,7 +16,6 @@
   var PET_SIZE_MIN = 60;
   var PET_SIZE_MAX = 360;
   var PET_SIZE_DEFAULT = 180;
-  var PET_WINDOW_BOB_PX = 4;
   var PET_DRAG_THRESHOLD_PX = 4;
   var MAX_FRAME_DURATION_MS = 60000;
   var ALPHA_EMPTY = 16;
@@ -578,14 +576,12 @@
     }
   }
 
-  function buildPetAssetUrl(customPet, token, fileName) {
+  function buildPetAssetUrl(customPet, _token, fileName) {
     var targetFile = fileName || customPet.fileName;
-    var base = '/api/pet/assets/' + encodeURIComponent(customPet.id) + '/' + encodeURIComponent(targetFile);
-    if (token) return base + '?petToken=' + encodeURIComponent(token);
-    return base;
+    return '/api/pet/assets/' + encodeURIComponent(customPet.id) + '/' + encodeURIComponent(targetFile);
   }
 
-  function resolvePetModel(snapshot, token) {
+  function resolvePetModel(snapshot) {
     var cfg = (snapshot && snapshot.config) || {};
     var petId = cfg.petId || 'builtin-tinylab';
     var customs = cfg.customPets || [];
@@ -601,14 +597,14 @@
             var sk = sheetKeys[sIdx];
             var sh = sprite.sheets[sk];
             if (sh && sh.fileName) {
-              sheetUrls[sk] = buildPetAssetUrl(cp, token, sh.fileName);
+              sheetUrls[sk] = buildPetAssetUrl(cp, null, sh.fileName);
             }
           }
         }
         return {
           id: cp.id,
           label: cp.label || 'Custom Pet',
-          url: buildPetAssetUrl(cp, token),
+          url: buildPetAssetUrl(cp),
           sheetUrls: sheetUrls,
           mimeType: cp.mimeType || 'image/png',
           kind: cp.kind || 'image',
@@ -704,7 +700,6 @@
   // ===================== Pointer Interaction Controller =====================
 
   function clientPoint(e) { return { x: e.clientX, y: e.clientY }; }
-  function screenPoint(e) { return { x: e.screenX, y: e.screenY }; }
 
   var PET_CLICK_DEBOUNCE_MS = 230;
   var PET_CHAT_CORNERS = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
@@ -962,7 +957,6 @@
   function createPetRenderer(hostEl, opts) {
     opts = opts || {};
     ensureBobKeyframes();
-    var steppedBob = !!opts.steppedBob;
     var respectReducedMotion = !!opts.respectReducedMotion;
     var uid = 'tlp' + Math.random().toString(36).slice(2, 8);
 
@@ -1066,10 +1060,9 @@
           if (a && a.frames > 1) { hasOwnAnim = true; break; }
         }
       }
-      var bobTiming = steppedBob ? 'steps(4)' : 'ease-in-out';
       hostEl.style.animation = hasOwnAnim
         ? 'none'
-        : ('pet-bob 1.2s ' + bobTiming + ' infinite ' + (bobAnimate ? 'running' : 'paused'));
+        : ('pet-bob 1.2s ease-in-out infinite ' + (bobAnimate ? 'running' : 'paused'));
 
       // Tier 2: Manifest spritesheet (single or multi-sheet) -> CSS @keyframes
       if (res.sprite) {
@@ -1314,7 +1307,6 @@
     PET_SIZE_MIN: PET_SIZE_MIN,
     PET_SIZE_MAX: PET_SIZE_MAX,
     PET_SIZE_DEFAULT: PET_SIZE_DEFAULT,
-    PET_WINDOW_BOB_PX: PET_WINDOW_BOB_PX,
     PET_DRAG_THRESHOLD_PX: PET_DRAG_THRESHOLD_PX,
     PET_CLICK_DEBOUNCE_MS: PET_CLICK_DEBOUNCE_MS,
     PET_CHAT_CORNERS: PET_CHAT_CORNERS,
@@ -1336,7 +1328,6 @@
     resolveRenderablePet: resolveRenderablePet,
     revokePetAssetCache: revokePetAssetCache,
     clientPoint: clientPoint,
-    screenPoint: screenPoint,
     createPetPointerController: createPetPointerController,
     createPetRenderer: createPetRenderer
   };

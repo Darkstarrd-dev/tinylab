@@ -1,7 +1,7 @@
-// Package pet implements TinyLab's desktop pet visual companion backend:
+// Package pet implements TinyLab's in-window desktop pet visual companion backend:
 // pure-function Assistant state reduction, .codex-pet bundle and single-image
-// asset validation/storage under {configDir}/pets/, screen placement math, and
-// live SSE/standalone-window coordination.
+// asset validation/storage under {configDir}/pets/, v3 manifest extension read-only
+// passthrough, compact per-instance memory persistence, and live SSE coordination.
 package pet
 
 import (
@@ -98,8 +98,53 @@ func BuiltinPets() []BuiltinPet {
 	}
 }
 
-// Snapshot is the immutable state payload broadcast over SSE (/api/pet/events),
-// returned by GET /api/pet/state, and pushed to the standalone WebView2 window.
+// BuiltinManifestExtras returns default v3 extension metadata summaries for
+// TinyLab's built-in pet assets.
+func BuiltinManifestExtras(id string) (map[string]any, bool) {
+	switch id {
+	case config.DefaultBuiltinID:
+		return map[string]any{
+			"schemaVersion": 3,
+			"description":   "TinyLab built-in balanced shoto companion.",
+			"persona": map[string]any{
+				"defaultName": "TinyLab Bot",
+				"traits": map[string]any{
+					"liveliness":  0.65,
+					"aggression":  0.45,
+					"sociability": 0.75,
+					"caution":     0.55,
+				},
+			},
+			"combat": map[string]any{
+				"archetype":    "shoto",
+				"buttonLayout": "4btn",
+			},
+		}, true
+	case "builtin-neko":
+		return map[string]any{
+			"schemaVersion": 3,
+			"description":   "TinyLab built-in agile rushdown feline companion.",
+			"persona": map[string]any{
+				"defaultName": "Pixel Neko",
+				"traits": map[string]any{
+					"liveliness":  0.85,
+					"aggression":  0.60,
+					"sociability": 0.80,
+					"caution":     0.40,
+				},
+			},
+			"combat": map[string]any{
+				"archetype":    "rushdown",
+				"buttonLayout": "4btn",
+			},
+		}, true
+	default:
+		return nil, false
+	}
+}
+
+// Snapshot is the immutable state payload broadcast over SSE (/api/pet/events)
+// and returned by GET /api/pet/state.
 type Snapshot struct {
 	Version          int64            `json:"version"`
 	BaseAnimation    BaseAnimation    `json:"baseAnimation"`
@@ -114,15 +159,4 @@ type Snapshot struct {
 	WavingUntil      int64            `json:"wavingUntil,omitempty"`
 	Config           config.PetConfig `json:"config"`
 	BuiltinPets      []BuiltinPet     `json:"builtinPets"`
-	WindowSupported  bool             `json:"windowSupported"`
-	WindowOpen       bool             `json:"windowOpen"`
-}
-
-// WindowController bridges pet.Service with the platform-specific standalone
-// WebView2 pet window host (implemented under build tag tray && webview && windows).
-type WindowController interface {
-	Supported() bool
-	IsOpen() bool
-	Sync(snap Snapshot)
-	Close()
 }

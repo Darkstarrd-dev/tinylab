@@ -10,7 +10,7 @@
 //                            right-click move-to-point.
 //   Isometric / Tactic     — placeholder stage (not implemented yet).
 //
-// Everything here is demo-page-local: no pet-window or global assistant
+// Everything here is demo-page-local: no desktop pet overlay or global assistant
 // behavior is touched. Background image, collision bodies, demo type and scale
 // persist only in this module's memory (survive page switches within the
 // session).

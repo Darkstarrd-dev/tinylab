@@ -1,3 +1,10 @@
+## 2026-12-30 — `PetConfig` 多实例模型升级与 `pet.outsideWindow`/`pet.anchor` Pattern B 迁移
+
+- `internal/config/types.go` 移除 `PetAnchor`、`PetConfig.OutsideWindow` 与 `PetConfig.Anchor`；新增 `PetTraits`、`PetPosition`、`PetInstanceConfig`、`PetSocialConfig` 并扩展 `PetConfig`（`StageMode`/`Social`/`Instances[]`），顶层 `PetID`/`Model`/`Size` 保留为主实例兼容镜像。
+- `internal/config/defaults.go` 升级 `DefaultPetConfig`、`FinalizePetConfig`（平滑迁移旧单 Pet 字段至 `default` 主实例、ID 清洗去重、昵称截断、`Size`/`Traits`/`Social` 夹紧、主实例唯一化与默认 `HarnessEnabled`）及 `SyncPrimaryPetInstance`/`ClonePetInstances`。
+- `internal/config/persistence.go` 将 `pet.outsideWindow`、`pet.anchor` 加入 `deprecatedFieldPaths` Pattern B 自动剥离并回写，保持 `KnownFields(true)` 严格报错（`internal/config/pet_config_test.go` 覆盖）。
+- `internal/api/settings/register.go::PetPatch` 新增 `StageMode`/`Social`/`Instances`；`internal/harness/batch3_system.go` 同步更新 `onlyModel` 判定确保仅改 `pet.model` 仍为 `L1_LOW`、其余字段为 `L2_HIGH`。
+
 ## 2026-12-30 — `AssistantConfig` 退役旧精灵字段（Pattern B 迁移）与 `ResolveAssistantDir` 移除
 
 - `internal/config/types.go` 移除 `AssistantAction`、`AssistantPreset` 及 `AssistantConfig.{Actions,Presets}`；`defaults.go` 移除对应 actions 归一化。
@@ -98,3 +105,22 @@
 **回归测试（`internal/state/manager_stats_test.go`）：** `TestManagerStatsDebounceClass`（统计态 300ms 内不落盘、关键态 500ms 落盘、纯统计态不触发关键去抖）、`TestManagerStatsWriteEventuallyFlushes`（statsDebounce 测试内压缩为 100ms，纯统计态最终落盘）、`TestManagerFlushSyncCancelsStatsTimer`（关闭取消统计态 timer、快照抽取恰 1 次）。全量 `go test ./...` 绿（55 包 ok）。
 
 **同步范围：** 本文核对行 + §13/§14（Manager 结构与双通道）/§15（写流分流 + 关闭路径）/§20.2（风险 #2 统计态丢失面）/§21.4（测试清单）/§22（锚点）/§23（去抖维护行）；`docs/rotation-architecture.md`、`docs/ProjectAnalysis.md`、`PROJECT_MAP.md`。
+
+## 历史「最后核对」归档（2026-07-31 ~ 2026-09-07，自正文顶部迁入）
+
+- **2026-09-07（删除后 QuickSlot/Playground 残留修复）：** `registry/combos.go::DeleteCombo` 成功路径补 `sweepStaleQuickSlotModelsLocked()`——删 combo 按名清 quickslot 引用（combo 名是 quickslot 存活判定口径之一），与 `DeleteProvider`/`DeleteModel` 的 `sweepStaleRefsLocked()` 对齐；`sweep_test.go` 新增 `TestDeleteComboSweepsQuickSlots`。前端三处删模型路径与 `providers.js::deleteProviderFromList` 成功后无条件调 `renderHeaderQuickSlots()`。
+- **2026-08-29（Round-2 P0-04 配置并发与原子写）：** `Deps.cfgSaveMu` 串行化 `SaveConfig`/`SaveConfigAndReload`；`fsutil.AtomicWrite` 改随机后缀 `path.tmp.<nanos>` 并镜像确定性 `.tmp` 兼容探针；`config.Load` 经 `findPendingTmp(path.tmp*)` 发现悬空随机文件；`.tmp` 第三分支经 `decodeConfig` 迁移废弃字段。
+- **2026-08-29（Music 全量：Stages 3–5 Bilibili+transcode+playlists）：** `web/static/music/host.js` + `providers/bilibili|example-generic` + `music.js` + `internal/api/music/{register,transcode,playlists}.go` + `router.go` + `index*.html`。详见 `docs/music-implementation-plan.md` §8 及 `docs/music-architecture.md` §2–§3。
+- **2026-08-29（Music 默认目录）：** `Config.MusicDir string` + `internal/config/paths.go::ResolveMusicDir` + `GET/PATCH /api/settings` presence-aware `musicDir` + `openPathSettingsModal`/`openPathModal` + `web/static/i18n.js` + `web/static/music/music.js` + `Gallery|Music` 下拉切换。
+- **2026-08-25（Provider Hard Limit 自动节流）：** `config.Provider` 新增 `HardLimit *HardLimitSettings`（滑动 60s RPM/TPM 节流，内存态不落盘 `state.yaml`）。
+- **2026-08-24（Assistant Action 化）：** `Config.Assistant` 由 `{Model, SpritesheetPath, SpritesheetFps}` 改为 `{Model, Actions []config.AssistantAction}`（后续已于 2026-12-30 退役并 Pattern B 迁移）。
+- **2026-08-19（小精灵助手配置）：** 新增 `Config.Assistant`（`Model`/`SpritesheetPath`/`SpritesheetFps`）及 Settings 入口（后续已于 2026-12-25/30 迁移）。
+- **2026-08-09（密码保护可选性修复）：** 管理面认证恢复可选模式（`PasswordEnabled=false` 直接放行，仅开启后要求 session-bound CSRF/Origin/Content-Type）。
+- **2026-08-08（Utility/FileTransfer 边界与上传路由）：** FileTransfer 作为 Utility 子工具提供 UI，后端 `/api/filetransfer` 注册 `POST /upload` 与 `POST /path-info`（600MiB 上限），不新增 `Config` 字段或 `state.yaml` 段。
+- **2026-08-06（归档配置与运行时回调）：** 新增 `Config.Archive`（`SevenZipPath`/`RarPath`/`TempDir`）与 `ResolveArchiveTempDir`，presence-aware `archivePatch` 推给 `archivetool.Runner`，`state.yaml` 无归档段。
+- **2026-08-05（Settings 侧边栏弹窗控件与 Theme Stepper 数字输入框整改；2026-08-10 更正）：** `settings_modal.js` 仅保留 `changeStepper` 交互句柄，`renderStepperHtml`/`renderCustomSelectHtml` 统一由 `app.js` 全局唯一实现。
+- **2026-08-04（主题持久化修复）：** `config.Theme` 的 `DarkVariant`/`LightVariant`/`Style` 三字段均由 `applyThemeUpdates` 合并持久化。
+- **2026-07-31（增补#25 图片保存路径与路径弹窗默认值提示）：** 新增 `ResolveImageSaveDir`、`POST /api/save-image` 与 `openPathSettingsModal` 默认路径 placeholder。
+- **2026-07-31（增补#26 exhausted 配额轻量持久化 + getQuotas 聚合重算）：** `KeySnapshot` 新增 `ExhaustedModelLimits`，`getQuotas` 从 `ModelQuotas` 重算 `TotalUsed`/`TotalCapacity`。
+- **2026-07-31（增补#27 密码保护一致性归一化与防御性绕过移除）：** `finalizeConfig` Security 一致性校验、`LoginHandler` 移除空密放行、`updateSettings` 拒空密开启。
+- **2026-07-31（增补#28 terminal/monitor 功能移除 + MonitorConfig Pattern B 迁移）：** 删除 terminal/monitor 四包、`Config.Monitor` 列入 `deprecatedFieldPaths`、`strict_test.go` 接管未知字段测试。

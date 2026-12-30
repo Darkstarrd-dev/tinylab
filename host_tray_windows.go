@@ -74,15 +74,12 @@ func runHostLoop(hctx *app.HostContext) {
 				}
 			})
 		}
-		_ = addPetMenuItem(hctx)
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("退出", "Quit TinyLab")
 		setTrayQuitItem(mQuit)
 
 		go handleTrayMenu(hctx, mOpen, mQuit)
 	}, func() {
-		// onExit: ensure the standalone pet window is cleaned up when quitting.
-		closePetWindow()
 	})
 }
 

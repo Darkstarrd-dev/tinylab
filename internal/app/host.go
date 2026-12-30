@@ -3,7 +3,6 @@ package app
 import (
 	"github.com/tinylab/tinylab/internal/approval"
 	"github.com/tinylab/tinylab/internal/console"
-	"github.com/tinylab/tinylab/internal/pet"
 	"github.com/tinylab/tinylab/internal/uibridge"
 )
 
@@ -16,8 +15,6 @@ type HostContext struct {
 	// ConsoleURL is the full URL to the admin UI (e.g. http://127.0.0.1:7700).
 	ConsoleURL string
 	SM         *ServerManager
-	// Pet is the desktop pet visual companion service (state, config, standalone window sync).
-	Pet *pet.Service
 	// Approval is the shared high-risk approval broker (UI wake callback + WebView2 native window token).
 	Approval *approval.Broker
 	// UIBridge coordinates live Web UI navigation/modal commands and wake-on-closed.

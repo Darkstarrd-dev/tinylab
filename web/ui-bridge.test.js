@@ -146,54 +146,7 @@ test('executeCommand rejects unknown targets and detects client kind', async () 
   assert.equal(res.errorCode, 'UI_TARGET_UNAVAILABLE');
 });
 
-test('internal.pet_chat.toggle toggles chat modal and returns dialogRect+dpr while honoring security overlays', async () => {
-  let open = false;
-  const win = {
-    currentPage: 'monitor',
-    devicePixelRatio: 1.25,
-    togglePetChatModal() { open = !open; return open; },
-    getPetChatDialogRect() { return { left: 100, top: 80, width: 920, height: 680 }; },
-  };
-
-  // 安全层可见时拒绝
-  const blocked = await bridge.executeCommand(
-    { id: 'c30', type: 'internal.pet_chat.toggle' },
-    win,
-    makeMockDoc(['login-overlay'])
-  );
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.errorCode, 'UI_FORBIDDEN_TARGET');
-  assert.equal(open, false);
-
-  // 正常打开回传 dialogRect + dpr
-  const rOpen = await bridge.executeCommand(
-    { id: 'c31', type: 'internal.pet_chat.toggle' },
-    win,
-    makeMockDoc([])
-  );
-  assert.equal(rOpen.ok, true);
-  assert.equal(rOpen.data.chatOpen, true);
-  assert.equal(rOpen.data.dpr, 1.25);
-  assert.deepEqual(rOpen.data.dialogRect, { left: 100, top: 80, width: 920, height: 680 });
-
-  // 再次调用关闭
-  const rClose = await bridge.executeCommand(
-    { id: 'c32', type: 'internal.pet_chat.toggle' },
-    win,
-    makeMockDoc([])
-  );
-  assert.equal(rClose.ok, true);
-  assert.equal(rClose.data.chatOpen, false);
-
-  // 审批层可见时同样必须拒绝 internal.pet_chat.toggle 与 navigate
-  const rAprToggle = await bridge.executeCommand(
-    { id: 'c33', type: 'internal.pet_chat.toggle' },
-    win,
-    makeMockDoc(['harness-approval-layer'])
-  );
-  assert.equal(rAprToggle.ok, false);
-  assert.equal(rAprToggle.errorCode, 'UI_FORBIDDEN_TARGET');
-
+test('security overlay blocks navigate command when approval layer is visible', async () => {
   const rAprNav = await bridge.executeCommand(
     { id: 'c34', type: 'navigate', target: 'monitor' },
     { currentPage: 'combos', navigateTo() { throw new Error('must not navigate'); } },

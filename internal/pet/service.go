@@ -1,9 +1,6 @@
 package pet
 
 import (
-	"crypto/rand"
-	"crypto/subtle"
-	"encoding/hex"
 	"strings"
 	"sync"
 	"time"
@@ -12,17 +9,14 @@ import (
 	"github.com/tinylab/tinylab/internal/console"
 )
 
-// ConfigSaver persists a mutated PetConfig back into config.yaml + registry.
-type ConfigSaver func(mutate func(*config.PetConfig)) error
-
-// Service tracks live Assistant activity, computes the canonical desktop pet
-// animation state, manages custom pet asset storage, fans out SSE updates, and
-// coordinates the optional native standalone WebView2 pet window.
+// Service tracks live Assistant activity, computes the canonical in-window
+// desktop pet animation state, manages custom pet asset & compact memory
+// storage, and fans out SSE updates.
 type Service struct {
 	mu               sync.RWMutex
 	store            *Store
+	memory           *MemoryStore
 	logger           *console.Logger
-	saveConfig       ConfigSaver
 	cfg              config.PetConfig
 	version          int64
 	activeRuns       map[string]struct{}
@@ -42,20 +36,16 @@ type Service struct {
 	waveTimer   *time.Timer
 	actionTimer *time.Timer
 
-	subs        map[chan Snapshot]struct{}
-	winCtrl     WindowController
-	windowToken string
-	onTraySync  func()
+	subs map[chan Snapshot]struct{}
 }
 
 // NewService constructs a Service backed by petsDir and initial cfg.
-func NewService(petsDir string, cfg config.PetConfig, logger *console.Logger, saver ConfigSaver) *Service {
+func NewService(petsDir string, cfg config.PetConfig, logger *console.Logger) *Service {
 	config.FinalizePetConfig(&cfg)
-	tok := generateWindowToken()
 	return &Service{
 		store:            NewStore(petsDir),
+		memory:           NewMemoryStore(petsDir),
 		logger:           logger,
-		saveConfig:       saver,
 		cfg:              clonePetConfig(cfg),
 		version:          1,
 		activeRuns:       make(map[string]struct{}),
@@ -63,86 +53,25 @@ func NewService(petsDir string, cfg config.PetConfig, logger *console.Logger, sa
 		errorHoldMs:      DefaultErrorHoldMs,
 		nowFn:            time.Now,
 		subs:             make(map[chan Snapshot]struct{}),
-		windowToken:      tok,
 	}
-}
-
-func generateWindowToken() string {
-	var b [32]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		panic("pet: crypto/rand failed: " + err.Error())
-	}
-	return hex.EncodeToString(b[:])
 }
 
 // Store returns the asset storage helper.
 func (s *Service) Store() *Store { return s.store }
 
-// WindowToken returns the process-local token injected into the standalone
-// WebView2 pet window for read-only state/event/asset access when password
-// protection is enabled.
-func (s *Service) WindowToken() string { return s.windowToken }
+// MemoryStore returns the compact per-instance memory storage helper.
+func (s *Service) MemoryStore() *MemoryStore { return s.memory }
 
-// ValidateWindowToken checks tok against the process-local window token in
-// constant time.
-func (s *Service) ValidateWindowToken(tok string) bool {
-	if tok == "" || s.windowToken == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(tok), []byte(s.windowToken)) == 1
-}
-
-// SetWindowController attaches the platform-specific standalone window host
-// and immediately synchronizes the current snapshot.
-func (s *Service) SetWindowController(wc WindowController) {
-	s.mu.Lock()
-	s.winCtrl = wc
-	s.version++
-	snap := s.snapshotLocked()
-	s.mu.Unlock()
-	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
-}
-
-// SetTraySyncCallback registers a callback invoked whenever pet config changes
-// so native tray menu labels stay in sync.
-func (s *Service) SetTraySyncCallback(fn func()) {
-	s.mu.Lock()
-	s.onTraySync = fn
-	s.mu.Unlock()
-}
-
-// NotifyWindowStateChanged bumps the snapshot version and notifies subscribers
-// after the standalone window opens or closes.
-func (s *Service) NotifyWindowStateChanged() {
-	s.mu.Lock()
-	s.version++
-	snap := s.snapshotLocked()
-	s.mu.Unlock()
-	s.broadcast(snap)
-}
-
-// UpdateConfig updates the live PetConfig cache and broadcasts to SSE clients
-// and the standalone window controller.
+// UpdateConfig updates the live PetConfig cache and broadcasts to SSE clients.
 func (s *Service) UpdateConfig(cfg config.PetConfig) {
 	config.FinalizePetConfig(&cfg)
 	s.mu.Lock()
 	s.cfg = clonePetConfig(cfg)
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
-	traySync := s.onTraySync
 	s.mu.Unlock()
 
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
-	if traySync != nil {
-		traySync()
-	}
 }
 
 // Config returns a deep copy of the active PetConfig.
@@ -164,73 +93,6 @@ func (s *Service) FindCustomPet(id string) (config.CustomPet, bool) {
 	return config.CustomPet{}, false
 }
 
-// SaveAnchor persists a new screen foot anchor (bottom-center) from the
-// standalone WebView2 window.
-func (s *Service) SaveAnchor(anchor config.PetAnchor) error {
-	if s.saveConfig == nil {
-		s.mu.Lock()
-		a := anchor
-		s.cfg.Anchor = &a
-		s.mu.Unlock()
-		return nil
-	}
-	return s.saveConfig(func(p *config.PetConfig) {
-		a := anchor
-		p.Anchor = &a
-	})
-}
-
-// RequestMoveInside switches outsideWindow to false and persists the change.
-func (s *Service) RequestMoveInside() error {
-	if s.saveConfig == nil {
-		cfg := s.Config()
-		cfg.OutsideWindow = false
-		s.UpdateConfig(cfg)
-		return nil
-	}
-	return s.saveConfig(func(p *config.PetConfig) {
-		p.OutsideWindow = false
-	})
-}
-
-// RequestHide sets visible=false and persists the change.
-func (s *Service) RequestHide() error {
-	if s.saveConfig == nil {
-		cfg := s.Config()
-		v := false
-		cfg.Visible = &v
-		s.UpdateConfig(cfg)
-		return nil
-	}
-	return s.saveConfig(func(p *config.PetConfig) {
-		v := false
-		p.Visible = &v
-	})
-}
-
-// ToggleFromTray toggles desktop pet visibility from the system tray menu:
-// if disabled, enables and shows; if enabled & hidden, shows; if enabled &
-// visible, hides.
-func (s *Service) ToggleFromTray() error {
-	mutate := func(p *config.PetConfig) {
-		if !p.Enabled {
-			p.Enabled = true
-			v := true
-			p.Visible = &v
-			return
-		}
-		next := !p.IsVisible()
-		p.Visible = &next
-	}
-	if s.saveConfig == nil {
-		cfg := s.Config()
-		mutate(&cfg)
-		s.UpdateConfig(cfg)
-		return nil
-	}
-	return s.saveConfig(mutate)
-}
-
 // OnRunStart records that an Assistant run has started.
 func (s *Service) OnRunStart(runID string) {
 	if runID == "" {
@@ -240,12 +102,8 @@ func (s *Service) OnRunStart(runID string) {
 	s.activeRuns[runID] = struct{}{}
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 }
 
 // OnRunEnd records that an Assistant run finished with status
@@ -272,12 +130,8 @@ func (s *Service) OnRunEnd(runID, status, errMsg string) {
 	}
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 }
 
 // OnApprovalPending records a pending tool approval for runID.
@@ -289,12 +143,8 @@ func (s *Service) OnApprovalPending(runID, approvalID string) {
 	s.pendingApprovals[runID+":"+approvalID] = struct{}{}
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 }
 
 // OnApprovalResolved removes a resolved/canceled/timed-out approval from the pending set.
@@ -312,12 +162,8 @@ func (s *Service) OnApprovalResolved(runID, approvalID string) {
 	}
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 }
 
 // Wake triggers the waving/greeting animation for duration (defaults to 3s).
@@ -340,12 +186,8 @@ func (s *Service) Wake(duration time.Duration) Snapshot {
 	s.waveTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 	return snap
 }
 
@@ -375,12 +217,8 @@ func (s *Service) TriggerAction(action string, duration time.Duration) Snapshot 
 	s.actionTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 	return snap
 }
 
@@ -395,12 +233,8 @@ func (s *Service) ClearAction() Snapshot {
 	}
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 	return snap
 }
 
@@ -419,12 +253,8 @@ func (s *Service) Acknowledge() Snapshot {
 	s.lastErrorAckAt = now
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 	return snap
 }
 
@@ -456,12 +286,6 @@ func (s *Service) snapshotLocked() Snapshot {
 		WavingUntil:      s.wavingUntil,
 		Now:              now,
 	})
-	winSupported := false
-	winOpen := false
-	if s.winCtrl != nil {
-		winSupported = s.winCtrl.Supported()
-		winOpen = s.winCtrl.IsOpen()
-	}
 	return Snapshot{
 		Version:          s.version,
 		BaseAnimation:    base,
@@ -476,8 +300,6 @@ func (s *Service) snapshotLocked() Snapshot {
 		WavingUntil:      s.wavingUntil,
 		Config:           clonePetConfig(s.cfg),
 		BuiltinPets:      BuiltinPets(),
-		WindowSupported:  winSupported,
-		WindowOpen:       winOpen,
 	}
 }
 
@@ -496,12 +318,8 @@ func (s *Service) emitTimerTick() {
 	s.mu.Lock()
 	s.version++
 	snap := s.snapshotLocked()
-	wc := s.winCtrl
 	s.mu.Unlock()
 	s.broadcast(snap)
-	if wc != nil {
-		wc.Sync(snap)
-	}
 }
 
 // Subscribe registers a live SSE subscriber channel and returns an unsubscribe
@@ -541,7 +359,7 @@ func (s *Service) broadcast(snap Snapshot) {
 	}
 }
 
-// Close stops background timers and closes the standalone window if open.
+// Close stops background timers cleanly.
 func (s *Service) Close() {
 	s.mu.Lock()
 	if s.errorTimer != nil {
@@ -556,11 +374,7 @@ func (s *Service) Close() {
 		s.actionTimer.Stop()
 		s.actionTimer = nil
 	}
-	wc := s.winCtrl
 	s.mu.Unlock()
-	if wc != nil {
-		wc.Close()
-	}
 }
 
 func clonePetConfig(in config.PetConfig) config.PetConfig {
@@ -569,9 +383,10 @@ func clonePetConfig(in config.PetConfig) config.PetConfig {
 		v := *in.Visible
 		out.Visible = &v
 	}
-	if in.Anchor != nil {
-		a := *in.Anchor
-		out.Anchor = &a
+	if in.Instances != nil {
+		out.Instances = config.ClonePetInstances(in.Instances)
+	} else {
+		out.Instances = []config.PetInstanceConfig{}
 	}
 	if len(in.CustomPets) > 0 {
 		out.CustomPets = make([]config.CustomPet, len(in.CustomPets))

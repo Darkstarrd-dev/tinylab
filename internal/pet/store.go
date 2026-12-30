@@ -664,6 +664,74 @@ func (s *Store) ResolveAssetPath(pet config.CustomPet, reqFileName string) (stri
 	return canonTarget, mimeType, nil
 }
 
+// manifestExtraAllowlist lists the read-only v3 extension keys exposed through
+// GET /api/pet/manifest/{id}. Host paths and arbitrary unknown keys are never leaked.
+var manifestExtraAllowlist = []string{
+	"schemaVersion",
+	"description",
+	"persona",
+	"stats",
+	"combat",
+	"skills",
+	"puzzle",
+	"rpg",
+}
+
+// ReadManifestExtras reads pet.json for a custom bundle and extracts only the
+// allowlisted v3 extension sections. Non-bundle pets return an empty map.
+func (s *Store) ReadManifestExtras(pet config.CustomPet) (map[string]any, error) {
+	if !IsValidUUID(pet.ID) {
+		return nil, ErrBadUUID
+	}
+	if pet.Kind != "bundle" {
+		return map[string]any{}, nil
+	}
+	target := filepath.Join(s.root, pet.ID, "pet.json")
+	info, err := os.Lstat(target)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, ErrSymlink
+	}
+	if !info.Mode().IsRegular() {
+		return nil, ErrNotFound
+	}
+	if info.Size() > MaxManifestBytes {
+		return nil, ErrTooLarge
+	}
+	canonRoot, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	canonTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	if !isStrictlyInside(canonTarget, canonRoot) {
+		return nil, ErrBadPath
+	}
+	raw, err := readFileLimited(canonTarget, MaxManifestBytes)
+	if err != nil {
+		return nil, err
+	}
+	cleaned := bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	var parsed map[string]any
+	if err := json.Unmarshal(cleaned, &parsed); err != nil {
+		return nil, fmt.Errorf("invalid pet.json: %w", err)
+	}
+	out := make(map[string]any)
+	for _, key := range manifestExtraAllowlist {
+		if v, exists := parsed[key]; exists && v != nil {
+			out[key] = v
+		}
+	}
+	return out, nil
+}
+
 // DeletePetFiles removes the stored file or bundle directory for a CustomPet.
 func (s *Store) DeletePetFiles(pet config.CustomPet) error {
 	if !IsValidUUID(pet.ID) {

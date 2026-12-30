@@ -1,6 +1,6 @@
 // ===================== In-Window Desktop Pet Overlay =====================
-// Mounts the Assistant visual companion inside the TinyLab web UI when enabled,
-// visible, and NOT delegated to the standalone Windows WebView2 pet window.
+// Mounts the Assistant visual companion inside the TinyLab web UI when enabled
+// and visible.
 // Outer container is strictly `pointer-events: none` so empty overlay bounds
 // never intercept clicks to app controls; only the sprite wrapper receives
 // pointer events (`pointer-events: auto`).
@@ -113,14 +113,6 @@
         if (typeof window.togglePetChatModal === 'function') window.togglePetChatModal();
       }
     });
-    if (snap.windowSupported) {
-      items.push({
-        label: typeof t === 'function' ? t('petPopOutWindow') : 'Pop out to desktop window',
-        action: function() {
-          apiPatch('/pet/config', { outsideWindow: true }).catch(function() {});
-        }
-      });
-    }
     items.push({
       label: typeof t === 'function' ? t('petWake') : 'Wave / Wake',
       action: function() {
@@ -183,7 +175,7 @@
     overlayRoot.appendChild(inner);
     document.body.appendChild(overlayRoot);
 
-    renderer = Pet.createPetRenderer(charWrap, { steppedBob: false });
+    renderer = Pet.createPetRenderer(charWrap);
     pointerCtrl = Pet.createPetPointerController(charWrap, {
       getPosition: function() { return clampedPos; },
       pointOf: Pet.clientPoint,
@@ -281,7 +273,6 @@
     var cfg = snap.config;
     var vis = cfg.visible !== false;
     if (!cfg.enabled || !vis) return false;
-    if (cfg.outsideWindow && snap.windowSupported) return false;
     return true;
   }
 
@@ -335,7 +326,7 @@
       dockPetToChatDialog();
     }
 
-    var model = Pet.resolvePetModel(snap, '');
+    var model = Pet.resolvePetModel(snap);
     var mKey = model.id + '|' + model.url + '|' + (model.sprite ? 's' : 'i');
 
     renderer.update({

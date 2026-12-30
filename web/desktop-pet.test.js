@@ -690,7 +690,7 @@ check('L2 renderer switches sheets, frame dimensions, col offset, paused state, 
   r.destroy();
 });
 
-check('resolvePetModel builds sheetUrls for multi-sheet custom pets with optional token', () => {
+check('resolvePetModel builds sheetUrls for multi-sheet custom pets', () => {
   const snap = {
     config: {
       petId: 'p-multi',
@@ -714,9 +714,12 @@ check('resolvePetModel builds sheetUrls for multi-sheet custom pets with optiona
       ]
     }
   };
-  const m = Pet.resolvePetModel(snap, 'tok123');
-  assert.strictEqual(m.sheetUrls.base, '/api/pet/assets/p-multi/spritesheet.png?petToken=tok123');
-  assert.strictEqual(m.sheetUrls.alt, '/api/pet/assets/p-multi/sheet-1-alt.png?petToken=tok123');
+  const m = Pet.resolvePetModel(snap);
+  assert.strictEqual(m.sheetUrls.base, '/api/pet/assets/p-multi/spritesheet.png');
+  assert.strictEqual(m.sheetUrls.alt, '/api/pet/assets/p-multi/sheet-1-alt.png');
+  // 忽略历史多余的第 2 个 token 参数，保持前向兼容
+  const mCompat = Pet.resolvePetModel(snap, 'tok123');
+  assert.strictEqual(mCompat.sheetUrls.base, '/api/pet/assets/p-multi/spritesheet.png');
 });
 
 check('settings_pet modal dynamically lists selected pet animations, previews them, and resets on pet switch', () => {
@@ -858,7 +861,6 @@ check('settings_pet modal dynamically lists selected pet animations, previews th
 
   const multiSnap = {
     baseAnimation: 'idle',
-    windowSupported: false,
     builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
     config: {
       enabled: true,
@@ -1094,7 +1096,6 @@ check('settings_pet copy skill button copies via navigator.clipboard, falls back
 
     sandbox.renderPetModalBody({
       baseAnimation: 'idle',
-      windowSupported: false,
       builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
       config: { enabled: true, visible: true, size: 180, petId: 'builtin-tinylab', customPets: [] }
     });

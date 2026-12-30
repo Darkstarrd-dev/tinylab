@@ -169,4 +169,25 @@ func TestSettingsUpdateRisk_PetModelIsLowRisk(t *testing.T) {
 	if risk2 != approval.RiskHigh {
 		t.Fatalf("pet.model + pet.enabled: expected L2_HIGH, got %s", risk2)
 	}
+
+	stageMode := "free2d"
+	if risk, _, _ := classifySettingsUpdateRisk(settings.SettingsPatch{
+		Pet: &settings.PetPatch{StageMode: &stageMode},
+	}); risk != approval.RiskHigh {
+		t.Fatalf("pet.stageMode: expected L2_HIGH, got %s", risk)
+	}
+
+	autoSocial := true
+	if risk, _, _ := classifySettingsUpdateRisk(settings.SettingsPatch{
+		Pet: &settings.PetPatch{Social: &settings.PetSocialPatch{AutonomousEnabled: &autoSocial}},
+	}); risk != approval.RiskHigh {
+		t.Fatalf("pet.social: expected L2_HIGH, got %s", risk)
+	}
+
+	instances := []config.PetInstanceConfig{{ID: "default", PetID: config.DefaultBuiltinID}}
+	if risk, _, _ := classifySettingsUpdateRisk(settings.SettingsPatch{
+		Pet: &settings.PetPatch{Instances: &instances},
+	}); risk != approval.RiskHigh {
+		t.Fatalf("pet.instances: expected L2_HIGH, got %s", risk)
+	}
 }

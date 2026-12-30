@@ -20,7 +20,7 @@ func TestPatchConfig_ModelUpdatesAndBroadcasts(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	reg := registry.New(cfg)
-	svc := domainpet.NewService(filepath.Join(dir, "pets"), cfg.Pet, nil, nil)
+	svc := domainpet.NewService(filepath.Join(dir, "pets"), cfg.Pet, nil)
 	h := NewHandler(&apibase.Deps{
 		Reg:        reg,
 		ConfigPath: cfgPath,

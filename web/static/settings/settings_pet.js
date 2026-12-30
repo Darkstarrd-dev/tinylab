@@ -237,13 +237,11 @@ function renderPetModalBody(snap) {
   var cfg = snap.config || {};
   var enabled = !!cfg.enabled;
   var visible = cfg.visible !== false;
-  var outsideWindow = !!cfg.outsideWindow;
   var size = cfg.size || 180;
   var activeId = cfg.petId || 'builtin-tinylab';
   var baseAnim = snap.baseAnimation || 'idle';
   var builtins = snap.builtinPets || [];
   var customs = cfg.customPets || [];
-  var winSupported = !!snap.windowSupported;
 
   // Split modal into persistent live-pet and Advanced Mode subtrees so live
   // SSE snapshots never destroy/blur in-progress Advanced Mode inputs or
@@ -357,23 +355,6 @@ function renderPetModalBody(snap) {
       toast(t('failed', [e.message]), 'error');
     }
   });
-
-  addToggleRow(
-    'pet-modal-outside',
-    t('petOutsideWindow'),
-    winSupported ? t('petOutsideWindowDesc') : t('petOutsideWindowUnsupported'),
-    outsideWindow,
-    !winSupported,
-    async function(val, inp) {
-      try {
-        var res = await apiPatch('/pet/config', { outsideWindow: val });
-        if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
-      } catch (e) {
-        inp.checked = !val;
-        toast(t('failed', [e.message]), 'error');
-      }
-    }
-  );
 
   // Size slider row
   var sizeRow = document.createElement('div');

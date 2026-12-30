@@ -75,9 +75,8 @@ type App struct {
 	jethubManager *jethub.Manager
 	jethubBridge  *jethub.Bridge
 
-	// Desktop pet visual companion service + save lock.
+	// Desktop pet visual companion service.
 	petService *pet.Service
-	petSaveMu  sync.Mutex
 
 	// harnessService is the AI-friendly availability management port
 	// (MCP Streamable HTTP + /api/harness REST). Always constructed; the
@@ -354,10 +353,9 @@ func (a *App) buildComponents() error {
 	}
 
 	// Desktop pet visual companion service: owns live Assistant state
-	// reduction, {configDir}/pets/ asset store, SSE fanout, and standalone
-	// window bridge.
+	// reduction, {configDir}/pets/ asset & memory store, and SSE fanout.
 	petsDir := config.ResolvePetsDir("", a.configDir)
-	a.petService = pet.NewService(petsDir, cfg.Pet, a.logger, a.savePetConfig)
+	a.petService = pet.NewService(petsDir, cfg.Pet, a.logger)
 
 	// API router + UI handler. Shutdown is triggered by POST /api/shutdown.
 	a.apiRouter = api.New(a.reg, cfg, a.configPath, a.usageBuf, a.pgUsageBuf, a.quotaTracker, a.logger, a.proxyHandler, a.triggerShutdown, a.selector, a.comboRes, a.downloadMgr)
@@ -552,7 +550,6 @@ func (a *App) Run(hostLoop HostLoopFunc) error {
 		Logger:     a.logger,
 		ConsoleURL: fmt.Sprintf("http://%s", a.addr),
 		SM:         a.sm,
-		Pet:        a.petService,
 		Approval:   a.approvalBroker,
 		UIBridge:   a.uiBridge,
 		Quit:       a.shutdownCtx.Done,
@@ -628,28 +625,5 @@ func (a *App) Shutdown(_ context.Context) error {
 	// loops can resist termination); the default console host returns normally.
 	forceExitIfNeeded()
 
-	return nil
-}
-
-// savePetConfig persists a host-initiated PetConfig mutation (e.g. standalone
-// window anchor save, move-inside, hide, tray toggle) into config.yaml, reloads
-// the registry, and broadcasts the updated config via petService.
-func (a *App) savePetConfig(mutate func(*config.PetConfig)) error {
-	if mutate == nil {
-		return nil
-	}
-	a.petSaveMu.Lock()
-	defer a.petSaveMu.Unlock()
-
-	cfg := a.reg.Config()
-	mutate(&cfg.Pet)
-	config.FinalizePetConfig(&cfg.Pet)
-	if err := config.Save(a.configPath, &cfg); err != nil {
-		return err
-	}
-	a.reg.Reload(&cfg)
-	if a.petService != nil {
-		a.petService.UpdateConfig(cfg.Pet)
-	}
 	return nil
 }

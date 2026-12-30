@@ -175,6 +175,8 @@ func loadAfterTmpApply(path string) (*Config, bool) {
 // belonged to the retired legacy sprite-pet / action-editor schema; desktop pet
 // visual assets now live under Config.Pet. Stripping them on load lets older
 // config.yaml files auto-migrate cleanly without relaxing typo detection.
+// "pet.outsideWindow" / "pet.anchor" belonged to the retired standalone
+// WebView2 pet window; desktop pets now run exclusively inside the main window.
 var deprecatedFieldPaths = [][]string{
 	{"download", "proxy"},
 	{"monitor"},
@@ -185,6 +187,8 @@ var deprecatedFieldPaths = [][]string{
 	{"assistant", "debug"},
 	{"assistant", "actions"},
 	{"assistant", "presets"},
+	{"pet", "outsideWindow"},
+	{"pet", "anchor"},
 	{"textReview", "nodes", "batchChars"},
 }
 

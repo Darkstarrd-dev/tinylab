@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"math"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 func boolPtr(v bool) *bool { return &v }
@@ -78,21 +81,121 @@ func DefaultConfig() *Config {
 	}
 }
 
-// DefaultPetConfig returns the default desktop pet visual companion settings.
-func DefaultPetConfig() PetConfig {
-	vis := true
-	return PetConfig{
-		Enabled:       false,
-		Visible:       &vis,
-		OutsideWindow: false,
-		PetID:         DefaultBuiltinID,
-		Size:          PetSizeDefault,
-		CustomPets:    []CustomPet{},
+// DefaultPetSocialConfig returns conservative social loop defaults.
+func DefaultPetSocialConfig() PetSocialConfig {
+	return PetSocialConfig{
+		AutonomousEnabled: false,
+		CooldownSec:       DefaultSocialCooldownSec,
+		MaxTurns:          DefaultSocialMaxTurns,
+		MemoryCompactAt:   DefaultMemoryCompactAt,
 	}
 }
 
-// FinalizePetConfig normalizes PetConfig fields so missing, zero, or
-// out-of-range values resolve to safe defaults without clobbering explicit settings.
+// DefaultPetConfig returns the default desktop pet visual companion settings.
+func DefaultPetConfig() PetConfig {
+	vis := true
+	enabled := true
+	harness := true
+	return PetConfig{
+		Enabled:   false,
+		Visible:   &vis,
+		StageMode: PetStageModeGround,
+		Social:    DefaultPetSocialConfig(),
+		Instances: []PetInstanceConfig{
+			{
+				ID:             DefaultPetInstanceID,
+				PetID:          DefaultBuiltinID,
+				Enabled:        &enabled,
+				IsPrimary:      true,
+				Size:           PetSizeDefault,
+				HarnessEnabled: &harness,
+			},
+		},
+		PetID:      DefaultBuiltinID,
+		Size:       PetSizeDefault,
+		CustomPets: []CustomPet{},
+	}
+}
+
+func clampPetSize(size int) int {
+	if size <= 0 {
+		return PetSizeDefault
+	}
+	if size < PetSizeMin {
+		return PetSizeMin
+	}
+	if size > PetSizeMax {
+		return PetSizeMax
+	}
+	return size
+}
+
+func clampUnitFloat(v, fallback float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fallback
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func sanitizePetInstanceID(raw string, used map[string]bool, idx int) string {
+	var b strings.Builder
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	id := b.String()
+	if len(id) > 64 {
+		id = id[:64]
+	}
+	if id == "" {
+		id = "pet-" + strconv.Itoa(idx+1)
+	}
+	if !used[id] {
+		used[id] = true
+		return id
+	}
+	for suffix := 2; ; suffix++ {
+		suf := "-" + strconv.Itoa(suffix)
+		base := id
+		if len(base)+len(suf) > 64 {
+			base = base[:64-len(suf)]
+		}
+		cand := base + suf
+		if !used[cand] {
+			used[cand] = true
+			return cand
+		}
+	}
+}
+
+func capPetInstanceName(raw string) string {
+	s := strings.TrimSpace(raw)
+	if utf8.RuneCountInString(s) <= MaxPetInstanceNameRunes {
+		return s
+	}
+	return string([]rune(s)[:MaxPetInstanceNameRunes])
+}
+
+func normalizeCombatArchetype(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "shoto", "rushdown", "heavy":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+
+// FinalizePetConfig normalizes PetConfig fields, smoothly migrates legacy
+// single-pet settings into Instances[0], guarantees exactly one primary
+// instance, and mirrors the primary instance back to top-level PetID/Model/Size.
 func FinalizePetConfig(p *PetConfig) {
 	if p == nil {
 		return
@@ -101,19 +204,181 @@ func FinalizePetConfig(p *PetConfig) {
 		vis := true
 		p.Visible = &vis
 	}
-	if p.Size <= 0 {
-		p.Size = PetSizeDefault
-	} else if p.Size < PetSizeMin {
-		p.Size = PetSizeMin
-	} else if p.Size > PetSizeMax {
-		p.Size = PetSizeMax
+	switch strings.ToLower(strings.TrimSpace(p.StageMode)) {
+	case PetStageModeFree2D:
+		p.StageMode = PetStageModeFree2D
+	default:
+		p.StageMode = PetStageModeGround
 	}
-	if strings.TrimSpace(p.PetID) == "" {
+	if p.Social.CooldownSec == 0 {
+		p.Social.CooldownSec = DefaultSocialCooldownSec
+	} else if p.Social.CooldownSec < 30 {
+		p.Social.CooldownSec = 30
+	} else if p.Social.CooldownSec > 3600 {
+		p.Social.CooldownSec = 3600
+	}
+	if p.Social.MaxTurns == 0 {
+		p.Social.MaxTurns = DefaultSocialMaxTurns
+	} else if p.Social.MaxTurns < 2 {
+		p.Social.MaxTurns = 2
+	} else if p.Social.MaxTurns > 6 {
+		p.Social.MaxTurns = 6
+	}
+	if p.Social.MemoryCompactAt == 0 {
+		p.Social.MemoryCompactAt = DefaultMemoryCompactAt
+	} else if p.Social.MemoryCompactAt < 6 {
+		p.Social.MemoryCompactAt = 6
+	} else if p.Social.MemoryCompactAt > 32 {
+		p.Social.MemoryCompactAt = 32
+	}
+
+	p.Size = clampPetSize(p.Size)
+	p.PetID = strings.TrimSpace(p.PetID)
+	if p.PetID == "" {
 		p.PetID = DefaultBuiltinID
+	}
+	p.Model = strings.TrimSpace(p.Model)
+
+	if len(p.Instances) == 0 {
+		en := true
+		he := true
+		p.Instances = []PetInstanceConfig{
+			{
+				ID:             DefaultPetInstanceID,
+				PetID:          p.PetID,
+				Enabled:        &en,
+				IsPrimary:      true,
+				Size:           p.Size,
+				Model:          p.Model,
+				HarnessEnabled: &he,
+			},
+		}
+	} else {
+		if len(p.Instances) > MaxPetInstances {
+			p.Instances = p.Instances[:MaxPetInstances]
+		}
+		usedIDs := make(map[string]bool, len(p.Instances))
+		primaryIdx := -1
+		for i := range p.Instances {
+			inst := &p.Instances[i]
+			inst.ID = sanitizePetInstanceID(inst.ID, usedIDs, i)
+			inst.PetID = strings.TrimSpace(inst.PetID)
+			if inst.PetID == "" {
+				inst.PetID = DefaultBuiltinID
+			}
+			inst.Name = capPetInstanceName(inst.Name)
+			if inst.Enabled == nil {
+				en := true
+				inst.Enabled = &en
+			}
+			inst.Size = clampPetSize(inst.Size)
+			inst.Model = strings.TrimSpace(inst.Model)
+			inst.CombatArchetype = normalizeCombatArchetype(inst.CombatArchetype)
+			if inst.Traits != nil {
+				inst.Traits.Liveliness = clampUnitFloat(inst.Traits.Liveliness, 0.6)
+				inst.Traits.Aggression = clampUnitFloat(inst.Traits.Aggression, 0.4)
+				inst.Traits.Sociability = clampUnitFloat(inst.Traits.Sociability, 0.7)
+				inst.Traits.Caution = clampUnitFloat(inst.Traits.Caution, 0.5)
+			}
+			if inst.Position != nil && (math.IsNaN(inst.Position.X) || math.IsInf(inst.Position.X, 0) ||
+				math.IsNaN(inst.Position.Y) || math.IsInf(inst.Position.Y, 0)) {
+				inst.Position = nil
+			}
+			if inst.IsPrimary {
+				if primaryIdx < 0 {
+					primaryIdx = i
+				} else {
+					inst.IsPrimary = false
+				}
+			}
+		}
+		if primaryIdx < 0 {
+			primaryIdx = 0
+			p.Instances[0].IsPrimary = true
+		}
+		for i := range p.Instances {
+			if p.Instances[i].HarnessEnabled == nil {
+				he := i == primaryIdx
+				p.Instances[i].HarnessEnabled = &he
+			}
+		}
+	}
+
+	// 将唯一主实例的兼容字段镜像写回顶层，保持旧单 Pet 消费者双向一致。
+	for i := range p.Instances {
+		if p.Instances[i].IsPrimary {
+			p.PetID = p.Instances[i].PetID
+			p.Model = p.Instances[i].Model
+			p.Size = p.Instances[i].Size
+			break
+		}
 	}
 	if p.CustomPets == nil {
 		p.CustomPets = []CustomPet{}
 	}
+}
+
+// SyncPrimaryPetInstance pushes explicitly updated top-level compatibility fields
+// (petId / model / size) into the primary instance before FinalizePetConfig mirrors
+// them back.
+func SyncPrimaryPetInstance(p *PetConfig, setPetID, setModel, setSize bool) {
+	if p == nil || (!setPetID && !setModel && !setSize) {
+		return
+	}
+	if len(p.Instances) == 0 {
+		FinalizePetConfig(p)
+		return
+	}
+	primaryIdx := 0
+	for i := range p.Instances {
+		if p.Instances[i].IsPrimary {
+			primaryIdx = i
+			break
+		}
+	}
+	if setPetID {
+		pid := strings.TrimSpace(p.PetID)
+		if pid == "" {
+			pid = DefaultBuiltinID
+		}
+		p.Instances[primaryIdx].PetID = pid
+	}
+	if setModel {
+		p.Instances[primaryIdx].Model = strings.TrimSpace(p.Model)
+	}
+	if setSize {
+		p.Instances[primaryIdx].Size = clampPetSize(p.Size)
+	}
+}
+
+// ClonePetInstances deep-copies a slice of PetInstanceConfig so callers never
+// alias pointer fields across patches or concurrent snapshots.
+func ClonePetInstances(in []PetInstanceConfig) []PetInstanceConfig {
+	if in == nil {
+		return nil
+	}
+	out := make([]PetInstanceConfig, len(in))
+	for i, inst := range in {
+		cp := inst
+		if inst.Enabled != nil {
+			v := *inst.Enabled
+			cp.Enabled = &v
+		}
+		if inst.Traits != nil {
+			tr := *inst.Traits
+			cp.Traits = &tr
+		}
+		if inst.HarnessEnabled != nil {
+			h := *inst.HarnessEnabled
+			cp.HarnessEnabled = &h
+		}
+		if inst.Position != nil {
+			pos := *inst.Position
+			cp.Position = &pos
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 // FinalizeGalleryExcludeConfig normalizes GalleryExcludeConfig fields so partial

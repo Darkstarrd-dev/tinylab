@@ -1,8 +1,9 @@
-// Package pet provides the HTTP and SSE API endpoints for TinyLab's desktop
-// pet visual companion (/api/pet/*).
+// Package pet provides the HTTP and SSE API endpoints for TinyLab's in-window
+// multi-pet desktop companion (/api/pet/*).
 package pet
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,7 +25,7 @@ const (
 	svgSandboxCSP      = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"
 )
 
-// Handler serves /api/pet/* REST, SSE, and asset routes.
+// Handler serves /api/pet/* REST, SSE, manifest, memory, and asset routes.
 type Handler struct {
 	d   *apibase.Deps
 	svc *domainpet.Service
@@ -43,29 +44,29 @@ func (h *Handler) requireService(w http.ResponseWriter) (*domainpet.Service, boo
 	return h.svc, true
 }
 
-// readAuthMiddleware permits read-only access either via the normal management
-// auth middleware OR via the process-local window token injected into the
-// standalone native WebView2 pet window.
-func (h *Handler) readAuthMiddleware(authMW func(http.Handler) http.Handler) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		protected := next
-		if authMW != nil {
-			protected = authMW(next)
-		}
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if h.svc != nil {
-				tok := r.Header.Get("X-Pet-Token")
-				if tok == "" {
-					tok = r.URL.Query().Get("petToken")
-				}
-				if tok != "" && h.svc.ValidateWindowToken(tok) {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-			protected.ServeHTTP(w, r)
-		})
+func newInstanceUUID() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
 	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+func isValidPetID(cfg config.PetConfig, petID string) bool {
+	for _, b := range domainpet.BuiltinPets() {
+		if b.ID == petID {
+			return true
+		}
+	}
+	for _, cp := range cfg.CustomPets {
+		if cp.ID == petID {
+			return true
+		}
+	}
+	return false
 }
 
 // getState handles GET /api/pet/state.
@@ -186,6 +187,55 @@ func (h *Handler) serveAsset(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, fileName, info.ModTime(), f)
 }
 
+// getManifest handles GET /api/pet/manifest/{id} and exposes only allowlisted
+// v3 extension sections for builtin pets and custom bundles.
+func (h *Handler) getManifest(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if extras, isBuiltin := domainpet.BuiltinManifestExtras(id); isBuiltin {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=300")
+		apibase.WriteJSON(w, http.StatusOK, extras)
+		return
+	}
+	if !domainpet.IsValidUUID(id) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid pet id")
+		return
+	}
+	customPet, found := svc.FindCustomPet(id)
+	if !found {
+		apibase.WriteAPIError(w, http.StatusNotFound, "pet not found")
+		return
+	}
+	extras, err := svc.Store().ReadManifestExtras(customPet)
+	if err != nil {
+		switch {
+		case errors.Is(err, domainpet.ErrNotFound):
+			apibase.WriteAPIError(w, http.StatusNotFound, "manifest not found")
+		case errors.Is(err, domainpet.ErrTooLarge):
+			apibase.WriteAPIError(w, http.StatusRequestEntityTooLarge, "manifest exceeds size limit")
+		case errors.Is(err, domainpet.ErrBadUUID), errors.Is(err, domainpet.ErrBadPath), errors.Is(err, domainpet.ErrSymlink):
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		default:
+			apibase.WriteAPIError(w, http.StatusBadRequest, "invalid manifest")
+		}
+		return
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	apibase.WriteJSON(w, http.StatusOK, extras)
+}
+
+type socialPatchBody struct {
+	AutonomousEnabled *bool `json:"autonomousEnabled"`
+	CooldownSec       *int  `json:"cooldownSec"`
+	MaxTurns          *int  `json:"maxTurns"`
+	MemoryCompactAt   *int  `json:"memoryCompactAt"`
+}
+
 // patchConfig handles PATCH /api/pet/config with presence-aware fields.
 func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	svc, ok := h.requireService(w)
@@ -194,14 +244,14 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	var body struct {
-		Enabled       *bool             `json:"enabled"`
-		Visible       *bool             `json:"visible"`
-		OutsideWindow *bool             `json:"outsideWindow"`
-		PetID         *string           `json:"petId"`
-		Model         *string           `json:"model"`
-		Size          *int              `json:"size"`
-		Anchor        *config.PetAnchor `json:"anchor"`
-		ClearAnchor   *bool             `json:"clearAnchor"`
+		Enabled   *bool                       `json:"enabled"`
+		Visible   *bool                       `json:"visible"`
+		StageMode *string                     `json:"stageMode"`
+		Social    *socialPatchBody            `json:"social"`
+		Instances *[]config.PetInstanceConfig `json:"instances"`
+		PetID     *string                     `json:"petId"`
+		Model     *string                     `json:"model"`
+		Size      *int                        `json:"size"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
@@ -216,8 +266,25 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 		v := *body.Visible
 		cfg.Pet.Visible = &v
 	}
-	if body.OutsideWindow != nil {
-		cfg.Pet.OutsideWindow = *body.OutsideWindow
+	if body.StageMode != nil {
+		cfg.Pet.StageMode = *body.StageMode
+	}
+	if body.Social != nil {
+		if body.Social.AutonomousEnabled != nil {
+			cfg.Pet.Social.AutonomousEnabled = *body.Social.AutonomousEnabled
+		}
+		if body.Social.CooldownSec != nil {
+			cfg.Pet.Social.CooldownSec = *body.Social.CooldownSec
+		}
+		if body.Social.MaxTurns != nil {
+			cfg.Pet.Social.MaxTurns = *body.Social.MaxTurns
+		}
+		if body.Social.MemoryCompactAt != nil {
+			cfg.Pet.Social.MemoryCompactAt = *body.Social.MemoryCompactAt
+		}
+	}
+	if body.Instances != nil {
+		cfg.Pet.Instances = config.ClonePetInstances(*body.Instances)
 	}
 	if body.PetID != nil {
 		cfg.Pet.PetID = strings.TrimSpace(*body.PetID)
@@ -228,11 +295,8 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	if body.Size != nil {
 		cfg.Pet.Size = *body.Size
 	}
-	if body.ClearAnchor != nil && *body.ClearAnchor {
-		cfg.Pet.Anchor = nil
-	} else if body.Anchor != nil {
-		a := *body.Anchor
-		cfg.Pet.Anchor = &a
+	if body.PetID != nil || body.Model != nil || body.Size != nil {
+		config.SyncPrimaryPetInstance(&cfg.Pet, body.PetID != nil, body.Model != nil, body.Size != nil)
 	}
 	config.FinalizePetConfig(&cfg.Pet)
 
@@ -242,6 +306,336 @@ func (h *Handler) patchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	svc.UpdateConfig(cfg.Pet)
 	apibase.WriteJSON(w, http.StatusOK, svc.Snapshot())
+}
+
+// createInstance handles POST /api/pet/instances.
+func (h *Handler) createInstance(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	var body struct {
+		PetID            string              `json:"petId"`
+		Name             string              `json:"name"`
+		Enabled          *bool               `json:"enabled"`
+		Size             int                 `json:"size"`
+		Model            string              `json:"model"`
+		PersonaPrompt    string              `json:"personaPrompt"`
+		Traits           *config.PetTraits   `json:"traits"`
+		WebSearchEnabled bool                `json:"webSearchEnabled"`
+		HarnessEnabled   *bool               `json:"harnessEnabled"`
+		CombatArchetype  string              `json:"combatArchetype"`
+		Position         *config.PetPosition `json:"position"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	cfg := h.d.Reg.Config()
+	config.FinalizePetConfig(&cfg.Pet)
+	if len(cfg.Pet.Instances) >= config.MaxPetInstances {
+		apibase.WriteAPIError(w, http.StatusBadRequest, fmt.Sprintf("max pet instances (%d) reached", config.MaxPetInstances))
+		return
+	}
+	petID := strings.TrimSpace(body.PetID)
+	if petID == "" {
+		petID = config.DefaultBuiltinID
+	}
+	if !isValidPetID(cfg.Pet, petID) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "unknown petId")
+		return
+	}
+	id, err := newInstanceUUID()
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to allocate instance id")
+		return
+	}
+	en := true
+	if body.Enabled != nil {
+		en = *body.Enabled
+	}
+	he := false
+	if body.HarnessEnabled != nil {
+		he = *body.HarnessEnabled
+	}
+	inst := config.PetInstanceConfig{
+		ID:               id,
+		PetID:            petID,
+		Name:             body.Name,
+		Enabled:          &en,
+		IsPrimary:        false,
+		Size:             body.Size,
+		Model:            body.Model,
+		PersonaPrompt:    body.PersonaPrompt,
+		Traits:           body.Traits,
+		WebSearchEnabled: body.WebSearchEnabled,
+		HarnessEnabled:   &he,
+		CombatArchetype:  body.CombatArchetype,
+		Position:         body.Position,
+	}
+	cfg.Pet.Instances = append(cfg.Pet.Instances, inst)
+	config.FinalizePetConfig(&cfg.Pet)
+
+	var created config.PetInstanceConfig
+	for _, item := range cfg.Pet.Instances {
+		if item.ID == id {
+			created = item
+			break
+		}
+	}
+	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
+		return
+	}
+	svc.UpdateConfig(cfg.Pet)
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{
+		"instance": created,
+		"state":    svc.Snapshot(),
+	})
+}
+
+// patchInstance handles PATCH /api/pet/instances/{id} with presence-aware updates.
+func (h *Handler) patchInstance(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !domainpet.IsValidInstanceID(id) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid instance id")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	var body struct {
+		PetID            *string             `json:"petId"`
+		Name             *string             `json:"name"`
+		Enabled          *bool               `json:"enabled"`
+		IsPrimary        *bool               `json:"isPrimary"`
+		Size             *int                `json:"size"`
+		Model            *string             `json:"model"`
+		PersonaPrompt    *string             `json:"personaPrompt"`
+		Traits           *config.PetTraits   `json:"traits"`
+		WebSearchEnabled *bool               `json:"webSearchEnabled"`
+		HarnessEnabled   *bool               `json:"harnessEnabled"`
+		CombatArchetype  *string             `json:"combatArchetype"`
+		Position         *config.PetPosition `json:"position"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+
+	cfg := h.d.Reg.Config()
+	config.FinalizePetConfig(&cfg.Pet)
+	idx := -1
+	for i, item := range cfg.Pet.Instances {
+		if item.ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		apibase.WriteAPIError(w, http.StatusNotFound, "instance not found")
+		return
+	}
+	inst := &cfg.Pet.Instances[idx]
+	if body.PetID != nil {
+		nextPetID := strings.TrimSpace(*body.PetID)
+		if !isValidPetID(cfg.Pet, nextPetID) {
+			apibase.WriteAPIError(w, http.StatusBadRequest, "unknown petId")
+			return
+		}
+		inst.PetID = nextPetID
+	}
+	if body.Name != nil {
+		inst.Name = *body.Name
+	}
+	if body.Enabled != nil {
+		v := *body.Enabled
+		inst.Enabled = &v
+	}
+	if body.IsPrimary != nil && *body.IsPrimary {
+		for i := range cfg.Pet.Instances {
+			cfg.Pet.Instances[i].IsPrimary = (i == idx)
+		}
+	}
+	if body.Size != nil {
+		inst.Size = *body.Size
+	}
+	if body.Model != nil {
+		inst.Model = *body.Model
+	}
+	if body.PersonaPrompt != nil {
+		inst.PersonaPrompt = *body.PersonaPrompt
+	}
+	if body.Traits != nil {
+		tr := *body.Traits
+		inst.Traits = &tr
+	}
+	if body.WebSearchEnabled != nil {
+		inst.WebSearchEnabled = *body.WebSearchEnabled
+	}
+	if body.HarnessEnabled != nil {
+		v := *body.HarnessEnabled
+		inst.HarnessEnabled = &v
+	}
+	if body.CombatArchetype != nil {
+		inst.CombatArchetype = *body.CombatArchetype
+	}
+	if body.Position != nil {
+		pos := *body.Position
+		inst.Position = &pos
+	}
+	config.FinalizePetConfig(&cfg.Pet)
+
+	var updated config.PetInstanceConfig
+	for _, item := range cfg.Pet.Instances {
+		if item.ID == id {
+			updated = item
+			break
+		}
+	}
+	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
+		return
+	}
+	svc.UpdateConfig(cfg.Pet)
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{
+		"instance": updated,
+		"state":    svc.Snapshot(),
+	})
+}
+
+// deleteInstance handles DELETE /api/pet/instances/{id}.
+func (h *Handler) deleteInstance(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !domainpet.IsValidInstanceID(id) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid instance id")
+		return
+	}
+
+	cfg := h.d.Reg.Config()
+	config.FinalizePetConfig(&cfg.Pet)
+	if len(cfg.Pet.Instances) <= 1 {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "at least one pet instance must remain")
+		return
+	}
+	idx := -1
+	wasPrimary := false
+	for i, item := range cfg.Pet.Instances {
+		if item.ID == id {
+			idx = i
+			wasPrimary = item.IsPrimary
+			break
+		}
+	}
+	if idx < 0 {
+		apibase.WriteAPIError(w, http.StatusNotFound, "instance not found")
+		return
+	}
+	cfg.Pet.Instances = append(cfg.Pet.Instances[:idx], cfg.Pet.Instances[idx+1:]...)
+	if wasPrimary && len(cfg.Pet.Instances) > 0 {
+		cfg.Pet.Instances[0].IsPrimary = true
+	}
+	config.FinalizePetConfig(&cfg.Pet)
+
+	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save config")
+		return
+	}
+	_ = svc.MemoryStore().Delete(id)
+	svc.UpdateConfig(cfg.Pet)
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"id":    id,
+		"state": svc.Snapshot(),
+	})
+}
+
+func (h *Handler) requireInstance(w http.ResponseWriter, id string) bool {
+	if !domainpet.IsValidInstanceID(id) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid instance id")
+		return false
+	}
+	cfg := h.d.Reg.Config()
+	config.FinalizePetConfig(&cfg.Pet)
+	for _, inst := range cfg.Pet.Instances {
+		if inst.ID == id {
+			return true
+		}
+	}
+	apibase.WriteAPIError(w, http.StatusNotFound, "instance not found")
+	return false
+}
+
+// getInstanceMemory handles GET /api/pet/instances/{id}/memory.
+func (h *Handler) getInstanceMemory(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !h.requireInstance(w, id) {
+		return
+	}
+	mem, err := svc.MemoryStore().Load(id)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, mem)
+}
+
+// putInstanceMemory handles PUT /api/pet/instances/{id}/memory.
+func (h *Handler) putInstanceMemory(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !h.requireInstance(w, id) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	var mem domainpet.PetMemoryFile
+	if err := json.NewDecoder(r.Body).Decode(&mem); err != nil {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
+		return
+	}
+	saved, err := svc.MemoryStore().Save(id, mem)
+	if err != nil {
+		if errors.Is(err, domainpet.ErrBadInstanceID) || errors.Is(err, domainpet.ErrBadPath) || errors.Is(err, domainpet.ErrSymlink) {
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to save memory")
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, saved)
+}
+
+// resetInstanceMemory handles POST /api/pet/instances/{id}/memory/reset.
+func (h *Handler) resetInstanceMemory(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	if !h.requireInstance(w, id) {
+		return
+	}
+	empty, err := svc.MemoryStore().Reset(id)
+	if err != nil {
+		apibase.WriteAPIError(w, http.StatusInternalServerError, "failed to reset memory")
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, empty)
 }
 
 // wake handles POST /api/pet/wake.
@@ -337,6 +731,7 @@ func (h *Handler) importImage(w http.ResponseWriter, r *http.Request) {
 	cfg := h.d.Reg.Config()
 	cfg.Pet.CustomPets = append(cfg.Pet.CustomPets, customPet)
 	cfg.Pet.PetID = customPet.ID
+	config.SyncPrimaryPetInstance(&cfg.Pet, true, false, false)
 	config.FinalizePetConfig(&cfg.Pet)
 	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
 		_ = svc.Store().DeletePetFiles(customPet)
@@ -408,6 +803,7 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request) {
 	cfg := h.d.Reg.Config()
 	cfg.Pet.CustomPets = append(cfg.Pet.CustomPets, customPet)
 	cfg.Pet.PetID = customPet.ID
+	config.SyncPrimaryPetInstance(&cfg.Pet, true, false, false)
 	config.FinalizePetConfig(&cfg.Pet)
 	if err := h.d.SaveConfigAndReload(&cfg); err != nil {
 		_ = svc.Store().DeletePetFiles(customPet)
@@ -421,7 +817,8 @@ func (h *Handler) importBundle(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// deleteCustomPet handles DELETE /api/pet/custom/{id}.
+// deleteCustomPet handles DELETE /api/pet/custom/{id} and resets any instance
+// referencing that custom appearance back to the default built-in pet.
 func (h *Handler) deleteCustomPet(w http.ResponseWriter, r *http.Request) {
 	svc, ok := h.requireService(w)
 	if !ok {
@@ -450,6 +847,11 @@ func (h *Handler) deleteCustomPet(w http.ResponseWriter, r *http.Request) {
 	cfg.Pet.CustomPets = append(cfg.Pet.CustomPets[:idx], cfg.Pet.CustomPets[idx+1:]...)
 	if cfg.Pet.PetID == id {
 		cfg.Pet.PetID = config.DefaultBuiltinID
+	}
+	for i := range cfg.Pet.Instances {
+		if cfg.Pet.Instances[i].PetID == id {
+			cfg.Pet.Instances[i].PetID = config.DefaultBuiltinID
+		}
 	}
 	config.FinalizePetConfig(&cfg.Pet)
 

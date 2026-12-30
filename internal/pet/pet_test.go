@@ -317,36 +317,87 @@ func TestStoreImportCodexBundleZIPAndDir(t *testing.T) {
 	}
 }
 
-func TestPlacementClampingAndAnchorRoundTrip(t *testing.T) {
-	primary := Rect{X: 0, Y: 0, Width: 1920, Height: 1080}
-	secondary := Rect{X: 1920, Y: 0, Width: 1280, Height: 720}
-	winSize := Size{Width: 181, Height: 184} // odd width tests halfWidth floor stability
+func TestReadManifestExtrasAllowlistAndGuards(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
 
-	anchor := DefaultWindowAnchor(primary, winSize)
-	bounds := WindowBounds(anchor, winSize, []Rect{primary, secondary})
-	if bounds.Width != 181 || bounds.Height != 184 {
-		t.Fatalf("unexpected size: %+v", bounds)
+	// 1. 非 bundle（单图）返回空 map，无错误
+	imgPet, err := store.ImportImage("single.png", makeTestPNG(t, 32, 32), "Single")
+	if err != nil {
+		t.Fatal(err)
 	}
-	roundTrip := WindowAnchorOf(bounds)
-	if roundTrip != anchor {
-		t.Fatalf("odd-width anchor drifted: want %+v got %+v", anchor, roundTrip)
+	extras, err := store.ReadManifestExtras(imgPet)
+	if err != nil || len(extras) != 0 {
+		t.Fatalf("expected empty extras for single image, got extras=%v err=%v", extras, err)
 	}
 
-	// Unplugged monitor: anchor on removed display clamps cleanly onto remaining display
-	offscreen := Point{X: 3100, Y: 600}
-	clamped := WindowBounds(offscreen, winSize, []Rect{primary})
-	if clamped.X+clamped.Width > primary.X+primary.Width {
-		t.Fatalf("clamped window overflows primary right edge: %+v", clamped)
+	// 2. v3 bundle：仅返回白名单扩展段，过滤非白名单敏感字段
+	basePNG := makeTestPNG(t, 64, 32)
+	srcDir := filepath.Join(dir, "v3pack")
+	if err := os.MkdirAll(srcDir, 0755); err != nil {
+		t.Fatal(err)
 	}
-	if clamped.Y+clamped.Height > primary.Y+primary.Height {
-		t.Fatalf("clamped window overflows primary bottom edge: %+v", clamped)
+	_ = os.WriteFile(filepath.Join(srcDir, "sheet.png"), basePNG, 0600)
+	_ = os.WriteFile(filepath.Join(srcDir, "pet.json"), []byte(`{
+		"schemaVersion": 3,
+		"displayName": "Blaze Fox",
+		"description": "Shoto fighter",
+		"spritesheetPath": "sheet.png",
+		"frame": {"width": 32, "height": 32},
+		"animations": {"idle": {"row": 0, "frames": 2}},
+		"persona": {"defaultName": "炎拳狐", "traits": {"liveliness": 0.7}},
+		"stats": {"maxHp": 1050},
+		"combat": {"archetype": "shoto"},
+		"skills": [{"id": "blaze-wave", "category": "special"}],
+		"puzzle": {"pattern": "balanced"},
+		"rpg": {"role": "monk"},
+		"secretHostPath": "/etc/passwd",
+		"rawDebug": "should-not-leak"
+	}`), 0600)
+	cp, err := store.ImportBundleFromDir(srcDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extras, err = store.ReadManifestExtras(cp)
+	if err != nil {
+		t.Fatalf("ReadManifestExtras failed: %v", err)
+	}
+	for _, want := range []string{"schemaVersion", "description", "persona", "stats", "combat", "skills", "puzzle", "rpg"} {
+		if _, ok := extras[want]; !ok {
+			t.Fatalf("missing allowlisted key %q in extras: %v", want, extras)
+		}
+	}
+	for _, forbidden := range []string{"secretHostPath", "rawDebug", "spritesheetPath", "animations"} {
+		if _, ok := extras[forbidden]; ok {
+			t.Fatalf("forbidden key %q leaked in extras: %v", forbidden, extras)
+		}
+	}
+
+	// 3. 非法 UUID 拒绝
+	bad := cp
+	bad.ID = "../escape"
+	if _, err := store.ReadManifestExtras(bad); err == nil {
+		t.Fatal("expected error for invalid UUID")
+	}
+
+	// 4. 非 Windows 环境验证符号链接拒绝
+	if runtime.GOOS != "windows" {
+		mPath := filepath.Join(store.Root(), cp.ID, "pet.json")
+		otherFile := filepath.Join(dir, "outside.json")
+		_ = os.WriteFile(otherFile, []byte(`{"description":"escape"}`), 0600)
+		_ = os.Remove(mPath)
+		if err := os.Symlink(otherFile, mPath); err == nil {
+			if _, err := store.ReadManifestExtras(cp); err == nil {
+				t.Fatal("expected symlink rejection on ReadManifestExtras")
+			}
+		}
 	}
 }
 
 func TestServiceLifecycleTransitions(t *testing.T) {
 	dir := t.TempDir()
 	now := time.UnixMilli(1_000_000)
-	svc := NewService(dir, config.DefaultPetConfig(), nil, nil)
+	svc := NewService(dir, config.DefaultPetConfig(), nil)
 	svc.nowFn = func() time.Time { return now }
 	defer svc.Close()
 
@@ -535,7 +586,7 @@ func TestStoreImportMultiSheetBundleZIPAndDir(t *testing.T) {
 func TestServiceTriggerActionAndPriority(t *testing.T) {
 	dir := t.TempDir()
 	now := time.UnixMilli(2_000_000)
-	svc := NewService(dir, config.DefaultPetConfig(), nil, nil)
+	svc := NewService(dir, config.DefaultPetConfig(), nil)
 	svc.nowFn = func() time.Time { return now }
 	defer svc.Close()
 

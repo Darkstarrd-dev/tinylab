@@ -5,7 +5,7 @@
 // 2. 所有白名单均使用 Object.create(null) + hasOwn 校验，彻底防原型链绕过；
 //    绝不接受任意 CSS 选择器或 JS 代码，storyTab 遍历比对属性绝不拼接选择器。
 // 3. 强安全护栏：绝不触碰/关闭/隐藏 #harness-approval-layer、#login-overlay、#native-picker-blocker；
-//    任一安全层可见时拒绝 executeNavigate / executeModal / internal.pet_chat.toggle 并返回 UI_FORBIDDEN_TARGET。
+//    任一安全层可见时拒绝 executeNavigate / executeModal 并返回 UI_FORBIDDEN_TARGET。
 // 4. 在 navigateTo、focus/visibilitychange 与弹窗开关时节流上报 POST /api/ui/state。
 (function (root, factory) {
   var api = factory();
@@ -543,32 +543,6 @@
     }
     if (type === 'modal') {
       return executeModal(cmd, win, doc);
-    }
-    // 仅供 Go 进程内部 uibridge 调用（不暴露给外部 Harness 工具或 HTTP 接口）
-    if (type === 'internal.pet_chat.toggle') {
-      if (hasBlockingSecurityOverlay(doc)) {
-        return { ok: false, errorCode: 'UI_FORBIDDEN_TARGET', error: 'blocked by active security overlay' };
-      }
-      if (typeof win.togglePetChatModal !== 'function') {
-        return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'pet chat modal unavailable' };
-      }
-      var chatOpen = !!win.togglePetChatModal();
-      var dialogRect = null;
-      if (chatOpen) {
-        await delay(50);
-        if (typeof win.getPetChatDialogRect === 'function') {
-          dialogRect = win.getPetChatDialogRect();
-        }
-      }
-      return {
-        ok: true,
-        data: {
-          chatOpen: chatOpen,
-          dialogRect: dialogRect,
-          dpr: typeof win.devicePixelRatio === 'number' && win.devicePixelRatio > 0 ? win.devicePixelRatio : 1,
-        },
-        state: collectUIState(win, doc),
-      };
     }
     return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'unsupported command type: ' + type };
   }

@@ -613,15 +613,15 @@ func classifySettingsUpdateRisk(patch settings.SettingsPatch) (approval.RiskLeve
 		bump(approval.RiskHigh, "rotation")
 	}
 	if patch.Pet != nil {
-		// 仅更新默认对话模型 pet.model 时归入 L1_LOW；涉及启停/外窗/尺寸/外观等仍按 L2_HIGH。
+		// 仅更新默认对话模型 pet.model 时归入 L1_LOW；涉及启停/尺寸/外观/舞台/社交/实例等仍按 L2_HIGH。
 		onlyModel := patch.Pet.Model != nil &&
 			patch.Pet.Enabled == nil &&
 			patch.Pet.Visible == nil &&
-			patch.Pet.OutsideWindow == nil &&
+			patch.Pet.StageMode == nil &&
+			patch.Pet.Social == nil &&
+			patch.Pet.Instances == nil &&
 			patch.Pet.PetID == nil &&
-			patch.Pet.Size == nil &&
-			patch.Pet.Anchor == nil &&
-			patch.Pet.ClearAnchor == nil
+			patch.Pet.Size == nil
 		if onlyModel {
 			updatedFields = append(updatedFields, "pet.model")
 		} else {

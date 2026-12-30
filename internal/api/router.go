@@ -481,7 +481,7 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 	// Ensure petService exists even in minimal Router-only tests.
 	if rt.petService == nil {
 		petsDir := config.ResolvePetsDir("", filepath.Dir(rt.configPath))
-		rt.petService = domainpet.NewService(petsDir, rt.reg.Config().Pet, rt.logger, nil)
+		rt.petService = domainpet.NewService(petsDir, rt.reg.Config().Pet, rt.logger)
 	}
 	if rt.approvalBroker == nil {
 		petSvc := rt.petService

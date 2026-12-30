@@ -535,19 +535,72 @@ type AssistantConfig struct {
 	AdvancedMode AssistantAdvancedConfig `yaml:"advancedMode,omitempty" json:"advancedMode,omitempty"`
 }
 
-// Pet size bounds and default matching the visual companion specification.
+// Pet size bounds, stage modes, social defaults, and instance limits.
 const (
-	PetSizeMin       = 60
-	PetSizeMax       = 360
-	PetSizeDefault   = 180
-	DefaultBuiltinID = "builtin-tinylab"
+	PetSizeMin              = 60
+	PetSizeMax              = 360
+	PetSizeDefault          = 180
+	DefaultBuiltinID        = "builtin-tinylab"
+	PetStageModeGround      = "ground" // 默认：底部地平线巡逻防遮挡
+	PetStageModeFree2D      = "free2d" // 全视口 2D 自由漫游
+	DefaultPetInstanceID    = "default"
+	DefaultSocialCooldownSec = 120
+	DefaultSocialMaxTurns    = 3
+	DefaultMemoryCompactAt   = 12
+	MaxPetInstances          = 12
+	MaxPetInstanceNameRunes  = 24
 )
 
-// PetAnchor stores the pet window's bottom-center foot anchor in screen pixels,
-// so resizing or switching pets keeps the character standing in place.
-type PetAnchor struct {
-	X int `yaml:"x" json:"x"`
-	Y int `yaml:"y" json:"y"`
+// PetTraits stores normalized personality weights in [0, 1].
+type PetTraits struct {
+	Liveliness  float64 `yaml:"liveliness,omitempty" json:"liveliness"`   // 0..1，默认 0.6
+	Aggression  float64 `yaml:"aggression,omitempty" json:"aggression"`   // 0..1，默认 0.4
+	Sociability float64 `yaml:"sociability,omitempty" json:"sociability"` // 0..1，默认 0.7
+	Caution     float64 `yaml:"caution,omitempty" json:"caution"`         // 0..1，默认 0.5
+}
+
+// PetPosition stores an instance's logical in-window position.
+type PetPosition struct {
+	X float64 `yaml:"x" json:"x"`
+	Y float64 `yaml:"y" json:"y"`
+}
+
+// PetInstanceConfig configures one active or disabled pet instance on the in-window stage.
+type PetInstanceConfig struct {
+	ID               string       `yaml:"id" json:"id"`                                     // UUID 或 "default"
+	PetID            string       `yaml:"petId" json:"petId"`                               // 指向 builtin 或 customPets[].id
+	Name             string       `yaml:"name,omitempty" json:"name,omitempty"`             // 昵称（<= 24 rune）
+	Enabled          *bool        `yaml:"enabled,omitempty" json:"enabled"`                 // 默认 true
+	IsPrimary        bool         `yaml:"isPrimary,omitempty" json:"isPrimary,omitempty"`   // 主实例标记
+	Size             int          `yaml:"size,omitempty" json:"size"`                       // [60, 360]，默认 180
+	Model            string       `yaml:"model,omitempty" json:"model,omitempty"`           // 独立对话与社交模型
+	PersonaPrompt    string       `yaml:"personaPrompt,omitempty" json:"personaPrompt,omitempty"`
+	Traits           *PetTraits   `yaml:"traits,omitempty" json:"traits,omitempty"`
+	WebSearchEnabled bool         `yaml:"webSearchEnabled,omitempty" json:"webSearchEnabled"`
+	HarnessEnabled   *bool        `yaml:"harnessEnabled,omitempty" json:"harnessEnabled"`   // 主实例默认 true，新建副实例默认 false
+	CombatArchetype  string       `yaml:"combatArchetype,omitempty" json:"combatArchetype,omitempty"` // ""|"shoto"|"rushdown"|"heavy"
+	Position         *PetPosition `yaml:"position,omitempty" json:"position,omitempty"`
+}
+
+// IsEnabled reports whether this pet instance is enabled (defaults to true when unset).
+func (i PetInstanceConfig) IsEnabled() bool {
+	return i.Enabled == nil || *i.Enabled
+}
+
+// IsHarnessEnabled reports whether this pet instance may access Harness tools.
+func (i PetInstanceConfig) IsHarnessEnabled() bool {
+	if i.HarnessEnabled == nil {
+		return i.IsPrimary
+	}
+	return *i.HarnessEnabled
+}
+
+// PetSocialConfig controls throttled multi-pet autonomous social loops.
+type PetSocialConfig struct {
+	AutonomousEnabled bool `yaml:"autonomousEnabled,omitempty" json:"autonomousEnabled"` // 默认 false（严格防烧 Token）
+	CooldownSec       int  `yaml:"cooldownSec,omitempty" json:"cooldownSec"`             // [30, 3600]，默认 120
+	MaxTurns          int  `yaml:"maxTurns,omitempty" json:"maxTurns"`                   // [2, 6]，默认 3
+	MemoryCompactAt   int  `yaml:"memoryCompactAt,omitempty" json:"memoryCompactAt"`     // [6, 32]，默认 12
 }
 
 // SpriteAnimation describes one animation strip in a .codex-pet spritesheet:
@@ -612,17 +665,19 @@ type CustomPet struct {
 	SpriteFPS float64          `yaml:"spriteFps,omitempty" json:"spriteFps,omitempty"`
 }
 
-// PetConfig configures the Assistant visual companion (desktop pet).
-// All fields carry omitempty so older config.yaml files remain backward-compatible.
+// PetConfig configures the in-window multi-pet ecosystem and visual companion.
+// Top-level PetID/Model/Size mirror the primary instance for backward compatibility.
 type PetConfig struct {
-	Enabled       bool        `yaml:"enabled,omitempty" json:"enabled"`
-	Visible       *bool       `yaml:"visible,omitempty" json:"visible"`
-	OutsideWindow bool        `yaml:"outsideWindow,omitempty" json:"outsideWindow"`
-	PetID         string      `yaml:"petId,omitempty" json:"petId"`
-	Model         string      `yaml:"model,omitempty" json:"model"`
-	Size          int         `yaml:"size,omitempty" json:"size"`
-	Anchor        *PetAnchor  `yaml:"anchor,omitempty" json:"anchor,omitempty"`
-	CustomPets    []CustomPet `yaml:"customPets,omitempty" json:"customPets,omitempty"`
+	Enabled   bool                `yaml:"enabled,omitempty" json:"enabled"`
+	Visible   *bool               `yaml:"visible,omitempty" json:"visible"`
+	StageMode string              `yaml:"stageMode,omitempty" json:"stageMode"` // "ground" | "free2d"
+	Social    PetSocialConfig     `yaml:"social,omitempty" json:"social"`
+	Instances []PetInstanceConfig `yaml:"instances,omitempty" json:"instances"`
+	// 向后兼容镜像字段：始终与主实例同步，保护旧单 Pet 消费者与 Harness L1_LOW pet.model 契约
+	PetID      string      `yaml:"petId,omitempty" json:"petId"`
+	Model      string      `yaml:"model,omitempty" json:"model"`
+	Size       int         `yaml:"size,omitempty" json:"size"`
+	CustomPets []CustomPet `yaml:"customPets,omitempty" json:"customPets,omitempty"`
 }
 
 // IsVisible reports whether the pet is temporarily visible (defaults to true when unset).

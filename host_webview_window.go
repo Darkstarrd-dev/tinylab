@@ -424,10 +424,6 @@ func openWebviewWindow(hctx *app.HostContext) {
 	w.Run()
 }
 
-type tagPOINT struct {
-	X, Y int32
-}
-
 // chromiumOf reaches the *edge.Chromium behind a webview2.WebView. The
 // concrete *webview struct begins with {hwnd, mainthread uintptr, browser
 // interface}; mirroring that prefix is the only way to reach the underlying
@@ -446,23 +442,6 @@ func chromiumOf(w webview2.WebView) *edge.Chromium {
 		return nil
 	}
 	return (*edge.Chromium)(unsafe.Pointer(inner.browserItf[1]))
-}
-
-// setTransparentBackground 通过正确的 COM QueryInterface 获取
-// ICoreWebView2Controller2 并调用 PutDefaultBackgroundColor 设置全透明。
-// 旧代码直接在 Controller v1 vtable 上按 slot 27 偏移调用，属于越界未定义行为。
-
-// setTransparentBackground 通过正确的 COM QueryInterface 获取
-// ICoreWebView2Controller2 并调用 PutDefaultBackgroundColor 设置全透明。
-// 旧代码直接在 Controller v1 vtable 上按 slot 27 偏移调用，属于越界未定义行为。
-func setTransparentBackground(ctrl *edge.ICoreWebView2Controller) error {
-	ctrl2 := ctrl.GetICoreWebView2Controller2()
-	if ctrl2 == nil {
-		return windows.ERROR_NOT_FOUND
-	}
-	return ctrl2.PutDefaultBackgroundColor(edge.COREWEBVIEW2_COLOR{
-		A: 0, R: 0, G: 0, B: 0,
-	})
 }
 
 type tagWINDOWPLACEMENT struct {

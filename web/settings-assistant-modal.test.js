@@ -204,10 +204,9 @@ function createHarness(opts) {
 const MODAL_SRC = fs.readFileSync(path.join(__dirname, 'static/settings/settings_modal.js'), 'utf8');
 
 const sampleSnap = {
-  config: { enabled: true, visible: true, outsideWindow: false, size: 180, petId: 'builtin-tinylab', customPets: [] },
+  config: { enabled: true, visible: true, size: 180, petId: 'builtin-tinylab', customPets: [] },
   baseAnimation: 'idle',
-  builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' }],
-  windowSupported: false
+  builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' }]
 };
 
 (async () => {

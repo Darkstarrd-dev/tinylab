@@ -196,7 +196,6 @@ func applyTrayLang(lang string) {
 			trayQuitItem.SetTooltip("Quit TinyLab")
 		}
 	}
-	applyTrayPetLang(lang)
 }
 
 var trayBrowserItem *systray.MenuItem

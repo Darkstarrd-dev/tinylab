@@ -1,3 +1,18 @@
+## 2026-12-30 — `pet-kit` Phase 1：窗外宠物退役、多 Pet 配置/记忆/manifest v3 后端与零依赖内核底座
+
+- **彻底退役窗外独立 WebView2 宠物**：删除 `host_pet_window.go`、`host_pet_stub.go`、`internal/pet/placement.go`、`internal/pet/placement_chat_test.go`、`web/static/pet-window.html`、`web/static/pet/pet-window.js`；清理 `host_tray_windows.go`、`host_webview_tray_i18n.go`、`host_webview_window.go`（仅删死代码 `tagPOINT`/`setTransparentBackground`，完好保留审批 `WindowToken`）、`internal/app/{host,app}.go`（移除 `HostContext.Pet`/`petSaveMu`/`savePetConfig`）、`internal/pet/{types,service}.go`（移除 `WindowController`/`ConfigSaver`/`windowToken`）、`internal/api/pet/{register,handler}.go`（移除 `petToken` 旁路，全路由统一走 `authMW`）、`web/static/{app-ui-bridge,assistant-demo,i18n}.js`、`web/static/pet/{pet-overlay,pet-engine}.js`、`web/static/settings/settings_pet.js` 及关联测试。
+- **多 Pet 配置模型与平滑保值迁移**：`PetConfig` 新增 `StageMode`/`Social`/`Instances[]` 并保留与主实例双向镜像的 `PetID`/`Model`/`Size`；`pet.outsideWindow`/`pet.anchor` 加入 `persistence.go::deprecatedFieldPaths` Pattern B 自动剥离迁移；`internal/api/settings/register.go::PetPatch` 支持 `StageMode`/`Social`/`Instances`，`internal/harness/batch3_system.go` 更新 `onlyModel` 判定。
+- **扩展 manifest v3 透传与精简记忆存储**：新增 `internal/pet/store.go::ReadManifestExtras` + `GET /api/pet/manifest/{id}`（仅白名单暴露 `schemaVersion`/`description`/`persona`/`stats`/`combat`/`skills`/`puzzle`/`rpg`）；新增 `internal/pet/memory.go`（`{petsDir}/memory/<instanceId>.json`，16 KiB 硬上限、`fsutil.AtomicWrite`、`0600`）与 `GET/PUT/POST reset` 接口；新增 `/api/pet/instances*` CRUD。
+- **零依赖解耦内核 `web/static/pet-kit/` 与 Authoring Skill v3.0**：新增 `pet-runtime.js`、`actor-world.js`、`render2d.js`、`index.js`、`package.json`、`README.md` 与 `web/pet-kit-core.test.js`，同步登记 `internal/feature/feature.go` 与双 `index*.html`；升级 `web/static/pet/pet-authoring-skill.js` 至 `3.0.0`。
+
+## 2026-12-30 — 新增 Desktop Pet 多实例生态与解耦动作引擎 `pet-kit` 分阶段实施与独立审核规划文档
+
+- 新增 `docs/pet-kit-plan/` 完整 12 份规划与审核文档套组（本轮仅落盘文档与登记入口，未改动业务源码）：
+  - `docs/pet-kit-plan/README.md`：总体分层与解耦红线、6 模块架构、`Phase 1–5` 进度追踪表、以及新对话实施/独立审核标准启动提示词模板。
+  - `docs/pet-kit-plan/pet-bundle-authoring-guide.md`：供 AI 智能体直接读取执行的 `.codex-pet` v3 扩展角色插件包制作与打包指导规范（含三档包分级、基础/社交/战斗动作帧表、脚底锚点与美术红线、`persona`/`stats`/`combat`/`skills`/`puzzle`/`rpg` 完整 Schema、后端校验上限与打包自检清单）。
+  - `docs/pet-kit-plan/phase-{1..5}-impl.md` 与 `phase-{1..5}-review.md`：覆盖窗外退役与 `pet-kit` 基础三模块（Phase 1）、Per-Pet Assistant 隔离与 AnySearch 联网工具及多悬浮对话窗（Phase 2）、窗内多 Pet 碰撞舞台与高自治社交记忆及 Settings 多实例 UI（Phase 3）、SF/KOF 搓招与多手柄及 `PetFighter` Demo（Phase 4）、2.5D 清版横版闯关 `PetBeatEmUp` 与跨项目移植封板（Phase 5），每阶段均配套零信任独立审核门禁清单与裁决模板。
+- 在 `PROJECT_MAP.md` §19 与 §23 登记 `docs/pet-kit-plan/` 入口并同步替换顶部“最后核对”行。
+
 ## 2026-12-30 — 旧版 Assistant 精灵编辑器退役、Advanced Mode 迁入 Desktop Pet 弹窗、Demo 迁移至 Pet 资产
 
 - **后端配置与路由收敛**：

@@ -1024,17 +1024,25 @@ func applyAssistantUpdates(cfg *config.Config, patch *AssistantPatch) {
 	config.FinalizeAssistantConfig(&cfg.Assistant)
 }
 
+// PetSocialPatch is a presence-aware partial update for PetSocialConfig.
+type PetSocialPatch struct {
+	AutonomousEnabled *bool `json:"autonomousEnabled"`
+	CooldownSec       *int  `json:"cooldownSec"`
+	MaxTurns          *int  `json:"maxTurns"`
+	MemoryCompactAt   *int  `json:"memoryCompactAt"`
+}
+
 // PetPatch is a presence-aware partial update for PetConfig so partial PATCHes
 // never wipe CustomPets or unrelated fields.
 type PetPatch struct {
-	Enabled       *bool             `json:"enabled"`
-	Visible       *bool             `json:"visible"`
-	OutsideWindow *bool             `json:"outsideWindow"`
-	PetID         *string           `json:"petId"`
-	Model         *string           `json:"model"`
-	Size          *int              `json:"size"`
-	Anchor        *config.PetAnchor `json:"anchor"`
-	ClearAnchor   *bool             `json:"clearAnchor"`
+	Enabled   *bool                       `json:"enabled"`
+	Visible   *bool                       `json:"visible"`
+	StageMode *string                     `json:"stageMode"`
+	Social    *PetSocialPatch             `json:"social"`
+	Instances *[]config.PetInstanceConfig `json:"instances"`
+	PetID     *string                     `json:"petId"`
+	Model     *string                     `json:"model"`
+	Size      *int                        `json:"size"`
 }
 
 type petPatch = PetPatch
@@ -1050,8 +1058,25 @@ func applyPetUpdates(cfg *config.Config, patch *PetPatch) {
 		v := *patch.Visible
 		cfg.Pet.Visible = &v
 	}
-	if patch.OutsideWindow != nil {
-		cfg.Pet.OutsideWindow = *patch.OutsideWindow
+	if patch.StageMode != nil {
+		cfg.Pet.StageMode = *patch.StageMode
+	}
+	if patch.Social != nil {
+		if patch.Social.AutonomousEnabled != nil {
+			cfg.Pet.Social.AutonomousEnabled = *patch.Social.AutonomousEnabled
+		}
+		if patch.Social.CooldownSec != nil {
+			cfg.Pet.Social.CooldownSec = *patch.Social.CooldownSec
+		}
+		if patch.Social.MaxTurns != nil {
+			cfg.Pet.Social.MaxTurns = *patch.Social.MaxTurns
+		}
+		if patch.Social.MemoryCompactAt != nil {
+			cfg.Pet.Social.MemoryCompactAt = *patch.Social.MemoryCompactAt
+		}
+	}
+	if patch.Instances != nil {
+		cfg.Pet.Instances = config.ClonePetInstances(*patch.Instances)
 	}
 	if patch.PetID != nil {
 		cfg.Pet.PetID = strings.TrimSpace(*patch.PetID)
@@ -1062,11 +1087,8 @@ func applyPetUpdates(cfg *config.Config, patch *PetPatch) {
 	if patch.Size != nil {
 		cfg.Pet.Size = *patch.Size
 	}
-	if patch.ClearAnchor != nil && *patch.ClearAnchor {
-		cfg.Pet.Anchor = nil
-	} else if patch.Anchor != nil {
-		a := *patch.Anchor
-		cfg.Pet.Anchor = &a
+	if patch.PetID != nil || patch.Model != nil || patch.Size != nil {
+		config.SyncPrimaryPetInstance(&cfg.Pet, patch.PetID != nil, patch.Model != nil, patch.Size != nil)
 	}
 	config.FinalizePetConfig(&cfg.Pet)
 }
