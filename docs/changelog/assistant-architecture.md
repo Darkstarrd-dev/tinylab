@@ -1,3 +1,11 @@
+- **独立复审 `PASS` 收口（2 P0 + 3 P1 + 2 P2）**：`pet-overlay.js` 关闭/隐藏改调 `destroyStageDOM()` 完整释放 DOM/Canvas/`pointerCtrl`/定时器并清 `imageCache`；`style.css` 的 `.tinylab-pet-stage` 改为 `position: static; width: 0; height: 0; pointer-events: none;` 消除层叠上下文遮挡与 `z-index: 9400` 困死；`ai-brain.js::invalidate()` 递增 `epoch` 防异步压缩覆盖重置；`settings_pet.js::renderGlobalHost` 就地同步且跳过聚焦元素防未脏态 SSE 失焦；`i18n.js` 补齐 `assistantSaved` 与 `petMemoryCompactNotNeeded`；对齐 `buildWorldBounds` 视觉边距并区分无需压缩反馈。
+
+## 2026-12-30 — `pet-kit` Phase 3：社交记忆轨 `ai-brain.js`、窗内多 Pet 碰撞舞台与 Settings 多实例记忆管理中心
+
+- `web/static/pet-kit/ai-brain.js` 新增零依赖社交行为控制器、精简记忆归并器（亲密度 `[-100,100]`、五档标签、`<=16 KiB`、异步 LLM 压缩与规则降级、`reset` epoch 防竞争）及 5 条件防烧 Token 自治社交调度器（默认关闭 / 可见性门控 / 全局互斥锁 / >=30s 冷却 / 每小时上限 20）；`web/static/pet-kit/index.js` 升级至 `0.2.0` 导出 `AiBrain`。
+- 新建 `web/static/pet/pet-social-host.js`（宿主侧 `/v1/chat/completions` 与 `/api/pet/instances/{id}/memory*` 适配器），重构 `web/static/pet/pet-overlay.js` 与 `web/static/style.css` 为 `#tinylab-pet-stage` 单一 rAF 多 Pet 物理碰撞舞台（`ground`/`free2d` 双模式、`ActorWorld` 防穿透、Canvas 2D `SpriteClock` 同源渲染、`textContent` 气泡防 XSS、停靠态按实例抬升 `z-index: 9400`、隐藏停帧与 `abort()`、7 项右键菜单）。
+- 升级 `web/static/settings/settings_pet.js` 与 `web/static/i18n.js`（232/232 `en`/`cn` 配对）：全局/社交设置、多实例 CRUD 与性格/模型/联网/Harness/格斗原型编辑、记忆查看/压缩/二次确认重置均放入独立持久容器，严守高频 SSE 重绘抗覆盖与 Advanced Mode/预览区零回归。
+
 ## 2026-12-30 — `pet-kit` Phase 2：Per-Pet Assistant 隔离、AnySearch 联网工具与多悬浮 Pet Dialogue 窗
 
 - `internal/anysearch/client.go` 新增 `SearchContext`/`ExtractContext`；`internal/assistant/websearch_provider.go` 实现 `WebSearchToolProvider`（只读 `web_search`/`web_extract`、`http(s)` 白名单、24 KiB UTF-8 截断、APIKey 错误脱敏）。

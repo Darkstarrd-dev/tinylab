@@ -332,6 +332,76 @@ const sampleSnap = {
     assert.strictEqual(h.sandbox.window.__settings.assistant.advancedMode.workspaceRoot, 'C:/Picked/Workspace');
   });
 
+  await check('multi-instance personaPrompt edit survives SSE re-renders and resetMemory invokes API + cache invalidation', async () => {
+    const multiSnap = {
+      config: {
+        enabled: true,
+        visible: true,
+        stageMode: 'ground',
+        social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
+        size: 180,
+        petId: 'builtin-tinylab',
+        customPets: [],
+        instances: [
+          { id: 'default', petId: 'builtin-tinylab', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: 'm1', personaPrompt: 'Initial', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true },
+          { id: 'inst-2', petId: 'builtin-neko', name: 'Beta', enabled: true, isPrimary: false, size: 160, model: 'm2', personaPrompt: 'Shy', traits: { liveliness: 0.8, aggression: 0.3, sociability: 0.9, caution: 0.4 }, webSearchEnabled: true, harnessEnabled: false }
+        ]
+      },
+      baseAnimation: 'idle',
+      builtinPets: [
+        { id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' },
+        { id: 'builtin-neko', label: 'Neko', url: '/pet/builtin-neko.svg' }
+      ]
+    };
+    const h = createHarness({ initialSnap: multiSnap });
+    const resetCacheCalls = [];
+    h.sandbox.window.__petSocial = {
+      resetMemoryCache(id) { resetCacheCalls.push(id); }
+    };
+    h.sandbox.confirm = () => true;
+
+    h.sandbox.renderPetModalBody(multiSnap);
+    const taBefore = h.documentStub.getElementById('pet-inst-persona');
+    assert.ok(taBefore, 'personaPrompt textarea rendered');
+    taBefore.value = 'Drafting persona prompt ';
+    taBefore.dispatchEvent('input');
+
+    // Trigger SSE snapshot re-render -> editor DOM node & draft must survive intact
+    h.sandbox.renderPetModalBody(Object.assign({}, multiSnap, { baseAnimation: 'running' }));
+    const taAfter = h.documentStub.getElementById('pet-inst-persona');
+    assert.strictEqual(taAfter, taBefore, 'instance editor textarea must not be rebuilt on SSE push');
+    assert.strictEqual(taAfter.value, 'Drafting persona prompt ', 'in-progress personaPrompt edit preserved');
+
+    // Reset memory calls POST /pet/instances/default/memory/reset and clears frontend memory cache
+    await h.sandbox.resetSelectedInstanceMemory();
+    assert.ok(h.postCalls.some(c => c.url === '/pet/instances/default/memory/reset'), 'called reset memory endpoint');
+    assert.deepStrictEqual(resetCacheCalls, ['default'], 'invalidated frontend social memory cache');
+
+    // Global bar must update in-place without destroying focused input even when _petGlobalDirty === false
+    const cooldownBefore = h.documentStub.getElementById('pet-social-cooldown');
+    assert.ok(cooldownBefore, 'cooldown input rendered');
+    h.documentStub.activeElement = cooldownBefore;
+    h.sandbox.renderPetModalBody(Object.assign({}, multiSnap, {
+      config: Object.assign({}, multiSnap.config, {
+        social: { autonomousEnabled: false, cooldownSec: 240, maxTurns: 3, memoryCompactAt: 12 }
+      })
+    }));
+    const cooldownAfter = h.documentStub.getElementById('pet-social-cooldown');
+    assert.strictEqual(cooldownAfter, cooldownBefore, 'global bar must not rebuild focused input on clean SSE update');
+    assert.strictEqual(cooldownAfter.value, '120', 'focused input value preserved during SSE update');
+    h.documentStub.activeElement = null;
+
+    // Compact Now distinguishes no-op (<=3 memories) from actual compaction
+    h.toasts.length = 0;
+    let fakeCompactedAt = 0;
+    h.sandbox.window.__petSocial.getMemoryManager = () => ({
+      get: async () => ({ lastCompactedAt: fakeCompactedAt, recentMemories: [{ id: '1', summary: 'hi' }] }),
+      compact: async () => ({ lastCompactedAt: fakeCompactedAt, recentMemories: [{ id: '1', summary: 'hi' }] })
+    });
+    await h.sandbox.compactSelectedInstanceMemory();
+    assert.ok(h.toasts.some(x => x.msg === 'Not enough older memories to compact yet'), 'reports not-needed when no compaction occurred');
+  });
+
   if (failures) { console.error('\n' + failures + ' check(s) FAILED'); process.exit(1); }
   console.log('\nall Desktop Pet Advanced Mode modal checks passed');
 })();

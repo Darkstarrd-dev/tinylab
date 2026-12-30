@@ -1156,6 +1156,240 @@ check('settings_pet copy skill button copies via navigator.clipboard, falls back
   assert.deepStrictEqual(h4.toasts[h4.toasts.length - 1], { msg: 'petCopyAuthoringSkillFailed', level: 'error' });
 });
 
+check('pet-overlay mounts multi-pet physics stage, routes double-click to PetChat.toggleForPet(id), renders bubbles via textContent, and pauses rAF when hidden', () => {
+  const PetKit = require(path.join(__dirname, 'static/pet-kit'));
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const rafQueue = new Map();
+  const canceledRafs = [];
+  const toggledPetIds = [];
+  const postedCalls = [];
+  let nextRaf = 1;
+  let docHidden = false;
+
+  function addL(map, k, fn) { if (!map.has(k)) map.set(k, []); map.get(k).push(fn); }
+  function rmL(map, k, fn) {
+    const arr = map.get(k);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }
+  function makeEl(tag) {
+    const classes = new Set();
+    const listeners = {};
+    const attrs = {};
+    const children = [];
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: '',
+      style: {},
+      dataset: {},
+      children,
+      parentNode: null,
+      width: 0,
+      height: 0,
+      _text: '',
+      _innerHTML: '',
+      get className() { return Array.from(classes).join(' '); },
+      set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
+      get textContent() { return this._text; },
+      set textContent(v) { this._text = String(v == null ? '' : v); },
+      get innerHTML() { return this._innerHTML; },
+      set innerHTML(v) { throw new Error('innerHTML forbidden on pet overlay bubble/stage'); },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) { const on = force === undefined ? !classes.has(c) : !!force; if (on) classes.add(c); else classes.delete(c); return on; }
+      },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k]; },
+      appendChild(ch) { ch.parentNode = this; children.push(ch); return ch; },
+      remove() {
+        if (this.parentNode) {
+          const i = this.parentNode.children.indexOf(this);
+          if (i >= 0) this.parentNode.children.splice(i, 1);
+          this.parentNode = null;
+        }
+      },
+      contains(target) { return target === this || children.some((c) => c.contains && c.contains(target)); },
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+      removeEventListener(type, fn) {
+        const arr = listeners[type];
+        if (!arr) return;
+        const i = arr.indexOf(fn);
+        if (i >= 0) arr.splice(i, 1);
+      },
+      getContext() {
+        return {
+          save() {}, restore() {}, setTransform() {}, clearRect() {},
+          translate() {}, scale() {}, beginPath() {}, ellipse() {}, fill() {},
+          drawImage() {}, fillRect() {}
+        };
+      },
+      _listeners: listeners
+    };
+    return el;
+  }
+
+  const body = makeEl('body');
+  const document = {
+    body,
+    get hidden() { return docHidden; },
+    get visibilityState() { return docHidden ? 'hidden' : 'visible'; },
+    createElement: makeEl,
+    getElementById(id) {
+      function walk(node) {
+        if (node.id === id) return node;
+        for (const c of (node.children || [])) {
+          const hit = walk(c);
+          if (hit) return hit;
+        }
+        return null;
+      }
+      return walk(body);
+    },
+    addEventListener(type, fn) { addL(docListeners, type, fn); },
+    removeEventListener(type, fn) { rmL(docListeners, type, fn); }
+  };
+
+  const dblCallbacks = [];
+  let pointerDestroyCalls = 0;
+  const overlayPet = Object.assign({}, Pet, {
+    resolveRenderablePet(model) { return Promise.resolve({ url: model.url, sprite: null, detected: null }); },
+    createPetPointerController(el, opts) {
+      dblCallbacks.push({ id: el.dataset.instanceId, opts });
+      return {
+        getState: () => ({ dragging: false, hovering: false }),
+        destroy() { pointerDestroyCalls++; }
+      };
+    }
+  });
+
+  const sandbox = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, JSON, Promise, encodeURIComponent,
+    setTimeout, clearTimeout, setInterval() { return 1; }, clearInterval() {},
+    document,
+    innerWidth: 1200,
+    innerHeight: 800,
+    devicePixelRatio: 1,
+    performance: { now: () => 1000 },
+    localStorage: { getItem: () => null, setItem() {} },
+    PetKit,
+    TinyLabPet: overlayPet,
+    TinyLabPetSocialHost: require(path.join(__dirname, 'static/pet/pet-social-host.js')),
+    PetChat: {
+      on() {},
+      toggleForPet(id) { toggledPetIds.push(id); },
+      openForPet(id) { toggledPetIds.push('open:' + id); },
+      isPetChatModalOpen: () => false
+    },
+    apiGet: () => Promise.resolve({ relations: {}, longTermNotes: [], recentMemories: [] }),
+    apiPut: () => Promise.resolve({ relations: {}, longTermNotes: [], recentMemories: [] }),
+    apiPost: (u, b) => { postedCalls.push({ u, b }); return Promise.resolve({}); },
+    apiPatch: () => Promise.resolve({}),
+    t: (k) => k,
+    toast() {},
+    requestAnimationFrame(cb) { const id = nextRaf++; rafQueue.set(id, cb); return id; },
+    cancelAnimationFrame(id) { canceledRafs.push(id); rafQueue.delete(id); },
+    addEventListener(type, fn) { addL(winListeners, type, fn); },
+    removeEventListener(type, fn) { rmL(winListeners, type, fn); }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  const overlaySrc = fs.readFileSync(path.join(__dirname, 'static/pet/pet-overlay.js'), 'utf8');
+  vm.runInContext(overlaySrc, sandbox, { filename: 'pet-overlay.js' });
+
+  sandbox.initPetOverlay();
+  sandbox.__petApplySnapshot({
+    baseAnimation: 'idle',
+    builtinPets: [
+      { id: 'builtin-tinylab', label: 'Bot', url: '/pet/builtin-tinylab.svg' },
+      { id: 'builtin-neko', label: 'Neko', url: '/pet/builtin-neko.svg' }
+    ],
+    config: {
+      enabled: true,
+      visible: true,
+      stageMode: 'ground',
+      social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
+      instances: [
+        { id: 'inst-1', petId: 'builtin-tinylab', name: 'Alpha', enabled: true, isPrimary: true, size: 120, position: { x: 400, y: 600 } },
+        { id: 'inst-2', petId: 'builtin-neko', name: 'Beta', enabled: true, isPrimary: false, size: 120, position: { x: 410, y: 600 } }
+      ],
+      customPets: []
+    },
+    instanceStates: {
+      'inst-1': { baseAnimation: 'idle', activeRuns: 0, pendingApprovals: 0 },
+      'inst-2': { baseAnimation: 'idle', activeRuns: 0, pendingApprovals: 0 }
+    }
+  });
+
+  const stage = document.getElementById('tinylab-pet-stage');
+  assert.ok(stage, '#tinylab-pet-stage mounted');
+  assert.strictEqual(stage.children.length, 2, 'two active pet actor nodes mounted');
+  assert.strictEqual(rafQueue.size, 1, 'single shared rAF loop started');
+
+  // Double-click routes to PetChat.toggleForPet(instanceId)
+  const cb2 = dblCallbacks.find((c) => c.id === 'inst-2');
+  assert.ok(cb2, 'inst-2 pointer controller mounted');
+  cb2.opts.onDoubleClick();
+  assert.deepStrictEqual(toggledPetIds, ['inst-2'], 'double-click opens inst-2 dialogue window');
+
+  // Dragging inst-1 onto inst-2 separates them with zero overlap
+  const cb1 = dblCallbacks.find((c) => c.id === 'inst-1');
+  cb1.opts.moveTo({ x: 410, y: 600 });
+  const stateAfterDrag = sandbox.__petSocial.getStageState();
+  const a1 = stateAfterDrag.actors.find((a) => a.id === 'inst-1').actor;
+  const a2 = stateAfterDrag.actors.find((a) => a.id === 'inst-2').actor;
+  assert.ok(Math.abs(a2.x - a1.x) >= 72 - 1e-3, 'dragged actor pushes peer away without overlapping');
+
+  // Bubble uses textContent (innerHTML setter throws above)
+  const orch = sandbox.__petSocial.getOrchestrator();
+  assert.ok(orch && !orch.canRunAutonomous(), 'autonomous social disabled by default');
+
+  // Edge alignment check: moving inst-1 flush to left edge stays flush after world.step(0)
+  cb1.opts.moveTo({ x: 0, y: 600 });
+  const leftEdgeState = sandbox.__petSocial.getStageState();
+  const a1Edge = leftEdgeState.actors.find((a) => a.id === 'inst-1');
+  assert.strictEqual(a1Edge.pos.x, 0, 'visual left edge stays at x=0');
+  assert.ok(Math.abs(a1Edge.actor.x - 60) < 2, 'actor center aligns closely with visual left edge');
+
+  // Hide document -> cancels rAF loop immediately
+  docHidden = true;
+  (docListeners.get('visibilitychange') || []).forEach((fn) => fn());
+  assert.strictEqual(rafQueue.size, 0, 'rAF stopped when document is hidden');
+  assert.ok(canceledRafs.length >= 1, 'cancelAnimationFrame called on hide');
+
+  // Capture canvases before disabling pets
+  const canvases = stage.children.map((node) => node.children.find((ch) => ch.tagName === 'CANVAS'));
+  assert.strictEqual(canvases.length, 2, 'each pet actor owns a canvas');
+
+  // Disabling all pets fully destroys stage DOM, zeroes canvases, and calls every pointerCtrl.destroy()
+  sandbox.__petApplySnapshot({
+    baseAnimation: 'idle',
+    config: { enabled: false, visible: false, instances: [] },
+    builtinPets: []
+  });
+  assert.strictEqual(document.getElementById('tinylab-pet-stage'), null, 'stage DOM removed when disabled');
+  assert.strictEqual(pointerDestroyCalls, 2, 'all pointer controllers destroyed');
+  assert.strictEqual(sandbox.__petSocial.getStageState().count, 0, 'all actors removed from stage');
+  canvases.forEach((cv, idx) => {
+    assert.strictEqual(cv.width, 0, 'canvas #' + idx + ' width zeroed');
+    assert.strictEqual(cv.height, 0, 'canvas #' + idx + ' height zeroed');
+  });
+
+  // CSS stacking context guard: stage must not trap actors below .main (z-index:1) or PetChat (9200..9350)
+  const css = fs.readFileSync(path.join(__dirname, 'static/style.css'), 'utf8');
+  const stageBlock = (css.match(/\.tinylab-pet-stage\{[^}]*\}/) || [''])[0];
+  const actorBlock = (css.match(/\.pet-actor-node\{[^}]*\}/) || [''])[0];
+  const dockedBlock = (css.match(/\.pet-actor-node\.pet-chat-docked\{[^}]*\}/) || [''])[0];
+  assert.ok(stageBlock.includes('position:static'), 'stage container must stay position:static (no stacking context trap)');
+  assert.ok(!stageBlock.includes('position:fixed'), 'stage container must not use position:fixed without z-index');
+  assert.ok(actorBlock.includes('position:fixed') && actorBlock.includes('z-index:45'), 'pet actor nodes sit at root z-index:45 above .main(1) and .top-header(20)');
+  assert.ok(dockedBlock.includes('z-index:9400'), 'docked pet actors sit at root z-index:9400 above PetChat(9200..9350)');
+});
+
 Promise.all(pendingChecks).then(() => {
   if (failures > 0) {
     console.error('\n' + failures + ' check(s) FAILED');

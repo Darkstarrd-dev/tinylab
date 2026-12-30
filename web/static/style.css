@@ -2157,7 +2157,96 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   --glass-blur-overlay:4px;
 }
 
-/* ===================== Desktop Pet Overlay & Settings Modal ===================== */
+/* ===================== Multi-Pet Physics Stage & Settings Modal ===================== */
+.tinylab-pet-stage{
+  position:static;
+  width:0;
+  height:0;
+  margin:0;
+  padding:0;
+  pointer-events:none;
+}
+.pet-actor-node{
+  position:fixed;
+  z-index:45;
+  pointer-events:auto;
+  user-select:none;
+  touch-action:none;
+  cursor:grab;
+}
+.pet-actor-node.is-dragging{
+  cursor:grabbing;
+}
+/* 对话窗打开时仅抬升对应停靠宠（高于对话窗 9200..9350，严格低于 9450+ 浮层与选择器） */
+.pet-actor-node.pet-chat-docked{
+  z-index:9400;
+}
+.pet-actor-canvas{
+  display:block;
+  width:100%;
+  height:100%;
+  pointer-events:none;
+}
+.pet-actor-name{
+  position:absolute;
+  left:50%;
+  bottom:-18px;
+  transform:translateX(-50%);
+  padding:2px 8px;
+  border-radius:999px;
+  background:rgba(15,23,42,0.72);
+  color:#f8fafc;
+  font-size:11px;
+  line-height:1.3;
+  white-space:nowrap;
+  max-width:140px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  opacity:0;
+  transition:opacity 0.16s ease;
+  pointer-events:none;
+}
+.pet-actor-node:hover .pet-actor-name,
+.pet-actor-node.is-talking .pet-actor-name{
+  opacity:1;
+}
+.pet-actor-bubble{
+  position:absolute;
+  left:50%;
+  bottom:calc(100% + 8px);
+  transform:translateX(-50%) translateY(4px);
+  min-width:84px;
+  max-width:240px;
+  padding:7px 10px;
+  border-radius:12px;
+  background:var(--card-bg);
+  color:var(--text);
+  border:1px solid var(--glass-border);
+  box-shadow:var(--shadow-modal);
+  backdrop-filter:blur(var(--glass-blur));
+  font-size:12px;
+  line-height:1.45;
+  word-break:break-word;
+  white-space:pre-wrap;
+  opacity:0;
+  pointer-events:none;
+  transition:opacity 0.18s ease, transform 0.18s ease;
+  cursor:pointer;
+}
+.pet-actor-bubble.is-visible{
+  opacity:1;
+  transform:translateX(-50%) translateY(0);
+  pointer-events:auto;
+}
+.pet-actor-bubble[data-emotion="happy"]{
+  border-color:rgba(16,185,129,0.55);
+}
+.pet-actor-bubble[data-emotion="angry"]{
+  border-color:rgba(239,68,68,0.55);
+}
+.pet-actor-bubble[data-emotion="shy"]{
+  border-color:rgba(244,114,182,0.55);
+}
 .pet-overlay-root{
   position:fixed;
   z-index:45;
@@ -2587,8 +2676,194 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   display:flex;
   justify-content:flex-end;
 }
+/* ---- Multi-Pet Settings Controls & Memory Panel ---- */
+.pet-global-bar,
+.pet-instances-section{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding-top:10px;
+  border-top:1px solid var(--glass-border);
+}
+.pet-social-grid{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:8px 10px;
+}
+.pet-social-grid .form-group{
+  margin:0;
+}
+.pet-instance-strip{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:stretch;
+}
+.pet-instance-chip{
+  position:relative;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:128px;
+  max-width:200px;
+  padding:6px 10px;
+  border-radius:var(--radius-md);
+  border:1px solid var(--glass-border);
+  background:var(--glass-bg, rgba(255,255,255,0.03));
+  color:var(--text);
+  cursor:pointer;
+  text-align:left;
+}
+.pet-instance-chip.active{
+  border-color:var(--accent, #3b82f6);
+  background:rgba(59,130,246,0.12);
+}
+.pet-instance-chip.is-disabled{
+  opacity:0.55;
+}
+.pet-instance-chip-avatar{
+  width:28px;
+  height:28px;
+  border-radius:6px;
+  object-fit:contain;
+  flex-shrink:0;
+}
+.pet-instance-chip-meta{
+  min-width:0;
+  flex:1;
+}
+.pet-instance-chip-name{
+  font-size:12px;
+  font-weight:600;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pet-instance-chip-tags{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  margin-top:2px;
+}
+.pet-instance-editor{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:12px;
+  border:1px solid var(--glass-border);
+  border-radius:var(--radius-md);
+  background:rgba(255,255,255,0.02);
+}
+.pet-instance-editor-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.pet-instance-form-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:10px 12px;
+}
+.pet-instance-form-grid .form-group{
+  margin:0;
+}
+.pet-traits-grid{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px 14px;
+}
+.pet-trait-item{
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+}
+.pet-trait-label{
+  display:flex;
+  justify-content:space-between;
+  font-size:12px;
+  color:var(--text-secondary);
+}
+.pet-persona-head{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  margin-bottom:4px;
+}
+.pet-persona-textarea{
+  width:100%;
+  min-height:76px;
+  resize:vertical;
+  font-family:inherit;
+}
+.pet-instance-actions{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.pet-memory-panel{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:10px 12px;
+  border:1px solid var(--glass-border);
+  border-radius:var(--radius-md);
+  background:rgba(255,255,255,0.015);
+}
+.pet-memory-list{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  font-size:12px;
+}
+.pet-memory-rel-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:4px 8px;
+  border-radius:var(--radius-sm);
+  background:rgba(255,255,255,0.03);
+}
+.pet-confirm-overlay{
+  position:fixed;
+  inset:0;
+  z-index:9550;
+  background:rgba(0,0,0,0.48);
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  padding:16px;
+}
+.pet-confirm-dialog{
+  width:380px;
+  max-width:92vw;
+  background:var(--card-bg);
+  border:1px solid var(--glass-border);
+  border-radius:var(--radius-md);
+  box-shadow:var(--shadow-modal);
+  padding:16px;
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+}
+.pet-confirm-actions{
+  display:flex;
+  justify-content:flex-end;
+  gap:8px;
+}
+.pet-settings-modal{
+  width:680px;
+}
 @media(max-width:600px){
-  .pet-adv-grid{grid-template-columns:1fr;}
+  .pet-adv-grid,
+  .pet-instance-form-grid,
+  .pet-traits-grid,
+  .pet-social-grid{grid-template-columns:1fr;}
 }
 
 

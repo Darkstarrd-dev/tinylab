@@ -1,0 +1,1424 @@
+// ===================== pet-kit / ai-brain.js =====================
+// Zero-dependency social behavior state machine, bounded memory manager with
+// async LLM compaction & deterministic fallback, and token-guarded autonomous
+// social orchestrator. Runs identically in Browser and headless Node/Bun.
+//
+// Decoupling rule: zero host globals, zero hardcoded endpoints, zero storage.
+// All persistence and LLM completions are injected via explicit adapters.
+(function (root, factory) {
+  var api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.PetKit = root.PetKit || {};
+    root.PetKit.AiBrain = api;
+  }
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this), function () {
+  'use strict';
+
+  var MAX_MEMORY_BYTES = 16 * 1024;
+  var MAX_MEMORY_ENTRIES = 32;
+  var MAX_LONG_TERM_NOTES = 5;
+  var MAX_NOTE_LEN = 80;
+  var MAX_SUMMARY_LEN = 180;
+  var MAX_BUBBLE_LEN = 100;
+  var MAX_NAME_LEN = 24;
+  var MAX_LABEL_LEN = 16;
+  var KEEP_RECENT_ON_COMPACT = 3;
+  var DEFAULT_COMPACT_AT = 12;
+  var MIN_COMPACT_AT = 6;
+  var MAX_COMPACT_AT = 32;
+  var MIN_COOLDOWN_SEC = 30;
+  var MAX_COOLDOWN_SEC = 3600;
+  var DEFAULT_COOLDOWN_SEC = 120;
+  var MIN_TURNS = 2;
+  var MAX_TURNS = 6;
+  var DEFAULT_TURNS = 3;
+  var DEFAULT_MAX_SESSIONS_PER_HOUR = 20;
+  var ONE_HOUR_MS = 60 * 60 * 1000;
+  var DEFAULT_BUBBLE_DURATION_MS = 3500;
+  var DEFAULT_TURN_DELAY_MS = 2200;
+  var VALID_EMOTIONS = { happy: true, angry: true, shy: true, talk: true };
+
+  var DEFAULT_RELATION_LABELS = {
+    bestFriend: '挚友',
+    friend: '好友',
+    acquaintance: '熟人',
+    rival: '损友',
+    nemesis: '劲敌'
+  };
+
+  function clamp(val, min, max, fallback) {
+    if (typeof val !== 'number' || !isFinite(val)) return fallback;
+    if (val < min) return min;
+    if (val > max) return max;
+    return val;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * clamp(t, 0, 1, 0);
+  }
+
+  function truncateChars(str, maxLen) {
+    var s = String(str == null ? '' : str).replace(/\s+/g, ' ').trim();
+    if (!maxLen || maxLen <= 0) return '';
+    // 按 Unicode 码点截断，避免把 emoji / 代理对截成半个
+    var chars = Array.from(s);
+    if (chars.length <= maxLen) return s;
+    return chars.slice(0, maxLen).join('').trim();
+  }
+
+  function utf8ByteLength(str) {
+    var s = String(str == null ? '' : str);
+    var bytes = 0;
+    for (var i = 0; i < s.length; i++) {
+      var code = s.charCodeAt(i);
+      if (code < 0x80) {
+        bytes += 1;
+      } else if (code < 0x800) {
+        bytes += 2;
+      } else if (code >= 0xD800 && code <= 0xDBFF && i + 1 < s.length) {
+        var next = s.charCodeAt(i + 1);
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          bytes += 4;
+          i++;
+        } else {
+          bytes += 3;
+        }
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
+
+  function relationLabelForAffinity(affinity, labels) {
+    var tbl = labels && typeof labels === 'object' ? labels : DEFAULT_RELATION_LABELS;
+    var a = clamp(Math.round(Number(affinity) || 0), -100, 100, 0);
+    var out = '';
+    if (a >= 60) out = tbl.bestFriend || DEFAULT_RELATION_LABELS.bestFriend;
+    else if (a >= 20) out = tbl.friend || DEFAULT_RELATION_LABELS.friend;
+    else if (a >= -19) out = tbl.acquaintance || DEFAULT_RELATION_LABELS.acquaintance;
+    else if (a >= -59) out = tbl.rival || DEFAULT_RELATION_LABELS.rival;
+    else out = tbl.nemesis || DEFAULT_RELATION_LABELS.nemesis;
+    return truncateChars(out, MAX_LABEL_LEN);
+  }
+
+  function pairKeyOf(idA, idB) {
+    var a = String(idA || '');
+    var b = String(idB || '');
+    return a < b ? (a + '\0' + b) : (b + '\0' + a);
+  }
+
+  function stripCodeFences(text) {
+    var s = String(text == null ? '' : text).trim();
+    if (s.indexOf('```') === 0) {
+      s = s.replace(/^```[a-zA-Z0-9_-]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim();
+    }
+    return s;
+  }
+
+  function parseEmotionTag(rawText) {
+    var s = String(rawText == null ? '' : rawText).trim();
+    s = s.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    var emotion = 'talk';
+    var m = s.match(/^\[\s*(happy|angry|shy|talk)\s*\]\s*/i);
+    if (m) {
+      var tag = m[1].toLowerCase();
+      if (VALID_EMOTIONS[tag]) emotion = tag;
+      s = s.slice(m[0].length).trim();
+    } else {
+      var tail = s.match(/\s*\[\s*(happy|angry|shy|talk)\s*\]$/i);
+      if (tail) {
+        var tTag = tail[1].toLowerCase();
+        if (VALID_EMOTIONS[tTag]) emotion = tTag;
+        s = s.slice(0, s.length - tail[0].length).trim();
+      }
+    }
+    // 去掉多余首尾成对引号
+    if (s.length >= 2 && ((s[0] === '"' && s[s.length - 1] === '"') || (s[0] === '“' && s[s.length - 1] === '”'))) {
+      s = s.slice(1, -1).trim();
+    }
+    return {
+      text: truncateChars(s, MAX_BUBBLE_LEN),
+      emotion: emotion
+    };
+  }
+
+  function parseSummaryJSON(rawText, fallbackNameA, fallbackNameB) {
+    var cleaned = stripCodeFences(String(rawText == null ? '' : rawText).replace(/<think>[\s\S]*?<\/think>/gi, ''));
+    var obj = null;
+    try {
+      obj = JSON.parse(cleaned);
+    } catch (_) {
+      var match = cleaned.match(/\{[\s\S]*\}/);
+      if (match) {
+        try { obj = JSON.parse(match[0]); } catch (__) { obj = null; }
+      }
+    }
+    if (obj && typeof obj === 'object') {
+      var sum = truncateChars(obj.summary || '', MAX_SUMMARY_LEN);
+      var dA = Math.round(clamp(Number(obj.deltaA), -20, 20, 0));
+      var dB = Math.round(clamp(Number(obj.deltaB), -20, 20, dA));
+      if (sum) {
+        return { summary: sum, deltaA: dA, deltaB: dB };
+      }
+    }
+    var nameA = truncateChars(fallbackNameA || 'Pet A', MAX_NAME_LEN);
+    var nameB = truncateChars(fallbackNameB || 'Pet B', MAX_NAME_LEN);
+    return {
+      summary: truncateChars(nameA + ' 和 ' + nameB + ' 进行了简短互动。', MAX_SUMMARY_LEN),
+      deltaA: 2,
+      deltaB: 2
+    };
+  }
+
+  function parseCompactedNotes(rawText) {
+    var cleaned = stripCodeFences(String(rawText == null ? '' : rawText).replace(/<think>[\s\S]*?<\/think>/gi, ''));
+    var arr = null;
+    try {
+      var parsed = JSON.parse(cleaned);
+      if (Array.isArray(parsed)) arr = parsed;
+      else if (parsed && Array.isArray(parsed.notes)) arr = parsed.notes;
+    } catch (_) {
+      var m = cleaned.match(/\[[\s\S]*\]/);
+      if (m) {
+        try {
+          var p2 = JSON.parse(m[0]);
+          if (Array.isArray(p2)) arr = p2;
+        } catch (__) { arr = null; }
+      }
+    }
+    if (!arr) {
+      arr = cleaned.split(/\r?\n/)
+        .map(function (line) { return line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim(); })
+        .filter(Boolean);
+    }
+    var seen = {};
+    var out = [];
+    for (var i = 0; i < arr.length; i++) {
+      var item = arr[i];
+      if (item && typeof item === 'object') {
+        item = item.note || item.text || item.summary || '';
+      }
+      var text = truncateChars(item, MAX_NOTE_LEN);
+      if (!text || seen[text]) continue;
+      seen[text] = true;
+      out.push(text);
+      if (out.length >= MAX_LONG_TERM_NOTES) break;
+    }
+    return out;
+  }
+
+  function sleepWithSignal(ms, signal) {
+    if (!ms || ms <= 0) {
+      if (signal && signal.aborted) return Promise.reject(makeAbortError());
+      return Promise.resolve();
+    }
+    return new Promise(function (resolve, reject) {
+      if (signal && signal.aborted) {
+        reject(makeAbortError());
+        return;
+      }
+      var settled = false;
+      var timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        if (signal && onAbort) {
+          try { signal.removeEventListener('abort', onAbort); } catch (_) {}
+        }
+        resolve();
+      }, ms);
+      var onAbort = function () {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(makeAbortError());
+      };
+      if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+    });
+  }
+
+  function makeAbortError() {
+    var err = new Error('social interaction aborted');
+    err.name = 'AbortError';
+    return err;
+  }
+
+  // ===================== 1. 本地零 Token 社交行为状态机 =====================
+
+  /**
+   * Creates a deterministic, zero-token autonomous behavior controller for
+   * multi-pet stages supporting `ground` (1D horizontal patrol) and `free2d`
+   * (full-viewport planar roaming).
+   */
+  function createSocialBehavior(opts) {
+    opts = opts || {};
+    var getBounds = typeof opts.getBounds === 'function' ? opts.getBounds : null;
+    var getMode = typeof opts.getMode === 'function' ? opts.getMode : null;
+    var nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
+    var rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    var onEncounter = typeof opts.onEncounter === 'function' ? opts.onEncounter : null;
+
+    var viewRadius = Math.max(40, clamp(opts.viewRadius, 40, 2000, 320));
+    var encounterRadius = Math.max(20, clamp(opts.encounterRadius, 20, viewRadius, 150));
+    var encounterCooldownMs = Math.max(1000, clamp(opts.encounterCooldownMs, 1000, 3600000, 45000));
+    var greetDurationSec = clamp(opts.greetDurationSec, 0.5, 8, 2.0);
+    var knockbackReactionSec = clamp(opts.knockbackReactionSec, 0.1, 2, 0.45);
+
+    var states = new Map();
+    var pairCooldowns = new Map();
+    var talkingSet = new Set();
+    var talkingPeerMap = new Map();
+
+    function randUnit() {
+      var v = Number(rng());
+      if (!isFinite(v) || v < 0) return 0;
+      if (v >= 1) return 0.999999;
+      return v;
+    }
+
+    function ensureState(id) {
+      var st = states.get(id);
+      if (!st) {
+        st = {
+          state: 'idle',
+          timer: 0.6 + randUnit() * 1.4,
+          targetX: null,
+          targetZ: null,
+          peerId: null,
+          bumpTimer: 0,
+          bumpAnim: '',
+          recommendedAnim: 'idle'
+        };
+        states.set(id, st);
+      }
+      return st;
+    }
+
+    function extractTraits(profile) {
+      var raw = (profile && profile.traits) || (profile && profile.persona && profile.persona.traits) || {};
+      return {
+        liveliness: clamp(raw.liveliness, 0, 1, 0.6),
+        aggression: clamp(raw.aggression, 0, 1, 0.4),
+        sociability: clamp(raw.sociability, 0, 1, 0.7),
+        caution: clamp(raw.caution, 0, 1, 0.5)
+      };
+    }
+
+    function affinityBetween(profiles, idA, idB) {
+      var pA = profiles && (profiles[idA] || (profiles.get && profiles.get(idA)));
+      if (!pA) return 0;
+      if (pA.affinities && typeof pA.affinities[idB] === 'number') return pA.affinities[idB];
+      if (pA.relations && pA.relations[idB] && typeof pA.relations[idB].affinity === 'number') {
+        return pA.relations[idB].affinity;
+      }
+      return 0;
+    }
+
+    function lookupMap(mapLike, id) {
+      if (!mapLike) return null;
+      if (typeof mapLike.get === 'function') return mapLike.get(id) || null;
+      return mapLike[id] || null;
+    }
+
+    function pickWanderTarget(actor, bounds, mode) {
+      var minX = bounds.minX + Math.min(actor.halfW, (bounds.maxX - bounds.minX) / 2);
+      var maxX = bounds.maxX - Math.min(actor.halfW, (bounds.maxX - bounds.minX) / 2);
+      var tx = minX + randUnit() * Math.max(0, maxX - minX);
+      var tz = actor.z;
+      if (mode === 'free2d') {
+        var minZ = bounds.minZ + Math.min(actor.zHalf, (bounds.maxZ - bounds.minZ) / 2);
+        var maxZ = bounds.maxZ - Math.min(actor.zHalf, (bounds.maxZ - bounds.minZ) / 2);
+        tz = minZ + randUnit() * Math.max(0, maxZ - minZ);
+      }
+      return { x: tx, z: tz };
+    }
+
+    function setTalking(pairIds, active) {
+      var ids = Array.isArray(pairIds) ? pairIds.map(String) : [];
+      if (!active) {
+        for (var i = 0; i < ids.length; i++) {
+          talkingSet.delete(ids[i]);
+          talkingPeerMap.delete(ids[i]);
+        }
+        return;
+      }
+      for (var j = 0; j < ids.length; j++) {
+        talkingSet.add(ids[j]);
+        if (ids.length >= 2) {
+          talkingPeerMap.set(ids[j], ids[j === 0 ? 1 : 0]);
+        }
+      }
+    }
+
+    function notifyCollision(actorA, actorB, info) {
+      if (!actorA || !actorB) return;
+      var nx = info && typeof info.nx === 'number' ? info.nx : 0;
+      if (!actorA.pinned) {
+        var stA = ensureState(actorA.id);
+        stA.bumpTimer = knockbackReactionSec;
+        stA.bumpAnim = actorB.pinned ? 'jumping' : (nx > 0 ? 'running-left' : 'running-right');
+      }
+      if (!actorB.pinned) {
+        var stB = ensureState(actorB.id);
+        stB.bumpTimer = knockbackReactionSec;
+        stB.bumpAnim = actorA.pinned ? 'jumping' : (nx > 0 ? 'running-right' : 'running-left');
+      }
+    }
+
+    function step(dtSec, world, profiles, runtimeStates) {
+      var dt = clamp(dtSec, 0, 0.1, 0);
+      if (!world || typeof world.listActors !== 'function') return {};
+      var mode = getMode ? getMode() : (typeof world.getMode === 'function' ? world.getMode() : 'ground');
+      var bounds = getBounds ? getBounds() : (typeof world.getBounds === 'function' ? world.getBounds() : { minX: 0, maxX: 1280, minY: 0, maxY: 720, minZ: 0, maxZ: 720 });
+      var actors = world.listActors();
+      var now = nowFn();
+
+      var activeIds = {};
+      var availableActors = [];
+      var snapshot = {};
+
+      for (var i = 0; i < actors.length; i++) {
+        var a = actors[i];
+        activeIds[a.id] = true;
+        var st = ensureState(a.id);
+        var rt = lookupMap(runtimeStates, a.id) || {};
+        var isAssistantBusy = (rt.activeRuns > 0) || (rt.pendingApprovals > 0) ||
+          rt.baseAnimation === 'waiting' || rt.baseAnimation === 'running';
+        var isDragging = !!a.pinned || !!rt.dragging;
+        var isTalking = talkingSet.has(a.id) || !!rt.talking;
+
+        if (st.bumpTimer > 0) {
+          st.bumpTimer = Math.max(0, st.bumpTimer - dt);
+        }
+
+        if (isDragging) {
+          st.state = 'dragging';
+          st.targetX = null;
+          st.targetZ = null;
+          st.peerId = null;
+          st.recommendedAnim = rt.dragAnimation || 'idle';
+          continue;
+        }
+        if (isAssistantBusy) {
+          st.state = 'assistant_busy';
+          a.vx = 0;
+          a.vz = 0;
+          st.targetX = null;
+          st.targetZ = null;
+          st.peerId = null;
+          st.recommendedAnim = rt.baseAnimation || 'running';
+          continue;
+        }
+        if (isTalking) {
+          st.state = 'talking';
+          a.vx = 0;
+          a.vz = 0;
+          var talkPeerId = rt.talkPeerId || talkingPeerMap.get(a.id) || null;
+          if (talkPeerId && typeof world.getActor === 'function') {
+            var tp = world.getActor(talkPeerId);
+            if (tp) a.facing = tp.x >= a.x ? 1 : -1;
+          }
+          st.recommendedAnim = 'talk';
+          continue;
+        }
+        if (rt.paused) {
+          st.state = 'idle';
+          a.vx = 0;
+          a.vz = 0;
+          st.recommendedAnim = rt.baseAnimation || 'idle';
+          continue;
+        }
+        availableActors.push(a);
+      }
+
+      // 清理已移除实例的状态
+      var existingKeys = Array.from(states.keys());
+      for (var k = 0; k < existingKeys.length; k++) {
+        if (!activeIds[existingKeys[k]]) states.delete(existingKeys[k]);
+      }
+
+      // 社交感知与相遇检测（仅在空闲/漫步/靠近的可用实体之间）
+      var encounteredThisStep = {};
+      for (var p = 0; p < availableActors.length; p++) {
+        var actA = availableActors[p];
+        var stA = ensureState(actA.id);
+        var profA = lookupMap(profiles, actA.id);
+        var traitsA = extractTraits(profA);
+        var speedA = lerp(38, 128, traitsA.liveliness);
+
+        if (stA.state === 'greet') {
+          stA.timer -= dt;
+          actA.vx = 0;
+          actA.vz = 0;
+          if (stA.peerId && typeof world.getActor === 'function') {
+            var greetPeer = world.getActor(stA.peerId);
+            if (greetPeer) actA.facing = greetPeer.x >= actA.x ? 1 : -1;
+          }
+          stA.recommendedAnim = 'waving';
+          if (stA.timer <= 0) {
+            stA.state = 'idle';
+            stA.peerId = null;
+            stA.timer = lerp(3.6, 1.0, traitsA.liveliness) * (0.7 + randUnit() * 0.6);
+          }
+          continue;
+        }
+
+        // 寻找社交视野内最合适的伙伴
+        var bestPeer = null;
+        var bestDist = Infinity;
+        for (var q = 0; q < availableActors.length; q++) {
+          if (p === q) continue;
+          var actB = availableActors[q];
+          var stB = ensureState(actB.id);
+          if (stB.state === 'greet') continue;
+          var dx = actB.x - actA.x;
+          var dz = mode === 'free2d' ? (actB.z - actA.z) : 0;
+          var dist = mode === 'free2d' ? Math.hypot(dx, dz) : Math.abs(dx);
+          if (dist > viewRadius) continue;
+
+          var pk = pairKeyOf(actA.id, actB.id);
+          var lastEnc = pairCooldowns.get(pk) || 0;
+          if (now - lastEnc < encounterCooldownMs && lastEnc > 0) continue;
+
+          var aff = affinityBetween(profiles, actA.id, actB.id);
+          var profB = lookupMap(profiles, actB.id);
+          var traitsB = extractTraits(profB);
+          // 对低亲密度且高谨慎对象主动保持距离
+          if (aff <= -40 && traitsA.caution > 0.55) continue;
+          var willing = traitsA.sociability >= 0.35 || traitsB.sociability >= 0.5 || aff >= 15;
+          if (!willing) continue;
+
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestPeer = actB;
+          }
+        }
+
+        if (bestPeer && bestDist <= encounterRadius) {
+          var epk = pairKeyOf(actA.id, bestPeer.id);
+          if (!encounteredThisStep[epk]) {
+            encounteredThisStep[epk] = true;
+            pairCooldowns.set(epk, now);
+            var stPeer = ensureState(bestPeer.id);
+
+            stA.state = 'greet';
+            stA.peerId = bestPeer.id;
+            stA.timer = greetDurationSec;
+            stA.targetX = null;
+            stA.targetZ = null;
+            stA.recommendedAnim = 'waving';
+            actA.vx = 0;
+            actA.vz = 0;
+            actA.facing = bestPeer.x >= actA.x ? 1 : -1;
+
+            stPeer.state = 'greet';
+            stPeer.peerId = actA.id;
+            stPeer.timer = greetDurationSec;
+            stPeer.targetX = null;
+            stPeer.targetZ = null;
+            stPeer.recommendedAnim = 'waving';
+            bestPeer.vx = 0;
+            bestPeer.vz = 0;
+            bestPeer.facing = actA.x >= bestPeer.x ? 1 : -1;
+
+            if (onEncounter) {
+              try {
+                onEncounter(actA, bestPeer, { distance: bestDist, mode: mode });
+              } catch (_) {}
+            }
+            continue;
+          }
+        }
+
+        if (bestPeer && bestDist > encounterRadius) {
+          stA.state = 'approach';
+          stA.peerId = bestPeer.id;
+          var adx = bestPeer.x - actA.x;
+          var adz = mode === 'free2d' ? (bestPeer.z - actA.z) : 0;
+          var adist = Math.max(1e-3, mode === 'free2d' ? Math.hypot(adx, adz) : Math.abs(adx));
+          actA.vx = (adx / adist) * speedA;
+          actA.vz = mode === 'free2d' ? (adz / adist) * speedA : 0;
+          actA.facing = actA.vx >= 0 ? 1 : -1;
+          stA.recommendedAnim = actA.vx >= 0 ? 'running-right' : 'running-left';
+          continue;
+        }
+
+        // 普通空闲与漫步循环
+        if (stA.state === 'approach') {
+          stA.state = 'idle';
+          stA.peerId = null;
+          stA.timer = lerp(3.4, 0.9, traitsA.liveliness);
+        }
+
+        stA.timer -= dt;
+        if (stA.state === 'idle' || stA.state === 'dragging' || stA.state === 'assistant_busy' || stA.state === 'talking') {
+          stA.state = 'idle';
+          actA.vx = 0;
+          actA.vz = 0;
+          stA.recommendedAnim = 'idle';
+          if (stA.timer <= 0) {
+            var moveChance = lerp(0.25, 0.92, traitsA.liveliness);
+            if (randUnit() <= moveChance) {
+              var tgt = pickWanderTarget(actA, bounds, mode);
+              stA.state = 'wander';
+              stA.targetX = tgt.x;
+              stA.targetZ = tgt.z;
+              stA.timer = 2.0 + randUnit() * 3.5;
+            } else {
+              stA.timer = lerp(4.2, 1.1, traitsA.liveliness) * (0.65 + randUnit() * 0.7);
+            }
+          }
+        } else if (stA.state === 'wander') {
+          var wdx = (stA.targetX !== null ? stA.targetX : actA.x) - actA.x;
+          var wdz = mode === 'free2d' ? ((stA.targetZ !== null ? stA.targetZ : actA.z) - actA.z) : 0;
+          var wdist = mode === 'free2d' ? Math.hypot(wdx, wdz) : Math.abs(wdx);
+          if (wdist < 10 || stA.timer <= 0) {
+            stA.state = 'idle';
+            stA.targetX = null;
+            stA.targetZ = null;
+            actA.vx = 0;
+            actA.vz = 0;
+            stA.timer = lerp(4.2, 1.1, traitsA.liveliness) * (0.65 + randUnit() * 0.7);
+            stA.recommendedAnim = 'idle';
+          } else {
+            actA.vx = (wdx / wdist) * speedA;
+            actA.vz = mode === 'free2d' ? (wdz / wdist) * speedA : 0;
+            if (Math.abs(actA.vx) > 2) actA.facing = actA.vx >= 0 ? 1 : -1;
+            stA.recommendedAnim = actA.vx >= 0 ? 'running-right' : 'running-left';
+          }
+        }
+      }
+
+      for (var s = 0; s < actors.length; s++) {
+        var act = actors[s];
+        var stOut = ensureState(act.id);
+        var rec = stOut.bumpTimer > 0 && stOut.bumpAnim ? stOut.bumpAnim : stOut.recommendedAnim;
+        snapshot[act.id] = {
+          state: stOut.state,
+          recommendedAnim: rec,
+          facing: act.facing,
+          targetX: stOut.targetX,
+          targetZ: stOut.targetZ,
+          peerId: stOut.peerId,
+          bumping: stOut.bumpTimer > 0
+        };
+      }
+      return snapshot;
+    }
+
+    return {
+      step: step,
+      setTalking: setTalking,
+      notifyCollision: notifyCollision,
+      getState: function (id) {
+        var st = states.get(String(id));
+        return st ? Object.assign({}, st) : null;
+      },
+      resetCooldowns: function () { pairCooldowns.clear(); },
+      reset: function () {
+        states.clear();
+        pairCooldowns.clear();
+        talkingSet.clear();
+        talkingPeerMap.clear();
+      }
+    };
+  }
+
+  // ===================== 2. 精简记忆与关系归并器 =====================
+
+  function emptyMemoryDoc(instanceId) {
+    return {
+      version: 1,
+      instanceId: String(instanceId || ''),
+      relations: {},
+      longTermNotes: [],
+      recentMemories: [],
+      lastCompactedAt: 0,
+      updatedAt: 0
+    };
+  }
+
+  function normalizeMemoryDoc(instanceId, raw, labels) {
+    var src = raw && typeof raw === 'object' ? raw : {};
+    var doc = emptyMemoryDoc(instanceId || src.instanceId || '');
+    doc.lastCompactedAt = typeof src.lastCompactedAt === 'number' && isFinite(src.lastCompactedAt) ? Math.max(0, Math.round(src.lastCompactedAt)) : 0;
+    doc.updatedAt = typeof src.updatedAt === 'number' && isFinite(src.updatedAt) ? Math.max(0, Math.round(src.updatedAt)) : 0;
+
+    if (src.relations && typeof src.relations === 'object') {
+      var rKeys = Object.keys(src.relations);
+      for (var i = 0; i < rKeys.length; i++) {
+        var rk = rKeys[i];
+        var r = src.relations[rk];
+        if (!r || typeof r !== 'object') continue;
+        var tid = String(r.targetId || rk).trim();
+        if (!tid) continue;
+        var aff = Math.round(clamp(Number(r.affinity), -100, 100, 0));
+        var inter = Math.max(0, Math.round(Number(r.interactions) || 0));
+        doc.relations[tid] = {
+          targetId: tid,
+          targetName: truncateChars(r.targetName || '', MAX_NAME_LEN),
+          affinity: aff,
+          label: truncateChars(r.label || relationLabelForAffinity(aff, labels), MAX_LABEL_LEN),
+          interactions: inter,
+          updatedAt: typeof r.updatedAt === 'number' && isFinite(r.updatedAt) ? Math.round(r.updatedAt) : 0
+        };
+      }
+    }
+
+    if (Array.isArray(src.longTermNotes)) {
+      var seenNote = {};
+      for (var n = 0; n < src.longTermNotes.length; n++) {
+        var note = truncateChars(src.longTermNotes[n], MAX_NOTE_LEN);
+        if (!note || seenNote[note]) continue;
+        seenNote[note] = true;
+        doc.longTermNotes.push(note);
+      }
+      if (doc.longTermNotes.length > MAX_LONG_TERM_NOTES) {
+        doc.longTermNotes = doc.longTermNotes.slice(doc.longTermNotes.length - MAX_LONG_TERM_NOTES);
+      }
+    }
+
+    if (Array.isArray(src.recentMemories)) {
+      for (var m = 0; m < src.recentMemories.length; m++) {
+        var entry = src.recentMemories[m];
+        if (!entry || typeof entry !== 'object') continue;
+        var sum = truncateChars(entry.summary || '', MAX_SUMMARY_LEN);
+        if (!sum) continue;
+        doc.recentMemories.push({
+          id: String(entry.id || ('m-' + doc.updatedAt + '-' + m)).slice(0, 64),
+          peerId: String(entry.peerId || '').trim(),
+          peerName: truncateChars(entry.peerName || '', MAX_NAME_LEN),
+          summary: sum,
+          relationDelta: Math.round(clamp(Number(entry.relationDelta), -100, 100, 0)),
+          createdAt: typeof entry.createdAt === 'number' && isFinite(entry.createdAt) ? Math.round(entry.createdAt) : 0
+        });
+      }
+      if (doc.recentMemories.length > MAX_MEMORY_ENTRIES) {
+        doc.recentMemories = doc.recentMemories.slice(doc.recentMemories.length - MAX_MEMORY_ENTRIES);
+      }
+    }
+    return doc;
+  }
+
+  function enforceByteLimit(doc) {
+    while (utf8ByteLength(JSON.stringify(doc)) > MAX_MEMORY_BYTES) {
+      if (doc.recentMemories.length > 0) {
+        doc.recentMemories.shift();
+        continue;
+      }
+      if (doc.longTermNotes.length > 0) {
+        doc.longTermNotes.shift();
+        continue;
+      }
+      var rKeys = Object.keys(doc.relations);
+      if (rKeys.length > 0) {
+        var oldestKey = rKeys[0];
+        var oldestAt = doc.relations[oldestKey].updatedAt || 0;
+        for (var i = 1; i < rKeys.length; i++) {
+          var k = rKeys[i];
+          var at = doc.relations[k].updatedAt || 0;
+          if (at < oldestAt || (at === oldestAt && k < oldestKey)) {
+            oldestKey = k;
+            oldestAt = at;
+          }
+        }
+        delete doc.relations[oldestKey];
+        continue;
+      }
+      break;
+    }
+    return doc;
+  }
+
+  function cloneDoc(doc) {
+    return JSON.parse(JSON.stringify(doc));
+  }
+
+  /**
+   * Creates a bounded per-instance social memory manager with memory caching,
+   * 16 KiB enforcement, async non-blocking LLM compaction, and reset epoch guards.
+   */
+  function createMemoryManager(storeAdapter, llmAdapter, opts) {
+    if (!storeAdapter || typeof storeAdapter.load !== 'function' || typeof storeAdapter.save !== 'function' || typeof storeAdapter.reset !== 'function') {
+      throw new Error('ai-brain: memory storeAdapter must implement load, save, and reset');
+    }
+    opts = opts || {};
+    var nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
+    var labels = opts.relationLabels || DEFAULT_RELATION_LABELS;
+    var defaultCompactAt = Math.round(clamp(opts.compactAt, MIN_COMPACT_AT, MAX_COMPACT_AT, DEFAULT_COMPACT_AT));
+    var keepRecent = Math.round(clamp(opts.keepRecent, 1, 6, KEEP_RECENT_ON_COMPACT));
+    var onCompacted = typeof opts.onCompacted === 'function' ? opts.onCompacted : null;
+
+    var cache = new Map();
+    var loadInFlight = new Map();
+    var compactInFlight = new Map();
+    var epochs = new Map();
+    var seq = 0;
+
+    function getEpoch(id) {
+      return epochs.get(id) || 0;
+    }
+
+    function bumpEpoch(id) {
+      var next = getEpoch(id) + 1;
+      epochs.set(id, next);
+      return next;
+    }
+
+    async function get(instanceId) {
+      var id = String(instanceId || '').trim();
+      if (!id) return emptyMemoryDoc('');
+      if (cache.has(id)) return cloneDoc(cache.get(id));
+      if (loadInFlight.has(id)) {
+        var shared = await loadInFlight.get(id);
+        return cloneDoc(shared);
+      }
+      var myEpoch = getEpoch(id);
+      var p = (async function () {
+        var raw = await storeAdapter.load(id);
+        var doc = normalizeMemoryDoc(id, raw, labels);
+        enforceByteLimit(doc);
+        if (getEpoch(id) === myEpoch) {
+          cache.set(id, doc);
+        }
+        return doc;
+      })().finally(function () {
+        if (loadInFlight.get(id) === p) loadInFlight.delete(id);
+      });
+      loadInFlight.set(id, p);
+      var res = await p;
+      return cloneDoc(res);
+    }
+
+    function invalidate(instanceId) {
+      if (instanceId === undefined || instanceId === null || instanceId === '') {
+        var allIds = {};
+        cache.forEach(function (_, k) { allIds[k] = true; });
+        loadInFlight.forEach(function (_, k) { allIds[k] = true; });
+        compactInFlight.forEach(function (_, k) { allIds[k] = true; });
+        epochs.forEach(function (_, k) { allIds[k] = true; });
+        Object.keys(allIds).forEach(function (k) { bumpEpoch(k); });
+        cache.clear();
+        loadInFlight.clear();
+        compactInFlight.clear();
+        return;
+      }
+      var id = String(instanceId).trim();
+      bumpEpoch(id);
+      cache.delete(id);
+      loadInFlight.delete(id);
+      compactInFlight.delete(id);
+    }
+
+    function fallbackCompactNotes(existingNotes, oldMemories) {
+      var seen = {};
+      var merged = [];
+      for (var i = 0; i < existingNotes.length; i++) {
+        var eNote = truncateChars(existingNotes[i], MAX_NOTE_LEN);
+        if (eNote && !seen[eNote]) {
+          seen[eNote] = true;
+          merged.push(eNote);
+        }
+      }
+      for (var j = 0; j < oldMemories.length; j++) {
+        var m = oldMemories[j];
+        var rawText = (m.peerName ? ('[' + m.peerName + '] ') : '') + m.summary;
+        var cand = truncateChars(rawText, MAX_NOTE_LEN);
+        if (cand && !seen[cand]) {
+          seen[cand] = true;
+          merged.push(cand);
+        }
+      }
+      if (merged.length > MAX_LONG_TERM_NOTES) {
+        merged = merged.slice(merged.length - MAX_LONG_TERM_NOTES);
+      }
+      return merged;
+    }
+
+    function compact(instanceId, model, compactOpts) {
+      var id = String(instanceId || '').trim();
+      if (!id) return Promise.resolve(emptyMemoryDoc(''));
+      if (compactInFlight.has(id)) return compactInFlight.get(id);
+      compactOpts = compactOpts || {};
+      var force = !!compactOpts.force;
+      var compactAt = Math.round(clamp(compactOpts.compactAt, MIN_COMPACT_AT, MAX_COMPACT_AT, defaultCompactAt));
+      var myEpoch = getEpoch(id);
+
+      var task = (async function () {
+        var doc = await get(id);
+        if (getEpoch(id) !== myEpoch) return emptyMemoryDoc(id);
+        if (!force && doc.recentMemories.length < compactAt) return doc;
+        if (doc.recentMemories.length <= keepRecent && !force) return doc;
+
+        var keepCount = Math.min(keepRecent, doc.recentMemories.length);
+        var splitIdx = Math.max(0, doc.recentMemories.length - keepCount);
+        var oldEntries = doc.recentMemories.slice(0, splitIdx);
+        var keptEntries = doc.recentMemories.slice(splitIdx);
+        if (oldEntries.length === 0) return doc;
+
+        var nextNotes = null;
+        var effModel = String(model || '').trim();
+        if (llmAdapter && typeof llmAdapter.complete === 'function' && effModel) {
+          try {
+            var oldLines = oldEntries.map(function (e) {
+              return '- ' + (e.peerName ? ('[' + e.peerName + '] ') : '') + e.summary;
+            }).join('\n');
+            var existingLines = doc.longTermNotes.length > 0
+              ? doc.longTermNotes.map(function (n) { return '- ' + n; }).join('\n')
+              : '（无）';
+            var reply = await llmAdapter.complete({
+              model: effModel,
+              maxTokens: 200,
+              signal: compactOpts.signal,
+              messages: [
+                {
+                  role: 'system',
+                  content: '你是记忆压缩助手。请将已有长期要点和旧回忆合并归纳为最多 5 条极其精简的长期记忆要点（每条不超过 60 字），只输出纯 JSON 字符串数组，不要解释。'
+                },
+                {
+                  role: 'user',
+                  content: '已有长期要点:\n' + existingLines + '\n\n需要归纳的旧回忆:\n' + oldLines
+                }
+              ]
+            });
+            var parsed = parseCompactedNotes(reply);
+            if (parsed.length > 0) nextNotes = parsed;
+          } catch (_) {
+            // LLM 调用失败时优雅降级为规则去重归纳
+            nextNotes = null;
+          }
+        }
+        if (getEpoch(id) !== myEpoch) return emptyMemoryDoc(id);
+
+        if (!nextNotes || nextNotes.length === 0) {
+          nextNotes = fallbackCompactNotes(doc.longTermNotes, oldEntries);
+        }
+
+        // 基于最新缓存状态重新对齐，保留压缩期间新压入的回忆
+        var latest = cache.has(id) ? cloneDoc(cache.get(id)) : doc;
+        var oldIdSet = {};
+        for (var oi = 0; oi < oldEntries.length; oi++) oldIdSet[oldEntries[oi].id] = true;
+        var mergedRecent = latest.recentMemories.filter(function (entry) { return !oldIdSet[entry.id]; });
+        if (mergedRecent.length === 0 && keptEntries.length > 0) {
+          mergedRecent = keptEntries;
+        }
+        if (mergedRecent.length > MAX_MEMORY_ENTRIES) {
+          mergedRecent = mergedRecent.slice(mergedRecent.length - MAX_MEMORY_ENTRIES);
+        }
+
+        var updated = {
+          version: 1,
+          instanceId: id,
+          relations: latest.relations,
+          longTermNotes: nextNotes.slice(0, MAX_LONG_TERM_NOTES),
+          recentMemories: mergedRecent,
+          lastCompactedAt: nowFn(),
+          updatedAt: nowFn()
+        };
+        enforceByteLimit(updated);
+        var saved = await storeAdapter.save(id, updated);
+        if (getEpoch(id) !== myEpoch) return emptyMemoryDoc(id);
+        var normSaved = normalizeMemoryDoc(id, saved || updated, labels);
+        enforceByteLimit(normSaved);
+        cache.set(id, normSaved);
+        if (onCompacted) {
+          try { onCompacted(id, cloneDoc(normSaved)); } catch (_) {}
+        }
+        return cloneDoc(normSaved);
+      })().finally(function () {
+        if (compactInFlight.get(id) === task) compactInFlight.delete(id);
+      });
+
+      compactInFlight.set(id, task);
+      return task;
+    }
+
+    async function applyInteraction(selfId, payload) {
+      var id = String(selfId || '').trim();
+      if (!id) return emptyMemoryDoc('');
+      payload = payload || {};
+      var myEpoch = getEpoch(id);
+      var doc = await get(id);
+      if (getEpoch(id) !== myEpoch) return emptyMemoryDoc(id);
+
+      var now = typeof payload.createdAt === 'number' && isFinite(payload.createdAt) ? Math.round(payload.createdAt) : nowFn();
+      var peerId = String(payload.peerId || '').trim();
+      var peerName = truncateChars(payload.peerName || peerId, MAX_NAME_LEN);
+      var delta = Math.round(clamp(Number(payload.relationDelta), -100, 100, 0));
+
+      if (peerId) {
+        var prev = doc.relations[peerId] || { targetId: peerId, targetName: peerName, affinity: 0, interactions: 0, updatedAt: 0 };
+        var nextAff = Math.round(clamp((prev.affinity || 0) + delta, -100, 100, 0));
+        doc.relations[peerId] = {
+          targetId: peerId,
+          targetName: peerName || prev.targetName || peerId,
+          affinity: nextAff,
+          label: relationLabelForAffinity(nextAff, labels),
+          interactions: Math.max(0, (prev.interactions || 0) + 1),
+          updatedAt: now
+        };
+      }
+
+      var summary = truncateChars(payload.summary || '', MAX_SUMMARY_LEN);
+      if (summary) {
+        seq += 1;
+        doc.recentMemories.push({
+          id: 'm-' + now + '-' + seq,
+          peerId: peerId,
+          peerName: peerName,
+          summary: summary,
+          relationDelta: delta,
+          createdAt: now
+        });
+        if (doc.recentMemories.length > MAX_MEMORY_ENTRIES) {
+          doc.recentMemories = doc.recentMemories.slice(doc.recentMemories.length - MAX_MEMORY_ENTRIES);
+        }
+      }
+
+      doc.updatedAt = now;
+      enforceByteLimit(doc);
+
+      var saved = await storeAdapter.save(id, doc);
+      if (getEpoch(id) !== myEpoch) return emptyMemoryDoc(id);
+      var normSaved = normalizeMemoryDoc(id, saved || doc, labels);
+      enforceByteLimit(normSaved);
+      cache.set(id, normSaved);
+
+      var compactAt = Math.round(clamp(payload.compactAt, MIN_COMPACT_AT, MAX_COMPACT_AT, defaultCompactAt));
+      if (normSaved.recentMemories.length >= compactAt) {
+        // 非阻塞异步归纳压缩，绝不阻塞交互主流程
+        var p = compact(id, payload.model, { compactAt: compactAt, signal: payload.signal });
+        if (p && typeof p.catch === 'function') p.catch(function () {});
+      }
+
+      return cloneDoc(normSaved);
+    }
+
+    async function reset(instanceId) {
+      var id = String(instanceId || '').trim();
+      if (!id) return emptyMemoryDoc('');
+      bumpEpoch(id);
+      cache.delete(id);
+      loadInFlight.delete(id);
+      compactInFlight.delete(id);
+      var res = await storeAdapter.reset(id);
+      var empty = normalizeMemoryDoc(id, res || emptyMemoryDoc(id), labels);
+      cache.set(id, empty);
+      return cloneDoc(empty);
+    }
+
+    function waitForCompaction(instanceId) {
+      var id = String(instanceId || '').trim();
+      return compactInFlight.get(id) || Promise.resolve(null);
+    }
+
+    return {
+      get: get,
+      invalidate: invalidate,
+      applyInteraction: applyInteraction,
+      compact: compact,
+      reset: reset,
+      waitForCompaction: waitForCompaction
+    };
+  }
+
+  // ===================== 3. 高自治社交调度器（严格防烧 Token） =====================
+
+  /**
+   * Creates a token-guarded autonomous social conversation orchestrator.
+   * Autonomous loops enforce 5 mandatory checks before issuing any LLM call:
+   *   1) cfg.autonomousEnabled === true
+   *   2) isVisible() === true
+   *   3) no conversation currently in flight (global mutex)
+   *   4) elapsed time >= max(30, cfg.cooldownSec) * 1000
+   *   5) autonomous sessions within rolling 1h window < maxSessionsPerHour
+   */
+  function createSocialOrchestrator(opts) {
+    opts = opts || {};
+    var getConfig = typeof opts.getConfig === 'function' ? opts.getConfig : function () { return {}; };
+    var getActivePets = typeof opts.getActivePets === 'function' ? opts.getActivePets : function () { return []; };
+    var isVisible = typeof opts.isVisible === 'function' ? opts.isVisible : function () { return false; };
+    var memoryManager = opts.memoryManager || null;
+    var llmAdapter = opts.llmAdapter || null;
+    var onBubble = typeof opts.onBubble === 'function' ? opts.onBubble : function () {};
+    var onDialogueStateChange = typeof opts.onDialogueStateChange === 'function' ? opts.onDialogueStateChange : function () {};
+    var nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
+    var rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    var maxSessionsPerHour = Math.max(1, Math.round(clamp(opts.maxSessionsPerHour, 1, 200, DEFAULT_MAX_SESSIONS_PER_HOUR)));
+    var turnDelayMs = typeof opts.turnDelayMs === 'number' && isFinite(opts.turnDelayMs) && opts.turnDelayMs >= 0
+      ? opts.turnDelayMs
+      : DEFAULT_TURN_DELAY_MS;
+    var bubbleDurationMs = typeof opts.bubbleDurationMs === 'number' && isFinite(opts.bubbleDurationMs) && opts.bubbleDurationMs >= 500
+      ? opts.bubbleDurationMs
+      : DEFAULT_BUBBLE_DURATION_MS;
+
+    var inFlight = false;
+    var lastAutonomousAt = 0;
+    var sessionTimestamps = [];
+    var activeAbortController = null;
+    var activePairIds = [];
+
+    function normalizedCfg() {
+      var raw = getConfig() || {};
+      return {
+        autonomousEnabled: raw.autonomousEnabled === true,
+        cooldownSec: Math.round(clamp(raw.cooldownSec, MIN_COOLDOWN_SEC, MAX_COOLDOWN_SEC, DEFAULT_COOLDOWN_SEC)),
+        maxTurns: Math.round(clamp(raw.maxTurns, MIN_TURNS, MAX_TURNS, DEFAULT_TURNS)),
+        memoryCompactAt: Math.round(clamp(raw.memoryCompactAt, MIN_COMPACT_AT, MAX_COMPACT_AT, DEFAULT_COMPACT_AT))
+      };
+    }
+
+    function pruneHourWindow(now) {
+      var cutoff = now - ONE_HOUR_MS;
+      while (sessionTimestamps.length > 0 && sessionTimestamps[0] <= cutoff) {
+        sessionTimestamps.shift();
+      }
+    }
+
+    function checkAutonomousGuard() {
+      var cfg = normalizedCfg();
+      if (!cfg.autonomousEnabled) return { ok: false, reason: 'autonomous_disabled' };
+      if (!isVisible()) return { ok: false, reason: 'hidden' };
+      if (inFlight) return { ok: false, reason: 'busy' };
+      var now = nowFn();
+      if (lastAutonomousAt > 0 && (now - lastAutonomousAt) < cfg.cooldownSec * 1000) {
+        return { ok: false, reason: 'cooldown' };
+      }
+      pruneHourWindow(now);
+      if (sessionTimestamps.length >= maxSessionsPerHour) {
+        return { ok: false, reason: 'hourly_budget' };
+      }
+      return { ok: true, cfg: cfg };
+    }
+
+    function isEligiblePet(pet) {
+      if (!pet || !pet.id) return false;
+      if (pet.enabled === false) return false;
+      if (pet.busy || pet.dragging) return false;
+      return String(pet.model || '').trim() !== '';
+    }
+
+    function weightedPick(list, excludeId) {
+      var pool = list.filter(function (p) { return p.id !== excludeId; });
+      if (pool.length === 0) return null;
+      var total = 0;
+      for (var i = 0; i < pool.length; i++) {
+        var soc = (pool[i].traits && typeof pool[i].traits.sociability === 'number') ? pool[i].traits.sociability : 0.6;
+        total += Math.max(0.1, soc);
+      }
+      var target = clamp(Number(rng()), 0, 0.999999, 0.5) * total;
+      var acc = 0;
+      for (var j = 0; j < pool.length; j++) {
+        var s = (pool[j].traits && typeof pool[j].traits.sociability === 'number') ? pool[j].traits.sociability : 0.6;
+        acc += Math.max(0.1, s);
+        if (target <= acc) return pool[j];
+      }
+      return pool[pool.length - 1];
+    }
+
+    function pickPair(preferredPairIds) {
+      var all = getActivePets() || [];
+      var eligible = all.filter(isEligiblePet);
+      if (eligible.length < 2) return null;
+
+      if (Array.isArray(preferredPairIds) && preferredPairIds.length >= 2) {
+        var byId = {};
+        for (var i = 0; i < eligible.length; i++) byId[eligible[i].id] = eligible[i];
+        var pA = byId[preferredPairIds[0]];
+        var pB = byId[preferredPairIds[1]];
+        if (pA && pB && pA.id !== pB.id) return [pA, pB];
+      }
+
+      var first = weightedPick(eligible, '');
+      if (!first) return null;
+      var second = weightedPick(eligible, first.id);
+      if (!second) return null;
+      return [first, second];
+    }
+
+    function formatRelationContext(mem, peerId, peerName) {
+      if (!mem) return '你们刚刚认识，还没有互动回忆。';
+      var rel = mem.relations && mem.relations[peerId];
+      var parts = [];
+      if (rel) {
+        parts.push('你对' + peerName + '的印象：' + (rel.label || '熟人') + '（亲密度 ' + rel.affinity + '，互动 ' + rel.interactions + ' 次）');
+      } else {
+        parts.push('你对' + peerName + '的印象：初识（亲密度 0）');
+      }
+      if (Array.isArray(mem.recentMemories) && mem.recentMemories.length > 0) {
+        var relevant = mem.recentMemories.filter(function (m) { return !m.peerId || m.peerId === peerId; }).slice(-3);
+        if (relevant.length > 0) {
+          parts.push('近期回忆：' + relevant.map(function (m) { return m.summary; }).join('；'));
+        }
+      }
+      if (Array.isArray(mem.longTermNotes) && mem.longTermNotes.length > 0) {
+        parts.push('长期印象：' + mem.longTermNotes.slice(-2).join('；'));
+      }
+      return parts.join('\n');
+    }
+
+    function abort() {
+      if (activeAbortController) {
+        try { activeAbortController.abort(); } catch (_) {}
+      }
+    }
+
+    async function runConversation(petA, petB, runOpts) {
+      runOpts = runOpts || {};
+      var manual = !!runOpts.manual;
+
+      if (inFlight) return { ok: false, reason: 'busy' };
+      if (!petA || !petB || !petA.id || !petB.id || petA.id === petB.id) {
+        return { ok: false, reason: 'invalid_pair' };
+      }
+
+      var missingIds = [];
+      if (!String(petA.model || '').trim()) missingIds.push(petA.id);
+      if (!String(petB.model || '').trim()) missingIds.push(petB.id);
+      if (missingIds.length > 0) {
+        return { ok: false, reason: 'missing_model', missingPetIds: missingIds };
+      }
+
+      if (!llmAdapter || typeof llmAdapter.complete !== 'function') {
+        return { ok: false, reason: 'llm_unavailable' };
+      }
+
+      var cfg = normalizedCfg();
+      if (!manual) {
+        var guard = checkAutonomousGuard();
+        if (!guard.ok) return guard;
+      }
+
+      var turns = Math.round(clamp(runOpts.maxTurns !== undefined ? runOpts.maxTurns : cfg.maxTurns, MIN_TURNS, MAX_TURNS, DEFAULT_TURNS));
+      var pairIds = [petA.id, petB.id];
+      var nameA = truncateChars(petA.name || petA.id, MAX_NAME_LEN);
+      var nameB = truncateChars(petB.name || petB.id, MAX_NAME_LEN);
+
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var externalSignal = runOpts.signal || null;
+      var onExternalAbort = null;
+      if (controller && externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+        } else if (typeof externalSignal.addEventListener === 'function') {
+          onExternalAbort = function () { controller.abort(); };
+          externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+      var signal = controller ? controller.signal : undefined;
+
+      inFlight = true;
+      activeAbortController = controller;
+      activePairIds = pairIds;
+      try {
+        onDialogueStateChange(pairIds, true);
+      } catch (_) {}
+
+      var transcript = [];
+      var emittedBubbles = [];
+
+      try {
+        var memA = memoryManager ? await memoryManager.get(petA.id) : null;
+        var memB = memoryManager ? await memoryManager.get(petB.id) : null;
+        var ctxA = formatRelationContext(memA, petB.id, nameB);
+        var ctxB = formatRelationContext(memB, petA.id, nameA);
+
+        var startTime = nowFn();
+        if (!manual) {
+          lastAutonomousAt = startTime;
+          pruneHourWindow(startTime);
+          sessionTimestamps.push(startTime);
+        }
+
+        for (var t = 0; t < turns; t++) {
+          if (signal && signal.aborted) throw makeAbortError();
+          if (!manual && !isVisible()) throw makeAbortError();
+
+          var isATurn = (t % 2 === 0);
+          var speaker = isATurn ? petA : petB;
+          var listener = isATurn ? petB : petA;
+          var speakerName = isATurn ? nameA : nameB;
+          var listenerName = isATurn ? nameB : nameA;
+          var speakerCtx = isATurn ? ctxA : ctxB;
+
+          var sysPrompt = [
+            '你是桌面宠物「' + speakerName + '」，正在和旁边的伙伴「' + listenerName + '」闲聊。',
+            speaker.personaPrompt ? ('你的性格设定：' + speaker.personaPrompt) : '',
+            speakerCtx,
+            '要求：',
+            '1. 用第一人称回复 1~2 句自然口语短句（不超过 60 字）。',
+            '2. 开头必须带一个情绪标签：[happy]、[angry]、[shy] 或 [talk]。',
+            '3. 不要输出 JSON、动作说明或 Markdown。'
+          ].filter(Boolean).join('\n');
+
+          var historyText = transcript.length === 0
+            ? ('你刚好遇到「' + listenerName + '」，主动打个招呼聊一句吧。')
+            : transcript.map(function (line) { return line.name + '：' + line.text; }).join('\n');
+
+          var rawReply = await llmAdapter.complete({
+            model: String(speaker.model).trim(),
+            maxTokens: 180,
+            signal: signal,
+            messages: [
+              { role: 'system', content: sysPrompt },
+              { role: 'user', content: historyText }
+            ]
+          });
+          if (signal && signal.aborted) throw makeAbortError();
+
+          var parsed = parseEmotionTag(rawReply);
+          if (!parsed.text) continue;
+
+          transcript.push({ id: speaker.id, name: speakerName, text: parsed.text, emotion: parsed.emotion });
+          var bubblePayload = {
+            text: parsed.text,
+            emotion: parsed.emotion,
+            peerId: listener.id,
+            durationMs: bubbleDurationMs
+          };
+          emittedBubbles.push({ instanceId: speaker.id, payload: bubblePayload });
+          try {
+            onBubble(speaker.id, bubblePayload);
+          } catch (_) {}
+
+          if (t + 1 < turns && turnDelayMs > 0) {
+            await sleepWithSignal(turnDelayMs, signal);
+          }
+        }
+
+        if (transcript.length === 0) {
+          return { ok: false, reason: 'empty_reply' };
+        }
+
+        // 轻量总结与双向关系更新（失败优雅降级，绝不中断主流程）
+        var summaryObj;
+        try {
+          var dialogText = transcript.map(function (l) { return l.name + '：' + l.text; }).join('\n');
+          var sumRaw = await llmAdapter.complete({
+            model: String(petA.model).trim(),
+            maxTokens: 160,
+            signal: signal,
+            messages: [
+              {
+                role: 'system',
+                content: '你是社交总结器。根据对话输出纯 JSON 对象：{"summary":"一句话客观总结（<=60字）","deltaA":-5到5的整数,"deltaB":-5到5的整数}。不要输出其他文字。'
+              },
+              {
+                role: 'user',
+                content: 'A=' + nameA + '，B=' + nameB + '\n对话：\n' + dialogText
+              }
+            ]
+          });
+          summaryObj = parseSummaryJSON(sumRaw, nameA, nameB);
+        } catch (sumErr) {
+          if (sumErr && sumErr.name === 'AbortError') throw sumErr;
+          summaryObj = parseSummaryJSON('', nameA, nameB);
+        }
+
+        if (memoryManager) {
+          await Promise.all([
+            memoryManager.applyInteraction(petA.id, {
+              peerId: petB.id,
+              peerName: nameB,
+              summary: summaryObj.summary,
+              relationDelta: summaryObj.deltaA,
+              model: String(petA.model).trim(),
+              compactAt: cfg.memoryCompactAt,
+              signal: signal
+            }),
+            memoryManager.applyInteraction(petB.id, {
+              peerId: petA.id,
+              peerName: nameA,
+              summary: summaryObj.summary,
+              relationDelta: summaryObj.deltaB,
+              model: String(petB.model).trim(),
+              compactAt: cfg.memoryCompactAt,
+              signal: signal
+            })
+          ]);
+        }
+
+        return {
+          ok: true,
+          pairIds: pairIds,
+          turns: emittedBubbles.length,
+          bubbles: emittedBubbles,
+          summary: summaryObj
+        };
+      } catch (err) {
+        if (err && err.name === 'AbortError') {
+          return { ok: false, reason: 'aborted' };
+        }
+        return {
+          ok: false,
+          reason: 'llm_error',
+          error: (err && err.message) ? err.message : String(err)
+        };
+      } finally {
+        if (externalSignal && onExternalAbort && typeof externalSignal.removeEventListener === 'function') {
+          try { externalSignal.removeEventListener('abort', onExternalAbort); } catch (_) {}
+        }
+        if (activeAbortController === controller) {
+          activeAbortController = null;
+          activePairIds = [];
+        }
+        inFlight = false;
+        try {
+          onDialogueStateChange(pairIds, false);
+        } catch (_) {}
+      }
+    }
+
+    async function tick(preferredPairIds) {
+      var guard = checkAutonomousGuard();
+      if (!guard.ok) return guard;
+      var pair = pickPair(preferredPairIds);
+      if (!pair) return { ok: false, reason: 'no_eligible_pair' };
+      return runConversation(pair[0], pair[1], {
+        maxTurns: guard.cfg.maxTurns,
+        manual: false
+      });
+    }
+
+    return {
+      tick: tick,
+      runConversation: runConversation,
+      abort: abort,
+      pickPair: pickPair,
+      canRunAutonomous: function () { return checkAutonomousGuard().ok; },
+      isInFlight: function () { return inFlight; },
+      getActivePairIds: function () { return activePairIds.slice(); },
+      getStats: function () {
+        pruneHourWindow(nowFn());
+        return {
+          inFlight: inFlight,
+          lastAutonomousAt: lastAutonomousAt,
+          sessionsInLastHour: sessionTimestamps.length,
+          maxSessionsPerHour: maxSessionsPerHour
+        };
+      }
+    };
+  }
+
+  return {
+    MAX_MEMORY_BYTES: MAX_MEMORY_BYTES,
+    MAX_MEMORY_ENTRIES: MAX_MEMORY_ENTRIES,
+    MAX_LONG_TERM_NOTES: MAX_LONG_TERM_NOTES,
+    DEFAULT_COMPACT_AT: DEFAULT_COMPACT_AT,
+    DEFAULT_MAX_SESSIONS_PER_HOUR: DEFAULT_MAX_SESSIONS_PER_HOUR,
+    relationLabelForAffinity: relationLabelForAffinity,
+    utf8ByteLength: utf8ByteLength,
+    truncateChars: truncateChars,
+    parseEmotionTag: parseEmotionTag,
+    parseSummaryJSON: parseSummaryJSON,
+    parseCompactedNotes: parseCompactedNotes,
+    createSocialBehavior: createSocialBehavior,
+    createMemoryManager: createMemoryManager,
+    createSocialOrchestrator: createSocialOrchestrator
+  };
+});

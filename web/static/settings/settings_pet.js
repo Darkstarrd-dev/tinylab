@@ -1,11 +1,10 @@
 // ===================== Desktop Pet Settings Modal =====================
-// Provides the control UI for TinyLab's Assistant desktop pet companion:
-//   - Master enable toggle, temporary visibility toggle, standalone window toggle
-//   - Size slider (60-360 px)
-//   - Live Assistant status readout + Wake / Acknowledge actions
-//   - Built-in & custom pet gallery selector + safe deletion
-//   - Single image upload (PNG/APNG/GIF/WebP/SVG/JPEG)
-//   - .codex-pet bundle import (ZIP upload OR native OS directory picker)
+// Provides the control UI for TinyLab's multi-pet ecosystem & Assistant companion:
+//   - Persistent global & autonomous social control bar (#pet-modal-global-host)
+//   - Persistent multi-instance editor & memory panel (#pet-modal-instances-host)
+//     protected from high-frequency SSE re-renders so editing personaPrompt never blurs
+//   - Live Assistant status readout, companion gallery, dynamic animation preview & imports
+//   - Persistent Assistant Advanced Mode section (#pet-modal-adv-host)
 'use strict';
 
 async function toggleDesktopPet(enabled) {
@@ -24,14 +23,39 @@ var _petModalModels = [];
 var _petModalQuickSlots = [];
 var _petModalModelsLoaded = false;
 var _petModalGen = 0;
+
 var _petModalAdvDraft = null;
 var _petModalAdvDirty = false;
+
+var _petGlobalDraft = null;
+var _petGlobalDirty = false;
+
+var _petSelectedInstanceId = '';
+var _petInstDraft = null;
+var _petInstDirty = false;
+var _petInstRenderedId = '';
+var _petMemoryState = { instanceId: '', loading: false, data: null };
+
 var _petPreviewRenderer = null;
 var _petPreviewPetId = '';
 var _petPreviewAnimName = '';
 var _petPreviewPaused = false;
 var _petPreviewGen = 0;
 var _petPreviewObserver = null;
+
+function trPet(key, fallback, args) {
+  var val = '';
+  if (typeof t === 'function') {
+    val = args ? t(key, args) : t(key);
+  }
+  if (!val || val === key) val = fallback || key;
+  if (Array.isArray(args)) {
+    args.forEach(function(a, i) {
+      val = val.replace('{' + i + '}', String(a == null ? '' : a));
+    });
+  }
+  return val;
+}
 
 function destroyPetModalPreview() {
   _petPreviewGen += 1;
@@ -50,7 +74,187 @@ function cleanupPetModalState() {
   window.__petModalOnSnapshot = null;
   _petModalAdvDraft = null;
   _petModalAdvDirty = false;
+  _petGlobalDraft = null;
+  _petGlobalDirty = false;
+  _petInstDraft = null;
+  _petInstDirty = false;
+  _petInstRenderedId = '';
+  _petMemoryState = { instanceId: '', loading: false, data: null };
   destroyPetModalPreview();
+}
+
+function openPetConfirmDialog(message) {
+  return new Promise(function(resolve) {
+    if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') {
+      if (typeof confirm === 'function') {
+        resolve(!!confirm(message));
+      } else {
+        resolve(true);
+      }
+      return;
+    }
+    var overlay = document.createElement('div');
+    overlay.className = 'pet-confirm-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+
+    var dlg = document.createElement('div');
+    dlg.className = 'pet-confirm-dialog';
+    var msgEl = document.createElement('div');
+    msgEl.className = 'pet-confirm-message';
+    msgEl.textContent = message;
+
+    var actions = document.createElement('div');
+    actions.className = 'pet-confirm-actions';
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-sm';
+    cancelBtn.textContent = trPet('petCancel', 'Cancel');
+
+    var okBtn = document.createElement('button');
+    okBtn.type = 'button';
+    okBtn.className = 'btn btn-sm btn-danger';
+    okBtn.textContent = trPet('petConfirm', 'Confirm');
+
+    function finish(ok) {
+      if (typeof document.removeEventListener === 'function') {
+        document.removeEventListener('keydown', onKey, true);
+      }
+      if (overlay.parentNode && typeof overlay.parentNode.removeChild === 'function') {
+        try { overlay.parentNode.removeChild(overlay); } catch (_) {}
+      } else if (typeof overlay.remove === 'function') {
+        try { overlay.remove(); } catch (_) {}
+      }
+      resolve(!!ok);
+    }
+
+    function onKey(e) {
+      if (e.key === 'Escape') {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        finish(false);
+      }
+    }
+
+    cancelBtn.addEventListener('click', function() { finish(false); });
+    okBtn.addEventListener('click', function() { finish(true); });
+    overlay.addEventListener('click', function(ev) {
+      if (ev.target === overlay) finish(false);
+    });
+    if (typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', onKey, true);
+    }
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(okBtn);
+    dlg.appendChild(msgEl);
+    dlg.appendChild(actions);
+    overlay.appendChild(dlg);
+    document.body.appendChild(overlay);
+  });
+}
+
+function getInstancesList(snap) {
+  var cfg = (snap && snap.config) || {};
+  if (Array.isArray(cfg.instances) && cfg.instances.length > 0) {
+    return cfg.instances;
+  }
+  return [{
+    id: 'default',
+    petId: cfg.petId || 'builtin-tinylab',
+    name: '',
+    enabled: true,
+    isPrimary: true,
+    size: cfg.size || 180,
+    model: cfg.model || '',
+    personaPrompt: '',
+    traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 },
+    webSearchEnabled: false,
+    harnessEnabled: true,
+    combatArchetype: ''
+  }];
+}
+
+function findInstanceById(snap, id) {
+  var list = getInstancesList(snap);
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === id) return list[i];
+  }
+  return list[0] || null;
+}
+
+function allAppearances(snap) {
+  var out = [];
+  var builtins = (snap && snap.builtinPets) || [];
+  var customs = (snap && snap.config && snap.config.customPets) || [];
+  builtins.forEach(function(b) {
+    out.push({ id: b.id, label: b.label || b.id, thumbUrl: b.url });
+  });
+  customs.forEach(function(cp) {
+    out.push({
+      id: cp.id,
+      label: cp.label || cp.id,
+      thumbUrl: '/api/pet/assets/' + encodeURIComponent(cp.id) + '/' + encodeURIComponent(cp.fileName)
+    });
+  });
+  return out;
+}
+
+function appearanceThumbFor(snap, petId) {
+  var list = allAppearances(snap);
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].id === petId) return list[i].thumbUrl;
+  }
+  return '/pet/builtin-tinylab.svg';
+}
+
+function normalizeGlobalDraft(cfg) {
+  cfg = cfg && typeof cfg === 'object' ? cfg : {};
+  var social = cfg.social && typeof cfg.social === 'object' ? cfg.social : {};
+  var cooldown = parseInt(social.cooldownSec, 10);
+  if (!(cooldown >= 30 && cooldown <= 3600)) cooldown = 120;
+  var maxTurns = parseInt(social.maxTurns, 10);
+  if (!(maxTurns >= 2 && maxTurns <= 6)) maxTurns = 3;
+  var compactAt = parseInt(social.memoryCompactAt, 10);
+  if (!(compactAt >= 6 && compactAt <= 32)) compactAt = 12;
+  return {
+    stageMode: cfg.stageMode === 'free2d' ? 'free2d' : 'ground',
+    autonomousEnabled: social.autonomousEnabled === true,
+    cooldownSec: String(cooldown),
+    maxTurns: String(maxTurns),
+    memoryCompactAt: String(compactAt)
+  };
+}
+
+function normalizeInstDraft(inst) {
+  inst = inst && typeof inst === 'object' ? inst : {};
+  var tr = inst.traits && typeof inst.traits === 'object' ? inst.traits : {};
+  function unit(v, fb) {
+    var n = typeof v === 'number' && isFinite(v) ? v : fb;
+    if (n < 0) n = 0;
+    if (n > 1) n = 1;
+    return n;
+  }
+  return {
+    id: inst.id || 'default',
+    petId: inst.petId || 'builtin-tinylab',
+    name: typeof inst.name === 'string' ? inst.name : '',
+    enabled: inst.enabled !== false,
+    isPrimary: !!inst.isPrimary,
+    size: Math.min(360, Math.max(60, parseInt(inst.size, 10) || 180)),
+    model: typeof inst.model === 'string' ? inst.model : '',
+    personaPrompt: typeof inst.personaPrompt === 'string' ? inst.personaPrompt : '',
+    traits: {
+      liveliness: unit(tr.liveliness, 0.6),
+      aggression: unit(tr.aggression, 0.4),
+      sociability: unit(tr.sociability, 0.7),
+      caution: unit(tr.caution, 0.5)
+    },
+    webSearchEnabled: !!inst.webSearchEnabled,
+    harnessEnabled: inst.harnessEnabled !== undefined ? !!inst.harnessEnabled : !!inst.isPrimary,
+    combatArchetype: (inst.combatArchetype === 'shoto' || inst.combatArchetype === 'rushdown' || inst.combatArchetype === 'heavy') ? inst.combatArchetype : ''
+  };
 }
 
 function normalizePetAdvDraft(raw) {
@@ -97,18 +301,31 @@ function readPetAdvFromDom() {
 
 function ensurePetModalContainers(body) {
   var live = document.getElementById('pet-modal-live-body');
+  var globalHost = document.getElementById('pet-modal-global-host');
+  var instHost = document.getElementById('pet-modal-instances-host');
   var advHost = document.getElementById('pet-modal-adv-host');
-  if (!live || live.parentNode !== body || !advHost || advHost.parentNode !== body) {
+  if (
+    !live || live.parentNode !== body ||
+    !globalHost || globalHost.parentNode !== body ||
+    !instHost || instHost.parentNode !== body ||
+    !advHost || advHost.parentNode !== body
+  ) {
     body.textContent = '';
     live = document.createElement('div');
     live.id = 'pet-modal-live-body';
     live.className = 'pet-modal-live-body';
+    globalHost = document.createElement('div');
+    globalHost.id = 'pet-modal-global-host';
+    instHost = document.createElement('div');
+    instHost.id = 'pet-modal-instances-host';
     advHost = document.createElement('div');
     advHost.id = 'pet-modal-adv-host';
+    body.appendChild(globalHost);
+    body.appendChild(instHost);
     body.appendChild(live);
     body.appendChild(advHost);
   }
-  return { live: live, advHost: advHost };
+  return { live: live, globalHost: globalHost, instHost: instHost, advHost: advHost };
 }
 
 function renderPetAdvancedModeHost() {
@@ -148,7 +365,27 @@ async function refreshPetModalModels() {
   }
 }
 
-async function openPetModal() {
+async function loadInstanceMemory(instanceId) {
+  if (!instanceId) return;
+  _petMemoryState = { instanceId: instanceId, loading: true, data: null };
+  renderMemoryPanelOnly();
+  try {
+    var res = await apiGet('/pet/instances/' + encodeURIComponent(instanceId) + '/memory');
+    if (_petMemoryState.instanceId !== instanceId) return;
+    if (res && !res.error) {
+      _petMemoryState = { instanceId: instanceId, loading: false, data: res };
+    } else {
+      _petMemoryState = { instanceId: instanceId, loading: false, data: { relations: {}, longTermNotes: [], recentMemories: [] } };
+    }
+  } catch (_) {
+    if (_petMemoryState.instanceId !== instanceId) return;
+    _petMemoryState = { instanceId: instanceId, loading: false, data: { relations: {}, longTermNotes: [], recentMemories: [] } };
+  }
+  renderMemoryPanelOnly();
+}
+
+async function openPetModal(opts) {
+  opts = opts && typeof opts === 'object' ? opts : {};
   var snap = window.__petStateSnapshot;
   if (!snap || !snap.config) {
     snap = await apiGet('/pet/state');
@@ -203,11 +440,16 @@ async function openPetModal() {
     renderPetModalBody(nextSnap);
   };
 
+  var targetInst = opts.selectInstanceId ? findInstanceById(snap, opts.selectInstanceId) : findInstanceById(snap, _petSelectedInstanceId);
+  _petSelectedInstanceId = targetInst ? targetInst.id : 'default';
+  _petInstDraft = targetInst ? normalizeInstDraft(targetInst) : null;
+  _petGlobalDraft = normalizeGlobalDraft(snap.config);
   _petModalAdvDirty = false;
   var initialAdv = (window.__settings && window.__settings.assistant && window.__settings.assistant.advancedMode) || {};
   _petModalAdvDraft = normalizePetAdvDraft(initialAdv);
 
   renderPetModalBody(snap);
+  loadInstanceMemory(_petSelectedInstanceId);
   refreshPetModalModels().then(function() {
     if (myModalGen === _petModalGen && document.getElementById('pet-modal-body')) {
       renderPetModalBody(window.__petStateSnapshot || snap);
@@ -230,33 +472,1044 @@ function petStateLabel(stateName) {
   return stateName || t('petStateIdle');
 }
 
+function addPetToggleRow(container, id, label, desc, checked, disabled, onChange) {
+  var row = document.createElement('div');
+  row.className = 'pet-control-row';
+  var textCol = document.createElement('div');
+  textCol.className = 'pet-control-text';
+  var lblEl = document.createElement('div');
+  lblEl.className = 'pet-control-label';
+  lblEl.textContent = label;
+  var descEl = document.createElement('div');
+  descEl.className = 'pet-control-desc muted';
+  descEl.textContent = desc;
+  textCol.appendChild(lblEl);
+  textCol.appendChild(descEl);
+
+  var sw = document.createElement('label');
+  sw.className = 'toggle-switch';
+  var inp = document.createElement('input');
+  inp.type = 'checkbox';
+  inp.id = id;
+  inp.checked = checked;
+  inp.disabled = !!disabled;
+  inp.addEventListener('change', function() { onChange(inp.checked, inp); });
+  var slider = document.createElement('span');
+  slider.className = 'toggle-slider';
+  sw.appendChild(inp);
+  sw.appendChild(slider);
+
+  row.appendChild(textCol);
+  row.appendChild(sw);
+  container.appendChild(row);
+  return inp;
+}
+
+// ===================== Global & Social Controls Host =====================
+
+function renderGlobalHost(globalHost, snap) {
+  if (!globalHost) return;
+  var cfg = (snap && snap.config) || {};
+  var enabled = !!cfg.enabled;
+  var visible = cfg.visible !== false;
+
+  if (!_petGlobalDraft) _petGlobalDraft = normalizeGlobalDraft(cfg);
+
+  // 只要 #pet-modal-global-bar 已挂载，无论是否脏状态均就地同步控件值且跳过聚焦元素，避免高频 SSE 销毁输入框失焦
+  var existingBar = document.getElementById('pet-modal-global-bar');
+  if (existingBar && existingBar.parentNode === globalHost) {
+    var activeEl = (typeof document !== 'undefined' && document.activeElement) ? document.activeElement : null;
+    var enEl = document.getElementById('pet-modal-enabled');
+    var visEl = document.getElementById('pet-modal-visible');
+    if (enEl && enEl !== activeEl) enEl.checked = enabled;
+    if (visEl) {
+      if (visEl !== activeEl) visEl.checked = visible;
+      visEl.disabled = !enabled;
+    }
+    if (!_petGlobalDirty) {
+      _petGlobalDraft = normalizeGlobalDraft(cfg);
+      var modeEl = document.getElementById('pet-stage-mode-select');
+      var autoEl = document.getElementById('pet-social-autonomous');
+      var cdEl = document.getElementById('pet-social-cooldown');
+      var mtEl = document.getElementById('pet-social-maxturns');
+      var caEl = document.getElementById('pet-social-compactat');
+      if (modeEl && modeEl !== activeEl) modeEl.value = _petGlobalDraft.stageMode;
+      if (autoEl && autoEl !== activeEl) autoEl.checked = !!_petGlobalDraft.autonomousEnabled;
+      if (cdEl && cdEl !== activeEl) cdEl.value = String(_petGlobalDraft.cooldownSec);
+      if (mtEl && mtEl !== activeEl) mtEl.value = String(_petGlobalDraft.maxTurns);
+      if (caEl && caEl !== activeEl) caEl.value = String(_petGlobalDraft.memoryCompactAt);
+    }
+    return;
+  }
+
+  if (!_petGlobalDirty) {
+    _petGlobalDraft = normalizeGlobalDraft(cfg);
+  }
+
+  globalHost.textContent = '';
+  var bar = document.createElement('div');
+  bar.id = 'pet-modal-global-bar';
+  bar.className = 'pet-global-bar';
+
+  addPetToggleRow(bar, 'pet-modal-enabled', t('petMasterEnable'), t('petMasterEnableDesc'), enabled, false, async function(val, inp) {
+    try {
+      var res = await apiPatch('/pet/config', { enabled: val });
+      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
+    } catch (e) {
+      inp.checked = !val;
+      toast(t('failed', [e.message]), 'error');
+    }
+  });
+
+  addPetToggleRow(bar, 'pet-modal-visible', t('petVisible'), t('petVisibleDesc'), visible, !enabled, async function(val, inp) {
+    try {
+      var res = await apiPatch('/pet/config', { visible: val });
+      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
+    } catch (e) {
+      inp.checked = !val;
+      toast(t('failed', [e.message]), 'error');
+    }
+  });
+
+  // 活动空间模式切换
+  var modeRow = document.createElement('div');
+  modeRow.className = 'pet-control-row';
+  var modeText = document.createElement('div');
+  modeText.className = 'pet-control-text';
+  var modeLbl = document.createElement('div');
+  modeLbl.className = 'pet-control-label';
+  modeLbl.textContent = trPet('petStageMode', 'Stage Mode');
+  var modeDesc = document.createElement('div');
+  modeDesc.className = 'pet-control-desc muted';
+  modeDesc.textContent = trPet('petStageModeDesc', 'Choose bottom-horizon patrol or full-viewport 2D free roaming.');
+  modeText.appendChild(modeLbl);
+  modeText.appendChild(modeDesc);
+
+  var modeSel = document.createElement('select');
+  modeSel.id = 'pet-stage-mode-select';
+  modeSel.className = 'form-input';
+  modeSel.style.width = '220px';
+  [
+    { v: 'ground', l: trPet('petStageModeGround', 'Ground Patrol (ground)') },
+    { v: 'free2d', l: trPet('petStageModeFree2D', 'Full 2D Roaming (free2d)') }
+  ].forEach(function(opt) {
+    var o = document.createElement('option');
+    o.value = opt.v;
+    o.textContent = opt.l;
+    if (_petGlobalDraft.stageMode === opt.v) o.selected = true;
+    modeSel.appendChild(o);
+  });
+  modeSel.value = _petGlobalDraft.stageMode;
+  modeSel.addEventListener('change', async function() {
+    var nextMode = modeSel.value === 'free2d' ? 'free2d' : 'ground';
+    _petGlobalDraft.stageMode = nextMode;
+    try {
+      var res = await apiPatch('/pet/config', { stageMode: nextMode });
+      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
+    } catch (e) {
+      toast(t('failed', [e.message]), 'error');
+    }
+  });
+  modeRow.appendChild(modeText);
+  modeRow.appendChild(modeSel);
+  bar.appendChild(modeRow);
+
+  // 高自治社交互动设置行
+  var socialTitle = document.createElement('div');
+  socialTitle.className = 'pet-section-title';
+  socialTitle.textContent = trPet('petSocialTitle', 'Autonomous Social Loop');
+  bar.appendChild(socialTitle);
+
+  var markGlobalDirty = function() { _petGlobalDirty = true; };
+
+  addPetToggleRow(
+    bar,
+    'pet-social-autonomous',
+    trPet('petSocialAutonomous', 'Enable Autonomous Social'),
+    trPet('petSocialDesc', 'Throttled idle banter between pets. Off by default and paused when hidden to prevent token burn.'),
+    !!_petGlobalDraft.autonomousEnabled,
+    false,
+    function(val) {
+      _petGlobalDraft.autonomousEnabled = !!val;
+      markGlobalDirty();
+    }
+  );
+
+  var socialGrid = document.createElement('div');
+  socialGrid.className = 'pet-social-grid';
+
+  function makeNumField(id, labelText, val, min, max, onInput) {
+    var grp = document.createElement('div');
+    grp.className = 'form-group';
+    var lbl = document.createElement('label');
+    lbl.className = 'pet-adv-field-label';
+    lbl.htmlFor = id;
+    lbl.textContent = labelText;
+    var inp = document.createElement('input');
+    inp.type = 'number';
+    inp.id = id;
+    inp.className = 'form-input';
+    inp.min = String(min);
+    inp.max = String(max);
+    inp.value = String(val);
+    inp.addEventListener('input', function() {
+      onInput(inp.value);
+      markGlobalDirty();
+    });
+    grp.appendChild(lbl);
+    grp.appendChild(inp);
+    return grp;
+  }
+
+  socialGrid.appendChild(makeNumField('pet-social-cooldown', trPet('petSocialCooldown', 'Cooldown (s)'), _petGlobalDraft.cooldownSec, 30, 3600, function(v) { _petGlobalDraft.cooldownSec = v; }));
+  socialGrid.appendChild(makeNumField('pet-social-maxturns', trPet('petSocialMaxTurns', 'Turns per Chat'), _petGlobalDraft.maxTurns, 2, 6, function(v) { _petGlobalDraft.maxTurns = v; }));
+  socialGrid.appendChild(makeNumField('pet-social-compactat', trPet('petSocialCompactAt', 'Memory Compact At'), _petGlobalDraft.memoryCompactAt, 6, 32, function(v) { _petGlobalDraft.memoryCompactAt = v; }));
+  bar.appendChild(socialGrid);
+
+  var socialActions = document.createElement('div');
+  socialActions.className = 'pet-adv-actions';
+  var saveSocialBtn = document.createElement('button');
+  saveSocialBtn.type = 'button';
+  saveSocialBtn.id = 'pet-social-save-btn';
+  saveSocialBtn.className = 'btn btn-sm btn-primary';
+  saveSocialBtn.textContent = trPet('petSocialSave', 'Save Social Settings');
+  saveSocialBtn.addEventListener('click', function() { savePetGlobalSocialSettings(); });
+  socialActions.appendChild(saveSocialBtn);
+  bar.appendChild(socialActions);
+
+  globalHost.appendChild(bar);
+}
+
+async function savePetGlobalSocialSettings() {
+  var d = _petGlobalDraft || normalizeGlobalDraft((window.__petStateSnapshot && window.__petStateSnapshot.config) || {});
+  var cooldown = Math.min(3600, Math.max(30, parseInt(d.cooldownSec, 10) || 120));
+  var maxTurns = Math.min(6, Math.max(2, parseInt(d.maxTurns, 10) || 3));
+  var compactAt = Math.min(32, Math.max(6, parseInt(d.memoryCompactAt, 10) || 12));
+  var payload = {
+    stageMode: d.stageMode === 'free2d' ? 'free2d' : 'ground',
+    social: {
+      autonomousEnabled: !!d.autonomousEnabled,
+      cooldownSec: cooldown,
+      maxTurns: maxTurns,
+      memoryCompactAt: compactAt
+    }
+  };
+  try {
+    var res = await apiPatch('/pet/config', payload);
+    _petGlobalDraft = normalizeGlobalDraft(res && res.config ? res.config : payload);
+    _petGlobalDirty = false;
+    if (typeof window.__petApplySnapshot === 'function' && res && res.config) {
+      window.__petApplySnapshot(res);
+    }
+    toast(trPet('petSocialSaved', 'Global & social settings saved'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+// ===================== Multi-Instance Manager Host =====================
+
+function renderInstancesHost(instHost, snap, forceRebuild) {
+  if (!instHost) return;
+  var list = getInstancesList(snap);
+  var selected = findInstanceById(snap, _petSelectedInstanceId);
+  if (!selected) return;
+  _petSelectedInstanceId = selected.id;
+
+  // 抗 SSE 重绘核心：同一实例编辑区已挂载且非强制重建时，仅刷新卡片状态徽标，绝不破坏表单焦点与草稿
+  var existingEditor = document.getElementById('pet-instance-editor');
+  if (!forceRebuild && existingEditor && _petInstRenderedId === selected.id && instHost.children && instHost.children.length > 0) {
+    updateInstanceStripBadges(snap);
+    syncInstanceModelWarning();
+    return;
+  }
+
+  if (!_petInstDraft || _petInstDraft.id !== selected.id || forceRebuild) {
+    _petInstDraft = normalizeInstDraft(selected);
+    _petInstDirty = false;
+  }
+  _petInstRenderedId = selected.id;
+
+  instHost.textContent = '';
+  var sec = document.createElement('div');
+  sec.className = 'pet-instances-section';
+
+  var headRow = document.createElement('div');
+  headRow.className = 'pet-instance-editor-head';
+  var title = document.createElement('div');
+  title.className = 'pet-section-title';
+  title.textContent = trPet('petInstancesTitle', 'Active Pet Instances');
+  var addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.id = 'pet-instance-add-btn';
+  addBtn.className = 'btn btn-sm btn-primary';
+  addBtn.textContent = trPet('petInstanceAdd', '+ Add Pet Instance');
+  addBtn.addEventListener('click', function() { addPetInstance(snap); });
+  headRow.appendChild(title);
+  headRow.appendChild(addBtn);
+  sec.appendChild(headRow);
+
+  // 实例卡片条
+  var strip = document.createElement('div');
+  strip.id = 'pet-instance-strip';
+  strip.className = 'pet-instance-strip';
+  list.forEach(function(inst) {
+    var chip = document.createElement('div');
+    chip.className = 'pet-instance-chip' + (inst.id === selected.id ? ' active' : '') + (inst.enabled === false ? ' is-disabled' : '');
+    chip.dataset.instanceId = inst.id;
+
+    var img = document.createElement('img');
+    img.className = 'pet-instance-chip-avatar';
+    img.src = appearanceThumbFor(snap, inst.petId);
+    img.alt = '';
+    img.draggable = false;
+
+    var meta = document.createElement('div');
+    meta.className = 'pet-instance-chip-meta';
+    var nameEl = document.createElement('div');
+    nameEl.className = 'pet-instance-chip-name';
+    nameEl.textContent = (inst.name && inst.name.trim()) || inst.petId || inst.id;
+    var tags = document.createElement('div');
+    tags.className = 'pet-instance-chip-tags';
+    if (inst.isPrimary) {
+      var pBadge = document.createElement('span');
+      pBadge.className = 'badge';
+      pBadge.textContent = trPet('petInstancePrimary', 'Primary');
+      tags.appendChild(pBadge);
+    }
+    if (inst.enabled === false) {
+      var dBadge = document.createElement('span');
+      dBadge.className = 'badge';
+      dBadge.textContent = trPet('petInstanceDisabled', 'Disabled');
+      tags.appendChild(dBadge);
+    }
+    meta.appendChild(nameEl);
+    meta.appendChild(tags);
+
+    chip.appendChild(img);
+    chip.appendChild(meta);
+    chip.addEventListener('click', function() {
+      if (inst.id === _petSelectedInstanceId) return;
+      _petSelectedInstanceId = inst.id;
+      _petInstDraft = normalizeInstDraft(inst);
+      _petInstDirty = false;
+      renderInstancesHost(instHost, window.__petStateSnapshot || snap, true);
+      loadInstanceMemory(inst.id);
+    });
+    strip.appendChild(chip);
+  });
+  sec.appendChild(strip);
+
+  // 单实例编辑表单
+  var d = _petInstDraft;
+  var markDirty = function() { _petInstDirty = true; };
+
+  var editor = document.createElement('div');
+  editor.id = 'pet-instance-editor';
+  editor.className = 'pet-instance-editor';
+
+  var edHead = document.createElement('div');
+  edHead.className = 'pet-instance-editor-head';
+  var enLblWrap = document.createElement('label');
+  enLblWrap.className = 'pet-adv-check';
+  var enCb = document.createElement('input');
+  enCb.type = 'checkbox';
+  enCb.id = 'pet-inst-enabled';
+  enCb.checked = !!d.enabled;
+  enCb.addEventListener('change', function() { d.enabled = !!enCb.checked; markDirty(); });
+  enLblWrap.appendChild(enCb);
+  enLblWrap.appendChild(document.createTextNode(' ' + trPet('petInstanceEnabledToggle', 'Active on Stage')));
+
+  var edHeadBtns = document.createElement('div');
+  edHeadBtns.style.display = 'flex';
+  edHeadBtns.style.gap = '6px';
+  var openChatBtn = document.createElement('button');
+  openChatBtn.type = 'button';
+  openChatBtn.id = 'pet-inst-open-chat-btn';
+  openChatBtn.className = 'btn btn-sm';
+  openChatBtn.textContent = trPet('petInstanceOpenChat', 'Open Chat Window');
+  openChatBtn.addEventListener('click', function() {
+    if (window.PetChat && typeof window.PetChat.openForPet === 'function') {
+      window.PetChat.openForPet(d.id);
+    } else if (typeof window.openPetChatModal === 'function') {
+      window.openPetChatModal(d.id);
+    }
+  });
+  var delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.id = 'pet-inst-delete-btn';
+  delBtn.className = 'btn btn-sm btn-danger';
+  delBtn.textContent = trPet('delete', 'Delete');
+  delBtn.disabled = list.length <= 1;
+  delBtn.addEventListener('click', function() { deletePetInstance(d); });
+  edHeadBtns.appendChild(openChatBtn);
+  edHeadBtns.appendChild(delBtn);
+
+  edHead.appendChild(enLblWrap);
+  edHead.appendChild(edHeadBtns);
+  editor.appendChild(edHead);
+
+  // 基础字段网格：昵称 / 外观 / 尺寸 / 格斗原型
+  var formGrid = document.createElement('div');
+  formGrid.className = 'pet-instance-form-grid';
+
+  var nameGrp = document.createElement('div');
+  nameGrp.className = 'form-group';
+  var nameLbl = document.createElement('label');
+  nameLbl.className = 'pet-adv-field-label';
+  nameLbl.htmlFor = 'pet-inst-name';
+  nameLbl.textContent = trPet('petInstanceName', 'Nickname');
+  var nameInp = document.createElement('input');
+  nameInp.type = 'text';
+  nameInp.id = 'pet-inst-name';
+  nameInp.className = 'form-input';
+  nameInp.maxLength = 24;
+  nameInp.value = d.name;
+  nameInp.addEventListener('input', function() { d.name = nameInp.value; markDirty(); });
+  nameGrp.appendChild(nameLbl);
+  nameGrp.appendChild(nameInp);
+  formGrid.appendChild(nameGrp);
+
+  var appGrp = document.createElement('div');
+  appGrp.className = 'form-group';
+  var appLbl = document.createElement('label');
+  appLbl.className = 'pet-adv-field-label';
+  appLbl.htmlFor = 'pet-inst-petid';
+  appLbl.textContent = trPet('petInstanceAppearance', 'Appearance');
+  var appSel = document.createElement('select');
+  appSel.id = 'pet-inst-petid';
+  appSel.className = 'form-input';
+  allAppearances(snap).forEach(function(item) {
+    var o = document.createElement('option');
+    o.value = item.id;
+    o.textContent = item.label;
+    if (d.petId === item.id) o.selected = true;
+    appSel.appendChild(o);
+  });
+  appSel.value = d.petId;
+  appSel.addEventListener('change', function() { d.petId = appSel.value; markDirty(); });
+  appGrp.appendChild(appLbl);
+  appGrp.appendChild(appSel);
+  formGrid.appendChild(appGrp);
+
+  var sizeGrp = document.createElement('div');
+  sizeGrp.className = 'form-group';
+  var sizeLbl = document.createElement('label');
+  sizeLbl.className = 'pet-adv-field-label';
+  sizeLbl.textContent = trPet('petInstanceSize', 'Instance Size') + ' (' + d.size + ' px)';
+  var sizeInp = document.createElement('input');
+  sizeInp.type = 'range';
+  sizeInp.id = 'pet-inst-size';
+  sizeInp.min = '60';
+  sizeInp.max = '360';
+  sizeInp.step = '4';
+  sizeInp.value = String(d.size);
+  sizeInp.className = 'pet-size-slider';
+  sizeInp.addEventListener('input', function() {
+    d.size = parseInt(sizeInp.value, 10) || 180;
+    sizeLbl.textContent = trPet('petInstanceSize', 'Instance Size') + ' (' + d.size + ' px)';
+    markDirty();
+  });
+  sizeGrp.appendChild(sizeLbl);
+  sizeGrp.appendChild(sizeInp);
+  formGrid.appendChild(sizeGrp);
+
+  var archGrp = document.createElement('div');
+  archGrp.className = 'form-group';
+  var archLbl = document.createElement('label');
+  archLbl.className = 'pet-adv-field-label';
+  archLbl.htmlFor = 'pet-inst-archetype';
+  archLbl.textContent = trPet('petInstanceArchetype', 'Combat Archetype');
+  var archSel = document.createElement('select');
+  archSel.id = 'pet-inst-archetype';
+  archSel.className = 'form-input';
+  [
+    { v: '', l: trPet('petArchetypeFollow', 'Follow Appearance Default') },
+    { v: 'shoto', l: trPet('petArchetypeShoto', 'Balanced Shoto (shoto)') },
+    { v: 'rushdown', l: trPet('petArchetypeRushdown', 'Agile Rushdown (rushdown)') },
+    { v: 'heavy', l: trPet('petArchetypeHeavy', 'Heavy Bruiser (heavy)') }
+  ].forEach(function(opt) {
+    var o = document.createElement('option');
+    o.value = opt.v;
+    o.textContent = opt.l;
+    if (d.combatArchetype === opt.v) o.selected = true;
+    archSel.appendChild(o);
+  });
+  archSel.value = d.combatArchetype;
+  archSel.addEventListener('change', function() { d.combatArchetype = archSel.value; markDirty(); });
+  archGrp.appendChild(archLbl);
+  archGrp.appendChild(archSel);
+  formGrid.appendChild(archGrp);
+  editor.appendChild(formGrid);
+
+  // 独立模型选择行
+  var modelRow = document.createElement('div');
+  modelRow.className = 'pet-control-row pet-model-row';
+  var modelText = document.createElement('div');
+  modelText.className = 'pet-control-text';
+  var modelLbl = document.createElement('div');
+  modelLbl.className = 'pet-control-label';
+  modelLbl.textContent = trPet('petInstanceModel', 'Instance Model');
+  var modelValWrap = document.createElement('div');
+  modelValWrap.className = 'pet-model-value-wrap';
+  var modelDisplay = document.createElement('span');
+  modelDisplay.id = 'pet-inst-model-display';
+  modelDisplay.className = 'code muted';
+  var resolvedInfo = { model: '', invalidConfigured: false };
+  if (typeof petResolveModel === 'function') {
+    resolvedInfo = petResolveModel(d.model, _petModalModels, _petModalQuickSlots);
+  }
+  modelDisplay.textContent = d.model ? d.model : trPet('petInstanceModelMissing', 'No model configured (required for chat & social)');
+  modelValWrap.appendChild(modelDisplay);
+  if (_petModalModelsLoaded && d.model && resolvedInfo.invalidConfigured) {
+    var warn = document.createElement('span');
+    warn.id = 'pet-inst-model-warning';
+    warn.className = 'pet-model-warn-badge';
+    warn.textContent = t('petModelInvalidWarning');
+    modelValWrap.appendChild(warn);
+  }
+  modelText.appendChild(modelLbl);
+  modelText.appendChild(modelValWrap);
+
+  var pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.id = 'pet-inst-model-btn';
+  pickBtn.className = 'btn btn-sm';
+  pickBtn.textContent = t('petDefaultModelSelect');
+  pickBtn.addEventListener('click', async function() {
+    await refreshPetModalModels();
+    if (typeof openPetModelPicker !== 'function') {
+      toast(t('failed', ['model picker unavailable']), 'error');
+      return;
+    }
+    openPetModelPicker({
+      currentModel: d.model,
+      models: _petModalModels,
+      quickslots: _petModalQuickSlots,
+      onSelect: function(selectedModel) {
+        d.model = selectedModel || '';
+        modelDisplay.textContent = d.model ? d.model : trPet('petInstanceModelMissing', 'No model configured (required for chat & social)');
+        markDirty();
+      }
+    });
+  });
+  modelRow.appendChild(modelText);
+  modelRow.appendChild(pickBtn);
+  modelValWrap.id = 'pet-inst-model-val-wrap';
+  editor.appendChild(modelRow);
+
+  // 性格 Prompt
+  var personaWrap = document.createElement('div');
+  personaWrap.className = 'form-group';
+  var personaHead = document.createElement('div');
+  personaHead.className = 'pet-persona-head';
+  var personaLbl = document.createElement('label');
+  personaLbl.className = 'pet-adv-field-label';
+  personaLbl.htmlFor = 'pet-inst-persona';
+  personaLbl.style.marginBottom = '0';
+  personaLbl.textContent = trPet('petInstancePersona', 'Persona Prompt');
+  var loadPersonaBtn = document.createElement('button');
+  loadPersonaBtn.type = 'button';
+  loadPersonaBtn.id = 'pet-inst-load-persona-btn';
+  loadPersonaBtn.className = 'btn btn-sm';
+  loadPersonaBtn.textContent = trPet('petInstanceLoadDefaultPersona', 'Fill from Default Persona');
+  loadPersonaBtn.addEventListener('click', function() { fillPersonaFromManifest(d); });
+  personaHead.appendChild(personaLbl);
+  personaHead.appendChild(loadPersonaBtn);
+
+  var personaTa = document.createElement('textarea');
+  personaTa.id = 'pet-inst-persona';
+  personaTa.className = 'form-input pet-persona-textarea';
+  personaTa.value = d.personaPrompt;
+  personaTa.addEventListener('input', function() {
+    d.personaPrompt = personaTa.value;
+    markDirty();
+  });
+  personaWrap.appendChild(personaHead);
+  personaWrap.appendChild(personaTa);
+  editor.appendChild(personaWrap);
+
+  // 4 项性格滑块
+  var traitsTitle = document.createElement('div');
+  traitsTitle.className = 'pet-adv-field-label';
+  traitsTitle.textContent = trPet('petInstanceTraits', 'Personality Traits (0..1)');
+  editor.appendChild(traitsTitle);
+
+  var traitsGrid = document.createElement('div');
+  traitsGrid.className = 'pet-traits-grid';
+  [
+    { key: 'liveliness', label: trPet('petTraitLiveliness', 'Liveliness') },
+    { key: 'aggression', label: trPet('petTraitAggression', 'Aggression') },
+    { key: 'sociability', label: trPet('petTraitSociability', 'Sociability') },
+    { key: 'caution', label: trPet('petTraitCaution', 'Caution') }
+  ].forEach(function(item) {
+    var box = document.createElement('div');
+    box.className = 'pet-trait-item';
+    var lblRow = document.createElement('div');
+    lblRow.className = 'pet-trait-label';
+    var nameSpan = document.createElement('span');
+    nameSpan.textContent = item.label;
+    var valSpan = document.createElement('span');
+    valSpan.id = 'pet-inst-trait-val-' + item.key;
+    valSpan.className = 'code';
+    valSpan.textContent = d.traits[item.key].toFixed(2);
+    lblRow.appendChild(nameSpan);
+    lblRow.appendChild(valSpan);
+    var slider = document.createElement('input');
+    slider.type = 'range';
+    slider.id = 'pet-inst-trait-' + item.key;
+    slider.min = '0';
+    slider.max = '1';
+    slider.step = '0.05';
+    slider.value = String(d.traits[item.key]);
+    slider.addEventListener('input', function() {
+      var v = parseFloat(slider.value);
+      d.traits[item.key] = isFinite(v) ? v : 0.5;
+      valSpan.textContent = d.traits[item.key].toFixed(2);
+      markDirty();
+    });
+    box.appendChild(lblRow);
+    box.appendChild(slider);
+    traitsGrid.appendChild(box);
+  });
+  editor.appendChild(traitsGrid);
+
+  // 能力权限开关
+  var permWrap = document.createElement('div');
+  permWrap.className = 'pet-adv-checks';
+  var webLbl = document.createElement('label');
+  webLbl.className = 'pet-adv-check';
+  var webCb = document.createElement('input');
+  webCb.type = 'checkbox';
+  webCb.id = 'pet-inst-websearch';
+  webCb.checked = !!d.webSearchEnabled;
+  webCb.addEventListener('change', function() { d.webSearchEnabled = !!webCb.checked; markDirty(); });
+  webLbl.appendChild(webCb);
+  webLbl.appendChild(document.createTextNode(' ' + trPet('petInstanceWebSearch', 'Allow Web Search (AnySearch)')));
+  permWrap.appendChild(webLbl);
+
+  var harLbl = document.createElement('label');
+  harLbl.className = 'pet-adv-check is-warning';
+  var harCb = document.createElement('input');
+  harCb.type = 'checkbox';
+  harCb.id = 'pet-inst-harness';
+  harCb.checked = !!d.harnessEnabled;
+  harCb.addEventListener('change', function() { d.harnessEnabled = !!harCb.checked; markDirty(); });
+  harLbl.appendChild(harCb);
+  harLbl.appendChild(document.createTextNode(' ' + trPet('petInstanceHarness', 'Allow TinyLab Control (Harness / Advanced Mode)')));
+  permWrap.appendChild(harLbl);
+
+  var harWarn = document.createElement('div');
+  harWarn.className = 'pet-control-desc muted';
+  harWarn.textContent = trPet('petInstanceHarnessWarn', 'Warning: grants access to TinyLab management tools (and local automation when Advanced Mode is enabled).');
+  permWrap.appendChild(harWarn);
+  editor.appendChild(permWrap);
+
+  var instActions = document.createElement('div');
+  instActions.className = 'pet-instance-actions';
+  var saveInstBtn = document.createElement('button');
+  saveInstBtn.type = 'button';
+  saveInstBtn.id = 'pet-inst-save-btn';
+  saveInstBtn.className = 'btn btn-sm btn-primary';
+  saveInstBtn.textContent = trPet('petInstanceSave', 'Save Instance Settings');
+  saveInstBtn.addEventListener('click', function() { saveSelectedPetInstance(); });
+  instActions.appendChild(document.createElement('span'));
+  instActions.appendChild(saveInstBtn);
+  editor.appendChild(instActions);
+
+  sec.appendChild(editor);
+
+  // 独立记忆面板容器（只随切换实例/记忆刷新重绘）
+  var memHost = document.createElement('div');
+  memHost.id = 'pet-memory-panel-host';
+  sec.appendChild(memHost);
+
+  instHost.appendChild(sec);
+  renderMemoryPanelOnly();
+}
+
+function syncInstanceModelWarning() {
+  var d = _petInstDraft;
+  var wrap = document.getElementById('pet-inst-model-val-wrap');
+  if (!d || !wrap) return;
+  var existingWarn = document.getElementById('pet-inst-model-warning');
+  var invalid = false;
+  if (_petModalModelsLoaded && d.model && typeof petResolveModel === 'function') {
+    invalid = !!petResolveModel(d.model, _petModalModels, _petModalQuickSlots).invalidConfigured;
+  }
+  if (invalid && !existingWarn) {
+    var warn = document.createElement('span');
+    warn.id = 'pet-inst-model-warning';
+    warn.className = 'pet-model-warn-badge';
+    warn.textContent = t('petModelInvalidWarning');
+    wrap.appendChild(warn);
+  } else if (!invalid && existingWarn && typeof existingWarn.remove === 'function') {
+    existingWarn.remove();
+  }
+}
+
+function updateInstanceStripBadges(snap) {
+  var strip = document.getElementById('pet-instance-strip');
+  if (!strip || !Array.isArray(strip.children)) return;
+  var list = getInstancesList(snap);
+  var byId = {};
+  list.forEach(function(it) { byId[it.id] = it; });
+  for (var i = 0; i < strip.children.length; i++) {
+    var chip = strip.children[i];
+    var id = chip.dataset && chip.dataset.instanceId;
+    var inst = id ? byId[id] : null;
+    if (!inst) continue;
+    if (chip.classList && typeof chip.classList.toggle === 'function') {
+      chip.classList.toggle('is-disabled', inst.enabled === false);
+      chip.classList.toggle('active', inst.id === _petSelectedInstanceId);
+    }
+  }
+}
+
+function renderMemoryPanelOnly() {
+  var memHost = document.getElementById('pet-memory-panel-host');
+  if (!memHost) return;
+  memHost.textContent = '';
+
+  var panel = document.createElement('div');
+  panel.className = 'pet-memory-panel';
+  panel.id = 'pet-memory-panel';
+
+  var head = document.createElement('div');
+  head.className = 'pet-instance-editor-head';
+  var title = document.createElement('div');
+  title.className = 'pet-adv-field-label';
+  title.style.marginBottom = '0';
+  title.textContent = trPet('petMemoryTitle', 'Social Memory & Relations');
+
+  var btns = document.createElement('div');
+  btns.style.display = 'flex';
+  btns.style.gap = '6px';
+
+  var compactBtn = document.createElement('button');
+  compactBtn.type = 'button';
+  compactBtn.id = 'pet-memory-compact-btn';
+  compactBtn.className = 'btn btn-sm';
+  compactBtn.textContent = trPet('petMemoryCompactNow', 'Compact Now');
+  compactBtn.addEventListener('click', function() { compactSelectedInstanceMemory(); });
+
+  var resetBtn = document.createElement('button');
+  resetBtn.type = 'button';
+  resetBtn.id = 'pet-memory-reset-btn';
+  resetBtn.className = 'btn btn-sm btn-danger';
+  resetBtn.textContent = trPet('petMemoryReset', 'Reset Memory');
+  resetBtn.addEventListener('click', function() { resetSelectedInstanceMemory(); });
+
+  btns.appendChild(compactBtn);
+  btns.appendChild(resetBtn);
+  head.appendChild(title);
+  head.appendChild(btns);
+  panel.appendChild(head);
+
+  if (_petMemoryState.loading) {
+    var loadEl = document.createElement('div');
+    loadEl.className = 'muted';
+    loadEl.textContent = trPet('petMemoryLoading', 'Loading memory...');
+    panel.appendChild(loadEl);
+    memHost.appendChild(panel);
+    return;
+  }
+
+  var mem = _petMemoryState.data || {};
+  var relKeys = mem.relations ? Object.keys(mem.relations) : [];
+  var notes = Array.isArray(mem.longTermNotes) ? mem.longTermNotes : [];
+  var recents = Array.isArray(mem.recentMemories) ? mem.recentMemories : [];
+
+  if (relKeys.length === 0 && notes.length === 0 && recents.length === 0) {
+    var emptyEl = document.createElement('div');
+    emptyEl.className = 'muted';
+    emptyEl.textContent = trPet('petMemoryEmpty', 'No social memories yet.');
+    panel.appendChild(emptyEl);
+    memHost.appendChild(panel);
+    return;
+  }
+
+  if (relKeys.length > 0) {
+    var relTitle = document.createElement('div');
+    relTitle.className = 'pet-adv-field-label';
+    relTitle.textContent = trPet('petMemoryRelations', 'Relations');
+    panel.appendChild(relTitle);
+    var relList = document.createElement('div');
+    relList.className = 'pet-memory-list';
+    relKeys.forEach(function(k) {
+      var r = mem.relations[k];
+      if (!r) return;
+      var row = document.createElement('div');
+      row.className = 'pet-memory-rel-row';
+      var left = document.createElement('span');
+      left.textContent = (r.targetName || r.targetId || k) + (r.label ? (' · ' + r.label) : '');
+      var right = document.createElement('span');
+      right.className = 'code muted';
+      right.textContent = trPet('petMemoryAffinity', 'Affinity') + ' ' + (r.affinity >= 0 ? ('+' + r.affinity) : String(r.affinity)) + ' · ' + trPet('petMemoryInteractions', '{0} chats', [r.interactions || 0]);
+      row.appendChild(left);
+      row.appendChild(right);
+      relList.appendChild(row);
+    });
+    panel.appendChild(relList);
+  }
+
+  if (notes.length > 0) {
+    var noteTitle = document.createElement('div');
+    noteTitle.className = 'pet-adv-field-label';
+    noteTitle.textContent = trPet('petMemoryLongTerm', 'Long-Term Notes');
+    panel.appendChild(noteTitle);
+    var noteList = document.createElement('div');
+    noteList.className = 'pet-memory-list';
+    notes.forEach(function(n) {
+      var item = document.createElement('div');
+      item.className = 'muted';
+      item.textContent = '• ' + n;
+      noteList.appendChild(item);
+    });
+    panel.appendChild(noteList);
+  }
+
+  if (recents.length > 0) {
+    var recTitle = document.createElement('div');
+    recTitle.className = 'pet-adv-field-label';
+    recTitle.textContent = trPet('petMemoryRecent', 'Recent Memories');
+    panel.appendChild(recTitle);
+    var recList = document.createElement('div');
+    recList.className = 'pet-memory-list';
+    recents.slice(-8).reverse().forEach(function(entry) {
+      var row = document.createElement('div');
+      row.className = 'muted';
+      row.textContent = (entry.peerName ? ('[' + entry.peerName + '] ') : '') + (entry.summary || '');
+      recList.appendChild(row);
+    });
+    panel.appendChild(recList);
+  }
+
+  memHost.appendChild(panel);
+}
+
+async function fillPersonaFromManifest(draft) {
+  if (!draft || !draft.petId) return;
+  try {
+    var extras = await apiGet('/pet/manifest/' + encodeURIComponent(draft.petId));
+    if (!extras || extras.error) {
+      toast(trPet('petInstancePersonaEmpty', 'No default persona defined on this appearance'), 'info');
+      return;
+    }
+    var persona = extras.persona || {};
+    var text = (typeof persona.systemPrompt === 'string' && persona.systemPrompt.trim())
+      ? persona.systemPrompt.trim()
+      : (typeof extras.description === 'string' ? extras.description.trim() : '');
+    if (!text) {
+      toast(trPet('petInstancePersonaEmpty', 'No default persona defined on this appearance'), 'info');
+      return;
+    }
+    draft.personaPrompt = text;
+    var ta = document.getElementById('pet-inst-persona');
+    if (ta) ta.value = text;
+    if (persona.traits && typeof persona.traits === 'object') {
+      ['liveliness', 'aggression', 'sociability', 'caution'].forEach(function(k) {
+        if (typeof persona.traits[k] === 'number' && isFinite(persona.traits[k])) {
+          draft.traits[k] = Math.max(0, Math.min(1, persona.traits[k]));
+          var el = document.getElementById('pet-inst-trait-' + k);
+          if (el) el.value = String(draft.traits[k]);
+          var vEl = document.getElementById('pet-inst-trait-val-' + k);
+          if (vEl) vEl.textContent = draft.traits[k].toFixed(2);
+        }
+      });
+    }
+    _petInstDirty = true;
+    toast(trPet('petInstancePersonaFilled', 'Loaded default persona from manifest'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+async function addPetInstance(snap) {
+  var list = getInstancesList(snap);
+  var defaultAppearance = (snap && snap.builtinPets && snap.builtinPets[1] && snap.builtinPets[1].id) || 'builtin-tinylab';
+  var payload = {
+    petId: defaultAppearance,
+    name: 'Pet ' + (list.length + 1),
+    enabled: true,
+    size: 180,
+    harnessEnabled: false
+  };
+  try {
+    var res = await apiPost('/pet/instances', payload);
+    if (!res || res.error) {
+      toast(t('failed', [(res && res.error) || 'create failed']), 'error');
+      return;
+    }
+    if (res.instance && res.instance.id) {
+      _petSelectedInstanceId = res.instance.id;
+      _petInstDraft = normalizeInstDraft(res.instance);
+      _petInstDirty = false;
+    }
+    if (res.state && typeof window.__petApplySnapshot === 'function') {
+      window.__petApplySnapshot(res.state);
+    }
+    var instHost = document.getElementById('pet-modal-instances-host');
+    if (instHost && res.state) renderInstancesHost(instHost, res.state, true);
+    if (res.instance && res.instance.id) loadInstanceMemory(res.instance.id);
+    toast(trPet('petInstanceAdded', 'Pet instance added'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+async function saveSelectedPetInstance() {
+  var d = _petInstDraft;
+  if (!d || !d.id) return;
+  var payload = {
+    name: String(d.name || '').trim(),
+    petId: d.petId,
+    enabled: !!d.enabled,
+    size: Math.min(360, Math.max(60, parseInt(d.size, 10) || 180)),
+    model: String(d.model || '').trim(),
+    personaPrompt: String(d.personaPrompt || ''),
+    traits: {
+      liveliness: d.traits.liveliness,
+      aggression: d.traits.aggression,
+      sociability: d.traits.sociability,
+      caution: d.traits.caution
+    },
+    webSearchEnabled: !!d.webSearchEnabled,
+    harnessEnabled: !!d.harnessEnabled,
+    combatArchetype: d.combatArchetype || ''
+  };
+  try {
+    var res = await apiPatch('/pet/instances/' + encodeURIComponent(d.id), payload);
+    if (res && res.instance) {
+      _petInstDraft = normalizeInstDraft(res.instance);
+    }
+    _petInstDirty = false;
+    if (res && res.state && typeof window.__petApplySnapshot === 'function') {
+      window.__petApplySnapshot(res.state);
+    }
+    var instHost = document.getElementById('pet-modal-instances-host');
+    if (instHost && res && res.state) renderInstancesHost(instHost, res.state, true);
+    toast(trPet('petInstanceSaved', 'Pet instance settings saved'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+async function deletePetInstance(draft) {
+  var snap = window.__petStateSnapshot;
+  var list = getInstancesList(snap);
+  if (list.length <= 1) {
+    toast(trPet('petInstanceDeleteLast', 'At least one pet instance must remain'), 'error');
+    return;
+  }
+  var ok = await openPetConfirmDialog(trPet('petInstanceDeleteConfirm', 'Delete pet instance "{0}" and its memory?', [draft.name || draft.id]));
+  if (!ok) return;
+  try {
+    var res = await apiDelete('/pet/instances/' + encodeURIComponent(draft.id));
+    if (!res || res.error) {
+      toast(t('failed', [(res && res.error) || 'delete failed']), 'error');
+      return;
+    }
+    if (window.__petSocial && typeof window.__petSocial.resetMemoryCache === 'function') {
+      window.__petSocial.resetMemoryCache(draft.id);
+    }
+    if (res.state) {
+      var nextList = getInstancesList(res.state);
+      _petSelectedInstanceId = nextList[0] ? nextList[0].id : 'default';
+      _petInstDraft = nextList[0] ? normalizeInstDraft(nextList[0]) : null;
+      _petInstDirty = false;
+      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res.state);
+      var instHost = document.getElementById('pet-modal-instances-host');
+      if (instHost) renderInstancesHost(instHost, res.state, true);
+      loadInstanceMemory(_petSelectedInstanceId);
+    }
+    toast(trPet('petInstanceDeleted', 'Pet instance deleted'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+async function compactSelectedInstanceMemory() {
+  var d = _petInstDraft;
+  if (!d || !d.id) return;
+  var mm = (window.__petSocial && typeof window.__petSocial.getMemoryManager === 'function')
+    ? window.__petSocial.getMemoryManager()
+    : null;
+  if (!mm || !String(d.model || '').trim()) {
+    toast(trPet('petMemoryCompactNeedModel', 'Configure a model for this pet (or open stage) to run LLM compaction'), 'info');
+    return;
+  }
+  try {
+    var beforeDoc = await mm.get(d.id);
+    var beforeAt = (beforeDoc && beforeDoc.lastCompactedAt) || 0;
+    var afterDoc = await mm.compact(d.id, String(d.model).trim(), { force: true });
+    var afterAt = (afterDoc && afterDoc.lastCompactedAt) || 0;
+    await loadInstanceMemory(d.id);
+    if (afterAt > beforeAt) {
+      toast(trPet('petMemoryCompacted', 'Memory compacted'), 'success');
+    } else {
+      toast(trPet('petMemoryCompactNotNeeded', 'Not enough older memories to compact yet'), 'info');
+    }
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+async function resetSelectedInstanceMemory() {
+  var d = _petInstDraft;
+  if (!d || !d.id) return;
+  var ok = await openPetConfirmDialog(trPet('petMemoryResetConfirm', 'Clear all relations and memories for "{0}"? This cannot be undone.', [d.name || d.id]));
+  if (!ok) return;
+  try {
+    var res = await apiPost('/pet/instances/' + encodeURIComponent(d.id) + '/memory/reset', {});
+    if (!res || res.error) {
+      toast(t('failed', [(res && res.error) || 'reset failed']), 'error');
+      return;
+    }
+    if (window.__petSocial && typeof window.__petSocial.resetMemoryCache === 'function') {
+      window.__petSocial.resetMemoryCache(d.id);
+    }
+    _petMemoryState = { instanceId: d.id, loading: false, data: res };
+    renderMemoryPanelOnly();
+    toast(trPet('petMemoryResetDone', 'Pet memory cleared'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
+}
+
+// ===================== Main Modal Body Renderer =====================
+
 function renderPetModalBody(snap) {
   var outerBody = document.getElementById('pet-modal-body');
   if (!outerBody || !snap) return;
 
   var cfg = snap.config || {};
   var enabled = !!cfg.enabled;
-  var visible = cfg.visible !== false;
   var size = cfg.size || 180;
   var activeId = cfg.petId || 'builtin-tinylab';
   var baseAnim = snap.baseAnimation || 'idle';
   var builtins = snap.builtinPets || [];
   var customs = cfg.customPets || [];
 
-  // Split modal into persistent live-pet and Advanced Mode subtrees so live
-  // SSE snapshots never destroy/blur in-progress Advanced Mode inputs or
-  // overwrite asynchronously refreshed server settings.
   var containers = ensurePetModalContainers(outerBody);
   var body = containers.live;
+  var globalHost = containers.globalHost;
+  var instHost = containers.instHost;
   var advHost = containers.advHost;
 
   if (!_petModalAdvDraft) {
     _petModalAdvDraft = normalizePetAdvDraft(window.__settings && window.__settings.assistant && window.__settings.assistant.advancedMode);
   }
 
+  // 1. 持久全局控制与自治社交区（独立于 SSE 重绘）
+  renderGlobalHost(globalHost, snap);
+
+  // 2. 持久多实例编辑器与记忆面板（打字编辑 personaPrompt 不丢字/不失焦）
+  renderInstancesHost(instHost, snap, false);
+
+  // 3. 实时状态条 + 外观画廊 + 动态动画预览 + 导入动作
   body.textContent = '';
 
-  // 1. Live Assistant State Bar
   var statusBar = document.createElement('div');
   statusBar.className = 'pet-status-bar';
 
@@ -278,7 +1531,7 @@ function renderPetModalBody(snap) {
   wakeBtn.className = 'btn btn-sm';
   wakeBtn.textContent = t('petWake');
   wakeBtn.addEventListener('click', function() {
-    apiPost('/pet/wake', {}).then(function(res) {
+    apiPost('/pet/wake', { instanceId: _petSelectedInstanceId || '' }).then(function(res) {
       if (res && !res.error && typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
     }).catch(function(e) { toast(t('failed', [e.message]), 'error'); });
   });
@@ -290,7 +1543,7 @@ function renderPetModalBody(snap) {
     ackBtn.className = 'btn btn-sm btn-primary';
     ackBtn.textContent = t('petAcknowledge');
     ackBtn.addEventListener('click', function() {
-      apiPost('/pet/ack', {}).then(function(res) {
+      apiPost('/pet/ack', { instanceId: _petSelectedInstanceId || '' }).then(function(res) {
         if (res && !res.error && typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
       }).catch(function(e) { toast(t('failed', [e.message]), 'error'); });
     });
@@ -300,180 +1553,7 @@ function renderPetModalBody(snap) {
   statusBar.appendChild(statusActions);
   body.appendChild(statusBar);
 
-  // 2. Toggle Controls
-  var controls = document.createElement('div');
-  controls.className = 'pet-controls-list';
-
-  function addToggleRow(id, label, desc, checked, disabled, onChange) {
-    var row = document.createElement('div');
-    row.className = 'pet-control-row';
-    var textCol = document.createElement('div');
-    textCol.className = 'pet-control-text';
-    var lblEl = document.createElement('div');
-    lblEl.className = 'pet-control-label';
-    lblEl.textContent = label;
-    var descEl = document.createElement('div');
-    descEl.className = 'pet-control-desc muted';
-    descEl.textContent = desc;
-    textCol.appendChild(lblEl);
-    textCol.appendChild(descEl);
-
-    var sw = document.createElement('label');
-    sw.className = 'toggle-switch';
-    var inp = document.createElement('input');
-    inp.type = 'checkbox';
-    inp.id = id;
-    inp.checked = checked;
-    inp.disabled = !!disabled;
-    inp.addEventListener('change', function() { onChange(inp.checked, inp); });
-    var slider = document.createElement('span');
-    slider.className = 'toggle-slider';
-    sw.appendChild(inp);
-    sw.appendChild(slider);
-
-    row.appendChild(textCol);
-    row.appendChild(sw);
-    controls.appendChild(row);
-  }
-
-  addToggleRow('pet-modal-enabled', t('petMasterEnable'), t('petMasterEnableDesc'), enabled, false, async function(val, inp) {
-    try {
-      var res = await apiPatch('/pet/config', { enabled: val });
-      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
-    } catch (e) {
-      inp.checked = !val;
-      toast(t('failed', [e.message]), 'error');
-    }
-  });
-
-  addToggleRow('pet-modal-visible', t('petVisible'), t('petVisibleDesc'), visible, !enabled, async function(val, inp) {
-    try {
-      var res = await apiPatch('/pet/config', { visible: val });
-      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
-    } catch (e) {
-      inp.checked = !val;
-      toast(t('failed', [e.message]), 'error');
-    }
-  });
-
-  // Size slider row
-  var sizeRow = document.createElement('div');
-  sizeRow.className = 'pet-control-row pet-size-row';
-  var sizeText = document.createElement('div');
-  sizeText.className = 'pet-control-text';
-  var sizeLbl = document.createElement('div');
-  sizeLbl.className = 'pet-control-label';
-  sizeLbl.textContent = t('petSize');
-  var sizeVal = document.createElement('span');
-  sizeVal.className = 'pet-size-value code';
-  sizeVal.textContent = size + ' px';
-  sizeLbl.appendChild(document.createTextNode(' '));
-  sizeLbl.appendChild(sizeVal);
-  sizeText.appendChild(sizeLbl);
-
-  var range = document.createElement('input');
-  range.type = 'range';
-  range.min = '60';
-  range.max = '360';
-  range.step = '4';
-  range.value = String(size);
-  range.className = 'pet-size-slider';
-  range.addEventListener('input', function() {
-    sizeVal.textContent = range.value + ' px';
-  });
-  range.addEventListener('change', async function() {
-    var nextSize = parseInt(range.value, 10) || 180;
-    try {
-      var res = await apiPatch('/pet/config', { size: nextSize });
-      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
-    } catch (e) {
-      toast(t('failed', [e.message]), 'error');
-    }
-  });
-
-  sizeRow.appendChild(sizeText);
-  sizeRow.appendChild(range);
-  controls.appendChild(sizeRow);
-
-  // Default Chat Model selector row
-  var configuredModel = typeof cfg.model === 'string' ? cfg.model.trim() : '';
-  var resolvedInfo = { model: '', source: 'none', invalidConfigured: false };
-  if (typeof petResolveModel === 'function') {
-    resolvedInfo = petResolveModel(configuredModel, _petModalModels, _petModalQuickSlots);
-  }
-  var modelRow = document.createElement('div');
-  modelRow.className = 'pet-control-row pet-model-row';
-  var modelText = document.createElement('div');
-  modelText.className = 'pet-control-text';
-  var modelLbl = document.createElement('div');
-  modelLbl.className = 'pet-control-label';
-  modelLbl.textContent = t('petDefaultModel');
-  var modelValWrap = document.createElement('div');
-  modelValWrap.className = 'pet-model-value-wrap';
-  var modelValSpan = document.createElement('span');
-  modelValSpan.className = 'code muted';
-  modelValSpan.id = 'pet-default-model-display';
-  if (!configuredModel) {
-    var autoTarget = resolvedInfo.model || t('petModelNoneAvailable');
-    modelValSpan.textContent = t('petModelAutoLabel', [autoTarget]);
-  } else {
-    modelValSpan.textContent = configuredModel;
-  }
-  modelValWrap.appendChild(modelValSpan);
-
-  if (_petModalModelsLoaded && configuredModel && resolvedInfo.invalidConfigured) {
-    var warnBadge = document.createElement('span');
-    warnBadge.className = 'pet-model-warn-badge';
-    warnBadge.id = 'pet-default-model-warning';
-    warnBadge.textContent = t('petModelInvalidWarning');
-    modelValWrap.appendChild(warnBadge);
-  }
-
-  var modelDesc = document.createElement('div');
-  modelDesc.className = 'pet-control-desc muted';
-  modelDesc.textContent = t('petDefaultModelDesc');
-  modelText.appendChild(modelLbl);
-  modelText.appendChild(modelValWrap);
-  modelText.appendChild(modelDesc);
-
-  var modelPickBtn = document.createElement('button');
-  modelPickBtn.type = 'button';
-  modelPickBtn.className = 'btn btn-sm';
-  modelPickBtn.id = 'pet-default-model-btn';
-  modelPickBtn.textContent = t('petDefaultModelSelect');
-  modelPickBtn.addEventListener('click', async function() {
-    await refreshPetModalModels();
-    if (typeof openPetModelPicker !== 'function') {
-      toast(t('failed', ['model picker unavailable']), 'error');
-      return;
-    }
-    openPetModelPicker({
-      currentModel: configuredModel,
-      models: _petModalModels,
-      quickslots: _petModalQuickSlots,
-      onSelect: async function(selectedModel) {
-        try {
-          var res = await apiPatch('/pet/config', { model: selectedModel || '' });
-          if (res && !res.error && typeof window.__petApplySnapshot === 'function') {
-            window.__petApplySnapshot(res);
-          } else {
-            renderPetModalBody(res && res.config ? res : snap);
-          }
-          toast(t('petModelSaved'), 'success');
-        } catch (e) {
-          toast(t('failed', [e.message]), 'error');
-        }
-      }
-    });
-  });
-
-  modelRow.appendChild(modelText);
-  modelRow.appendChild(modelPickBtn);
-  controls.appendChild(modelRow);
-
-  body.appendChild(controls);
-
-  // 3. Pet Gallery Section
+  // 兼容顶层主实例尺寸与默认模型快捷入口
   var galTitle = document.createElement('div');
   galTitle.className = 'pet-section-title';
   galTitle.textContent = t('petChooseCompanion');
@@ -573,11 +1653,9 @@ function renderPetModalBody(snap) {
 
   body.appendChild(grid);
 
-  // 3.5 Dynamic Animation List & Live Preview for Selected Pet
   var previewSec = buildPetAnimationPreviewSection(snap, activeId, enabled);
   if (previewSec) body.appendChild(previewSec);
 
-  // 4. Import Actions
   var importBar = document.createElement('div');
   importBar.className = 'pet-import-bar';
 
@@ -644,8 +1722,7 @@ function renderPetModalBody(snap) {
   hint.textContent = t('petImportHint');
   body.appendChild(hint);
 
-  // 5. Assistant Advanced Mode (Local Automation) — mounted once in its own
-  // persistent host so live pet SSE refreshes never interrupt editing.
+  // 4. Assistant Advanced Mode（独立持久容器，绝不随 SSE 重建）
   if (!advHost.children || advHost.children.length === 0) {
     advHost.appendChild(buildPetAdvancedModeSection());
   }
@@ -676,7 +1753,6 @@ function buildPetAdvancedModeSection() {
   desc.textContent = t('assistantAdvDesc') || 'Allow opt-in local workspace file tools and shell commands. Off by default and strictly local-only.';
   sec.appendChild(desc);
 
-  // Master enable switch
   var enRow = document.createElement('div');
   enRow.className = 'pet-control-row';
   var enText = document.createElement('div');
@@ -705,11 +1781,9 @@ function buildPetAdvancedModeSection() {
   enRow.appendChild(enSw);
   sec.appendChild(enRow);
 
-  // 2-column grid for Workspace Root / Shell / Default Timeout / Stall Timeout
   var grid = document.createElement('div');
   grid.className = 'pet-adv-grid';
 
-  // Workspace Root
   var wsGroup = document.createElement('div');
   wsGroup.className = 'form-group';
   var wsLbl = document.createElement('label');
@@ -737,7 +1811,6 @@ function buildPetAdvancedModeSection() {
   wsGroup.appendChild(wsRow);
   grid.appendChild(wsGroup);
 
-  // Shell
   var shGroup = document.createElement('div');
   shGroup.className = 'form-group';
   var shLbl = document.createElement('label');
@@ -772,7 +1845,6 @@ function buildPetAdvancedModeSection() {
   }
   grid.appendChild(shGroup);
 
-  // Default Timeout (s)
   var toGroup = document.createElement('div');
   toGroup.className = 'form-group';
   var toLbl = document.createElement('label');
@@ -791,7 +1863,6 @@ function buildPetAdvancedModeSection() {
   toGroup.appendChild(toInp);
   grid.appendChild(toGroup);
 
-  // Stall Guard Timeout (s)
   var stGroup = document.createElement('div');
   stGroup.className = 'form-group';
   var stLbl = document.createElement('label');
@@ -812,7 +1883,6 @@ function buildPetAdvancedModeSection() {
 
   sec.appendChild(grid);
 
-  // Safety policy checkboxes
   var checks = document.createElement('div');
   checks.className = 'pet-adv-checks';
 
@@ -834,7 +1904,6 @@ function buildPetAdvancedModeSection() {
   addAdvCheck('settings-assistant-adv-outside', t('assistantAdvOutside') || 'Allow paths outside Workspace Root (sensitive system paths remain blocked)', !!adv.allowOutsideWorkspace, true);
   sec.appendChild(checks);
 
-  // Save bar
   var actions = document.createElement('div');
   actions.className = 'pet-adv-actions';
   var saveBtn = document.createElement('button');
@@ -1226,9 +2295,7 @@ async function copyTextWithFallback(text) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
-    } catch (_) {
-      // Fall through to execCommand fallback
-    }
+    } catch (_) {}
   }
   if (typeof document !== 'undefined' && document && document.body && typeof document.createElement === 'function') {
     var prevFocus = document.activeElement || null;
