@@ -24,10 +24,10 @@
 //   phaser:    window.Phaser, // guaranteed loaded before the entry runs
 //   saveState(obj)  -> Promise,   // PUT /api/games/<id>/state (any JSON)
 //   loadState()     -> Promise<object|null>,  // null when nothing stored
-//   sheetImageUrl(actionName) -> string,      // assistant spritesheet URL
+//   petAssetUrl(petId, fileName) -> string,   // Desktop Pet asset URL
+//   getPetState()       -> Promise<object|null>, // GET /api/pet/state
 //   llmChat({model, messages}) -> Promise< parsed chat-completion JSON >
-//   getAssistantConfig()  -> Promise<{model,actions,enabled,debug}|null>, // GET /api/settings -> assistant slice
-//   getAssistantActions() -> Promise<AssistantAction[]>,                   // convenience: config.actions || []
+//   getAssistantConfig()  -> Promise<object|null>, // GET /api/settings -> assistant slice
 // }
 //
 // Backend endpoints (see internal/api/games):
@@ -233,7 +233,7 @@ function dgMakeHost(id, stageEl) {
     height: stageEl.clientHeight || 450,
     phaser: window.Phaser || null,
     saveState: function (obj) {
-      return (typeof apiFetch==='function'?apiFetch:fetch)('/api/games/' + encodeURIComponent(id) + '/state', { // P1-05a
+      return fetch('/api/games/' + encodeURIComponent(id) + '/state', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(obj == null ? {} : obj)
@@ -242,14 +242,20 @@ function dgMakeHost(id, stageEl) {
       });
     },
     loadState: function () {
-      return (typeof apiFetch==='function'?apiFetch:fetch)('/api/games/' + encodeURIComponent(id) + '/state').then(function (r) { // P1-05a
+      return fetch('/api/games/' + encodeURIComponent(id) + '/state').then(function (r) {
         if (r.status === 404) return null;
         if (!r.ok) throw new Error('loadState -> ' + r.status);
         return r.json();
       });
     },
-    sheetImageUrl: function (actionName) {
-      return '/api/assistant/sheet-image/' + encodeURIComponent(actionName);
+    petAssetUrl: function (petId, fileName) {
+      return '/api/pet/assets/' + encodeURIComponent(petId) + '/' + encodeURIComponent(fileName);
+    },
+    getPetState: function () {
+      return fetch('/api/pet/state').then(function (r) {
+        if (!r.ok) throw new Error('getPetState -> ' + r.status);
+        return r.json();
+      });
     },
     llmChat: function (req) {
       return fetch('/v1/chat/completions', {
@@ -262,16 +268,11 @@ function dgMakeHost(id, stageEl) {
       });
     },
     getAssistantConfig: function () {
-      return (typeof apiFetch==='function'?apiFetch:fetch)('/api/settings').then(function (r) { // P1-05a
+      return fetch('/api/settings').then(function (r) {
         if (!r.ok) throw new Error('getAssistantConfig -> ' + r.status);
         return r.json();
       }).then(function (j) {
         return (j && j.assistant) ? j.assistant : null;
-      });
-    },
-    getAssistantActions: function () {
-      return host.getAssistantConfig().then(function (c) {
-        return (c && c.actions) ? c.actions : [];
       });
     }
   };

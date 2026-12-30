@@ -39,7 +39,7 @@
 | 新增/修改 Free Hub **claim/快照**（harness claim/credit 面，2026-12-21 新增） | jethub-architecture（§2.2）、harness-architecture（§5/§6） | `internal/jethub/claim_snapshot.go`（快照持久化）+ `claim_dispatch.go`（**21 家分发表——新增渠道 claim 路由必须同步 + 守卫测试**）+ `internal/api/jethub/claim_outcome.go`（writeClaimOutcome 信封点）+ `internal/harness/freehub_credit.go`（freehub_balance/claim/claim_all 3 工具）+ `internal/app/harness_freehub.go`（FreeHubView 桥接） |
 | 修改 QuotaMonitor **Provider 列的余额读数**（Free Hub 渠道级合计，2026-10-06 新增） | jethub-architecture（§6.9）、proxy-architecture | `internal/jethub/balance_summary.go`（`BalanceSummaryOf`：归一单位 token/credit 分组求和、失败账号不进合计、成功 120s·全失败 15s TTL、空轮次不缓存、`InvalidateBalanceSummary` 挂账号/凭据变更）+ `internal/api/jethub/balances.go`（`GET /api/jethub/balances`，**路径不得改成 `/balance`**）+ `web/static/monitor/monitor_quota.js`（`jethubProviderIdOf` 靠 `apiType==='jethub'` 判定、`providerBalanceTick` 60s 节流搭既有 1s 节奏、格式化**复用** `jethub.js` 的 `__jethubFormatUnits`）+ `web/static/monitor/monitor_state.js`+`style-monitor.css`（`.quota-provider-balance` = `--font-badge`）+ `web/static/i18n.js`（`quotaProviderBalance*` en+cn）+ `internal/jethub/balance_summary_test.go`/`internal/api/jethub/balances_test.go`/`web/monitor-quota-balance.test.js` |
 | 新增/修改 Harness（MCP + /api/harness AI 管理端口）|harness-architecture、config-registry-state、proxy|`internal/harness/`（types/auth/trace_store/service/http_handler/mcp_handler/**freehub_credit**）、`internal/app/harness_server.go`+`harness_freehub.go`、`internal/api/router.go`（根挂载）、`internal/api/settings/register.go`（harnessPatch）、`internal/proxy/{media_redact,pinned_key,multipart,trace_sink}.go`、`internal/config/types.go`（`HarnessConfig`/`ModelDef.Capabilities`）|
-| 新增/修改智能助手系统基座或 Desktop Pet 对话 Modal | assistant-architecture、harness-architecture | `internal/assistant/`（`types/registry/harness_provider/exposure/policy/approval/hooks/llm_proxy/session/engine`）+ `internal/api/assistant/`（`handler/register/sheet`）+ `internal/uibridge/` + `internal/api/uibridge/` + `web/static/pet/pet-chat.{js,css}` + `web/static/pet/pet-model-picker.js` + `web/static/app-ui-bridge.js` |
+| 新增/修改智能助手系统基座或 Desktop Pet 对话 Modal | assistant-architecture、harness-architecture | `internal/assistant/`（`types/registry/harness_provider/exposure/policy/approval/hooks/llm_proxy/session/engine`）+ `internal/api/assistant/`（`handler/register`）+ `internal/uibridge/` + `internal/api/uibridge/` + `web/static/pet/pet-chat.{js,css}` + `web/static/pet/pet-model-picker.js` + `web/static/settings/settings_pet.js` + `web/static/app-ui-bridge.js` |
 
 > 模块文件清单与 build tag 矩阵详见 PROJECT_MAP.md §1–§21；涉及结构变更时须同步更新该文件。
 
@@ -192,7 +192,7 @@ HTTP server 仅监听 localhost。任意 API Key 或无 Key 均可访问 `/v1/*`
 - Go 标准格式 (`gofmt` / `goimports`)
 - 错误处理: 错误必须显式处理，不使用 panic。例外（均为有意为之的契约/边界）:
   init 期契约校验（`internal/feature` 的 manifest 一致性检查）、WASM 异常传播
-  （`jethub` qoderwasm_bridge 的 recover 桥）、crypto/rand 失败（owner/assistant/sheet）。
+  （`jethub` qoderwasm_bridge 的 recover 桥）、crypto/rand 失败（owner/assistant）。
 - 并发: 共享状态用 `sync.RWMutex` 保护
 - 日志: 使用 `internal/console.Logger`，不直接用 `log` 标准库（仅在 main.go 启动/关闭阶段 Logger 不可用时允许 `log.Fatalf` 回退）
 - 注释: 导出函数需有文档注释

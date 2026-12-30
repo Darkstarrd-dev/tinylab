@@ -389,7 +389,7 @@
           '<div class="pet-chat-header-right">' +
             '<button type="button" class="pet-chat-model-pill" id="pet-chat-model-pill">' + esc(tr('petChatAutoModel', 'Auto')) + '</button>' +
             '<button type="button" class="pet-chat-cap-pill" id="pet-chat-cap-pill">' + esc(tr('petChatLoadingCaps', 'Loading…')) + '</button>' +
-            '<button type="button" class="pet-chat-adv-pill is-disabled" id="pet-chat-adv-pill" disabled aria-pressed="false" title="' + escAttr(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant')) + '">' + esc(tr('petChatAdvPill', 'Advanced')) + '</button>' +
+            '<button type="button" class="pet-chat-adv-pill is-disabled" id="pet-chat-adv-pill" disabled aria-pressed="false" title="' + escAttr(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Desktop Pet')) + '">' + esc(tr('petChatAdvPill', 'Advanced')) + '</button>' +
             '<button type="button" class="pet-chat-yolo-pill" id="pet-chat-yolo-pill" aria-pressed="false" title="' + escAttr(tr('petChatYoloReadyTip', 'Enable YOLO Mode (auto-approve all operations requiring confirmation)')) + '">' + esc(tr('petChatYoloPill', 'YOLO')) + '</button>' +
             '<button type="button" class="pet-chat-icon-btn pet-chat-simple-btn" id="pet-chat-simple-btn" aria-pressed="false" aria-label="' + escAttr(tr('petChatSimpleOffTip', 'Simple Mode (Off): click to show only collapsible thinking and replies, hiding tool calls')) + '" title="' + escAttr(tr('petChatSimpleOffTip', 'Simple Mode (Off): click to show only collapsible thinking and replies, hiding tool calls')) + '">' +
               '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="14" x2="13" y2="14"/></svg>' +
@@ -1165,7 +1165,7 @@
       pill.setAttribute('aria-pressed', (state.advancedMode && canToggle) ? 'true' : 'false');
       pill.textContent = tr('petChatAdvPill', 'Advanced');
       if (!avail) {
-        pill.title = tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant');
+        pill.title = tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Desktop Pet');
       } else if (inAnalysis) {
         pill.title = tr('petChatAdvBlockedAnalysis', 'Advanced Mode is disabled in session diagnostic chats');
       } else if (state.advancedMode) {
@@ -1256,7 +1256,7 @@
 
   function toggleAdvancedMode() {
     if (!isAdvancedAvailable()) {
-      notifyToast(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Assistant'), 'warning');
+      notifyToast(tr('petChatAdvDisabledTip', 'Advanced Mode is disabled in Settings → Desktop Pet'), 'warning');
       return false;
     }
     if (isAnalysisSession()) {

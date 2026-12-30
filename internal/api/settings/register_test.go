@@ -186,17 +186,16 @@ func TestArchivePatchNilLeavesConfig(t *testing.T) {
 	}
 }
 
-// TestAssistantPatchFieldsAndActions verifies the presence-aware assistant
-// patch: foundation settings can change without touching actions, actions are
-// replaced wholesale when sent, and the block survives a Save/Load round-trip.
-func TestAssistantPatchFieldsAndActions(t *testing.T) {
+// TestAssistantPatchFields verifies the presence-aware assistant patch:
+// foundation settings can change without touching advancedMode, advancedMode
+// updates selectively when sent, and the block survives a Save/Load round-trip.
+func TestAssistantPatchFields(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Assistant.ExposureStrategy = "hybrid"
-	cfg.Assistant.Actions = []config.AssistantAction{
-		{Name: "idle", SpritesheetPath: "/keep/idle.png", Cols: 4, Rows: 2, FrameStart: 0, FrameEnd: 7, Fps: 8},
-	}
+	cfg.Assistant.AdvancedMode.Enabled = true
+	cfg.Assistant.AdvancedMode.Shell = "bash"
 
-	// Strategy-only patch must not touch the action list.
+	// Strategy-only patch must not touch advancedMode.
 	var strategyOnly struct {
 		Assistant *assistantPatch `json:"assistant"`
 	}
@@ -207,27 +206,26 @@ func TestAssistantPatchFieldsAndActions(t *testing.T) {
 	if cfg.Assistant.ExposureStrategy != "full" || cfg.Assistant.MaxSteps != 20 {
 		t.Errorf("ExposureStrategy=%q MaxSteps=%d, want full / 20", cfg.Assistant.ExposureStrategy, cfg.Assistant.MaxSteps)
 	}
-	if len(cfg.Assistant.Actions) != 1 || cfg.Assistant.Actions[0].Name != "idle" {
-		t.Errorf("actions mutated by strategy-only patch: %+v", cfg.Assistant.Actions)
+	if !cfg.Assistant.AdvancedMode.Enabled || cfg.Assistant.AdvancedMode.Shell != "bash" {
+		t.Errorf("advancedMode mutated by strategy-only patch: %+v", cfg.Assistant.AdvancedMode)
 	}
 
-	// Actions patch replaces the list wholesale.
-	var withActions struct {
+	// Partial advancedMode patch only updates supplied fields.
+	var advPatch struct {
 		Assistant *assistantPatch `json:"assistant"`
 	}
-	if err := json.Unmarshal([]byte(`{"assistant":{"actions":[{"name":"walk","spritesheetPath":"C:\\s\\w.png","cols":3,"rows":3,"frameStart":2,"frameEnd":5,"fps":10}]}}`), &withActions); err != nil {
-		t.Fatalf("decode actions patch: %v", err)
+	if err := json.Unmarshal([]byte(`{"assistant":{"advancedMode":{"defaultTimeoutSec":180,"allowOutsideWorkspace":true}}}`), &advPatch); err != nil {
+		t.Fatalf("decode advancedMode patch: %v", err)
 	}
-	applyAssistantUpdates(cfg, withActions.Assistant)
-	if len(cfg.Assistant.Actions) != 1 || cfg.Assistant.Actions[0].Name != "walk" {
-		t.Fatalf("actions = %+v, want single walk action", cfg.Assistant.Actions)
+	applyAssistantUpdates(cfg, advPatch.Assistant)
+	if !cfg.Assistant.AdvancedMode.Enabled || cfg.Assistant.AdvancedMode.Shell != "bash" {
+		t.Errorf("unrelated advancedMode fields lost after partial patch: %+v", cfg.Assistant.AdvancedMode)
 	}
-	a := cfg.Assistant.Actions[0]
-	if a.SpritesheetPath != `C:\s\w.png` || a.Cols != 3 || a.Rows != 3 || a.FrameStart != 2 || a.FrameEnd != 5 || a.Fps != 10 {
-		t.Errorf("walk action fields wrong after patch: %+v", a)
+	if cfg.Assistant.AdvancedMode.DefaultTimeoutSec != 180 || !cfg.Assistant.AdvancedMode.AllowOutsideWorkspace {
+		t.Errorf("advancedMode fields wrong after patch: %+v", cfg.Assistant.AdvancedMode)
 	}
 
-	// Persistence round-trip keeps the actions block on disk.
+	// Persistence round-trip keeps the assistant block on disk.
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	if err := config.Save(path, cfg); err != nil {
 		t.Fatalf("Save: %v", err)
@@ -236,7 +234,7 @@ func TestAssistantPatchFieldsAndActions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if loaded.Assistant.ExposureStrategy != "full" || loaded.Assistant.MaxSteps != 20 || len(loaded.Assistant.Actions) != 1 || loaded.Assistant.Actions[0].Fps != 10 {
+	if loaded.Assistant.ExposureStrategy != "full" || loaded.Assistant.MaxSteps != 20 || !loaded.Assistant.AdvancedMode.Enabled || loaded.Assistant.AdvancedMode.DefaultTimeoutSec != 180 {
 		t.Errorf("assistant block lost in round-trip: %+v", loaded.Assistant)
 	}
 }

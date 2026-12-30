@@ -30,13 +30,13 @@ function checkAsync(name, fn) { checks.push([name, fn, true]); }
 console.log('free hub page wiring:');
 
 // --- static wiring (no VM) ---
-check('settings.js places the Free Hub row between Path Settings and Assistant', () => {
+check('settings.js places the Free Hub row between Path Settings and Desktop Pet', () => {
   const src = fs.readFileSync(path.join(__dirname, 'static/settings/settings.js'), 'utf8');
   const pathRow = src.indexOf('openPathModal()');
   const hubRow = src.indexOf('id="free-hub-entry"');
-  const assistantRow = src.indexOf('openAssistantModal()');
-  assert.ok(pathRow !== -1 && hubRow !== -1 && assistantRow !== -1, 'missing rows');
-  assert.ok(pathRow < hubRow && hubRow < assistantRow, 'Free Hub row must sit after Path Settings and before Assistant');
+  const petRow = src.indexOf('openPetModal()');
+  assert.ok(pathRow !== -1 && hubRow !== -1 && petRow !== -1, 'missing rows');
+  assert.ok(pathRow < hubRow && hubRow < petRow, 'Free Hub row must sit after Path Settings and before Desktop Pet');
   assert.ok(src.includes('onclick="openFreeHub()"'), 'row must open the Free Hub main');
 });
 

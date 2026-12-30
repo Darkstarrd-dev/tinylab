@@ -23,6 +23,9 @@ async function toggleDesktopPet(enabled) {
 var _petModalModels = [];
 var _petModalQuickSlots = [];
 var _petModalModelsLoaded = false;
+var _petModalGen = 0;
+var _petModalAdvDraft = null;
+var _petModalAdvDirty = false;
 var _petPreviewRenderer = null;
 var _petPreviewPetId = '';
 var _petPreviewAnimName = '';
@@ -40,6 +43,95 @@ function destroyPetModalPreview() {
     try { _petPreviewObserver.disconnect(); } catch (_) {}
     _petPreviewObserver = null;
   }
+}
+
+function cleanupPetModalState() {
+  _petModalGen += 1;
+  window.__petModalOnSnapshot = null;
+  _petModalAdvDraft = null;
+  _petModalAdvDirty = false;
+  destroyPetModalPreview();
+}
+
+function normalizePetAdvDraft(raw) {
+  var adv = (raw && typeof raw === 'object') ? raw : {};
+  var sh = typeof adv.shell === 'string' ? adv.shell.trim().toLowerCase() : 'auto';
+  if (sh !== 'auto' && sh !== 'powershell' && sh !== 'bash') sh = 'auto';
+  var timeout = parseInt(adv.defaultTimeoutSec, 10);
+  if (!(timeout >= 5 && timeout <= 600)) timeout = 120;
+  var stall = parseInt(adv.stallTimeoutSec, 10);
+  if (!(stall >= 10 && stall <= 300)) stall = 90;
+  return {
+    enabled: !!adv.enabled,
+    workspaceRoot: typeof adv.workspaceRoot === 'string' ? adv.workspaceRoot : '',
+    shell: sh,
+    defaultTimeoutSec: String(timeout),
+    stallTimeoutSec: String(stall),
+    autoApproveReadOnlyShell: adv.autoApproveReadOnlyShell !== false,
+    requireConfirmOnDestructive: adv.requireConfirmOnDestructive !== false,
+    allowOutsideWorkspace: !!adv.allowOutsideWorkspace
+  };
+}
+
+function readPetAdvFromDom() {
+  var enabledEl = document.getElementById('settings-assistant-adv-enabled');
+  if (!enabledEl) return null;
+  var wsEl = document.getElementById('settings-assistant-adv-workspace');
+  var shEl = document.getElementById('settings-assistant-adv-shell');
+  var toEl = document.getElementById('settings-assistant-adv-timeout');
+  var stEl = document.getElementById('settings-assistant-adv-stall');
+  var roEl = document.getElementById('settings-assistant-adv-autoro');
+  var deEl = document.getElementById('settings-assistant-adv-reqdest');
+  var outEl = document.getElementById('settings-assistant-adv-outside');
+  return {
+    enabled: !!enabledEl.checked,
+    workspaceRoot: wsEl ? String(wsEl.value !== undefined && wsEl.value !== null ? wsEl.value : '') : '',
+    shell: shEl ? String(shEl.value || 'auto') : 'auto',
+    defaultTimeoutSec: toEl ? String(toEl.value !== undefined && toEl.value !== null ? toEl.value : '') : '',
+    stallTimeoutSec: stEl ? String(stEl.value !== undefined && stEl.value !== null ? stEl.value : '') : '',
+    autoApproveReadOnlyShell: roEl ? !!roEl.checked : true,
+    requireConfirmOnDestructive: deEl ? !!deEl.checked : true,
+    allowOutsideWorkspace: outEl ? !!outEl.checked : false
+  };
+}
+
+function ensurePetModalContainers(body) {
+  var live = document.getElementById('pet-modal-live-body');
+  var advHost = document.getElementById('pet-modal-adv-host');
+  if (!live || live.parentNode !== body || !advHost || advHost.parentNode !== body) {
+    body.textContent = '';
+    live = document.createElement('div');
+    live.id = 'pet-modal-live-body';
+    live.className = 'pet-modal-live-body';
+    advHost = document.createElement('div');
+    advHost.id = 'pet-modal-adv-host';
+    body.appendChild(live);
+    body.appendChild(advHost);
+  }
+  return { live: live, advHost: advHost };
+}
+
+function renderPetAdvancedModeHost() {
+  var advHost = document.getElementById('pet-modal-adv-host');
+  if (!advHost) return;
+  advHost.textContent = '';
+  advHost.appendChild(buildPetAdvancedModeSection());
+}
+
+async function refreshPetModalSettings(expectedGen) {
+  try {
+    var s = await apiGet('/settings');
+    if (expectedGen !== undefined && expectedGen !== _petModalGen) return;
+    if (s && typeof s === 'object' && !s.error) {
+      window.__settings = Object.assign({}, window.__settings || {}, s);
+      if (!_petModalAdvDirty) {
+        _petModalAdvDraft = normalizePetAdvDraft(s.assistant && s.assistant.advancedMode);
+        if (document.getElementById('pet-modal-adv-host')) {
+          renderPetAdvancedModeHost();
+        }
+      }
+    }
+  } catch (_) {}
 }
 
 async function refreshPetModalModels() {
@@ -81,12 +173,12 @@ async function openPetModal() {
       '</div>' +
     '</div>';
 
-  destroyPetModalPreview();
+  cleanupPetModalState();
+  var myModalGen = _petModalGen;
   var closeBtn = document.getElementById('pet-modal-close-btn');
   if (closeBtn) {
     closeBtn.addEventListener('click', function() {
-      window.__petModalOnSnapshot = null;
-      destroyPetModalPreview();
+      cleanupPetModalState();
       closeModalOverlay();
     });
   }
@@ -97,8 +189,7 @@ async function openPetModal() {
       var isShown = overlay.classList.contains('show');
       if (isShown) modalWasShown = true;
       if (!document.getElementById('pet-modal-body') || (modalWasShown && !isShown)) {
-        window.__petModalOnSnapshot = null;
-        destroyPetModalPreview();
+        cleanupPetModalState();
       }
     });
     _petPreviewObserver.observe(overlay, { attributes: true, attributeFilter: ['class'], childList: true });
@@ -106,19 +197,23 @@ async function openPetModal() {
 
   window.__petModalOnSnapshot = function(nextSnap) {
     if (!document.getElementById('pet-modal-body')) {
-      window.__petModalOnSnapshot = null;
-      destroyPetModalPreview();
+      cleanupPetModalState();
       return;
     }
     renderPetModalBody(nextSnap);
   };
 
+  _petModalAdvDirty = false;
+  var initialAdv = (window.__settings && window.__settings.assistant && window.__settings.assistant.advancedMode) || {};
+  _petModalAdvDraft = normalizePetAdvDraft(initialAdv);
+
   renderPetModalBody(snap);
   refreshPetModalModels().then(function() {
-    if (document.getElementById('pet-modal-body')) {
+    if (myModalGen === _petModalGen && document.getElementById('pet-modal-body')) {
       renderPetModalBody(window.__petStateSnapshot || snap);
     }
   });
+  refreshPetModalSettings(myModalGen);
   requestAnimationFrame(function() { overlay.classList.add('show'); });
 }
 
@@ -136,8 +231,8 @@ function petStateLabel(stateName) {
 }
 
 function renderPetModalBody(snap) {
-  var body = document.getElementById('pet-modal-body');
-  if (!body || !snap) return;
+  var outerBody = document.getElementById('pet-modal-body');
+  if (!outerBody || !snap) return;
 
   var cfg = snap.config || {};
   var enabled = !!cfg.enabled;
@@ -149,6 +244,17 @@ function renderPetModalBody(snap) {
   var builtins = snap.builtinPets || [];
   var customs = cfg.customPets || [];
   var winSupported = !!snap.windowSupported;
+
+  // Split modal into persistent live-pet and Advanced Mode subtrees so live
+  // SSE snapshots never destroy/blur in-progress Advanced Mode inputs or
+  // overwrite asynchronously refreshed server settings.
+  var containers = ensurePetModalContainers(outerBody);
+  var body = containers.live;
+  var advHost = containers.advHost;
+
+  if (!_petModalAdvDraft) {
+    _petModalAdvDraft = normalizePetAdvDraft(window.__settings && window.__settings.assistant && window.__settings.assistant.advancedMode);
+  }
 
   body.textContent = '';
 
@@ -556,6 +662,266 @@ function renderPetModalBody(snap) {
   hint.className = 'pet-import-hint muted';
   hint.textContent = t('petImportHint');
   body.appendChild(hint);
+
+  // 5. Assistant Advanced Mode (Local Automation) — mounted once in its own
+  // persistent host so live pet SSE refreshes never interrupt editing.
+  if (!advHost.children || advHost.children.length === 0) {
+    advHost.appendChild(buildPetAdvancedModeSection());
+  }
+}
+
+function buildPetAdvancedModeSection() {
+  var adv = _petModalAdvDraft || normalizePetAdvDraft(window.__settings && window.__settings.assistant && window.__settings.assistant.advancedMode);
+  var markDirty = function() {
+    _petModalAdvDirty = true;
+    var cur = readPetAdvFromDom();
+    if (cur) _petModalAdvDraft = cur;
+  };
+
+  var sec = document.createElement('div');
+  sec.className = 'pet-adv-section';
+  sec.id = 'assistant-section-advanced';
+
+  var head = document.createElement('div');
+  head.className = 'pet-adv-header';
+  var title = document.createElement('div');
+  title.className = 'pet-section-title';
+  title.textContent = t('assistantAdvTitle') || 'Advanced Mode (Local Automation)';
+  head.appendChild(title);
+  sec.appendChild(head);
+
+  var desc = document.createElement('div');
+  desc.className = 'pet-control-desc muted';
+  desc.textContent = t('assistantAdvDesc') || 'Allow opt-in local workspace file tools and shell commands. Off by default and strictly local-only.';
+  sec.appendChild(desc);
+
+  // Master enable switch
+  var enRow = document.createElement('div');
+  enRow.className = 'pet-control-row';
+  var enText = document.createElement('div');
+  enText.className = 'pet-control-text';
+  var enLbl = document.createElement('div');
+  enLbl.className = 'pet-control-label';
+  enLbl.textContent = t('assistantAdvEnabled') || 'Enable Advanced Mode';
+  var enHint = document.createElement('div');
+  enHint.className = 'pet-control-desc muted';
+  enHint.textContent = t('assistantAdvEnabledHint') || 'Master switch required before chat sessions can toggle Advanced Mode.';
+  enText.appendChild(enLbl);
+  enText.appendChild(enHint);
+
+  var enSw = document.createElement('label');
+  enSw.className = 'toggle-switch';
+  var enInp = document.createElement('input');
+  enInp.type = 'checkbox';
+  enInp.id = 'settings-assistant-adv-enabled';
+  enInp.checked = !!adv.enabled;
+  enInp.addEventListener('change', markDirty);
+  var enSlider = document.createElement('span');
+  enSlider.className = 'toggle-slider';
+  enSw.appendChild(enInp);
+  enSw.appendChild(enSlider);
+  enRow.appendChild(enText);
+  enRow.appendChild(enSw);
+  sec.appendChild(enRow);
+
+  // 2-column grid for Workspace Root / Shell / Default Timeout / Stall Timeout
+  var grid = document.createElement('div');
+  grid.className = 'pet-adv-grid';
+
+  // Workspace Root
+  var wsGroup = document.createElement('div');
+  wsGroup.className = 'form-group';
+  var wsLbl = document.createElement('label');
+  wsLbl.className = 'pet-adv-field-label';
+  wsLbl.htmlFor = 'settings-assistant-adv-workspace';
+  wsLbl.textContent = t('assistantAdvWorkspace') || 'Workspace Root';
+  var wsRow = document.createElement('div');
+  wsRow.className = 'pet-adv-ws-row';
+  var wsInp = document.createElement('input');
+  wsInp.type = 'text';
+  wsInp.id = 'settings-assistant-adv-workspace';
+  wsInp.className = 'form-input';
+  wsInp.value = adv.workspaceRoot || '';
+  wsInp.placeholder = 'workspace';
+  wsInp.addEventListener('input', markDirty);
+  var wsBtn = document.createElement('button');
+  wsBtn.type = 'button';
+  wsBtn.className = 'btn btn-sm';
+  wsBtn.id = 'settings-assistant-adv-workspace-browse';
+  wsBtn.textContent = t('browse') || 'Browse';
+  wsBtn.addEventListener('click', function() { browseAssistantWorkspaceRoot(); });
+  wsRow.appendChild(wsInp);
+  wsRow.appendChild(wsBtn);
+  wsGroup.appendChild(wsLbl);
+  wsGroup.appendChild(wsRow);
+  grid.appendChild(wsGroup);
+
+  // Shell
+  var shGroup = document.createElement('div');
+  shGroup.className = 'form-group';
+  var shLbl = document.createElement('label');
+  shLbl.className = 'pet-adv-field-label';
+  shLbl.htmlFor = 'settings-assistant-adv-shell';
+  shLbl.textContent = t('assistantAdvShell') || 'Shell';
+  shGroup.appendChild(shLbl);
+  if (typeof renderCustomSelectHtml === 'function') {
+    var shHost = document.createElement('div');
+    shHost.innerHTML = renderCustomSelectHtml('settings-assistant-adv-shell-wrap', 'settings-assistant-adv-shell', [
+      { value: 'auto', label: 'auto' },
+      { value: 'powershell', label: 'powershell' },
+      { value: 'bash', label: 'bash' }
+    ], adv.shell || 'auto');
+    var hiddenSh = shHost.querySelector('#settings-assistant-adv-shell');
+    if (hiddenSh) hiddenSh.addEventListener('change', markDirty);
+    shGroup.appendChild(shHost);
+  } else {
+    var shSel = document.createElement('select');
+    shSel.id = 'settings-assistant-adv-shell';
+    shSel.className = 'form-input';
+    ['auto', 'powershell', 'bash'].forEach(function(optVal) {
+      var opt = document.createElement('option');
+      opt.value = optVal;
+      opt.textContent = optVal;
+      if ((adv.shell || 'auto') === optVal) opt.selected = true;
+      shSel.appendChild(opt);
+    });
+    shSel.value = adv.shell || 'auto';
+    shSel.addEventListener('change', markDirty);
+    shGroup.appendChild(shSel);
+  }
+  grid.appendChild(shGroup);
+
+  // Default Timeout (s)
+  var toGroup = document.createElement('div');
+  toGroup.className = 'form-group';
+  var toLbl = document.createElement('label');
+  toLbl.className = 'pet-adv-field-label';
+  toLbl.htmlFor = 'settings-assistant-adv-timeout';
+  toLbl.textContent = t('assistantAdvTimeout') || 'Default Timeout (s)';
+  var toInp = document.createElement('input');
+  toInp.type = 'number';
+  toInp.id = 'settings-assistant-adv-timeout';
+  toInp.className = 'form-input';
+  toInp.min = '5';
+  toInp.max = '600';
+  toInp.value = String(adv.defaultTimeoutSec !== undefined && adv.defaultTimeoutSec !== null ? adv.defaultTimeoutSec : 120);
+  toInp.addEventListener('input', markDirty);
+  toGroup.appendChild(toLbl);
+  toGroup.appendChild(toInp);
+  grid.appendChild(toGroup);
+
+  // Stall Guard Timeout (s)
+  var stGroup = document.createElement('div');
+  stGroup.className = 'form-group';
+  var stLbl = document.createElement('label');
+  stLbl.className = 'pet-adv-field-label';
+  stLbl.htmlFor = 'settings-assistant-adv-stall';
+  stLbl.textContent = t('assistantAdvStall') || 'Stall Guard Timeout (s)';
+  var stInp = document.createElement('input');
+  stInp.type = 'number';
+  stInp.id = 'settings-assistant-adv-stall';
+  stInp.className = 'form-input';
+  stInp.min = '10';
+  stInp.max = '300';
+  stInp.value = String(adv.stallTimeoutSec !== undefined && adv.stallTimeoutSec !== null ? adv.stallTimeoutSec : 90);
+  stInp.addEventListener('input', markDirty);
+  stGroup.appendChild(stLbl);
+  stGroup.appendChild(stInp);
+  grid.appendChild(stGroup);
+
+  sec.appendChild(grid);
+
+  // Safety policy checkboxes
+  var checks = document.createElement('div');
+  checks.className = 'pet-adv-checks';
+
+  function addAdvCheck(id, text, checked, isWarning) {
+    var lbl = document.createElement('label');
+    lbl.className = 'pet-adv-check' + (isWarning ? ' is-warning' : '');
+    var cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.id = id;
+    cb.checked = !!checked;
+    cb.addEventListener('change', markDirty);
+    lbl.appendChild(cb);
+    lbl.appendChild(document.createTextNode(' ' + text));
+    checks.appendChild(lbl);
+  }
+
+  addAdvCheck('settings-assistant-adv-autoro', t('assistantAdvAutoRO') || 'Auto-approve strict read-only shell commands in tiered policy', adv.autoApproveReadOnlyShell !== false, false);
+  addAdvCheck('settings-assistant-adv-reqdest', t('assistantAdvReqDest') || 'Require confirmation for destructive commands even in auto policy', adv.requireConfirmOnDestructive !== false, false);
+  addAdvCheck('settings-assistant-adv-outside', t('assistantAdvOutside') || 'Allow paths outside Workspace Root (sensitive system paths remain blocked)', !!adv.allowOutsideWorkspace, true);
+  sec.appendChild(checks);
+
+  // Save bar
+  var actions = document.createElement('div');
+  actions.className = 'pet-adv-actions';
+  var saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'btn btn-sm btn-primary';
+  saveBtn.id = 'pet-adv-save-btn';
+  saveBtn.textContent = t('save') || 'Save';
+  saveBtn.addEventListener('click', function() {
+    if (typeof withLoading === 'function') {
+      withLoading(saveBtn, function() { return savePetAdvancedMode(); });
+    } else {
+      savePetAdvancedMode();
+    }
+  });
+  actions.appendChild(saveBtn);
+  sec.appendChild(actions);
+
+  return sec;
+}
+
+async function browseAssistantWorkspaceRoot() {
+  if (typeof beginNativePickerLock === 'function' && !beginNativePickerLock('directory')) return;
+  try {
+    var picked = await apiPost('/browse', { mode: 'directory' });
+    if (!picked || !picked.path) return;
+    var el = document.getElementById('settings-assistant-adv-workspace');
+    if (el) el.value = picked.path;
+    _petModalAdvDirty = true;
+    var cur = readPetAdvFromDom();
+    if (cur) {
+      cur.workspaceRoot = picked.path;
+      _petModalAdvDraft = cur;
+    } else if (_petModalAdvDraft) {
+      _petModalAdvDraft.workspaceRoot = picked.path;
+    }
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  } finally {
+    if (typeof endNativePickerLock === 'function') endNativePickerLock();
+  }
+}
+
+async function savePetAdvancedMode() {
+  var adv = readPetAdvFromDom() || _petModalAdvDraft;
+  if (!adv) return;
+  var payload = {
+    enabled: !!adv.enabled,
+    workspaceRoot: String(adv.workspaceRoot || '').trim(),
+    shell: String(adv.shell || 'auto'),
+    defaultTimeoutSec: parseInt(adv.defaultTimeoutSec, 10) || 120,
+    stallTimeoutSec: parseInt(adv.stallTimeoutSec, 10) || 90,
+    autoApproveReadOnlyShell: adv.autoApproveReadOnlyShell !== false,
+    requireConfirmOnDestructive: adv.requireConfirmOnDestructive !== false,
+    allowOutsideWorkspace: !!adv.allowOutsideWorkspace
+  };
+  try {
+    await apiPatch('/settings', { assistant: { advancedMode: payload } });
+    if (!window.__settings) window.__settings = {};
+    window.__settings.assistant = Object.assign({}, window.__settings.assistant || {}, { advancedMode: payload });
+    _petModalAdvDraft = normalizePetAdvDraft(payload);
+    _petModalAdvDirty = false;
+    if (document.getElementById('pet-modal-adv-host')) {
+      renderPetAdvancedModeHost();
+    }
+    toast(t('assistantSaved'), 'success');
+  } catch (e) {
+    toast(t('failed', [e.message]), 'error');
+  }
 }
 
 function buildPetAnimationPreviewSection(snap, activeId, petEnabled) {

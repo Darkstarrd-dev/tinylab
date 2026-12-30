@@ -152,9 +152,13 @@ async function hostTests() {
     assert.strictEqual(fetches[0].url, '/api/games/alpha/state');
   });
 
-  await pcheck('sheetImageUrl and llmChat wire shapes', async () => {
+  await pcheck('petAssetUrl, getPetState and llmChat wire shapes', async () => {
     const host = dg.makeHost('alpha', stage);
-    assert.strictEqual(host.sheetImageUrl('walk left'), '/api/assistant/sheet-image/walk%20left');
+    assert.strictEqual(host.petAssetUrl('pet 1', 'main.webp'), '/api/pet/assets/pet%201/main.webp');
+    ctx.fetch = stubFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ config: { petId: 'pet 1' } }) }));
+    const petState = await host.getPetState();
+    assert.deepStrictEqual(petState, { config: { petId: 'pet 1' } });
+    assert.strictEqual(fetches[0].url, '/api/pet/state');
     ctx.fetch = stubFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ choices: [] }) }));
     const out = await host.llmChat({ model: 'm1', messages: [{ role: 'user', content: 'hi' }] });
     assert.deepStrictEqual(out, { choices: [] });

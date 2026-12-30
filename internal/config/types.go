@@ -517,10 +517,11 @@ type AssistantAdvancedConfig struct {
 	RequireConfirmOnDestructive *bool `yaml:"requireConfirmOnDestructive,omitempty" json:"requireConfirmOnDestructive,omitempty"`
 }
 
-// AssistantConfig configures the intelligent assistant foundation and the
-// sprite animation actions shared by the Demo testbed / future desktop pet.
-// Legacy desktop-pet fields (model/enabled/debug) were removed and are
-// auto-migrated by persistence.go::deprecatedFieldPaths.
+// AssistantConfig configures the intelligent assistant foundation used by
+// the Desktop Pet chat modal and Harness agent engine.
+// Legacy desktop-pet sprite fields (model/enabled/debug/spritesheetPath/
+// spritesheetFps/actions/presets) were removed and are auto-migrated by
+// persistence.go::deprecatedFieldPaths.
 type AssistantConfig struct {
 	// ExposureStrategy selects the default tool-exposure strategy:
 	// "hybrid" (default) | "full" | "progressive".
@@ -532,29 +533,6 @@ type AssistantConfig struct {
 	MaxSteps int `yaml:"maxSteps,omitempty" json:"maxSteps,omitempty"`
 	// AdvancedMode configures opt-in local filesystem & shell automation tools.
 	AdvancedMode AssistantAdvancedConfig `yaml:"advancedMode,omitempty" json:"advancedMode,omitempty"`
-	// Actions and Presets store sprite animation cuts used by the Demo testbed
-	// and future desktop pet rebuild.
-	Actions []AssistantAction `yaml:"actions,omitempty" json:"actions,omitempty"`
-	Presets []AssistantPreset `yaml:"presets,omitempty" json:"presets,omitempty"`
-}
-
-// AssistantAction is one named sprite animation cut from a spritesheet image.
-type AssistantAction struct {
-	Name            string `yaml:"name" json:"name"`
-	SpritesheetPath string `yaml:"spritesheetPath,omitempty" json:"spritesheetPath,omitempty"`
-	Cols            int    `yaml:"cols,omitempty" json:"cols,omitempty"`
-	Rows            int    `yaml:"rows,omitempty" json:"rows,omitempty"`
-	FrameStart      int    `yaml:"frameStart,omitempty" json:"frameStart,omitempty"`
-	FrameEnd        int    `yaml:"frameEnd,omitempty" json:"frameEnd,omitempty"`
-	Fps             int    `yaml:"fps,omitempty" json:"fps,omitempty"`
-	Mirror          bool   `yaml:"mirror,omitempty" json:"mirror,omitempty"`
-}
-
-// AssistantPreset is a named bundle of actions (preset dropdown in the
-// Assistant settings modal). Names are unique within Config.Assistant.Presets.
-type AssistantPreset struct {
-	Name    string            `yaml:"name" json:"name"`
-	Actions []AssistantAction `yaml:"actions,omitempty" json:"actions,omitempty"`
 }
 
 // Pet size bounds and default matching the visual companion specification.

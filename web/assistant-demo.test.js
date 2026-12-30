@@ -360,14 +360,12 @@ check('scale: applyScale clamps into 0.01-1.00 and resizes the entity', () => {
   demo.applyScale(1); // restore for any later checks
 });
 
-check('wiring: i18n defines new demo-type / ScaleTo / preset keys in en+cn', () => {
+check('wiring: i18n defines demo-type / ScaleTo / Desktop Pet guidance keys in en+cn', () => {
   const i18n = fs.readFileSync(path.join(__dirname, 'static/i18n.js'), 'utf8');
   ['demoTypeTopdown', 'demoTypeIsometric', 'demoSubSurvivor', 'demoSubTactic',
    'demoScaleToW', 'demoScaleToH', 'demoHintTopdown', 'demoHintTactic',
    'demoBgMode', 'demoBgFitWidth', 'demoBgFitHeight', 'demoBgPixel',
-   'assistantPresetPlatformer', 'assistantPresetTopdown', 'assistantPresetPet', 'assistantPresetMove',
-   'assistantStateGroupPet', 'assistantStateGroupPlatformer', 'assistantStateGroupTopdown', 'assistantGroupMove',
-   'assistantGroupOther', 'assistantDemoNotOpen'
+   'demoNoActions', 'petChatAdvDisabledTip', 'assistantAdvTitle'
   ].forEach(k => {
     const hits = i18n.split(k + ':').length - 1;
     assert.ok(hits >= 2, k + ' must exist in both en and cn (found ' + hits + ')');
@@ -441,6 +439,125 @@ check('SM: left-variant states are flagged so the renderer skips mirroring', () 
   assert.strictEqual(demo.sm.currentIsLeftVariant(), true, 'walk_left must be a left variant');
   demo.sm.setEvent('idle');
   assert.strictEqual(demo.sm.currentIsLeftVariant(), false, 'idle is not a left variant');
+});
+
+console.log('assistant demo Desktop Pet asset extraction:');
+
+check('extractPetSprites: supports builtin SVG (backend url field), single-image, and multi-sheet .codex-pet bundle', () => {
+  // Contract check: internal/pet/types.go serializes BuiltinPet.URL as json:"url".
+  const petTypesGo = fs.readFileSync(path.join(__dirname, '../internal/pet/types.go'), 'utf8');
+  assert.ok(/URL\s+string\s+`json:"url"`/.test(petTypesGo), 'internal/pet/types.go must serialize BuiltinPet.URL as json:"url"');
+
+  const builtinSnap = {
+    config: { petId: 'builtin-tinylab', customPets: [] },
+    builtinPets: [{ id: 'builtin-tinylab', url: '/pet/builtin-tinylab.svg' }]
+  };
+  const bOut = demo.extractPetSprites(builtinSnap);
+  assert.strictEqual(bOut.length, 1);
+  assert.strictEqual(bOut[0].name, 'idle');
+  assert.strictEqual(bOut[0].src, '/pet/builtin-tinylab.svg');
+
+  const imgSnap = {
+    config: {
+      petId: 'p1',
+      customPets: [{ id: 'p1', kind: 'image', fileName: 'hero.png' }]
+    },
+    builtinPets: []
+  };
+  const iOut = demo.extractPetSprites(imgSnap);
+  assert.strictEqual(iOut.length, 1);
+  assert.strictEqual(iOut[0].src, '/api/pet/assets/p1/hero.png');
+
+  const bundleSnap = {
+    config: {
+      petId: 'b1',
+      customPets: [{
+        id: 'b1',
+        kind: 'bundle',
+        fileName: 'main.webp',
+        sprite: {
+          columns: 8, rows: 9, fps: 8, defaultSheet: 'main',
+          sheets: {
+            main: { fileName: 'main.webp', columns: 8, rows: 9, fps: 8 },
+            extra: { fileName: 'extra.png', columns: 4, rows: 2, fps: 12 }
+          },
+          animations: {
+            idle: { row: 0, col: 0, frames: 4 },
+            'running-left': { sheet: 'extra', row: 1, col: 1, frames: 3, fps: 10 },
+            jumping: { row: 2, col: 0, frames: 5 }
+          }
+        }
+      }]
+    },
+    builtinPets: []
+  };
+  const mOut = demo.extractPetSprites(bundleSnap);
+  assert.strictEqual(mOut.length, 3);
+  const runLeft = mOut.find(x => x.name === 'running-left');
+  assert.ok(runLeft, 'running-left animation extracted');
+  assert.strictEqual(runLeft.src, '/api/pet/assets/b1/extra.png');
+  assert.strictEqual(runLeft.cols, 4);
+  assert.strictEqual(runLeft.rows, 2);
+  assert.strictEqual(runLeft.start, 5);
+  assert.strictEqual(runLeft.end, 7);
+  assert.strictEqual(runLeft.fps, 10);
+
+  // Verify Codex Pet animation names resolve via EVENT_ALIASES and left-variant flag
+  demo.sm.reset();
+  demo.sm.register('idle', { cols: 8, rows: 9, start: 0, end: 3, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('running-left', { cols: 4, rows: 2, start: 5, end: 7, fps: 10, frameW: 192, frameH: 208 });
+  demo.sm.register('jumping', { cols: 8, rows: 9, start: 16, end: 20, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.setEvent('move_left');
+  assert.strictEqual(demo.sm.current(), 'running-left');
+  assert.strictEqual(demo.sm.currentIsLeftVariant(), true, 'running-left must be treated as left variant');
+  demo.sm.setEvent('jump');
+  assert.strictEqual(demo.sm.current(), 'jumping');
+});
+
+check('extractPetSprites & SM.register clamp out-of-bounds/cross-row/non-numeric animation coords without NaN', () => {
+  const badSnap = {
+    config: {
+      petId: 'bad1',
+      customPets: [{
+        id: 'bad1',
+        kind: 'bundle',
+        fileName: 'sheet.png',
+        sprite: {
+          columns: 4, rows: 2, fps: 8,
+          animations: {
+            overflowRow: { row: 99, col: 1, frames: 2 },
+            crossRow: { row: 0, col: 2, frames: 10 },
+            nonNumeric: { row: 'bad', col: 'nope', frames: -5, fps: 'bad' }
+          }
+        }
+      }]
+    },
+    builtinPets: []
+  };
+  const out = demo.extractPetSprites(badSnap);
+  const ov = out.find(x => x.name === 'overflowRow');
+  assert.strictEqual(ov.start, 5, 'row=99 clamped to rows-1=1 -> 1*4+1=5');
+  assert.strictEqual(ov.end, 6, 'frames=2 -> end=6');
+
+  const cr = out.find(x => x.name === 'crossRow');
+  assert.strictEqual(cr.start, 2, 'row=0,col=2 -> start=2');
+  assert.strictEqual(cr.end, 3, 'frames=10 clamped to single row end (cols-col=2 -> end=3)');
+
+  const nn = out.find(x => x.name === 'nonNumeric');
+  assert.strictEqual(nn.start, 0);
+  assert.strictEqual(nn.end, 0);
+  assert.strictEqual(nn.fps, 8);
+
+  // Direct SM.register out-of-bounds start must never yield end < start or NaN frame coords.
+  demo.sm.reset();
+  const img = { naturalWidth: 128, naturalHeight: 64 };
+  demo.sm.register('idle', { img, cols: 4, rows: 2, start: 99, end: 120, fps: 10 });
+  demo.sm.setEvent('idle');
+  demo.sm.tick(250);
+  const fr = demo.sm.frame();
+  assert.ok(fr && Number.isFinite(fr.sx) && Number.isFinite(fr.sy), 'frame coords must be finite, got ' + JSON.stringify(fr));
+  assert.strictEqual(fr.sx, 96, 'clamped to last cell col=3 -> sx=96');
+  assert.strictEqual(fr.sy, 32, 'clamped to last cell row=1 -> sy=32');
 });
 
 console.log('assistant demo background modes:');

@@ -1,10 +1,13 @@
 // web/settings-assistant-modal.test.js
-// Zero-dependency Node behavioral test for the Assistant settings modal save.
-// Loads the REAL web/static/settings/settings_modal.js in a VM sandbox with
-// stubbed apiPatch/document/t/toast, calls saveAssistantModal, and asserts it
-// reads the hidden model field + window.__assistantActions draft and PATCHes
-// the correct {assistant:{model,actions}} body — including per-action numeric
-// normalization (fps coercion, grid clamps).
+// Zero-dependency Node behavioral test for the Assistant Advanced Mode settings
+// hosted inside the Desktop Pet settings modal (web/static/settings/settings_pet.js),
+// covering:
+//   - Removal of legacy openAssistantModal/saveAssistantModal & settings_assistant.js
+//   - openPetModal() async GET /settings hydration when window.__settings is empty
+//   - SSE re-render isolation (persistent #pet-modal-adv-host preserves DOM identity,
+//     trailing spaces, and cleared numeric inputs without blur/destruction)
+//   - Custom select (renderCustomSelectHtml) integration + change event propagation
+//   - browseAssistantWorkspaceRoot() + savePetAdvancedMode() PATCH shape & failure handling
 //
 // Run:  node web/settings-assistant-modal.test.js
 'use strict';
@@ -14,52 +17,198 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const fieldValues = {
-  'settings-modal-assistant-model': 'openai/gpt-4o-mini',
-};
-const fieldChecked = {};
-const apiCalls = [];
-const postCalls = [];
-let lastModalHtml = '';
-const document = {
-  getElementById(id) {
-    if (id.startsWith('settings-assistant-adv-') && !(id in fieldValues) && !(id in fieldChecked)) return null;
-    return {
-      get value() { return fieldValues[id] !== undefined ? fieldValues[id] : ''; },
-      set value(v) { fieldValues[id] = v; },
-      get checked() { return !!fieldChecked[id]; },
-      set checked(v) { fieldChecked[id] = !!v; },
-    };
-  },
-  querySelector() { return null; },
-};
-const sandbox = {
-  document,
-  window: {},
-  apiPatch(url, body) { apiCalls.push({ url, body }); return Promise.resolve({ ok: true }); },
-  apiPost(url, body) { postCalls.push({ url, body }); return Promise.resolve({ path: 'C:/Picked/Workspace' }); },
-  t(key) { return key; },
-  toast() {},
-  closeModalOverlay() {},
-  escapeHtml(s) { return String(s || ''); },
-  renderStepperHtml() { return ''; },
-  renderAssistantActions() {},
-  withLoading(btn, fn) { return fn(); },
-  openSettingsModal(title, body) { lastModalHtml = body || ''; },
-  beginNativePickerLock() { return true; },
-  endNativePickerLock() {},
-  requestAnimationFrame() {},
-  console,
-};
-vm.createContext(sandbox);
-const SRC = fs.readFileSync(path.join(__dirname, 'static/settings/settings_modal.js'), 'utf8');
-vm.runInContext(SRC, sandbox, { filename: 'settings_modal.js' });
-// Re-bind after vm.runInContext because settings_modal.js declares top-level function openSettingsModal.
-sandbox.openSettingsModal = (title, body) => { lastModalHtml = body || ''; };
-
-if (typeof sandbox.saveAssistantModal !== 'function') {
-  console.error('saveAssistantModal not exported by settings_modal.js'); process.exit(1);
+function makeElement(tag) {
+  const listeners = {};
+  const attrs = {};
+  let _innerHTML = '';
+  let _textContent = '';
+  const el = {
+    tagName: String(tag || 'div').toUpperCase(),
+    id: '',
+    className: '',
+    type: '',
+    value: '',
+    checked: false,
+    disabled: false,
+    placeholder: '',
+    title: '',
+    min: '',
+    max: '',
+    step: '',
+    dataset: {},
+    style: {},
+    children: [],
+    classList: {
+      _set: new Set(),
+      add(c) { this._set.add(c); },
+      remove(c) { this._set.delete(c); },
+      contains(c) { return this._set.has(c); },
+      toggle(c, on) { if (on === undefined ? !this._set.has(c) : on) this._set.add(c); else this._set.delete(c); }
+    },
+    get textContent() { return _textContent; },
+    set textContent(v) {
+      _textContent = String(v === undefined || v === null ? '' : v);
+      if (_textContent === '') this.children = [];
+    },
+    get innerHTML() { return _innerHTML; },
+    set innerHTML(v) {
+      _innerHTML = String(v || '');
+      this.children = [];
+      // Parse key container ids used by openPetModal & renderCustomSelectHtml
+      if (_innerHTML.includes('id="pet-modal-body"')) {
+        const body = makeElement('div');
+        body.id = 'pet-modal-body';
+        this.appendChild(body);
+        const closeBtn = makeElement('button');
+        closeBtn.id = 'pet-modal-close-btn';
+        this.appendChild(closeBtn);
+      }
+      const selMatch = _innerHTML.match(/<select[^>]*id="([^"]+)"[^>]*data-val="([^"]*)"/);
+      if (selMatch) {
+        const sel = makeElement('select');
+        sel.id = selMatch[1];
+        sel.value = selMatch[2];
+        this.appendChild(sel);
+      }
+    },
+    appendChild(child) {
+      if (child && typeof child === 'object') {
+        child.parentNode = this;
+        this.children.push(child);
+      }
+      return child;
+    },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k]; },
+    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+    dispatchEvent(ev) {
+      const name = typeof ev === 'string' ? ev : (ev && ev.type);
+      (listeners[name] || []).forEach(fn => fn({ target: el, type: name }));
+    },
+    querySelector(sel) {
+      if (sel.startsWith('#')) return findById(this, sel.slice(1));
+      return null;
+    }
+  };
+  return el;
 }
+
+function findById(node, id) {
+  if (!node || typeof node !== 'object') return null;
+  if (node.id === id) return node;
+  for (const ch of (node.children || [])) {
+    const hit = findById(ch, id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function hasClassRecursive(node, cls) {
+  if (!node || typeof node !== 'object') return false;
+  if (typeof node.className === 'string' && node.className.split(/\s+/).includes(cls)) return true;
+  for (const ch of (node.children || [])) {
+    if (hasClassRecursive(ch, cls)) return true;
+  }
+  return false;
+}
+
+function createHarness(opts) {
+  opts = opts || {};
+  const overlay = makeElement('div');
+  overlay.id = 'modal-overlay';
+  const modalBody = makeElement('div');
+  modalBody.id = 'pet-modal-body';
+  overlay.appendChild(modalBody);
+
+  const apiCalls = [];
+  const postCalls = [];
+  const toasts = [];
+  let serverSettings = opts.serverSettings || {
+    assistant: {
+      advancedMode: {
+        enabled: true,
+        workspaceRoot: 'C:/Work',
+        shell: 'bash',
+        defaultTimeoutSec: 90,
+        stallTimeoutSec: 60,
+        autoApproveReadOnlyShell: true,
+        requireConfirmOnDestructive: true,
+        allowOutsideWorkspace: false
+      }
+    }
+  };
+  let patchShouldFail = false;
+
+  const documentStub = {
+    createElement: makeElement,
+    createTextNode(txt) { return { nodeType: 3, textContent: String(txt || '') }; },
+    getElementById(id) { return findById(overlay, id); },
+    querySelector() { return null; }
+  };
+
+  const sandbox = {
+    document: documentStub,
+    window: {
+      __settings: opts.initialSettings !== undefined ? opts.initialSettings : serverSettings,
+      __petStateSnapshot: opts.initialSnap || null
+    },
+    apiGet(url) {
+      if (url === '/settings') {
+        if (typeof opts.settingsPromise === 'function') return opts.settingsPromise();
+        return Promise.resolve(serverSettings);
+      }
+      if (url === '/pet/state') return Promise.resolve(opts.initialSnap || sampleSnap);
+      if (url === '/models') return Promise.resolve({ models: [] });
+      if (url === '/quickslots') return Promise.resolve({ quickslots: [] });
+      return Promise.resolve({});
+    },
+    apiPatch(url, body) {
+      apiCalls.push({ url, body });
+      if (patchShouldFail) return Promise.reject(new Error('invalid workspaceRoot'));
+      return Promise.resolve({ ok: true });
+    },
+    apiPost(url, body) {
+      postCalls.push({ url, body });
+      return Promise.resolve({ path: 'C:/Picked/Workspace' });
+    },
+    t(key) { return key; },
+    toast(msg, kind) { toasts.push({ msg, kind }); },
+    closeModalOverlay() {},
+    escapeHtml(s) { return String(s || ''); },
+    withLoading(btn, fn) { return fn(); },
+    beginNativePickerLock() { return true; },
+    endNativePickerLock() {},
+    requestAnimationFrame(fn) { if (typeof fn === 'function') fn(); },
+    setTimeout,
+    Event: function(type) { this.type = type; },
+    console,
+  };
+  if (opts.withCustomSelect) {
+    sandbox.renderCustomSelectHtml = function(wrapId, selId, options, currentVal) {
+      return '<div class="custom-select-wrapper" id="' + wrapId + '"><select id="' + selId + '" data-val="' + String(currentVal || '') + '"></select></div>';
+    };
+  }
+  vm.createContext(sandbox);
+  const PET_SRC = fs.readFileSync(path.join(__dirname, 'static/settings/settings_pet.js'), 'utf8');
+  vm.runInContext(PET_SRC, sandbox, { filename: 'settings_pet.js' });
+  return {
+    sandbox,
+    documentStub,
+    apiCalls,
+    postCalls,
+    toasts,
+    setPatchShouldFail(v) { patchShouldFail = !!v; }
+  };
+}
+
+const MODAL_SRC = fs.readFileSync(path.join(__dirname, 'static/settings/settings_modal.js'), 'utf8');
+
+const sampleSnap = {
+  config: { enabled: true, visible: true, outsideWindow: false, size: 180, petId: 'builtin-tinylab', customPets: [] },
+  baseAnimation: 'idle',
+  builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' }],
+  windowSupported: false
+};
 
 (async () => {
   let failures = 0;
@@ -68,106 +217,122 @@ if (typeof sandbox.saveAssistantModal !== 'function') {
     catch (err) { failures++; console.error('FAIL  ' + name + ': ' + (err && err.message)); }
   }
 
-  console.log('settings assistant modal save (model + actions) behavioral tests:');
+  console.log('Desktop Pet modal Advanced Mode behavioral tests:');
 
-  await check('saveAssistantModal PATCHes {assistant:{model, actions}} from hidden field + draft', async () => {
-    apiCalls.length = 0;
-    fieldValues['settings-modal-assistant-model'] = 'openai/gpt-4o-mini';
-    sandbox.window.__assistantActions = [
-      { name: 'idle', spritesheetPath: 'C:/sheets/idle.png', cols: 4, rows: 2, frameStart: 0, frameEnd: 7, fps: 12 },
-    ];
-    await sandbox.saveAssistantModal();
-    assert.strictEqual(apiCalls.length, 1, 'exactly one PATCH made');
-    assert.strictEqual(apiCalls[0].url, '/settings', 'PATCHed /settings');
-    var b = apiCalls[0].body.assistant;
-    assert.strictEqual(b.model, 'openai/gpt-4o-mini', 'model field');
-    assert.strictEqual(b.actions.length, 1, 'one action sent');
-    var a = b.actions[0];
-    assert.strictEqual(a.name, 'idle', 'action name');
-    assert.strictEqual(a.spritesheetPath, 'C:/sheets/idle.png', 'action path');
-    assert.strictEqual(a.cols, 4, 'cols');
-    assert.strictEqual(a.rows, 2, 'rows');
-    assert.strictEqual(a.frameStart, 0, 'frameStart');
-    assert.strictEqual(a.frameEnd, 7, 'frameEnd');
-    assert.strictEqual(a.fps, 12, 'fps');
+  await check('legacy openAssistantModal/saveAssistantModal removed from settings_modal.js', async () => {
+    assert.ok(!MODAL_SRC.includes('function openAssistantModal'), 'openAssistantModal should be removed');
+    assert.ok(!MODAL_SRC.includes('function saveAssistantModal'), 'saveAssistantModal should be removed');
+    assert.ok(!fs.existsSync(path.join(__dirname, 'static/settings/settings_assistant.js')), 'settings_assistant.js should be deleted');
   });
 
-  await check('saveAssistantModal coerces invalid fps to default 8 and clamps grid values', async () => {
-    apiCalls.length = 0;
-    sandbox.window.__assistantActions = [
-      { name: 'walk', spritesheetPath: '', cols: -3, rows: 0, frameStart: -5, frameEnd: NaN, fps: 0 },
-    ];
-    await sandbox.saveAssistantModal();
-    var a = apiCalls[0].body.assistant.actions[0];
-    assert.strictEqual(a.cols, 1, 'cols clamped to 1');
-    assert.strictEqual(a.rows, 1, 'rows clamped to 1');
-    assert.strictEqual(a.frameStart, 0, 'frameStart clamped to 0');
-    assert.ok(!(a.frameEnd < 0), 'frameEnd never negative');
-    assert.strictEqual(a.fps, 8, 'invalid fps coerced to 8');
-  });
+  await check('openPetModal hydrates Advanced Mode from async GET /settings when window.__settings is initially empty', async () => {
+    let resolveSettings;
+    const settingsDeferred = new Promise(r => { resolveSettings = r; });
+    const h = createHarness({
+      initialSettings: {},
+      initialSnap: sampleSnap,
+      settingsPromise: () => settingsDeferred
+    });
 
-  await check('saveAssistantModal sends empty actions list when none drafted', async () => {
-    apiCalls.length = 0;
-    sandbox.window.__assistantActions = [];
-    await sandbox.saveAssistantModal();
-    assert.deepStrictEqual(apiCalls[0].body.assistant.actions, [], 'empty actions array sent');
-  });
+    await h.sandbox.openPetModal();
+    // Before GET /settings resolves, defaults are shown.
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-enabled').checked, false);
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-workspace').value, '');
 
-  await check('openAssistantModal renders Advanced Mode section with dir picker and warning color', async () => {
-    lastModalHtml = '';
-    sandbox.window.__settings = {
+    // Resolve async GET /settings with real server config.
+    resolveSettings({
       assistant: {
-        model: 'openai/gpt-4o-mini',
-        actions: [],
         advancedMode: {
           enabled: true,
-          workspaceRoot: 'C:/Work',
+          workspaceRoot: 'D:/ServerRepo',
           shell: 'bash',
-          defaultTimeoutSec: 90,
-          stallTimeoutSec: 60,
-          autoApproveReadOnlyShell: true,
+          defaultTimeoutSec: 210,
+          stallTimeoutSec: 75,
+          autoApproveReadOnlyShell: false,
           requireConfirmOnDestructive: true,
-          allowOutsideWorkspace: false,
-        },
-      },
-    };
-    sandbox.openAssistantModal();
-    assert.ok(lastModalHtml.includes('assistant-section-advanced'), 'advancedMode section rendered');
-    assert.ok(lastModalHtml.includes('settings-assistant-adv-workspace-browse'), 'native dir picker button rendered');
-    assert.ok(lastModalHtml.includes('var(--warning'), 'allowOutsideWorkspace uses warning color');
+          allowOutsideWorkspace: true
+        }
+      }
+    });
+    await new Promise(r => setTimeout(r, 10));
+
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-enabled').checked, true, 'async enabled applied');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-workspace').value, 'D:/ServerRepo', 'async workspaceRoot applied');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-shell').value, 'bash', 'async shell applied');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-timeout').value, '210', 'async timeout applied');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-stall').value, '75', 'async stall applied');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-autoro').checked, false);
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-outside').checked, true);
   });
 
-  await check('saveAssistantModal PATCHes advancedMode fields and browseAssistantWorkspaceRoot fills path', async () => {
-    apiCalls.length = 0;
-    postCalls.length = 0;
-    fieldChecked['settings-assistant-adv-enabled'] = true;
-    fieldValues['settings-assistant-adv-workspace'] = '  C:/MyProject  ';
-    fieldValues['settings-assistant-adv-shell'] = 'bash';
-    fieldValues['settings-assistant-adv-timeout'] = '150';
-    fieldValues['settings-assistant-adv-stall'] = '45';
-    fieldChecked['settings-assistant-adv-autoro'] = false;
-    fieldChecked['settings-assistant-adv-reqdest'] = true;
-    fieldChecked['settings-assistant-adv-outside'] = true;
+  await check('live SSE re-renders do not destroy #assistant-section-advanced or clobber in-progress edits', async () => {
+    const h = createHarness({ initialSnap: sampleSnap });
+    h.sandbox.renderPetModalBody(sampleSnap);
+    const secBefore = h.documentStub.getElementById('assistant-section-advanced');
+    assert.ok(secBefore, 'advancedMode section rendered');
+    assert.ok(hasClassRecursive(secBefore, 'is-warning'), 'allowOutsideWorkspace uses warning class');
 
-    await sandbox.browseAssistantWorkspaceRoot();
-    assert.strictEqual(postCalls.length, 1, 'called /browse');
-    assert.strictEqual(postCalls[0].url, '/browse');
-    assert.strictEqual(fieldValues['settings-assistant-adv-workspace'], 'C:/Picked/Workspace');
+    const wsInp = h.documentStub.getElementById('settings-assistant-adv-workspace');
+    const toInp = h.documentStub.getElementById('settings-assistant-adv-timeout');
+    wsInp.value = 'C:/My Folder '; // trailing space while typing
+    wsInp.dispatchEvent('input');
+    toInp.value = ''; // user cleared field before typing new number
+    toInp.dispatchEvent('input');
 
-    sandbox.window.__assistantActions = [];
-    await sandbox.saveAssistantModal();
-    assert.strictEqual(apiCalls.length, 1);
-    var adv = apiCalls[0].body.assistant.advancedMode;
+    // Simulate incoming SSE pet state update triggering renderPetModalBody.
+    h.sandbox.renderPetModalBody(Object.assign({}, sampleSnap, { baseAnimation: 'running' }));
+    const secAfter = h.documentStub.getElementById('assistant-section-advanced');
+    assert.strictEqual(secAfter, secBefore, 'Advanced Mode DOM subtree must remain intact across SSE re-renders');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-workspace').value, 'C:/My Folder ', 'trailing space preserved');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-timeout').value, '', 'cleared numeric input not reset mid-typing');
+  });
+
+  await check('custom-select shell change, browseAssistantWorkspaceRoot, and savePetAdvancedMode PATCH shape + error handling', async () => {
+    const h = createHarness({ initialSnap: sampleSnap, withCustomSelect: true });
+    h.sandbox.renderPetModalBody(sampleSnap);
+
+    // Simulate app.js selectCustomOption updating hidden select and dispatching change.
+    const shEl = h.documentStub.getElementById('settings-assistant-adv-shell');
+    assert.strictEqual(shEl.value, 'bash');
+    shEl.value = 'powershell';
+    shEl.dispatchEvent(new h.sandbox.Event('change'));
+
+    h.documentStub.getElementById('settings-assistant-adv-timeout').value = '150';
+    h.documentStub.getElementById('settings-assistant-adv-stall').value = '45';
+    h.documentStub.getElementById('settings-assistant-adv-autoro').checked = false;
+    h.documentStub.getElementById('settings-assistant-adv-outside').checked = true;
+
+    await h.sandbox.browseAssistantWorkspaceRoot();
+    assert.strictEqual(h.postCalls.length, 1, 'called /browse');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-workspace').value, 'C:/Picked/Workspace');
+
+    // Failed PATCH must not mutate window.__settings.assistant.advancedMode and must keep DOM edits.
+    h.setPatchShouldFail(true);
+    await h.sandbox.savePetAdvancedMode();
+    assert.strictEqual(h.sandbox.window.__settings.assistant.advancedMode.workspaceRoot, 'C:/Work', 'failed PATCH must not corrupt cached settings');
+    assert.strictEqual(h.documentStub.getElementById('settings-assistant-adv-workspace').value, 'C:/Picked/Workspace', 'DOM draft preserved after error');
+    assert.ok(h.toasts.some(x => x.kind === 'error'), 'error toast emitted on failed PATCH');
+
+    // Succeeding PATCH sends only advancedMode (no legacy actions/presets) and updates cache.
+    h.setPatchShouldFail(false);
+    h.apiCalls.length = 0;
+    await h.sandbox.savePetAdvancedMode();
+    assert.strictEqual(h.apiCalls.length, 1);
+    assert.strictEqual(h.apiCalls[0].url, '/settings');
+    assert.strictEqual('actions' in h.apiCalls[0].body.assistant, false, 'legacy actions not sent');
+    assert.strictEqual('presets' in h.apiCalls[0].body.assistant, false, 'legacy presets not sent');
+    const adv = h.apiCalls[0].body.assistant.advancedMode;
     assert.strictEqual(adv.enabled, true);
     assert.strictEqual(adv.workspaceRoot, 'C:/Picked/Workspace');
-    assert.strictEqual(adv.shell, 'bash');
+    assert.strictEqual(adv.shell, 'powershell');
     assert.strictEqual(adv.defaultTimeoutSec, 150);
     assert.strictEqual(adv.stallTimeoutSec, 45);
     assert.strictEqual(adv.autoApproveReadOnlyShell, false);
     assert.strictEqual(adv.requireConfirmOnDestructive, true);
     assert.strictEqual(adv.allowOutsideWorkspace, true);
+    assert.strictEqual(h.sandbox.window.__settings.assistant.advancedMode.workspaceRoot, 'C:/Picked/Workspace');
   });
 
   if (failures) { console.error('\n' + failures + ' check(s) FAILED'); process.exit(1); }
-  console.log('\nall settings modal checks passed');
+  console.log('\nall Desktop Pet Advanced Mode modal checks passed');
 })();

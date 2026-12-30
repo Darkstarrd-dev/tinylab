@@ -1,6 +1,7 @@
 // ===================== Assistant Demo Page (header nav F6) =====================
-// 2D game-style test bed for assistant sprite interaction. Renders the
-// configured assistant actions (Settings > Assistant) on a canvas stage.
+// 2D game-style test bed for Desktop Pet sprite interaction. Renders the
+// active Desktop Pet (Settings > Desktop Pet: built-in SVG, single-image, or
+// single/multi-sheet .codex-pet bundle animations) on a canvas stage.
 // Demo types (toolbar level-1 / level-2 selects):
 //   Scroller  / Platformer — gravity, AABB colliders, arrow keys + Shift slow
 //                            / Ctrl run / Space jump, right-click move-to.
@@ -15,10 +16,9 @@
 // session).
 //
 // Backend reuse (no new endpoints):
-//   - GET /api/settings                     -> assistant.actions[] config
-//   - GET /api/assistant/sheet-image/{name} -> spritesheet per action
-//   - POST /api/browse                      -> native file picker (background)
-//   - POST /api/assistant/sheet-preview     -> serve picked background image
+//   - GET /api/pet/state                  -> active pet & bundle metadata
+//   - GET /api/pet/assets/{id}/{fileName} -> spritesheet / image per pet
+//   - Client-side file input + ObjectURL  -> local background image preview
 //
 // Test seam: window.__ademo exposes the state machine, entity and step()
 // so web/assistant-demo.test.js can drive physics in a VM without a DOM.
@@ -43,13 +43,14 @@ var ADEMO_TYPES = {
 };
 
 // ---- persisted for the session (module lifetime) -------------------------
-var ademoPersist = { bgPath: '', bgMode: 'fit-width', bodies: [], scale: 1, type1: 'scroller', type2: 'Platformer' };
+var ademoPersist = { bgPath: '', bgUrl: '', bgMode: 'fit-width', bodies: [], scale: 1, type1: 'scroller', type2: 'Platformer' };
 
 // Active demo shell tab: 'ademo' | 'games'.
 var ademoActiveTab = 'ademo';
 
 // ---- per-render runtime (torn down by cleanupAssistantDemo) --------------
 var ademoRt = null; // {wrap, canvas, ctx, ro, raf, lastTs, bgImg, bodyMode, dragRect, bound:{...}}
+var ademoLoadGen = 0;
 
 // ---- input state ----------------------------------------------------------
 var ademoKeys = { left: false, right: false, up: false, down: false, shift: false, ctrl: false };
@@ -141,31 +142,31 @@ var ademoSM = (function () {
   // Directional variants resolve to their own sprite first, then fall back to
   // the base animation (which the renderer mirrors for left movement).
   var EVENT_ALIASES = {
-    idle: ['idle', 'stand', 'default'],
+    idle: ['idle', 'stand', 'default', 'waving'],
     // move canonical
-    move_left:       ['move_left', 'walk_left', 'walk_l', 'left_walk', 'walk', 'move'],
-    move_right:      ['move_right', 'walk_right', 'walk_r', 'right_walk', 'move_left', 'walk', 'move'],
-    move_up:         ['move_up', 'walk_up', 'up_walk', 'walk_north', 'walk', 'move'],
-    move_down:       ['move_down', 'walk_down', 'down_walk', 'walk_south', 'walk', 'move'],
-    move_up_left:    ['move_up_left', 'walk_up_left', 'walk_ul', 'walk_nw', 'move_up', 'move_left', 'walk', 'move'],
-    move_down_left:  ['move_down_left', 'walk_down_left', 'walk_dl', 'walk_sw', 'move_down', 'move_left', 'walk', 'move'],
-    move_up_right:   ['move_up_right', 'walk_up_right', 'walk_ur', 'walk_ne', 'move_up_left', 'walk_up_left', 'move_up', 'move_left', 'walk', 'move'],
-    move_down_right: ['move_down_right', 'walk_down_right', 'walk_dr', 'walk_se', 'move_down_left', 'walk_down_left', 'move_down', 'move_left', 'walk', 'move'],
-    walk: ['walk', 'move', 'run'],
-    run: ['run', 'dash', 'walk', 'move'],
-    jump: ['jump', 'leap'],
-    fall: ['fall', 'jump', 'leap'],
-    attack: ['attack', 'shoot', 'hit'],
-    walk_left: ['walk_left', 'move_left', 'walk_l', 'left_walk', 'walk', 'move'],
-    run_left: ['run_left', 'move_left', 'run_l', 'run', 'dash', 'walk', 'move'],
-    walk_up: ['walk_up', 'move_up', 'up_walk', 'walk_north', 'walk', 'move'],
-    walk_down: ['walk_down', 'move_down', 'down_walk', 'walk_south', 'walk', 'move'],
-    walk_up_left: ['walk_up_left', 'move_up_left', 'walk_ul', 'walk_nw', 'move_up', 'move_left', 'walk', 'move'],
-    walk_down_left: ['walk_down_left', 'move_down_left', 'walk_dl', 'walk_sw', 'move_down', 'move_left', 'walk', 'move'],
-    walk_right:      ['walk_right', 'move_right', 'walk_r', 'right_walk', 'move_left', 'walk', 'move'],
-    run_right:       ['run_right', 'move_right', 'run_r', 'right_run', 'run_left', 'move_left', 'run', 'dash', 'walk', 'move'],
-    walk_up_right:   ['walk_up_right', 'move_up_right', 'walk_ur', 'walk_ne', 'move_up_right', 'move_up_left', 'walk_up_left', 'move_up', 'move_left', 'walk', 'move'],
-    walk_down_right: ['walk_down_right', 'move_down_right', 'walk_dr', 'walk_se', 'move_down_right', 'move_down_left', 'walk_down_left', 'move_down', 'move_left', 'walk', 'move']
+    move_left:       ['move_left', 'running-left', 'walk_left', 'walk_l', 'left_walk', 'walk', 'move', 'running'],
+    move_right:      ['move_right', 'running-right', 'walk_right', 'walk_r', 'right_walk', 'move_left', 'running-left', 'walk', 'move', 'running'],
+    move_up:         ['move_up', 'walk_up', 'up_walk', 'walk_north', 'walk', 'move', 'running'],
+    move_down:       ['move_down', 'walk_down', 'down_walk', 'walk_south', 'walk', 'move', 'running'],
+    move_up_left:    ['move_up_left', 'walk_up_left', 'walk_ul', 'walk_nw', 'move_up', 'move_left', 'running-left', 'walk', 'move', 'running'],
+    move_down_left:  ['move_down_left', 'walk_down_left', 'walk_dl', 'walk_sw', 'move_down', 'move_left', 'running-left', 'walk', 'move', 'running'],
+    move_up_right:   ['move_up_right', 'walk_up_right', 'walk_ur', 'walk_ne', 'move_up_left', 'walk_up_left', 'move_up', 'move_right', 'running-right', 'move_left', 'walk', 'move', 'running'],
+    move_down_right: ['move_down_right', 'walk_down_right', 'walk_dr', 'walk_se', 'move_down_left', 'walk_down_left', 'move_down', 'move_right', 'running-right', 'move_left', 'walk', 'move', 'running'],
+    walk: ['walk', 'move', 'running-right', 'running', 'run'],
+    run: ['run', 'running-right', 'running', 'dash', 'walk', 'move'],
+    jump: ['jump', 'jumping', 'leap'],
+    fall: ['fall', 'jumping', 'jump', 'leap'],
+    attack: ['attack', 'shoot', 'hit', 'waving', 'review'],
+    walk_left: ['walk_left', 'running-left', 'move_left', 'walk_l', 'left_walk', 'walk', 'move', 'running'],
+    run_left: ['run_left', 'running-left', 'move_left', 'run_l', 'run', 'running', 'dash', 'walk', 'move'],
+    walk_up: ['walk_up', 'move_up', 'up_walk', 'walk_north', 'walk', 'move', 'running'],
+    walk_down: ['walk_down', 'move_down', 'down_walk', 'walk_south', 'walk', 'move', 'running'],
+    walk_up_left: ['walk_up_left', 'move_up_left', 'walk_ul', 'walk_nw', 'move_up', 'move_left', 'running-left', 'walk', 'move', 'running'],
+    walk_down_left: ['walk_down_left', 'move_down_left', 'walk_dl', 'walk_sw', 'move_down', 'move_left', 'running-left', 'walk', 'move', 'running'],
+    walk_right:      ['walk_right', 'running-right', 'move_right', 'walk_r', 'right_walk', 'move_left', 'walk', 'move', 'running'],
+    run_right:       ['run_right', 'running-right', 'move_right', 'run_r', 'right_run', 'run_left', 'running-left', 'move_left', 'run', 'running', 'dash', 'walk', 'move'],
+    walk_up_right:   ['walk_up_right', 'move_up_right', 'walk_ur', 'walk_ne', 'move_up_right', 'move_up_left', 'walk_up_left', 'move_up', 'move_left', 'walk', 'move', 'running'],
+    walk_down_right: ['walk_down_right', 'move_down_right', 'walk_dr', 'walk_se', 'move_down_right', 'move_down_left', 'walk_down_left', 'move_down', 'move_left', 'walk', 'move', 'running']
   };
 
   function resolveAliases(names) {
@@ -176,13 +177,19 @@ var ademoSM = (function () {
 
   function register(name, def) {
     if (!name || states[name]) return false;
-    var cols = Math.max(1, def.cols || 1), rows = Math.max(1, def.rows || 1);
-    var start = Math.max(0, def.start || 0);
-    var end = Math.max(start, def.end === undefined ? start : def.end);
-    if (end > cols * rows - 1) end = cols * rows - 1;
+    var rawCols = Math.floor(Number(def.cols));
+    var rawRows = Math.floor(Number(def.rows));
+    var cols = Math.max(1, isFinite(rawCols) && rawCols > 0 ? rawCols : 1);
+    var rows = Math.max(1, isFinite(rawRows) && rawRows > 0 ? rawRows : 1);
+    var maxIdx = cols * rows - 1;
+    var rawStart = Math.floor(Number(def.start));
+    var start = Math.min(maxIdx, Math.max(0, isFinite(rawStart) ? rawStart : 0));
+    var rawEnd = def.end === undefined ? start : Math.floor(Number(def.end));
+    var end = Math.min(maxIdx, Math.max(start, isFinite(rawEnd) ? rawEnd : start));
+    var rawFps = Number(def.fps);
     states[name] = {
       img: def.img || null, cols: cols, rows: rows, start: start, end: end,
-      fps: Math.max(1, def.fps || 8),
+      fps: Math.max(1, isFinite(rawFps) && rawFps > 0 ? rawFps : 8),
       frameW: (def.frameW || (def.img ? def.img.naturalWidth : 0)) / cols,
       frameH: (def.frameH || (def.img ? def.img.naturalHeight : 0)) / rows,
       mirror: !!def.mirror
@@ -235,9 +242,13 @@ var ademoSM = (function () {
     frameSize: frameSize,
     current: function () { return current; },
     // True when the active state is a pre-drawn left-facing variant
-    // (walk_left / walk_up_left / run_left / ...): the renderer must NOT
-    // mirror these frames.
-    currentIsLeftVariant: function () { return !!current && current.toLowerCase().indexOf('_left') > 0; },
+    // (walk_left / walk_up_left / run_left / running-left / ...): the renderer
+    // must NOT mirror these frames.
+    currentIsLeftVariant: function () {
+      if (!current) return false;
+      var lc = current.toLowerCase();
+      return lc.indexOf('_left') > 0 || lc.indexOf('-left') > 0;
+    },
     isMirrorPending: function () { return !!_mirrorPending; },
     aliases: EVENT_ALIASES,
     hasActions: function () { return order.length > 0; },
@@ -533,47 +544,47 @@ function ademoMotionEvent() {
 }
 
 // ---- background -------------------------------------------------------------
-async function ademoPickBackground() {
-  if (typeof beginNativePickerLock === 'function' && !beginNativePickerLock('file')) return;
-  try {
-    var res = await apiPost('/browse', {
-      mode: 'file',
-      initialPath: ademoPersist.bgPath || '',
-      filter: 'Images (*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp)|*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp|All Files (*.*)|*.*'
-    });
-    if (!res || !res.path) return;
-    ademoPersist.bgPath = res.path;
-    await ademoReloadBackground();
-    ademoSyncToolbar();
-  } catch (e) {
-    console.warn('demo background browse failed:', e);
-    toast(t('failed', [e.message]), 'error');
-  } finally {
-    if (typeof endNativePickerLock === 'function') endNativePickerLock();
+function ademoClearBackground() {
+  if (ademoPersist.bgUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    try { URL.revokeObjectURL(ademoPersist.bgUrl); } catch (_) {}
   }
+  ademoPersist.bgPath = '';
+  ademoPersist.bgUrl = '';
+  if (ademoRt) ademoRt.bgImg = null;
+  ademoSyncToolbar();
 }
 
-// Register bgPath with sheet-preview and load it (fresh 1h-TTL id each time,
-// so revisiting the page after expiry still works while the file exists).
-async function ademoReloadBackground() {
-  if (!ademoRt || !ademoPersist.bgPath) return;
-  try {
-    var reg = await apiPost('/assistant/sheet-preview', { path: ademoPersist.bgPath });
-    if (!reg || !reg.previewId) throw new Error((reg && reg.error) || 'preview register failed');
-    var img = new Image();
-    img.onload = function () { if (ademoRt) ademoRt.bgImg = img; };
-    img.onerror = function () {
-      ademoPersist.bgPath = '';
-      if (ademoRt) ademoRt.bgImg = null;
-      ademoSyncToolbar();
-    };
-    img.src = '/api/assistant/sheet-preview/' + encodeURIComponent(reg.previewId);
-  } catch (e) {
-    ademoPersist.bgPath = '';
-    if (ademoRt) ademoRt.bgImg = null;
+function ademoPickBackground() {
+  var inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml';
+  inp.addEventListener('change', function () {
+    var file = inp.files && inp.files[0];
+    if (!file) return;
+    if (ademoPersist.bgUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try { URL.revokeObjectURL(ademoPersist.bgUrl); } catch (_) {}
+    }
+    ademoPersist.bgPath = file.name || 'background';
+    ademoPersist.bgUrl = URL.createObjectURL(file);
+    ademoReloadBackground();
     ademoSyncToolbar();
-    toast(t('failed', [e.message]), 'error');
-  }
+  }, { once: true });
+  inp.click();
+}
+
+function ademoReloadBackground() {
+  if (!ademoRt || !ademoPersist.bgUrl) return;
+  var targetUrl = ademoPersist.bgUrl;
+  var img = new Image();
+  img.onload = function () {
+    if (!ademoRt || ademoPersist.bgUrl !== targetUrl) return;
+    ademoRt.bgImg = img;
+  };
+  img.onerror = function () {
+    if (ademoPersist.bgUrl !== targetUrl) return;
+    ademoClearBackground();
+  };
+  img.src = targetUrl;
 }
 
 // ---- collision bodies ---------------------------------------------------------
@@ -956,31 +967,172 @@ function ademoNormRect(a, b) {
   };
 }
 
-// ---- action loading ------------------------------------------------------------------
+// ---- action loading (from Desktop Pet state & assets) -------------------------------
+function ademoExtractPetSprites(snap) {
+  if (!snap || typeof snap !== 'object') return [];
+  var cfg = snap.config || {};
+  var activeId = cfg.petId || '';
+  var customs = Array.isArray(cfg.customPets) ? cfg.customPets : [];
+  var builtins = Array.isArray(snap.builtinPets) ? snap.builtinPets : [];
+
+  var pet = null;
+  for (var i = 0; i < customs.length; i++) {
+    if (customs[i] && customs[i].id === activeId) { pet = customs[i]; break; }
+  }
+
+  if (pet) {
+    var assetUrl = function (fileName) {
+      return '/api/pet/assets/' + encodeURIComponent(pet.id) + '/' + encodeURIComponent(fileName);
+    };
+    if (pet.kind === 'bundle' && pet.sprite) {
+      var sp = pet.sprite;
+      var sheets = (sp.sheets && typeof sp.sheets === 'object') ? sp.sheets : {};
+      var anims = (sp.animations && typeof sp.animations === 'object') ? sp.animations : {};
+      var names = Object.keys(anims);
+      var out = [];
+      for (var k = 0; k < names.length; k++) {
+        var animName = names[k];
+        var anim = anims[animName];
+        if (!anim) continue;
+        var shKey = anim.sheet || sp.defaultSheet || '';
+        var sh = (shKey && sheets[shKey]) ? sheets[shKey] : null;
+        var fileName = (sh && sh.fileName) ? sh.fileName : pet.fileName;
+        if (!fileName) continue;
+        var rawCols = Math.floor(Number((sh && sh.columns) || sp.columns));
+        var rawRows = Math.floor(Number((sh && sh.rows) || sp.rows));
+        var cols = Math.max(1, isFinite(rawCols) && rawCols > 0 ? rawCols : 1);
+        var rows = Math.max(1, isFinite(rawRows) && rawRows > 0 ? rawRows : 1);
+        var rawRow = Math.floor(Number(anim.row));
+        var rawCol = Math.floor(Number(anim.col));
+        var rawFrames = Math.floor(Number(anim.frames));
+        var row = Math.min(rows - 1, Math.max(0, isFinite(rawRow) ? rawRow : 0));
+        var col = Math.min(cols - 1, Math.max(0, isFinite(rawCol) ? rawCol : 0));
+        var frames = Math.min(cols - col, Math.max(1, isFinite(rawFrames) && rawFrames > 0 ? rawFrames : 1));
+        var start = row * cols + col;
+        var end = start + frames - 1;
+        var rawFps = Number(anim.fps || (sh && sh.fps) || sp.fps || pet.spriteFps);
+        var fps = Math.max(1, Math.round(isFinite(rawFps) && rawFps > 0 ? rawFps : 8));
+        out.push({
+          name: animName,
+          src: assetUrl(fileName),
+          cols: cols,
+          rows: rows,
+          start: start,
+          end: end,
+          fps: fps,
+          mirror: false
+        });
+      }
+      if (out.length > 0) return out;
+      if (pet.fileName) {
+        var rawDefCols = Math.floor(Number(sp.columns));
+        var rawDefRows = Math.floor(Number(sp.rows));
+        var defCols = Math.max(1, isFinite(rawDefCols) && rawDefCols > 0 ? rawDefCols : 1);
+        var defRows = Math.max(1, isFinite(rawDefRows) && rawDefRows > 0 ? rawDefRows : 1);
+        var rawDefFps = Number(sp.fps || pet.spriteFps);
+        return [{
+          name: 'idle',
+          src: assetUrl(pet.fileName),
+          cols: defCols,
+          rows: defRows,
+          start: 0,
+          end: Math.max(0, defCols * defRows - 1),
+          fps: Math.max(1, Math.round(isFinite(rawDefFps) && rawDefFps > 0 ? rawDefFps : 8)),
+          mirror: false
+        }];
+      }
+      return [];
+    }
+    if (pet.fileName) {
+      return [{
+        name: 'idle',
+        src: assetUrl(pet.fileName),
+        cols: 1,
+        rows: 1,
+        start: 0,
+        end: 0,
+        fps: 8,
+        mirror: false
+      }];
+    }
+    return [];
+  }
+
+  var builtin = null;
+  for (var b = 0; b < builtins.length; b++) {
+    if (builtins[b] && builtins[b].id === activeId) { builtin = builtins[b]; break; }
+  }
+  if (!builtin && builtins.length > 0) builtin = builtins[0];
+  var builtinUrl = builtin && (builtin.url || builtin.assetUrl);
+  if (builtinUrl) {
+    return [{
+      name: 'idle',
+      src: builtinUrl,
+      cols: 1,
+      rows: 1,
+      start: 0,
+      end: 0,
+      fps: 8,
+      mirror: false
+    }];
+  }
+  return [];
+}
+
 function ademoLoadActions() {
+  var myGen = ++ademoLoadGen;
   ademoSM.reset();
   ademoSyncToolbar();
-  fetch('/api/settings').then(function (r) { return r.json(); }).then(function (s) {
-    var actions = ((s && s.assistant) || {}).actions || [];
-    var pending = 0;
-    actions.forEach(function (a) {
-      if (!a || !a.spritesheetPath || !a.name) return;
-      pending++;
+  fetch('/api/pet/state').then(function (r) { return r.json(); }).then(function (snap) {
+    if (myGen !== ademoLoadGen || !ademoRt) return;
+    var defs = ademoExtractPetSprites(snap);
+    if (!defs.length) {
+      ademoSyncToolbar();
+      return;
+    }
+    // Group definitions by spritesheet URL so multi-action bundles only load each sheet once.
+    var bySrc = {};
+    var srcOrder = [];
+    defs.forEach(function (d) {
+      if (!d || !d.src || !d.name) return;
+      if (!bySrc[d.src]) { bySrc[d.src] = []; srcOrder.push(d.src); }
+      bySrc[d.src].push(d);
+    });
+    var pending = srcOrder.length;
+    if (pending === 0) {
+      ademoSyncToolbar();
+      return;
+    }
+    srcOrder.forEach(function (src) {
       var img = new Image();
       img.onload = function () {
-        ademoSM.register(a.name, {
-          img: img, cols: a.cols, rows: a.rows,
-          start: a.frameStart, end: a.frameEnd, fps: a.fps, mirror: !!a.mirror
+        if (myGen !== ademoLoadGen || !ademoRt) return;
+        bySrc[src].forEach(function (d) {
+          ademoSM.register(d.name, {
+            img: img,
+            cols: d.cols,
+            rows: d.rows,
+            start: d.start,
+            end: d.end,
+            fps: d.fps,
+            mirror: !!d.mirror
+          });
         });
         if (--pending <= 0) ademoSM.setEvent('idle');
         ademoSyncEntitySize();
         ademoSyncToolbar();
       };
-      img.onerror = function () { if (--pending <= 0) ademoSM.setEvent('idle'); };
-      img.src = '/api/assistant/sheet-image/' + encodeURIComponent(a.name);
+      img.onerror = function () {
+        if (myGen !== ademoLoadGen || !ademoRt) return;
+        if (--pending <= 0) ademoSM.setEvent('idle');
+        ademoSyncToolbar();
+      };
+      img.src = src;
     });
-    if (pending === 0) ademoSyncToolbar();
-  }).catch(function () { ademoSyncToolbar(); });
+  }).catch(function () {
+    if (myGen !== ademoLoadGen || !ademoRt) return;
+    ademoSyncToolbar();
+  });
 }
 
 // ---- page lifecycle --------------------------------------------------------------------
@@ -1093,9 +1245,7 @@ function renderAssistantDemo(container) {
     if (!setBg) return;
     setBg.addEventListener('click', function () {
       if (!ademoPersist.bgPath) { ademoPickBackground(); return; }
-      ademoPersist.bgPath = '';
-      if (ademoRt) ademoRt.bgImg = null;
-      ademoSyncToolbar();
+      ademoClearBackground();
     });
   })();
   // --- custom dropdowns (project style: renderCustomSelectHtml) -------------
@@ -1268,12 +1418,13 @@ function renderAssistantDemo(container) {
   ademoSpawnEntity();
 
   ademoLoadActions();
-  if (ademoPersist.bgPath) ademoReloadBackground();
+  if (ademoPersist.bgUrl) ademoReloadBackground();
   ademoSyncToolbar();
   ademoRt.raf = requestAnimationFrame(ademoLoop);
 }
 
 function cleanupAssistantDemo() {
+  ademoLoadGen++;
   if (!ademoRt) return;
   cancelAnimationFrame(ademoRt.raf);
   if (ademoRt.ro) ademoRt.ro.disconnect();
@@ -1305,6 +1456,7 @@ window.__ademo = {
   setType: ademoSetType,
   spawn: ademoSpawnEntity,
   bgScale: ademoBgScale,
+  extractPetSprites: ademoExtractPetSprites,
   applyScale: ademoApplyScale,
   frameRef: ademoFrameRef,
   motionEvent: ademoMotionEvent,

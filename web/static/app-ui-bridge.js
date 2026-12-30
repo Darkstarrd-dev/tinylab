@@ -59,7 +59,6 @@
     'settings.timeout',
     'settings.theme',
     'settings.path',
-    'settings.assistant',
     'settings.pet',
     'settings.proxy',
     'settings.trace',
@@ -433,10 +432,6 @@
         } else {
           return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'path settings modal unavailable' };
         }
-        break;
-      case 'settings.assistant':
-        if (typeof win.openAssistantModal !== 'function') return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'openAssistantModal unavailable' };
-        win.openAssistantModal();
         break;
       case 'settings.pet':
         if (typeof win.openPetModal !== 'function') return { ok: false, errorCode: 'UI_TARGET_UNAVAILABLE', error: 'openPetModal unavailable' };

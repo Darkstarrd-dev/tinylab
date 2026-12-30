@@ -1,3 +1,10 @@
+## 2026-12-30 — `AssistantConfig` 退役旧精灵字段（Pattern B 迁移）与 `ResolveAssistantDir` 移除
+
+- `internal/config/types.go` 移除 `AssistantAction`、`AssistantPreset` 及 `AssistantConfig.{Actions,Presets}`；`defaults.go` 移除对应 actions 归一化。
+- `internal/config/persistence.go` 将 `assistant.actions`、`assistant.presets` 加入 `deprecatedFieldPaths`（Pattern B 自动剥离迁移并回写），移除 `convertLegacyAssistantFields`，保留未知字段严格报错契约（`assistant_migration_test.go` 验证）。
+- `internal/config/paths.go` 删除零调用死函数 `ResolveAssistantDir`。
+- `internal/api/settings/register.go::AssistantPatch` 移除 `Actions`/`Presets`；前端 `AdvancedMode` 配置迁入 `web/static/settings/settings_pet.js`，移除独立 Settings Assistant 弹窗与 `settings_assistant.js`。
+
 ## 2026-12-25 — `TraceConfig.RedactSensitive` 本地调试脱敏开关
 
 - `TraceConfig` 新增 `RedactSensitive *bool`（`redactSensitive,omitempty`，未设置/nil 时 `ShouldRedactSensitive()` 返回 `true` 保持向后兼容），`PATCH /api/settings` 按指针 presence-aware 合并，修改其他 `trace.*` 字段不重置该开关；Settings Request Tracing 弹窗新增切换与告警提示；该字段对 Harness 严格不可见不可改。

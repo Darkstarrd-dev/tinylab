@@ -1,3 +1,23 @@
+## 2026-12-30 — 旧版 Assistant 精灵编辑器退役、Advanced Mode 迁入 Desktop Pet 弹窗、Demo 迁移至 Pet 资产
+
+- **后端配置与路由收敛**：
+  - `internal/config/types.go`、`defaults.go`、`persistence.go`、`paths.go`：移除 `AssistantAction`/`AssistantPreset` 结构体、`AssistantConfig.{Actions,Presets}`、`finalizeConfig` 中的 actions 归一化、`convertLegacyAssistantFields` 与零调用死函数 `ResolveAssistantDir`；将 `assistant.actions`/`assistant.presets` 加入 `deprecatedFieldPaths`（Pattern B 自动剥离迁移并回写），更新 `assistant_migration_test.go`。
+  - `internal/api/settings/register.go` & `register_test.go`：`AssistantPatch` 移除 `Actions`/`Presets`，回归测试改验证 `AssistantConfig` 基础字段与 `AdvancedMode` presence-aware 局部更新及持久化往返。
+  - `internal/api/assistant/`：删除 `sheet.go`/`sheet_test.go`，从 `register.go` 移除 `/sheet-preview*` 与 `/sheet-image/{name}` 路由。
+  - `internal/harness/ui_control.go` & `web/static/app-ui-bridge.js`：移除 `settings.assistant` modal 目标，统一以 `settings.pet` 打开整合后的 Desktop Pet & Assistant 设置弹窗。
+- **前端 Settings 入口合并**：
+  - 删除 `web/static/settings/settings_assistant.js`，从 `index.html`/`index-nopg.html` 移除脚本加载，从 `settings.js` 移除独立的 `Assistant` 侧栏行，从 `settings_modal.js` 移除 `openAssistantModal`/`saveAssistantModal`/`browseAssistantWorkspaceRoot`。
+  - 将 `Advanced Mode (Local Automation)` 配置表单、目录浏览与独立保存迁入 `web/static/settings/settings_pet.js`（保留 DOM ID，在实时 pet SSE 快照重绘时保护未保存草稿）；同步更新 `pet-chat.js` 与 `i18n.js` 提示文案指向 `Settings → Desktop Pet`（`设置 → 桌面宠物`）。
+- **Demo 2D 测试台与游戏宿主迁移**：
+  - `web/static/assistant-demo.js` 改从 `GET /api/pet/state` + `/api/pet/assets/{id}/{fileName}` 加载当前活跃 Desktop Pet（内置 SVG、单图、以及单/多图集 `.codex-pet` bundle，提取可测纯函数 `extractPetSprites` 并补充 Codex Pet 动画别名 `running-left`/`running-right`/`jumping`）；背景图选择改为纯前端 `<input type="file">` + `URL.createObjectURL`。
+  - `web/static/demo-games.js` host adapter 移除旧 `sheetImageUrl`/`getAssistantActions`，改为 `petAssetUrl(petId, fileName)` 与 `getPetState()`。
+  - 归档过时文档 `docs/assistant-progress.md` 至 `docs/archive/assistant-progress.md`。
+- **独立审核整改闭环（P0-1 / P1-1..P1-4 / P2-1..P2-4）**：
+  - `web/static/assistant-demo.js`：修复内置宠物字段名漂移（优先读取后端真实 `builtin.url`，兼容兜底 `assetUrl`）；严格按 `.codex-pet` 单行水平切片与有限整数归一防跨行错帧及 `end < start` / `NaN`；移除隐藏 `<input type="file">` 挂入 `document.body` 防取消泄漏，并为 `ademoReloadBackground`/`ademoLoadActions` 补充 URL 与代次号防竞态守卫。
+  - `web/static/settings/settings_pet.js` & `style.css`：将弹窗主体拆为 `#pet-modal-live-body` 与持久化 `#pet-modal-adv-host` 双子树并引入 `_petModalGen` 代次校验与关闭清理，彻底解决异步 `GET /settings` 被旧 DOM 覆盖及 SSE 快照重绘导致丢焦点/破坏输入问题；提交阶段再做 trim 与默认数字兜底，移除死 click 监听。
+  - `AGENTS.md` 与 `web/static/demo-games.js`：清理 `AGENTS.md` 两处已删 `sheet` 引用，统一 `dgMakeHost` 直接调用 `fetch`。
+  - 强化 `internal/config/assistant_migration_test.go`、`web/assistant-demo.test.js`、`web/settings-assistant-modal.test.js` 契约与边界回归测试。
+
 ## 2026-12-28 — Log Reader 入口迁移、Trace 全链路修复与全站下拉菜单样式统一（LR-01..LR-16）
 
 - **Phase 1 Trace 后端全链路修复与稳态强化**：

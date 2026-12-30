@@ -1,8 +1,8 @@
 # Game Demo 进度文档
 
 > Demo 页游戏插件架构的单一事实来源：游戏作为**磁盘插件**按需加载，改游戏代码不重编译、不重启进程。
-> Assistant 测试台（ademoSM/物理/碰撞体）见 [`assistant-progress.md`](assistant-progress.md) §8，本文不重复；两者仅在暂停缝（§5）与 Demo 页共存布局上相交。
-> 最后核对：2026-09-03（Editor & Designer 侧边栏折叠、检索与视口焦点修复：在 `EditorLayout` 增加 `.ed-tree-toolbar`（SVG `collapse-all` 全折叠 / `expand-all` 全展开按钮）与 `.ed-tree-search-wrap` 范围检索/Filter；`filterTree` 支持模糊匹配与祖先自动展开、`<mark>` 高亮与 Esc/✕ 清空；修复滚动条位置保持（`renderTree` 记录并恢复 `prevScrollTop` + `rAF` 双保险，避免展开时跳回第 1 项）、修复从 filter 清空恢复时选中的 folder 自动 `scrollIntoView` 滚入视口并聚焦（`preventScroll` 焦点保持）；Designer 选中 folder 自动展开自身及其祖先；见 §1/§5/§8/§9）。
+> Demo 2D 精灵测试台（`web/static/assistant-demo.js`，现由 Desktop Pet 资产驱动）见 [`assistant-architecture.md`](assistant-architecture.md) §7，本文不重复；两者仅在暂停缝（§5）与 Demo 页共存布局上相交。
+> 最后核对：2026-12-30（Demo 游戏宿主 host adapter 迁至 Desktop Pet 资产接口：`demo-games.js` 移除已退役的 `sheetImageUrl`/`getAssistantActions`，改提供 `petAssetUrl(petId, fileName)` → `/api/pet/assets/{id}/{file}` 与 `getPetState()` → `GET /api/pet/state`，同步更新 `web/demo-games.test.js`）。
 
 ## 1. 功能面总览
 
@@ -49,7 +49,8 @@
   | `phaser` | window.Phaser | 保证入口执行前已加载 |
   | `saveState(obj)` | Promise | `PUT /api/games/<id>/state`，任意 JSON ≤1MB |
   | `loadState()` | Promise\<obj\|null\> | 无存档 → null（404 映射） |
-  | `sheetImageUrl(name)` | string | `/api/assistant/sheet-image/{name}`，复用 assistant spritesheet 服务 |
+  | `petAssetUrl(petId, fileName)` | string | `/api/pet/assets/{id}/{fileName}`，复用 Desktop Pet 资产服务 |
+  | `getPetState()` | Promise\<obj\> | `GET /api/pet/state`，读取当前活跃 Desktop Pet 与动画元数据 |
   | `llmChat({model,messages})` | Promise\<parsed\> | `POST /v1/chat/completions`（stream:false）透传代理解析后 JSON |
 - **测试缝**：游戏应暴露 `window.__trgame = {game, getState()}` 供 CDP 断言（survivor 参考实现）。
 - **不得依赖**宿主 UI 全局（`t`/`escapeHtml`/DOM 结构）；游戏内文本直接英文原文。saveState 失败不得破坏游戏流程（参考实现 try/catch + then 双忽略）。
@@ -118,7 +119,7 @@
 | 插件契约（manifest 字段、TRGames.register、host adapter 面） | §2/§5、`demo-games.js` 头注释、`internal/api/games/register.go` 包注释、seed 游戏参考实现 |
 | `/api/games*` 端点 / `/games/*` 静态 / seed 语义 | §3/§4、`register.go`+`register_test.go`、`router.go`、PROJECT_MAP §10 |
 | Phaser 版本升级 / v4 新陷阱 | §1 vendor 行、§6、`vendor/phaser/README.md`（版本+SHA-256） |
-| Demo 页游戏区 UI / 布局门 / 暂停缝 | §5、`demo-games.js`、`style.css`、`i18n.js`、`assistant-progress.md` §8（测试台侧） |
+| Demo 页游戏区 UI / 布局门 / 暂停缝 | §5、`demo-games.js`、`style.css`、`i18n.js`、`assistant-demo.js`（测试台侧） |
 | seed 游戏增删 / 默认集内容 | §1 seed 行、`web/games/`、§8 验证行、PROJECT_MAP §18 |
 | Game Designer（design=Game Designer） | §1-§5、本表、`internal/api/editor/register.go`（`?root=games`）、`web/static/demo-designer.js`/`app-demo.js`/`app-router.js`/`i18n.js`/`style-editor.css`、两个 index 变体 |
 | Game Designer Console（Preview/Console 切换） | §1 Demo 页集成/§5 Designer 缝/§7 边界/§8 验证、本表 | `web/static/demo-designer.js`（`dgn.consoleLines/consoleVisible/origConsole/consoleEl` + `DGN_CONSOLE_MAX/TRUNCATE` + `dgnConsoleFormat/Push/Render/SetVisible/Clear/Install/UninstallCapture` + `render()` 的 `#ed-main-preview` 工具栏+console DOM+`localStorage.designerConsoleVisible`+`dgnPreviewRun` 全链路 `dgnConsolePush` + `cleanup` 卸载）、`web/static/style-editor.css`（`.dgn-preview-toolbar/.dgn-tab/.dgn-console*` 与全屏规则）、`web/static/i18n.js`（`designerPreview/Console/ConsoleClear/ConsoleEmpty` en/zh） |
@@ -128,5 +129,5 @@
 
 - **框架决策（2026-08-29 用户拍板）**：引入 Phaser **v4 最新版**（非 v3 稳定线），目的含熟悉 v4 实现；接受生态示例偏 v3 的代价（§6 陷阱自行趟平）。
 - **插件化决策**：游戏=磁盘插件（§2），不为游戏内容重编译；模拟经营类若不需引擎可直接 vanilla 实现为插件（host 不强制用 Phaser）。
-- **计划游戏**：①模拟经营 → ②吸血鬼幸存者（现为 `example` 演示包，原 `survivor` 起点，含 §6 教训）→ ③platformer / 横竖版飞机 → ④塔防。assistant 联动（`sheetImageUrl`/`llmChat`）已备，按需接入。
+- **计划游戏**：①模拟经营 → ②吸血鬼幸存者（现为 `example` 演示包，原 `survivor` 起点，含 §6 教训）→ ③platformer / 横竖版飞机 → ④塔防。Desktop Pet / LLM 联动（`petAssetUrl`/`getPetState`/`llmChat`）已备，按需接入。
 - **未做（刻意）**：fsnotify+SSE 自动重载（手动重载已够用）、游戏逻辑共享层入 embed（等第二个游戏沉淀出共性再说）、存档版本迁移机制。

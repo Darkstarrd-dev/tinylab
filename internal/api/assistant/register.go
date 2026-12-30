@@ -22,9 +22,4 @@ func (h *Handler) Register(r chi.Router) {
 	r.Post("/runs/{runId}/approvals/{approvalId}", h.resolveApproval)
 	r.Post("/runs/{runId}/cancel", h.cancelRun)
 	r.Get("/media/{mediaId}", h.getMedia)
-
-	// Spritesheet serving (retained for Demo 2D testbed / Survivor game plugin)
-	r.Post("/sheet-preview", h.sheetPreviewRegister)
-	r.Get("/sheet-preview/{id}", h.sheetPreviewServe)
-	r.Get("/sheet-image/{name}", h.sheetImageServe)
 }

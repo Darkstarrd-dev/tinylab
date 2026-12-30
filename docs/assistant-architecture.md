@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-27，轻量运行时护栏 1–6 项）：** 在 `internal/assistant/` 新增纯 Go 标准库轻量运行时护栏（`guards.go`、`toolclear.go`、`watchdog.go`、`guards_test.go`），覆盖：① 轻量 `repair`（`parseToolArgs` Markdown code fence 剥离 + 状态机安全去尾逗号 + 显式 `INVALID_TOOL_ARGS` 重试报错 + 精确唯一大小写/`-`/`_` 工具名归一化且严格经过策略与审批管线）、② per-Run `repeatcall` 重复调用指纹熔断（剥离易变时间字段，连续 5 次同参同结果即熔断）、③ Wire 层只读 `toolclear`（保留最近 3 条与 `< 1 KiB` 工具结果，总节省 `< 2 KiB` 时跳过，绝不修改 `sess.Messages` 与 `SessionLog`）、④ `reasoningloop` 思考逐字复读检测（32 KiB 窗口、200B 回搜、≥ 4000B 跨度且 ≥ 4 遍即取消 `stepCtx`）、⑤ `watchdog` + `userwait`（首字超时远程 `180s`/本地 `10m`、流式增量空闲超时 `90s`，审批等待期间暂停计时且无 goroutine 泄漏）、⑥ `runaway` 工具参数流退化截断（尾部 16 KiB 周期 `1..256` 短串重复即中断并返回 `ErrRunawayToolArgs`）。同时完整保留既有 SessionLog（`46d6f54`）与 Advanced Mode（`8f4c91e`）全部安全护栏。
+> **最后核对（2026-12-30，退役旧版精灵编辑器与 sheet 路由，Advanced Mode 迁入 Desktop Pet 设置弹窗）：** 保留智能助手基座（`internal/assistant/` + `/api/assistant/{capabilities,sessions*,runs*,media}` + `Config.Assistant.AdvancedMode`），删除遗留 `internal/api/assistant/sheet.go`、`web/static/settings/settings_assistant.js`、Settings 独立 `Assistant` 行与 `settings.assistant` UIBridge 目标；`Advanced Mode (Local Automation)` 配置表单整体迁入 `web/static/settings/settings_pet.js`（独立保存并抗 SSE 重绘覆盖草稿）；F6 Demo 2D 测试台（`assistant-demo.js`）改从 `/api/pet/state` + `/api/pet/assets/{id}/{fileName}` 加载活跃桌面宠物精灵。同时保留全部 6 项轻量运行时护栏（`guards.go`、`toolclear.go`、`watchdog.go`）、SessionLog 与 Advanced Mode 安全护栏。
 
 ## 1. 定位与设计原则
 
@@ -67,7 +67,6 @@
 | `/api/assistant/media/{mediaId}` | `GET` | 读取归属当前 `owner.Middleware` 的持久化图片附件（严格 UUID v4 校验、防跨 owner IDOR 返回 404，响应头含白名单 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`、`Cache-Control: private, max-age=3600`） |
 | `/api/assistant/runs/{runId}/approvals/{approvalId}` | `POST` | 提交审批 `{approved: bool, reason?: string, nonce?: string}`（4 层防自审批守卫：拒 Bearer、校验同源 Origin、校验 UI session/token、校验 `uiConfirmNonce`） |
 | `/api/assistant/runs/{runId}/cancel` | `POST` | 中止运行中的 Run（按 owner 校验归属） |
-| `/api/assistant/sheet-preview*` / `/sheet-image/{name}` | `POST` / `GET` | 保留的精灵图预览/服务接口（供 Demo 测试台与 Survivor 游戏插件使用） |
 
 ## 6. Desktop Pet 高优先级对话 Modal（`pet-chat.js` / `pet-chat.css`）
 
@@ -99,6 +98,6 @@
 | 新增非 Harness 能力域 | 实现 `ToolProvider`/`ResourceProvider` 并在 `internal/api/router.go` 注册到 `astReg` |
 | 新增暴露策略 / 审批策略 / Hook | `exposure.go` / `policy.go` / `hooks.go` + 本文 §2–§4 |
 | 修改配置字段 | `internal/config/types.go` + `persistence.go` + `internal/api/settings/register.go` + `docs/config-registry-state-architecture.md` |
-| 修改 Advanced Mode 本地工具与管控 | `internal/assistant/localtools/*` + `internal/config/{types,defaults,paths}.go` + `internal/harness/batch3_system.go` + `internal/api/settings/register.go` + `internal/api/assistant/{handler,advanced_mode_test}.go` + `web/static/settings/settings_modal.js` + `web/static/pet/pet-chat.{js,css}` |
+| 修改 Advanced Mode 本地工具与管控 | `internal/assistant/localtools/*` + `internal/config/{types,defaults,paths}.go` + `internal/harness/batch3_system.go` + `internal/api/settings/register.go` + `internal/api/assistant/{handler,advanced_mode_test}.go` + `web/static/settings/settings_pet.js` + `web/static/pet/pet-chat.{js,css}` + `web/settings-assistant-modal.test.js` |
 | 修改 Desktop Pet 对话 Modal | `web/static/pet/pet-chat.{js,css}` + `pet-overlay.js` + `pet-window.js` + `pet-engine.js` + `host_pet_window.go` + `web/static/i18n.js` + `web/pet-chat.test.js` + `web/pet-engine-dblclick.test.js` |
 | 修改桌面宠物视觉伴侣 | `internal/pet/*` + `internal/api/pet/*` + `host_pet_window.go`/`host_pet_stub.go` + `web/static/pet/*` + `web/static/pet-window.html` + `web/static/settings/settings_pet.js` + `web/desktop-pet.test.js` + 本文 §7 + `PROJECT_MAP.md` |

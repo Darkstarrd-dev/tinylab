@@ -941,12 +941,10 @@ type AssistantAdvancedPatch struct {
 
 // AssistantPatch is a presence-aware partial update for AssistantConfig.
 type AssistantPatch struct {
-	ExposureStrategy *string                   `json:"exposureStrategy"`
-	ApprovalPolicy   *string                   `json:"approvalPolicy"`
-	MaxSteps         *int                      `json:"maxSteps"`
-	AdvancedMode     *AssistantAdvancedPatch   `json:"advancedMode"`
-	Actions          *[]config.AssistantAction `json:"actions"`
-	Presets          *[]config.AssistantPreset `json:"presets"`
+	ExposureStrategy *string                 `json:"exposureStrategy"`
+	ApprovalPolicy   *string                 `json:"approvalPolicy"`
+	MaxSteps         *int                    `json:"maxSteps"`
+	AdvancedMode     *AssistantAdvancedPatch `json:"advancedMode"`
 }
 
 type assistantPatch = AssistantPatch
@@ -1022,12 +1020,6 @@ func applyAssistantUpdates(cfg *config.Config, patch *AssistantPatch) {
 			v := *am.RequireConfirmOnDestructive
 			cfg.Assistant.AdvancedMode.RequireConfirmOnDestructive = &v
 		}
-	}
-	if patch.Actions != nil {
-		cfg.Assistant.Actions = *patch.Actions
-	}
-	if patch.Presets != nil {
-		cfg.Assistant.Presets = *patch.Presets
 	}
 	config.FinalizeAssistantConfig(&cfg.Assistant)
 }

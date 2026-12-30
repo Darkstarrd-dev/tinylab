@@ -1,6 +1,5 @@
 // Package assistant provides the HTTP and SSE API endpoints for TinyLab's
-// intelligent assistant foundation (/api/assistant/*), plus spritesheet
-// serving (/api/assistant/sheet-*) shared with the Demo testbed.
+// intelligent assistant foundation (/api/assistant/*).
 package assistant
 
 import (
