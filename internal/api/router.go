@@ -10,10 +10,12 @@ import (
 	"net/http/pprof"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -584,45 +586,54 @@ func (rt *Router) Routes(proxyHandler *proxy.Handler) http.Handler {
 		if sessionStore != nil {
 			sessStoreIface = sessionStore
 		}
+		webSearchProv := assistant.NewWebSearchToolProvider(func() config.AnySearchConfig {
+			return rt.reg.Config().AnySearch
+		})
+		petProfiles := petProfileAdapter{
+			reg:    rt.reg,
+			petSvc: rt.petService,
+		}
 		eng := assistant.NewEngine(assistant.EngineOptions{
-			Registry:        astReg,
-			LLM:             llmClient,
-			Sessions:        sessStoreIface,
-			Logs:            logStore,
-			ExportDir:       exportDir,
-			Media:           mediaStore,
-			Logger:          rt.logger,
-			DefaultStrategy: assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),
-			DefaultPolicy:   assistant.ResolvePolicyEngine(astCfg.ApprovalPolicy),
-			MaxSteps:        astCfg.MaxSteps,
-			AdvancedRuntime: localRuntime,
+			Registry:          astReg,
+			LLM:               llmClient,
+			Sessions:          sessStoreIface,
+			Logs:              logStore,
+			ExportDir:         exportDir,
+			Media:             mediaStore,
+			Logger:            rt.logger,
+			DefaultStrategy:   assistant.ResolveExposureStrategy(astCfg.ExposureStrategy),
+			DefaultPolicy:     assistant.ResolvePolicyEngine(astCfg.ApprovalPolicy),
+			MaxSteps:          astCfg.MaxSteps,
+			AdvancedRuntime:   localRuntime,
+			PetProfiles:       petProfiles,
+			WebSearchProvider: webSearchProv,
 			Hooks: []assistant.Hook{
 				assistant.AuditLogHook{Logger: rt.logger},
 				assistant.ResultBudgetHook{MaxBytes: assistant.DefaultMaxToolResultBytes},
 			},
 		})
-		// Sync Assistant lifecycle events to the desktop pet visual companion.
+		// Sync Assistant lifecycle events to the matching desktop pet instance.
 		if rt.petService != nil {
 			petSvc := rt.petService
 			eng.AddEventObserver(func(ev assistant.Event) {
 				switch ev.Type {
 				case assistant.EventRunStart:
-					petSvc.OnRunStart(ev.RunID)
+					petSvc.OnRunStartInstance(ev.PetInstanceID, ev.RunID)
 				case assistant.EventApprovalRequired:
 					aid, _ := ev.Data["approvalId"].(string)
-					petSvc.OnApprovalPending(ev.RunID, aid)
+					petSvc.OnApprovalPendingInstance(ev.PetInstanceID, ev.RunID, aid)
 				case assistant.EventApprovalResolved:
 					aid, _ := ev.Data["approvalId"].(string)
-					petSvc.OnApprovalResolved(ev.RunID, aid)
+					petSvc.OnApprovalResolvedInstance(ev.PetInstanceID, ev.RunID, aid)
 				case assistant.EventRunDone:
 					status, _ := ev.Data["status"].(string)
 					errMsg, _ := ev.Data["error"].(string)
-					petSvc.OnRunEnd(ev.RunID, status, errMsg)
+					petSvc.OnRunEndInstance(ev.PetInstanceID, ev.RunID, status, errMsg)
 				case assistant.EventError:
 					// Only record error if run didn't already transition through RunDone.
 					if ev.Step == 0 {
 						errMsg, _ := ev.Data["message"].(string)
-						petSvc.OnRunEnd(ev.RunID, "error", errMsg)
+						petSvc.OnRunEndInstance(ev.PetInstanceID, ev.RunID, "error", errMsg)
 					}
 				}
 			})
@@ -1038,4 +1049,119 @@ func (rt *Router) isLocalEngineModelDepth(model string, depth int, visited map[s
 		}
 	}
 	return false
+}
+
+// petProfileAdapter 按 petInstanceId 从 config.Pet 与 MemoryStore 解析只读运行画像。
+// 若未找到指定实例，按 fail-closed 策略关闭 Harness 与联网权限。
+type petProfileAdapter struct {
+	reg    *registry.Registry
+	petSvc *domainpet.Service
+}
+
+func (a petProfileAdapter) ResolvePetProfile(instanceID string) assistant.PetRuntimeProfile {
+	targetID := assistant.NormalizePetInstanceID(instanceID)
+	if a.reg == nil {
+		return assistant.PetRuntimeProfile{InstanceID: targetID}
+	}
+	petCfg := a.reg.Config().Pet
+	config.FinalizePetConfig(&petCfg)
+
+	var (
+		inst  config.PetInstanceConfig
+		found bool
+	)
+	for _, item := range petCfg.Instances {
+		if item.ID == targetID {
+			inst = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		return assistant.PetRuntimeProfile{
+			InstanceID:       targetID,
+			WebSearchEnabled: false,
+			HarnessEnabled:   false,
+		}
+	}
+
+	var traits map[string]float64
+	if inst.Traits != nil {
+		traits = map[string]float64{
+			"liveliness":  inst.Traits.Liveliness,
+			"aggression":  inst.Traits.Aggression,
+			"sociability": inst.Traits.Sociability,
+			"caution":     inst.Traits.Caution,
+		}
+	}
+
+	memSummary := ""
+	if a.petSvc != nil && a.petSvc.MemoryStore() != nil {
+		if mem, err := a.petSvc.MemoryStore().Load(inst.ID); err == nil {
+			memSummary = formatPetMemorySummary(mem)
+		}
+	}
+
+	return assistant.PetRuntimeProfile{
+		InstanceID:       inst.ID,
+		Name:             inst.Name,
+		PersonaPrompt:    inst.PersonaPrompt,
+		Traits:           traits,
+		WebSearchEnabled: inst.WebSearchEnabled,
+		HarnessEnabled:   inst.IsHarnessEnabled(),
+		MemorySummary:    memSummary,
+	}
+}
+
+func formatPetMemorySummary(mem domainpet.PetMemoryFile) string {
+	var b strings.Builder
+	if len(mem.Relations) > 0 {
+		keys := make([]string, 0, len(mem.Relations))
+		for k := range mem.Relations {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteString("Relations:\n")
+		for _, k := range keys {
+			rel := mem.Relations[k]
+			label := rel.Label
+			if label == "" {
+				label = "neutral"
+			}
+			peer := rel.TargetName
+			if peer == "" {
+				peer = rel.TargetID
+			}
+			fmt.Fprintf(&b, "- %s (%s): affinity=%d, interactions=%d\n", peer, label, rel.Affinity, rel.Interactions)
+		}
+	}
+	if len(mem.LongTermNotes) > 0 {
+		b.WriteString("Long-term notes:\n")
+		for _, note := range mem.LongTermNotes {
+			fmt.Fprintf(&b, "- %s\n", note)
+		}
+	}
+	if len(mem.RecentMemories) > 0 {
+		start := 0
+		if len(mem.RecentMemories) > 8 {
+			start = len(mem.RecentMemories) - 8
+		}
+		b.WriteString("Recent interactions:\n")
+		for _, entry := range mem.RecentMemories[start:] {
+			if entry.PeerName != "" {
+				fmt.Fprintf(&b, "- [%s] %s\n", entry.PeerName, entry.Summary)
+			} else {
+				fmt.Fprintf(&b, "- %s\n", entry.Summary)
+			}
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if len(out) > 4096 {
+		end := 4096
+		for end > 0 && !utf8.RuneStart(out[end]) {
+			end--
+		}
+		out = out[:end]
+	}
+	return out
 }

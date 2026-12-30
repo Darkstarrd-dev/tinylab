@@ -70,7 +70,7 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
     return Number(m[1]);
   };
 
-  const zChat = getZ(chatCSS, /\.pet-chat-modal-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-modal-overlay');
+  const zChat = getZ(chatCSS, /\.pet-chat-window\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-window');
   const zDocked = getZ(mainCSS, /\.pet-overlay-root\.pet-chat-docked\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-overlay-root.pet-chat-docked');
   const zCaps = getZ(chatCSS, /\.pet-chat-caps-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-caps-overlay');
   const zLog = getZ(chatCSS, /\.pet-chat-log-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-chat-log-overlay');
@@ -79,8 +79,8 @@ test('pet-chat z-index ladder strictly stays below security overlays', () => {
   const zPicker = getZ(settingsCSS, /\.pet-model-picker-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.pet-model-picker-overlay');
   const zLogin = getZ(settingsCSS, /\.login-overlay\s*\{[^}]*z-index\s*:\s*(\d+)/, '.login-overlay');
 
-  assert.ok(zChat > 50, 'chat modal must sit above #modal-overlay (50)');
-  assert.ok(zDocked > zChat, 'docked pet must sit above chat modal so double-click can close it');
+  assert.ok(zChat > 1200, 'floating chat window must sit above .pet-context-menu (1200)');
+  assert.ok(zDocked > zChat, 'docked pet must sit above chat window so double-click can close it');
   assert.ok(zCaps > zDocked, 'caps overlay must sit above docked pet');
   assert.ok(zLog > zCaps, 'log overlay must sit above caps overlay');
   assert.ok(zLightbox > zLog, 'lightbox must sit above log overlay');
@@ -553,6 +553,7 @@ test('pet-chat image paste, limits, SVG rejection, image-only send, history atta
     getElementById: (id) => (id === 'pet-chat-messages' ? msgBox : null),
     querySelector: () => null,
   };
+  chat.getActiveWindow().refs.messages = msgBox;
   st.messages = [{ role: 'assistant', content: 'hello', thinking: '', steps: [], status: 'streaming' }];
   assert.equal(chat.updateAssistantSlots(0, { body: true }), true);
   assert.ok(bodySlot.innerHTML.includes('hello'));
@@ -676,6 +677,13 @@ test('pet-chat session log save, analyze, preview XSS safety, Escape priority, a
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
+  win.refs['attached-ctx-banner'] = elements['pet-chat-attached-ctx-banner'];
+  win.refs['attached-ctx-text'] = elements['pet-chat-attached-ctx-text'];
+  win.refs['attached-preview-btn'] = elements['pet-chat-attached-preview-btn'];
+  win.refs.input = elements['pet-chat-input'];
+  win.refs.messages = elements['pet-chat-messages'];
+  win.refs['session-list'] = elements['pet-chat-sessions'];
   const st = chat.getState();
   st.open = true;
   st.configuredModel = 'beta/gpt-5';
@@ -870,6 +878,10 @@ test('pet-chat Advanced Mode toggle, first-use confirm, analysis guard, approval
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
+  win.refs['adv-pill'] = elements['pet-chat-adv-pill'];
+  win.refs['adv-banner'] = elements['pet-chat-adv-banner'];
+  win.refs['adv-banner-text'] = elements['pet-chat-adv-banner-text'];
   const st = chat.getState();
   st.open = true;
   st.configuredModel = 'alpha/gpt-4o';
@@ -1041,9 +1053,13 @@ test('pet-chat background overlay opacity slider updates CSS vars, clears blur a
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
   const overlay = elements['pet-chat-modal-overlay'];
   const slider = elements['pet-chat-opacity-slider'];
   const valEl = elements['pet-chat-opacity-val'];
+  win.rootEl = overlay;
+  win.refs['opacity-slider'] = slider;
+  win.refs['opacity-val'] = valEl;
 
   // 1. Default value is 100 -> alpha 0.56, blur 6px, no .is-overlay-clear
   assert.equal(chat.loadOverlayOpacity(), 100);
@@ -1090,16 +1106,16 @@ test('pet-chat background overlay opacity slider updates CSS vars, clears blur a
 
   // 6. CSS uses --pet-chat-overlay-alpha, --pet-chat-overlay-blur, and .is-overlay-clear { backdrop-filter: none }
   const chatCSS = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.css'), 'utf8');
-  assert.ok(chatCSS.includes('--pet-chat-overlay-alpha'), 'CSS must parameterize overlay alpha');
+  assert.ok(chatCSS.includes('--pet-chat-overlay-alpha') || chatCSS.includes('--pet-chat-win-ratio'), 'CSS must parameterize window/overlay alpha');
   assert.ok(chatCSS.includes('--pet-chat-overlay-blur'), 'CSS must parameterize overlay blur');
-  assert.ok(/\.pet-chat-modal-overlay\.is-overlay-clear\s*\{[^}]*backdrop-filter\s*:\s*none/.test(chatCSS), 'CSS must clear backdrop-filter at 0%');
+  assert.ok(/\.pet-chat-window\.is-overlay-clear\s+\.pet-chat-dialog\s*\{[^}]*backdrop-filter\s*:\s*none/.test(chatCSS), 'CSS must clear backdrop-filter at 0%');
 
-  // 7. Source binds click/mousedown/pointerdown stopPropagation on slider container, drag-out guard on overlay, and aligned CSS classes
+  // 7. Source binds click/mousedown/pointerdown stopPropagation on slider container, focus/drag guards, and aligned CSS classes
   assert.ok(src.includes("opacityCtrl.addEventListener('pointerdown', stopProp)"), 'slider container must stop pointerdown propagation');
   assert.ok(src.includes("opacityCtrl.addEventListener('mousedown', stopProp)"), 'slider container must stop mousedown propagation');
   assert.ok(src.includes("opacityCtrl.addEventListener('click', stopProp)"), 'slider container must stop click propagation');
-  assert.ok(src.includes("overlay.addEventListener('pointerdown', recordPress, true)"), 'overlay pointerdown must listen in capture phase so child stopPropagation cannot bypass drag-out guard');
-  assert.ok(src.includes("overlay.addEventListener('mousedown', recordPress, true)"), 'overlay mousedown must listen in capture phase so child stopPropagation cannot bypass drag-out guard');
+  assert.ok(src.includes("ov.addEventListener('pointerdown', rec, true)"), 'confirm overlay pointerdown must listen in capture phase');
+  assert.ok(src.includes("ov.addEventListener('mousedown', rec, true)"), 'confirm overlay mousedown must listen in capture phase');
   assert.ok(src.includes('pet-chat-opacity-icon'), 'opacity icon class must match CSS .pet-chat-opacity-icon');
   assert.ok(src.includes('class="pet-chat-adv-banner-text"'), 'adv banner text must carry .pet-chat-adv-banner-text');
   assert.ok(src.includes('pet-chat-adv-banner-close'), 'adv banner must provide quick-disable close button');
@@ -1351,6 +1367,11 @@ test('YOLO mode prompts risk once per session, auto-approves pending and incomin
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
+  win.refs['yolo-pill'] = els['pet-chat-yolo-pill'];
+  win.refs['yolo-banner'] = els['pet-chat-yolo-banner'];
+  win.refs['yolo-banner-text'] = els['pet-chat-yolo-banner-text'];
+  win.refs.messages = els['pet-chat-messages'];
   const st = chat.getState();
   st.open = true;
 
@@ -1422,8 +1443,8 @@ test('Simple mode is icon-only with hint, toggles dialog class and localStorage 
   assert.ok(!chatCSS.includes('.pet-chat-dialog.is-simple-mode .pet-chat-body-slot'), 'CSS must NOT hide reply body in simple mode');
 
   // Header markup has icon-only simple mode button (SVG only, no visible text) with title hint
-  const btnMatch = src.match(/id="pet-chat-simple-btn"[\s\S]*?<\/button>/);
-  assert.ok(btnMatch, 'pet-chat-simple-btn markup must exist');
+  const btnMatch = src.match(/data-role="simple-btn"[\s\S]*?<\/button>/);
+  assert.ok(btnMatch, 'simple-btn markup must exist');
   assert.ok(btnMatch[0].includes('<svg'), 'simple mode toggle must render an SVG icon');
   assert.ok(btnMatch[0].includes('title='), 'simple mode toggle must expose details via title hint');
 
@@ -1461,6 +1482,9 @@ test('Simple mode is icon-only with hint, toggles dialog class and localStorage 
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
+  win.refs.dialog = dlgEl;
+  win.refs['simple-btn'] = btnEl;
   const st = chat.getState();
   st.messages = [{ role: 'assistant', thinking: 'step 1', content: 'done', steps: [{ callId: 'c1', name: 'provider_create', status: 'ok' }] }];
 
@@ -1824,6 +1848,11 @@ test('YOLO mode is blocked in analysis/read-only sessions, resets on session swi
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
+  win.refs['yolo-pill'] = els['pet-chat-yolo-pill'];
+  win.refs['yolo-banner'] = els['pet-chat-yolo-banner'];
+  win.refs['yolo-banner-text'] = els['pet-chat-yolo-banner-text'];
+  win.refs.messages = els['pet-chat-messages'];
   const st = chat.getState();
   st.open = true;
 
@@ -1918,6 +1947,8 @@ test('Simple mode working indicator shows alongside thinking/running tools and y
   vm.createContext(sb);
   vm.runInContext(src, sb, { filename: 'pet-chat.js' });
   const chat = sb.PetChat;
+  const win = chat.getActiveWindow();
+  win.refs.messages = msgList;
   const st = chat.getState();
   st.messages = [{ role: 'assistant', content: '', thinking: '', steps: [], status: 'streaming' }];
 
@@ -1943,4 +1974,266 @@ test('Simple mode working indicator shows alongside thinking/running tools and y
   chat.updateAssistantSlots(0, { body: true });
   assert.ok(!slots['.pet-chat-body-slot'].innerHTML.includes('pet-chat-simple-working'));
   assert.ok(slots['.pet-chat-body-slot'].innerHTML.includes('Provider created.'));
+});
+
+function createMultiWindowHarness(cfg) {
+  const src = fs.readFileSync(path.join(__dirname, 'static/pet/pet-chat.js'), 'utf8');
+  const keydownListeners = [];
+  const docMouseListeners = { mousemove: [], mouseup: [] };
+  const byId = {};
+  const makeNode = (tag) => {
+    const classes = new Set();
+    const attrs = {};
+    const listeners = {};
+    const node = {
+      tagName: (tag || 'div').toUpperCase(),
+      id: '',
+      className: '',
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      title: '',
+      scrollTop: 0,
+      scrollHeight: 100,
+      clientHeight: 100,
+      parentNode: null,
+      children: [],
+      style: {
+        _props: {},
+        setProperty(k, v) { this._props[k] = String(v); },
+        getPropertyValue(k) { return this._props[k] || ''; },
+      },
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, f) { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+      },
+      setAttribute(k, v) {
+        attrs[k] = String(v);
+        if (k === 'id') {
+          node.id = String(v);
+          byId[node.id] = node;
+        }
+      },
+      getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      dispatch(ev, arg) { (listeners[ev] || []).forEach((fn) => fn(arg || { target: node, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} })); },
+      appendChild(child) {
+        child.parentNode = node;
+        node.children.push(child);
+        if (child.id) byId[child.id] = child;
+        return child;
+      },
+      removeChild(child) {
+        node.children = node.children.filter((c) => c !== child);
+        child.parentNode = null;
+        if (child.id) delete byId[child.id];
+        return child;
+      },
+      querySelector(sel) {
+        const m = sel.match(/^\[data-role="([^"]+)"\]$/);
+        if (m) return node._roles && node._roles[m[1]] ? node._roles[m[1]] : null;
+        const m2 = sel.match(/^\[data-pet-msg-idx="(\d+)"\]$/);
+        if (m2) return node._msgs && node._msgs[m2[1]] ? node._msgs[m2[1]] : null;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel === '[data-role]') {
+          if (!node._roles) node._roles = {};
+          const out = [];
+          const re = /data-role="([^"]+)"/g;
+          let hit;
+          while ((hit = re.exec(node.innerHTML))) {
+            const role = hit[1];
+            if (!node._roles[role]) {
+              const child = makeNode('div');
+              child.setAttribute('data-role', role);
+              node._roles[role] = child;
+            }
+            out.push(node._roles[role]);
+          }
+          return out;
+        }
+        return [];
+      },
+      getBoundingClientRect() { return { left: 10, top: 20, width: 520, height: 640 }; },
+    };
+    return node;
+  };
+  const body = makeNode('body');
+  const getCalls = [];
+  const patchCalls = [];
+  const fetchCalls = [];
+  let pickerOpts = null;
+  const sb = {
+    console, Math, Number, Array, Object, String, Boolean, Date, Map, Set, JSON, Promise,
+    setTimeout, clearTimeout, encodeURIComponent,
+    innerWidth: 1440,
+    innerHeight: 900,
+    __petStateSnapshot: { config: cfg },
+    document: {
+      body,
+      createElement: (tag) => makeNode(tag),
+      getElementById: (id) => byId[id] || null,
+      querySelector: () => null,
+      addEventListener(ev, fn, cap) {
+        if (ev === 'keydown') keydownListeners.push({ fn, cap });
+        if (ev === 'mousemove' || ev === 'mouseup') docMouseListeners[ev].push(fn);
+      },
+      removeEventListener(ev, fn) {
+        if (ev === 'mousemove' || ev === 'mouseup') {
+          docMouseListeners[ev] = docMouseListeners[ev].filter((f) => f !== fn);
+        }
+      },
+    },
+    apiGet: (url) => {
+      getCalls.push(url);
+      if (url.startsWith('/assistant/sessions?')) return Promise.resolve({ sessions: [] });
+      if (url.startsWith('/assistant/capabilities?')) {
+        const isDefault = url.includes('petInstanceId=default');
+        return Promise.resolve({ totalTools: isDefault ? 81 : 2, domains: [], advancedModeAvailable: isDefault });
+      }
+      if (url === '/models') return Promise.resolve({ models: [{ id: 'm/a' }, { id: 'm/b' }] });
+      if (url === '/quickslots') return Promise.resolve({ quickslots: [] });
+      return Promise.resolve({});
+    },
+    apiPatch: (url, bodyData) => {
+      patchCalls.push({ url, body: bodyData });
+      return Promise.resolve({ ok: true });
+    },
+    openPetModelPicker: (opts) => { pickerOpts = opts; return { update() {} }; },
+    fetch: (url, init) => {
+      fetchCalls.push({ url, body: init && init.body ? JSON.parse(init.body) : null });
+      return new Promise(() => {});
+    },
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  vm.createContext(sb);
+  vm.runInContext(src, sb, { filename: 'pet-chat.js' });
+  return {
+    sb, src, chat: sb.PetChat, keydownListeners, docMouseListeners,
+    getCalls, patchCalls, fetchCalls, getPickerOpts: () => pickerOpts, body,
+  };
+}
+
+test('multi-window PetChat isolates concurrent streams, drafts, IDs, z-index (<9400), and single Escape listener', async () => {
+  const h = createMultiWindowHarness({
+    model: 'm/a',
+    instances: [
+      { id: 'default', petId: 'builtin-tinylab', name: 'MainBot', isPrimary: true, harnessEnabled: true, webSearchEnabled: false, model: 'm/a' },
+      { id: 'cat-2', petId: 'builtin-neko', name: 'Mochi', isPrimary: false, harnessEnabled: false, webSearchEnabled: true, model: 'm/b' },
+    ],
+  });
+  const { chat, keydownListeners, fetchCalls, getCalls } = h;
+
+  // 1. 全局捕获期 Escape 监听器仅注册一次
+  assert.equal(keydownListeners.length, 1, 'Escape keydown listener must be registered exactly once');
+  assert.equal(keydownListeners[0].cap, true, 'Escape listener must be capture phase');
+
+  // 2. 生命周期回调：仅最后一个窗口关闭时 emit close
+  let openCount = 0;
+  let closeCount = 0;
+  chat.on('open', () => { openCount++; });
+  chat.on('close', () => { closeCount++; });
+
+  chat.openForPet('default');
+  chat.openForPet('cat-2');
+  assert.deepEqual(Array.from(chat.getOpenPetIds()), ['default', 'cat-2']);
+  assert.equal(openCount, 2);
+  assert.ok(getCalls.includes('/assistant/sessions?petInstanceId=default'));
+  assert.ok(getCalls.includes('/assistant/sessions?petInstanceId=cat-2'));
+  assert.ok(getCalls.includes('/assistant/capabilities?petInstanceId=cat-2'));
+
+  const w1 = chat.getWindow('default');
+  const w2 = chat.getWindow('cat-2');
+
+  // 3. 实例模板中零硬编码 id="pet-chat-*"
+  assert.equal(/id="pet-chat-/.test(w1.rootEl.innerHTML), false, 'window template must not contain duplicate id="pet-chat-*"');
+  assert.equal(/id="pet-chat-/.test(w2.rootEl.innerHTML), false, 'window template must not contain duplicate id="pet-chat-*"');
+
+  // 4. 多次置顶切换，z-index 始终归一化且严格处于 (1200, 9400)
+  for (let i = 0; i < 40; i++) {
+    chat.focusPet(i % 2 === 0 ? 'default' : 'cat-2');
+  }
+  const z1 = Number(w1.rootEl.style.zIndex);
+  const z2 = Number(w2.rootEl.style.zIndex);
+  assert.ok(z1 > 1200 && z1 < 9400, `w1 z-index out of bounds: ${z1}`);
+  assert.ok(z2 > 1200 && z2 < 9400, `w2 z-index out of bounds: ${z2}`);
+  assert.ok(z2 > z1, 'cat-2 should be focused above default');
+
+  // 5. 两个窗口并发流式输出互不串消息、草稿与会话
+  w1.refs.input.value = 'draft-1';
+  w2.refs.input.value = 'draft-2';
+  w1.sendMessage('hello main');
+  w2.sendMessage('hello mochi');
+  assert.equal(fetchCalls[0].body.petInstanceId, 'default');
+  assert.equal(fetchCalls[1].body.petInstanceId, 'cat-2');
+  w1.consumeSSEFrame('data: ' + JSON.stringify({ type: 'text_delta', data: { delta: 'from-main' } }), 1);
+  w2.consumeSSEFrame('data: ' + JSON.stringify({ type: 'text_delta', data: { delta: 'from-mochi' } }), 1);
+  assert.equal(w1.state.messages[1].content, 'from-main');
+  assert.equal(w2.state.messages[1].content, 'from-mochi');
+  assert.notEqual(w1.state.renderTimer, w2.state.renderTimer, 'each window must own its own render timer');
+
+  // 6. Escape 逐层关闭：先关子浮层 -> 再关当前焦点窗 cat-2 -> default 保持打开且不 emit close
+  chat.openAdvConfirmOverlay();
+  assert.ok(chat.getState('default') && chat.getWindow('cat-2'));
+  assert.equal(chat.handleGlobalEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} }), true);
+  assert.deepEqual(Array.from(chat.getOpenPetIds()), ['default', 'cat-2'], 'Escape must close sub-overlay first');
+
+  assert.equal(chat.handleGlobalEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} }), true);
+  assert.deepEqual(Array.from(chat.getOpenPetIds()), ['default'], 'Escape must close only focused top window');
+  assert.equal(closeCount, 0, 'close lifecycle must NOT fire while default window stays open');
+  assert.equal(w2.state.running, false, 'closed window must stop active run');
+
+  assert.equal(chat.handleGlobalEscape({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} }), true);
+  assert.deepEqual(Array.from(chat.getOpenPetIds()), []);
+  assert.equal(closeCount, 1, 'close lifecycle must fire when last window closes');
+});
+
+test('multi-window PetChat disables Advanced/YOLO for non-harness pets and patches instance model independently', async () => {
+  const h = createMultiWindowHarness({
+    model: 'm/a',
+    instances: [
+      { id: 'default', petId: 'builtin-tinylab', name: 'MainBot', isPrimary: true, harnessEnabled: true, webSearchEnabled: false, model: 'm/a' },
+      { id: 'cat-2', petId: 'builtin-neko', name: 'Mochi', isPrimary: false, harnessEnabled: false, webSearchEnabled: true, model: 'm/b' },
+    ],
+  });
+  const { chat, patchCalls, getPickerOpts } = h;
+  chat.openForPet('cat-2');
+  const w2 = chat.getWindow('cat-2');
+  await new Promise((r) => setTimeout(r, 10));
+
+  // 1. 权限徽标与禁用态
+  assert.equal(w2.refs['web-badge'].hidden, false, 'web badge must be visible when webSearchEnabled=true');
+  assert.equal(w2.refs['adv-pill'].disabled, true, 'Advanced must be disabled when harnessEnabled=false');
+  assert.equal(w2.refs['yolo-pill'].disabled, true, 'YOLO must be disabled when harnessEnabled=false');
+  assert.equal(w2.toggleAdvancedMode(), false);
+  assert.equal(w2.toggleYoloMode(), false);
+
+  // 2. 单窗切换模型只 PATCH /pet/instances/cat-2，绝不覆盖 /pet/config
+  w2.openModelSelector();
+  getPickerOpts().onSelect('m/new-for-cat2');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(patchCalls.length, 1);
+  assert.equal(patchCalls[0].url, '/pet/instances/cat-2');
+  assert.deepEqual(JSON.parse(JSON.stringify(patchCalls[0].body)), { model: 'm/new-for-cat2' });
+  assert.equal(w2.state.configuredModel, 'm/new-for-cat2');
+
+  // 3. 关窗后迟到的 capabilities 响应不得挂载浮层（P2-1）
+  let resolveSlowCap;
+  h.sb.apiGet = (url) => {
+    if (url.startsWith('/assistant/capabilities?')) {
+      return new Promise((resolve) => { resolveSlowCap = resolve; });
+    }
+    return Promise.resolve({});
+  };
+  const capPromise = w2.openCapabilitiesOverlay();
+  chat.closeForPet('cat-2');
+  resolveSlowCap({ totalTools: 2, domains: [], tools: [] });
+  await capPromise;
+  assert.equal(chat._manager.capsOverlay, null, 'late capabilities response after window close must not mount overlay');
 });

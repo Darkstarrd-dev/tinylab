@@ -2,6 +2,7 @@ package anysearch
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 type Client struct {
 	httpClient *http.Client
 	apiKey     string
+	baseURL    string
 }
 
 const (
@@ -28,13 +30,19 @@ func New(apiKey string) *Client {
 		httpClient: &http.Client{
 			Timeout: 30 * time.Second,
 		},
-		apiKey: apiKey,
+		apiKey:  apiKey,
+		baseURL: endpoint,
 	}
 }
 
 // Search calls the "search" tool on the AnySearch API. query is required;
 // domain, subDomain, subDomainParams, and maxResults are optional.
 func (c *Client) Search(query string, domain, subDomain string, subDomainParams map[string]interface{}, maxResults int) (string, error) {
+	return c.SearchContext(context.Background(), query, domain, subDomain, subDomainParams, maxResults)
+}
+
+// SearchContext 执行支持 context 取消的 AnySearch 联网搜索请求。
+func (c *Client) SearchContext(ctx context.Context, query, domain, subDomain string, subDomainParams map[string]interface{}, maxResults int) (string, error) {
 	args := map[string]interface{}{
 		"query": query,
 	}
@@ -53,7 +61,7 @@ func (c *Client) Search(query string, domain, subDomain string, subDomainParams 
 		}
 		args["max_results"] = maxResults
 	}
-	return c.callAPI("search", args)
+	return c.callAPI(ctx, "search", args)
 }
 
 // GetSubDomains calls the "get_sub_domains" tool to list sub-domains for a given domain.
@@ -61,20 +69,28 @@ func (c *Client) GetSubDomains(domain string) (string, error) {
 	args := map[string]interface{}{
 		"domain": domain,
 	}
-	return c.callAPI("get_sub_domains", args)
+	return c.callAPI(context.Background(), "get_sub_domains", args)
 }
 
 // Extract calls the "extract" tool to extract content from a URL.
 func (c *Client) Extract(rawURL string) (string, error) {
+	return c.ExtractContext(context.Background(), rawURL)
+}
+
+// ExtractContext 执行支持 context 取消的 AnySearch 网页正文提取请求。
+func (c *Client) ExtractContext(ctx context.Context, rawURL string) (string, error) {
 	args := map[string]interface{}{
 		"url": rawURL,
 	}
-	return c.callAPI("extract", args)
+	return c.callAPI(ctx, "extract", args)
 }
 
 // callAPI sends a JSON-RPC request to the AnySearch API and returns the
 // text content from the response.
-func (c *Client) callAPI(toolName string, arguments map[string]interface{}) (string, error) {
+func (c *Client) callAPI(ctx context.Context, toolName string, arguments map[string]interface{}) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	payload := map[string]interface{}{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -90,7 +106,11 @@ func (c *Client) callAPI(toolName string, arguments map[string]interface{}) (str
 		return "", fmt.Errorf("anysearch: failed to marshal request: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(body))
+	targetURL := c.baseURL
+	if targetURL == "" {
+		targetURL = endpoint
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("anysearch: failed to create request: %w", err)
 	}

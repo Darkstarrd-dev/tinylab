@@ -27,6 +27,7 @@ const DefaultMaxSessionMessages = 120
 type Session struct {
 	ID              string              `json:"id"`
 	OwnerID         string              `json:"ownerId,omitempty"`
+	PetInstanceID   string              `json:"petInstanceId,omitempty"`
 	Title           string              `json:"title,omitempty"`
 	Model           string              `json:"model,omitempty"`
 	Strategy        string              `json:"strategy,omitempty"`
@@ -42,6 +43,7 @@ type Session struct {
 // SessionSummary is a lightweight listing view of a Session.
 type SessionSummary struct {
 	ID               string    `json:"id"`
+	PetInstanceID    string    `json:"petInstanceId,omitempty"`
 	Title            string    `json:"title,omitempty"`
 	Model            string    `json:"model,omitempty"`
 	Strategy         string    `json:"strategy,omitempty"`
@@ -172,6 +174,12 @@ type SessionOwnerLister interface {
 	ListByOwner(ownerID string) []SessionSummary
 }
 
+// SessionPetLister 提供按 owner + petInstanceId 过滤的会话列表查询。
+// 当 petInstanceID 为空时返回全部；指定 "default" 时兼容历史 "" 与显式 "default"。
+type SessionPetLister interface {
+	ListByOwnerAndPet(ownerID, petInstanceID string) []SessionSummary
+}
+
 // SessionStore is the pluggable storage seam for assistant sessions.
 // MemorySessionStore is the default zero-DB implementation; future stores can
 // persist or compact sessions without changing Engine.
@@ -227,6 +235,7 @@ func cloneSession(s *Session) *Session {
 	cp := &Session{
 		ID:              s.ID,
 		OwnerID:         s.OwnerID,
+		PetInstanceID:   s.PetInstanceID,
 		Title:           s.Title,
 		Model:           s.Model,
 		Strategy:        s.Strategy,
@@ -438,11 +447,21 @@ func (s *MemorySessionStore) List() []SessionSummary {
 
 // ListByOwner 返回指定 owner 可见的会话摘要（当 ownerID 为空时返回全部，否则仅返回 OwnerID 为空或匹配的会话）。
 func (s *MemorySessionStore) ListByOwner(ownerID string) []SessionSummary {
+	return s.ListByOwnerAndPet(ownerID, "")
+}
+
+// ListByOwnerAndPet 返回指定 owner 与可选 petInstanceID 可见的会话摘要。
+func (s *MemorySessionStore) ListByOwnerAndPet(ownerID, petInstanceID string) []SessionSummary {
+	filterPet := strings.TrimSpace(petInstanceID) != ""
+	wantPet := NormalizePetInstanceID(petInstanceID)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]SessionSummary, 0, len(s.sessions))
 	for _, sess := range s.sessions {
 		if ownerID != "" && sess.OwnerID != "" && sess.OwnerID != ownerID {
+			continue
+		}
+		if filterPet && NormalizePetInstanceID(sess.PetInstanceID) != wantPet {
 			continue
 		}
 		attachedSourceID := ""
@@ -451,6 +470,7 @@ func (s *MemorySessionStore) ListByOwner(ownerID string) []SessionSummary {
 		}
 		out = append(out, SessionSummary{
 			ID:               sess.ID,
+			PetInstanceID:    sess.PetInstanceID,
 			Title:            sess.Title,
 			Model:            sess.Model,
 			Strategy:         sess.Strategy,
@@ -494,6 +514,7 @@ func (s *MemorySessionStore) evictIfFullLocked() []string {
 type persistedSessionRecord struct {
 	ID              string              `json:"id"`
 	OwnerID         string              `json:"ownerId,omitempty"`
+	PetInstanceID   string              `json:"petInstanceId,omitempty"`
 	Title           string              `json:"title,omitempty"`
 	Model           string              `json:"model,omitempty"`
 	Strategy        string              `json:"strategy,omitempty"`
@@ -659,6 +680,7 @@ func (f *FileSessionStore) load() {
 		sess := &Session{
 			ID:              rec.ID,
 			OwnerID:         rec.OwnerID,
+			PetInstanceID:   rec.PetInstanceID,
 			Title:           rec.Title,
 			Model:           rec.Model,
 			Strategy:        rec.Strategy,
@@ -696,6 +718,7 @@ func (f *FileSessionStore) persistLocked() {
 		records = append(records, persistedSessionRecord{
 			ID:              sess.ID,
 			OwnerID:         sess.OwnerID,
+			PetInstanceID:   sess.PetInstanceID,
 			Title:           sess.Title,
 			Model:           sess.Model,
 			Strategy:        sess.Strategy,
@@ -836,4 +859,11 @@ func (f *FileSessionStore) ListByOwner(ownerID string) []SessionSummary {
 	f.mu.RLock()
 	defer f.mu.RUnlock()
 	return f.mem.ListByOwner(ownerID)
+}
+
+// ListByOwnerAndPet 返回指定 owner 与可选 petInstanceID 可见的持久化会话摘要。
+func (f *FileSessionStore) ListByOwnerAndPet(ownerID, petInstanceID string) []SessionSummary {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.mem.ListByOwnerAndPet(ownerID, petInstanceID)
 }

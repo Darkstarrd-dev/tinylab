@@ -9,16 +9,7 @@ import (
 	"github.com/tinylab/tinylab/internal/console"
 )
 
-// Service tracks live Assistant activity, computes the canonical in-window
-// desktop pet animation state, manages custom pet asset & compact memory
-// storage, and fans out SSE updates.
-type Service struct {
-	mu               sync.RWMutex
-	store            *Store
-	memory           *MemoryStore
-	logger           *console.Logger
-	cfg              config.PetConfig
-	version          int64
+type instanceTracker struct {
 	activeRuns       map[string]struct{}
 	pendingApprovals map[string]struct{} // runID + ":" + approvalID
 	lastError        string
@@ -29,31 +20,104 @@ type Service struct {
 	wavingUntil      int64
 	activeAction     string
 	actionUntil      int64
-	errorHoldMs      int64
-	nowFn            func() time.Time
+	errorTimer       *time.Timer
+	waveTimer        *time.Timer
+	actionTimer      *time.Timer
+}
 
-	errorTimer  *time.Timer
-	waveTimer   *time.Timer
-	actionTimer *time.Timer
+func newInstanceTracker() *instanceTracker {
+	return &instanceTracker{
+		activeRuns:       make(map[string]struct{}),
+		pendingApprovals: make(map[string]struct{}),
+	}
+}
 
-	subs map[chan Snapshot]struct{}
+func (tr *instanceTracker) stopTimers() {
+	if tr.errorTimer != nil {
+		tr.errorTimer.Stop()
+		tr.errorTimer = nil
+	}
+	if tr.waveTimer != nil {
+		tr.waveTimer.Stop()
+		tr.waveTimer = nil
+	}
+	if tr.actionTimer != nil {
+		tr.actionTimer.Stop()
+		tr.actionTimer = nil
+	}
+}
+
+func (tr *instanceTracker) isIdle() bool {
+	return len(tr.activeRuns) == 0 && len(tr.pendingApprovals) == 0 &&
+		tr.lastError == "" && tr.lastCompletedAt == 0 && tr.wavingUntil == 0 && tr.activeAction == ""
+}
+
+func (tr *instanceTracker) toState(now, errorHoldMs int64) InstanceRuntimeState {
+	activeAction := tr.activeAction
+	actionUntil := tr.actionUntil
+	if activeAction != "" && actionUntil > 0 && actionUntil <= now {
+		activeAction = ""
+		actionUntil = 0
+	}
+	base := ReduceBaseAnimation(StateInput{
+		PendingApprovals: len(tr.pendingApprovals),
+		ActiveRuns:       len(tr.activeRuns),
+		ActiveAction:     activeAction,
+		ActionUntil:      actionUntil,
+		LastErrorAt:      tr.lastErrorAt,
+		LastErrorAckAt:   tr.lastErrorAckAt,
+		ErrorHoldMs:      errorHoldMs,
+		LastCompletedAt:  tr.lastCompletedAt,
+		LastReviewedAt:   tr.lastReviewedAt,
+		WavingUntil:      tr.wavingUntil,
+		Now:              now,
+	})
+	return InstanceRuntimeState{
+		BaseAnimation:    base,
+		ActiveAction:     activeAction,
+		ActionUntil:      actionUntil,
+		ActiveRuns:       len(tr.activeRuns),
+		PendingApprovals: len(tr.pendingApprovals),
+		Unreviewed:       tr.lastCompletedAt > 0 && tr.lastCompletedAt > tr.lastReviewedAt,
+		LastError:        tr.lastError,
+		LastErrorAt:      tr.lastErrorAt,
+		LastCompletedAt:  tr.lastCompletedAt,
+		WavingUntil:      tr.wavingUntil,
+	}
+}
+
+// Service tracks live Assistant activity per pet instance, computes canonical
+// in-window desktop pet animation states, manages custom pet asset & compact
+// memory storage, and fans out SSE updates.
+type Service struct {
+	mu          sync.RWMutex
+	store       *Store
+	memory      *MemoryStore
+	logger      *console.Logger
+	cfg         config.PetConfig
+	version     int64
+	instances   map[string]*instanceTracker
+	errorHoldMs int64
+	nowFn       func() time.Time
+	subs        map[chan Snapshot]struct{}
 }
 
 // NewService constructs a Service backed by petsDir and initial cfg.
 func NewService(petsDir string, cfg config.PetConfig, logger *console.Logger) *Service {
 	config.FinalizePetConfig(&cfg)
-	return &Service{
-		store:            NewStore(petsDir),
-		memory:           NewMemoryStore(petsDir),
-		logger:           logger,
-		cfg:              clonePetConfig(cfg),
-		version:          1,
-		activeRuns:       make(map[string]struct{}),
-		pendingApprovals: make(map[string]struct{}),
-		errorHoldMs:      DefaultErrorHoldMs,
-		nowFn:            time.Now,
-		subs:             make(map[chan Snapshot]struct{}),
+	s := &Service{
+		store:       NewStore(petsDir),
+		memory:      NewMemoryStore(petsDir),
+		logger:      logger,
+		cfg:         clonePetConfig(cfg),
+		version:     1,
+		instances:   make(map[string]*instanceTracker),
+		errorHoldMs: DefaultErrorHoldMs,
+		nowFn:       time.Now,
+		subs:        make(map[chan Snapshot]struct{}),
 	}
+	s.ensureConfiguredTrackersLocked()
+	return s
 }
 
 // Store returns the asset storage helper.
@@ -62,11 +126,89 @@ func (s *Service) Store() *Store { return s.store }
 // MemoryStore returns the compact per-instance memory storage helper.
 func (s *Service) MemoryStore() *MemoryStore { return s.memory }
 
+func (s *Service) primaryInstanceIDLocked() string {
+	for _, inst := range s.cfg.Instances {
+		if inst.IsPrimary && strings.TrimSpace(inst.ID) != "" {
+			return strings.TrimSpace(inst.ID)
+		}
+	}
+	if len(s.cfg.Instances) > 0 && strings.TrimSpace(s.cfg.Instances[0].ID) != "" {
+		return strings.TrimSpace(s.cfg.Instances[0].ID)
+	}
+	return config.DefaultPetInstanceID
+}
+
+func (s *Service) resolveInstanceIDLocked(instanceID string) string {
+	trimmed := strings.TrimSpace(instanceID)
+	if trimmed == "" {
+		return s.primaryInstanceIDLocked()
+	}
+	return trimmed
+}
+
+func (s *Service) findInstanceByRunLocked(runID string) string {
+	if runID == "" {
+		return ""
+	}
+	for id, tr := range s.instances {
+		if _, ok := tr.activeRuns[runID]; ok {
+			return id
+		}
+		prefix := runID + ":"
+		for k := range tr.pendingApprovals {
+			if strings.HasPrefix(k, prefix) {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Service) getOrCreateTrackerLocked(instanceID string) *instanceTracker {
+	id := s.resolveInstanceIDLocked(instanceID)
+	tr, ok := s.instances[id]
+	if !ok {
+		tr = newInstanceTracker()
+		s.instances[id] = tr
+	}
+	return tr
+}
+
+func (s *Service) ensureConfiguredTrackersLocked() {
+	for _, inst := range s.cfg.Instances {
+		id := strings.TrimSpace(inst.ID)
+		if id == "" {
+			continue
+		}
+		if _, ok := s.instances[id]; !ok {
+			s.instances[id] = newInstanceTracker()
+		}
+	}
+	pid := s.primaryInstanceIDLocked()
+	if _, ok := s.instances[pid]; !ok {
+		s.instances[pid] = newInstanceTracker()
+	}
+}
+
 // UpdateConfig updates the live PetConfig cache and broadcasts to SSE clients.
 func (s *Service) UpdateConfig(cfg config.PetConfig) {
 	config.FinalizePetConfig(&cfg)
 	s.mu.Lock()
 	s.cfg = clonePetConfig(cfg)
+	valid := make(map[string]bool, len(s.cfg.Instances)+1)
+	for _, inst := range s.cfg.Instances {
+		if id := strings.TrimSpace(inst.ID); id != "" {
+			valid[id] = true
+		}
+	}
+	valid[s.primaryInstanceIDLocked()] = true
+	for id, tr := range s.instances {
+		if !valid[id] && len(tr.activeRuns) == 0 && len(tr.pendingApprovals) == 0 {
+			tr.stopTimers()
+			delete(s.instances, id)
+		}
+	}
+	s.ensureConfiguredTrackersLocked()
 	s.version++
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -93,40 +235,60 @@ func (s *Service) FindCustomPet(id string) (config.CustomPet, bool) {
 	return config.CustomPet{}, false
 }
 
-// OnRunStart records that an Assistant run has started.
+// OnRunStart records that an Assistant run has started on the primary instance.
 func (s *Service) OnRunStart(runID string) {
+	s.OnRunStartInstance("", runID)
+}
+
+// OnRunStartInstance records that an Assistant run has started on instanceID.
+func (s *Service) OnRunStartInstance(instanceID, runID string) {
 	if runID == "" {
 		return
 	}
 	s.mu.Lock()
-	s.activeRuns[runID] = struct{}{}
+	tr := s.getOrCreateTrackerLocked(instanceID)
+	tr.activeRuns[runID] = struct{}{}
 	s.version++
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
 	s.broadcast(snap)
 }
 
-// OnRunEnd records that an Assistant run finished with status
-// ("completed" | "error" | "canceled" | "max_steps").
+// OnRunEnd records that an Assistant run finished on the primary (or matching) instance.
 func (s *Service) OnRunEnd(runID, status, errMsg string) {
+	s.OnRunEndInstance("", runID, status, errMsg)
+}
+
+// OnRunEndInstance records that an Assistant run finished on instanceID with
+// status ("completed" | "error" | "canceled" | "max_steps").
+func (s *Service) OnRunEndInstance(instanceID, runID, status, errMsg string) {
 	s.mu.Lock()
+	targetID := strings.TrimSpace(instanceID)
+	if targetID == "" {
+		if found := s.findInstanceByRunLocked(runID); found != "" {
+			targetID = found
+		} else {
+			targetID = s.primaryInstanceIDLocked()
+		}
+	}
+	tr := s.getOrCreateTrackerLocked(targetID)
 	if runID != "" {
-		delete(s.activeRuns, runID)
+		delete(tr.activeRuns, runID)
 		prefix := runID + ":"
-		for k := range s.pendingApprovals {
-			if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
-				delete(s.pendingApprovals, k)
+		for k := range tr.pendingApprovals {
+			if strings.HasPrefix(k, prefix) {
+				delete(tr.pendingApprovals, k)
 			}
 		}
 	}
 	now := s.nowFn().UnixMilli()
 	switch status {
 	case "error":
-		s.lastError = errMsg
-		s.lastErrorAt = now
-		s.armErrorTimerLocked()
+		tr.lastError = errMsg
+		tr.lastErrorAt = now
+		s.armErrorTimerLocked(tr)
 	case "completed", "max_steps":
-		s.lastCompletedAt = now
+		tr.lastCompletedAt = now
 	}
 	s.version++
 	snap := s.snapshotLocked()
@@ -134,13 +296,27 @@ func (s *Service) OnRunEnd(runID, status, errMsg string) {
 	s.broadcast(snap)
 }
 
-// OnApprovalPending records a pending tool approval for runID.
+// OnApprovalPending records a pending tool approval on the primary (or matching) instance.
 func (s *Service) OnApprovalPending(runID, approvalID string) {
+	s.OnApprovalPendingInstance("", runID, approvalID)
+}
+
+// OnApprovalPendingInstance records a pending tool approval for runID on instanceID.
+func (s *Service) OnApprovalPendingInstance(instanceID, runID, approvalID string) {
 	if runID == "" || approvalID == "" {
 		return
 	}
 	s.mu.Lock()
-	s.pendingApprovals[runID+":"+approvalID] = struct{}{}
+	targetID := strings.TrimSpace(instanceID)
+	if targetID == "" {
+		if found := s.findInstanceByRunLocked(runID); found != "" {
+			targetID = found
+		} else {
+			targetID = s.primaryInstanceIDLocked()
+		}
+	}
+	tr := s.getOrCreateTrackerLocked(targetID)
+	tr.pendingApprovals[runID+":"+approvalID] = struct{}{}
 	s.version++
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -149,14 +325,28 @@ func (s *Service) OnApprovalPending(runID, approvalID string) {
 
 // OnApprovalResolved removes a resolved/canceled/timed-out approval from the pending set.
 func (s *Service) OnApprovalResolved(runID, approvalID string) {
+	s.OnApprovalResolvedInstance("", runID, approvalID)
+}
+
+// OnApprovalResolvedInstance removes a resolved/canceled/timed-out approval for instanceID.
+func (s *Service) OnApprovalResolvedInstance(instanceID, runID, approvalID string) {
 	s.mu.Lock()
+	targetID := strings.TrimSpace(instanceID)
+	if targetID == "" {
+		if found := s.findInstanceByRunLocked(runID); found != "" {
+			targetID = found
+		} else {
+			targetID = s.primaryInstanceIDLocked()
+		}
+	}
+	tr := s.getOrCreateTrackerLocked(targetID)
 	if approvalID != "" && runID != "" {
-		delete(s.pendingApprovals, runID+":"+approvalID)
+		delete(tr.pendingApprovals, runID+":"+approvalID)
 	} else if runID != "" {
 		prefix := runID + ":"
-		for k := range s.pendingApprovals {
-			if len(k) >= len(prefix) && k[:len(prefix)] == prefix {
-				delete(s.pendingApprovals, k)
+		for k := range tr.pendingApprovals {
+			if strings.HasPrefix(k, prefix) {
+				delete(tr.pendingApprovals, k)
 			}
 		}
 	}
@@ -166,8 +356,13 @@ func (s *Service) OnApprovalResolved(runID, approvalID string) {
 	s.broadcast(snap)
 }
 
-// Wake triggers the waving/greeting animation for duration (defaults to 3s).
+// Wake triggers the waving/greeting animation on the primary instance.
 func (s *Service) Wake(duration time.Duration) Snapshot {
+	return s.WakeInstance("", duration)
+}
+
+// WakeInstance triggers the waving/greeting animation on instanceID (defaults to 3s).
+func (s *Service) WakeInstance(instanceID string, duration time.Duration) Snapshot {
 	if duration <= 0 {
 		duration = time.Duration(DefaultWaveDurationMs) * time.Millisecond
 	}
@@ -175,15 +370,16 @@ func (s *Service) Wake(duration time.Duration) Snapshot {
 		duration = 15 * time.Second
 	}
 	s.mu.Lock()
+	tr := s.getOrCreateTrackerLocked(instanceID)
 	now := s.nowFn().UnixMilli()
 	until := now + duration.Milliseconds()
-	if until > s.wavingUntil {
-		s.wavingUntil = until
+	if until > tr.wavingUntil {
+		tr.wavingUntil = until
 	}
-	if s.waveTimer != nil {
-		s.waveTimer.Stop()
+	if tr.waveTimer != nil {
+		tr.waveTimer.Stop()
 	}
-	s.waveTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
+	tr.waveTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
 	s.version++
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -191,15 +387,19 @@ func (s *Service) Wake(duration time.Duration) Snapshot {
 	return snap
 }
 
-// TriggerAction plays a dynamic animation/scenario name for duration (defaults to 3s;
-// passing an empty action clears any active transient action).
+// TriggerAction plays a dynamic animation/scenario name on the primary instance.
 func (s *Service) TriggerAction(action string, duration time.Duration) Snapshot {
+	return s.TriggerInstanceAction("", action, duration)
+}
+
+// TriggerInstanceAction plays a dynamic animation/scenario name on instanceID.
+func (s *Service) TriggerInstanceAction(instanceID, action string, duration time.Duration) Snapshot {
 	action = strings.TrimSpace(action)
 	if len(action) > 64 {
 		action = action[:64]
 	}
 	if action == "" {
-		return s.ClearAction()
+		return s.ClearInstanceAction(instanceID)
 	}
 	if duration <= 0 {
 		duration = time.Duration(DefaultWaveDurationMs) * time.Millisecond
@@ -208,13 +408,14 @@ func (s *Service) TriggerAction(action string, duration time.Duration) Snapshot 
 		duration = 60 * time.Second
 	}
 	s.mu.Lock()
+	tr := s.getOrCreateTrackerLocked(instanceID)
 	now := s.nowFn().UnixMilli()
-	s.activeAction = action
-	s.actionUntil = now + duration.Milliseconds()
-	if s.actionTimer != nil {
-		s.actionTimer.Stop()
+	tr.activeAction = action
+	tr.actionUntil = now + duration.Milliseconds()
+	if tr.actionTimer != nil {
+		tr.actionTimer.Stop()
 	}
-	s.actionTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
+	tr.actionTimer = time.AfterFunc(duration+25*time.Millisecond, s.emitTimerTick)
 	s.version++
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -222,14 +423,20 @@ func (s *Service) TriggerAction(action string, duration time.Duration) Snapshot 
 	return snap
 }
 
-// ClearAction cancels any active transient dynamic action.
+// ClearAction cancels any active transient dynamic action on the primary instance.
 func (s *Service) ClearAction() Snapshot {
+	return s.ClearInstanceAction("")
+}
+
+// ClearInstanceAction cancels any active transient dynamic action on instanceID.
+func (s *Service) ClearInstanceAction(instanceID string) Snapshot {
 	s.mu.Lock()
-	s.activeAction = ""
-	s.actionUntil = 0
-	if s.actionTimer != nil {
-		s.actionTimer.Stop()
-		s.actionTimer = nil
+	tr := s.getOrCreateTrackerLocked(instanceID)
+	tr.activeAction = ""
+	tr.actionUntil = 0
+	if tr.actionTimer != nil {
+		tr.actionTimer.Stop()
+		tr.actionTimer = nil
 	}
 	s.version++
 	snap := s.snapshotLocked()
@@ -238,19 +445,24 @@ func (s *Service) ClearAction() Snapshot {
 	return snap
 }
 
-// Acknowledge marks unviewed completions and recent errors as seen so the pet
-// returns from review/failed back to idle (unless waving/running/waiting).
+// Acknowledge marks unviewed completions and recent errors on the primary instance as seen.
 func (s *Service) Acknowledge() Snapshot {
+	return s.AcknowledgeInstance("")
+}
+
+// AcknowledgeInstance marks unviewed completions and recent errors on instanceID as seen.
+func (s *Service) AcknowledgeInstance(instanceID string) Snapshot {
 	s.mu.Lock()
+	tr := s.getOrCreateTrackerLocked(instanceID)
 	now := s.nowFn().UnixMilli()
-	if now < s.lastCompletedAt {
-		now = s.lastCompletedAt
+	if now < tr.lastCompletedAt {
+		now = tr.lastCompletedAt
 	}
-	if now < s.lastErrorAt {
-		now = s.lastErrorAt
+	if now < tr.lastErrorAt {
+		now = tr.lastErrorAt
 	}
-	s.lastReviewedAt = now
-	s.lastErrorAckAt = now
+	tr.lastReviewedAt = now
+	tr.lastErrorAckAt = now
 	s.version++
 	snap := s.snapshotLocked()
 	s.mu.Unlock()
@@ -267,51 +479,56 @@ func (s *Service) Snapshot() Snapshot {
 
 func (s *Service) snapshotLocked() Snapshot {
 	now := s.nowFn().UnixMilli()
-	activeAction := s.activeAction
-	actionUntil := s.actionUntil
-	if activeAction != "" && actionUntil > 0 && actionUntil <= now {
-		activeAction = ""
-		actionUntil = 0
+	states := make(map[string]InstanceRuntimeState, len(s.cfg.Instances)+len(s.instances))
+	for _, inst := range s.cfg.Instances {
+		id := strings.TrimSpace(inst.ID)
+		if id == "" {
+			continue
+		}
+		if tr, ok := s.instances[id]; ok {
+			states[id] = tr.toState(now, s.errorHoldMs)
+		} else {
+			states[id] = InstanceRuntimeState{BaseAnimation: AnimIdle}
+		}
 	}
-	base := ReduceBaseAnimation(StateInput{
-		PendingApprovals: len(s.pendingApprovals),
-		ActiveRuns:       len(s.activeRuns),
-		ActiveAction:     activeAction,
-		ActionUntil:      actionUntil,
-		LastErrorAt:      s.lastErrorAt,
-		LastErrorAckAt:   s.lastErrorAckAt,
-		ErrorHoldMs:      s.errorHoldMs,
-		LastCompletedAt:  s.lastCompletedAt,
-		LastReviewedAt:   s.lastReviewedAt,
-		WavingUntil:      s.wavingUntil,
-		Now:              now,
-	})
+	for id, tr := range s.instances {
+		if _, exists := states[id]; !exists {
+			states[id] = tr.toState(now, s.errorHoldMs)
+		}
+	}
+	primaryID := s.primaryInstanceIDLocked()
+	primary, ok := states[primaryID]
+	if !ok {
+		primary = InstanceRuntimeState{BaseAnimation: AnimIdle}
+		states[primaryID] = primary
+	}
 	return Snapshot{
 		Version:          s.version,
-		BaseAnimation:    base,
-		ActiveAction:     activeAction,
-		ActionUntil:      actionUntil,
-		ActiveRuns:       len(s.activeRuns),
-		PendingApprovals: len(s.pendingApprovals),
-		Unreviewed:       s.lastCompletedAt > 0 && s.lastCompletedAt > s.lastReviewedAt,
-		LastError:        s.lastError,
-		LastErrorAt:      s.lastErrorAt,
-		LastCompletedAt:  s.lastCompletedAt,
-		WavingUntil:      s.wavingUntil,
+		BaseAnimation:    primary.BaseAnimation,
+		ActiveAction:     primary.ActiveAction,
+		ActionUntil:      primary.ActionUntil,
+		ActiveRuns:       primary.ActiveRuns,
+		PendingApprovals: primary.PendingApprovals,
+		Unreviewed:       primary.Unreviewed,
+		LastError:        primary.LastError,
+		LastErrorAt:      primary.LastErrorAt,
+		LastCompletedAt:  primary.LastCompletedAt,
+		WavingUntil:      primary.WavingUntil,
+		InstanceStates:   states,
 		Config:           clonePetConfig(s.cfg),
 		BuiltinPets:      BuiltinPets(),
 	}
 }
 
-func (s *Service) armErrorTimerLocked() {
+func (s *Service) armErrorTimerLocked(tr *instanceTracker) {
 	if s.errorHoldMs <= 0 {
 		return
 	}
-	if s.errorTimer != nil {
-		s.errorTimer.Stop()
+	if tr.errorTimer != nil {
+		tr.errorTimer.Stop()
 	}
 	d := time.Duration(s.errorHoldMs+50) * time.Millisecond
-	s.errorTimer = time.AfterFunc(d, s.emitTimerTick)
+	tr.errorTimer = time.AfterFunc(d, s.emitTimerTick)
 }
 
 func (s *Service) emitTimerTick() {
@@ -359,20 +576,11 @@ func (s *Service) broadcast(snap Snapshot) {
 	}
 }
 
-// Close stops background timers cleanly.
+// Close stops background timers cleanly across all tracked instances.
 func (s *Service) Close() {
 	s.mu.Lock()
-	if s.errorTimer != nil {
-		s.errorTimer.Stop()
-		s.errorTimer = nil
-	}
-	if s.waveTimer != nil {
-		s.waveTimer.Stop()
-		s.waveTimer = nil
-	}
-	if s.actionTimer != nil {
-		s.actionTimer.Stop()
-		s.actionTimer = nil
+	for _, tr := range s.instances {
+		tr.stopTimers()
 	}
 	s.mu.Unlock()
 }

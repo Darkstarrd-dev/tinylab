@@ -1,7 +1,7 @@
-/* ===================== Desktop Pet In-Page Chat Modal =====================
+/* ===================== Desktop Pet Multi-Window Floating Chat =====================
    严格层级阶梯：
-   #modal-overlay (50) < .pet-context-menu (1200)
-   < #pet-chat-modal-overlay (9300)
+   pet-overlay-root (45) < #modal-overlay (50) < .pet-context-menu (1200)
+   < .pet-chat-window (基础 9200，多窗焦点动态归一化上限 9350)
    < .pet-overlay-root.pet-chat-docked (9400)
    < .pet-chat-caps-overlay (9450)
    < .pet-chat-log-overlay (9455)
@@ -14,38 +14,93 @@
    < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)
 */
 
-.pet-chat-modal-overlay {
+.pet-chat-windows-root {
   position: fixed;
   inset: 0;
-  z-index: 9300;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  box-sizing: border-box;
-  background: rgba(0, 0, 0, var(--pet-chat-overlay-alpha, 0.56));
-  backdrop-filter: blur(var(--pet-chat-overlay-blur, var(--glass-blur-overlay, 6px)));
-  -webkit-backdrop-filter: blur(var(--pet-chat-overlay-blur, var(--glass-blur-overlay, 6px)));
+  pointer-events: none;
+  background: transparent;
 }
-.pet-chat-modal-overlay.is-overlay-clear {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-.pet-chat-modal-overlay.show {
+
+.pet-chat-window {
+  position: fixed;
+  z-index: 9200;
+  width: 520px;
+  height: 640px;
+  min-width: 360px;
+  min-height: 420px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  pointer-events: auto;
   display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: var(--radius-xl, 14px);
+}
+.pet-chat-window.is-minimized {
+  height: auto !important;
+  min-height: 0 !important;
+}
+.pet-chat-window.is-minimized .pet-chat-ui-banner,
+.pet-chat-window.is-minimized .pet-chat-attached-banner,
+.pet-chat-window.is-minimized .pet-chat-body,
+.pet-chat-window.is-minimized .pet-chat-nomodel-bar,
+.pet-chat-window.is-minimized .pet-chat-adv-banner,
+.pet-chat-window.is-minimized .pet-chat-yolo-banner,
+.pet-chat-window.is-minimized .pet-chat-footer,
+.pet-chat-window.is-minimized .pet-chat-resize-handle {
+  display: none !important;
+}
+.pet-chat-window.is-dragging,
+.pet-chat-window.is-resizing {
+  user-select: none;
 }
 
 .pet-chat-dialog {
-  width: min(980px, 92vw);
-  height: min(740px, 86vh);
+  position: relative;
+  width: 100%;
+  height: 100%;
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--modal-bg, var(--card-bg));
+  background: rgba(20, 22, 34, var(--pet-chat-win-alpha, 0.96));
+  background: color-mix(in srgb, var(--modal-bg, var(--card-bg)) calc(var(--pet-chat-win-ratio, 0.96) * 100%), transparent);
+  backdrop-filter: blur(var(--pet-chat-overlay-blur, var(--glass-blur-overlay, 6px)));
+  -webkit-backdrop-filter: blur(var(--pet-chat-overlay-blur, var(--glass-blur-overlay, 6px)));
   border: 1px solid var(--border-strong, var(--glass-border));
   border-radius: var(--radius-xl, 14px);
-  box-shadow: var(--shadow-modal, 0 24px 64px rgba(0, 0, 0, 0.5));
+  box-shadow: var(--shadow-modal, 0 18px 48px rgba(0, 0, 0, 0.42));
   color: var(--text);
+}
+.pet-chat-window.is-focused .pet-chat-dialog {
+  border-color: var(--accent, rgba(99, 102, 241, 0.65));
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(99, 102, 241, 0.28);
+}
+.pet-chat-window.is-overlay-clear .pet-chat-dialog {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.pet-chat-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  z-index: 5;
+  touch-action: none;
+}
+.pet-chat-resize-handle::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--text-muted, rgba(255, 255, 255, 0.35));
+  border-bottom: 2px solid var(--text-muted, rgba(255, 255, 255, 0.35));
+  border-bottom-right-radius: 2px;
+  pointer-events: none;
 }
 
 /* Header */
@@ -53,26 +108,79 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 8px 10px;
   border-bottom: 1px solid var(--glass-border);
   background: var(--option-bg, rgba(255, 255, 255, 0.02));
   flex-shrink: 0;
+  cursor: grab;
+  flex-wrap: wrap;
+}
+.pet-chat-window.is-dragging .pet-chat-header {
+  cursor: grabbing;
 }
 .pet-chat-header-left,
 .pet-chat-header-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
+  flex-wrap: wrap;
 }
-.pet-chat-header-left { flex: 1; }
+.pet-chat-header-left { flex: 1 1 160px; }
+.pet-chat-pet-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  object-fit: contain;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--glass-border);
+  flex-shrink: 0;
+}
+.pet-chat-pet-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent, #818cf8);
+  white-space: nowrap;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pet-chat-perm-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--glass-border);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pet-chat-perm-badge.is-web {
+  color: #0ea5e9;
+  border-color: rgba(14, 165, 233, 0.45);
+  background: rgba(14, 165, 233, 0.12);
+}
+.pet-chat-perm-badge.is-harness {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+}
+.pet-chat-perm-badge.is-off {
+  opacity: 0.55;
+  color: var(--text-muted);
+}
+.pet-chat-perm-badge[hidden] { display: none; }
 .pet-chat-title {
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 .pet-chat-icon-btn {
   appearance: none;
@@ -1411,6 +1519,6 @@
 }
 
 @media (max-width: 720px) {
-  .pet-chat-dialog { width: 96vw; height: 90vh; }
+  .pet-chat-window { width: calc(100vw - 16px) !important; height: calc(100vh - 80px) !important; }
   .pet-chat-sidebar { position: absolute; z-index: 2; top: 48px; bottom: 0; left: 0; box-shadow: 4px 0 20px rgba(0, 0, 0, 0.35); }
 }

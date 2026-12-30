@@ -135,6 +135,9 @@ func (HybridExposureStrategy) Name() string { return StrategyHybrid }
 
 func (HybridExposureStrategy) BuildTools(ctx context.Context, reg *Registry, activeDomains map[string]bool) []LLMToolDef {
 	all := reg.AllTools(ctx)
+	if len(all) == 0 && len(reg.AllResources(ctx)) == 0 {
+		return nil
+	}
 	defs := make([]LLMToolDef, 0, 16)
 	seen := make(map[string]bool)
 	for _, t := range all {
@@ -170,13 +173,19 @@ func (FullExposureStrategy) Name() string { return StrategyFull }
 
 func (FullExposureStrategy) BuildTools(ctx context.Context, reg *Registry, _ map[string]bool) []LLMToolDef {
 	all := reg.AllTools(ctx)
+	resources := reg.AllResources(ctx)
+	if len(all) == 0 && len(resources) == 0 {
+		return nil
+	}
 	defs := make([]LLMToolDef, 0, len(all)+1)
 	for _, t := range all {
 		defs = append(defs, toolSpecToLLMDef(t))
 	}
-	for _, mt := range MetaToolSpecs() {
-		if mt.Function.Name == MetaToolResource {
-			defs = append(defs, mt)
+	if len(resources) > 0 {
+		for _, mt := range MetaToolSpecs() {
+			if mt.Function.Name == MetaToolResource {
+				defs = append(defs, mt)
+			}
 		}
 	}
 	return defs
@@ -196,7 +205,10 @@ type ProgressiveExposureStrategy struct{}
 
 func (ProgressiveExposureStrategy) Name() string { return StrategyProgressive }
 
-func (ProgressiveExposureStrategy) BuildTools(_ context.Context, _ *Registry, _ map[string]bool) []LLMToolDef {
+func (ProgressiveExposureStrategy) BuildTools(ctx context.Context, reg *Registry, _ map[string]bool) []LLMToolDef {
+	if reg == nil || (len(reg.AllTools(ctx)) == 0 && len(reg.AllResources(ctx)) == 0) {
+		return nil
+	}
 	return MetaToolSpecs()
 }
 
@@ -258,7 +270,26 @@ type CoreInstructionContextProvider struct{}
 func (CoreInstructionContextProvider) ID() string    { return "core_instructions" }
 func (CoreInstructionContextProvider) Priority() int { return 10 }
 
-func (CoreInstructionContextProvider) BuildContext(_ context.Context, _ ContextBuildInput) (string, error) {
+func (CoreInstructionContextProvider) BuildContext(_ context.Context, in ContextBuildInput) (string, error) {
+	if in.Catalog.TotalTools == 0 && in.Catalog.TotalResources == 0 {
+		return strings.TrimSpace(`You are a helpful AI companion inside TinyLab.
+Core rules:
+1. Always respond in the user's language, concisely and naturally, staying true to your active persona if one is provided.
+2. Do not claim to access local files, shell commands, web search, or TinyLab management APIs when no tools are available.`), nil
+	}
+	hasHarness := false
+	for _, t := range in.Catalog.Tools {
+		if t.Source == "harness" {
+			hasHarness = true
+			break
+		}
+	}
+	if !hasHarness {
+		return strings.TrimSpace(`You are a helpful AI companion inside TinyLab with access only to the tools listed in your capability catalog.
+Core rules:
+1. Always respond in the user's language, concisely and naturally, staying true to your active persona if one is provided.
+2. Use only the explicitly exposed tools; never claim access to local files, shell commands, or TinyLab management APIs.`), nil
+	}
 	return strings.TrimSpace(`You are TinyLab's built-in Intelligent Assistant.
 You help the user inspect, diagnose, configure, and operate their local TinyLab instance through the registered capabilities.
 
@@ -279,7 +310,7 @@ func (CatalogContextProvider) ID() string    { return "capability_catalog" }
 func (CatalogContextProvider) Priority() int { return 20 }
 
 func (CatalogContextProvider) BuildContext(ctx context.Context, in ContextBuildInput) (string, error) {
-	if in.Strategy == nil {
+	if in.Strategy == nil || (in.Catalog.TotalTools == 0 && in.Catalog.TotalResources == 0) {
 		return "", nil
 	}
 	return in.Strategy.BuildPromptGuide(ctx, in.Catalog, in.ActiveDomains), nil

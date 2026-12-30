@@ -95,25 +95,34 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// getCapabilities handles GET /api/assistant/capabilities.
+// getCapabilities handles GET /api/assistant/capabilities (optional ?petInstanceId=).
 func (h *Handler) getCapabilities(w http.ResponseWriter, r *http.Request) {
 	eng, ok := h.requireEngine(w)
 	if !ok {
 		return
 	}
-	snap := eng.Capabilities(r.Context())
+	petID := strings.TrimSpace(r.URL.Query().Get("petInstanceId"))
+	var snap assistant.CatalogSnapshot
+	if petID != "" {
+		snap = eng.CapabilitiesForPet(r.Context(), petID)
+	} else {
+		snap = eng.Capabilities(r.Context())
+	}
 	writeJSON(w, http.StatusOK, snap)
 }
 
-// listSessions handles GET /api/assistant/sessions.
+// listSessions handles GET /api/assistant/sessions (optional ?petInstanceId=).
 func (h *Handler) listSessions(w http.ResponseWriter, r *http.Request) {
 	eng, ok := h.requireEngine(w)
 	if !ok {
 		return
 	}
 	reqOwner := owner.From(r.Context())
+	petID := strings.TrimSpace(r.URL.Query().Get("petInstanceId"))
 	var sessions []assistant.SessionSummary
-	if lister, ok := eng.Sessions().(assistant.SessionOwnerLister); ok {
+	if petLister, ok := eng.Sessions().(assistant.SessionPetLister); ok {
+		sessions = petLister.ListByOwnerAndPet(reqOwner, petID)
+	} else if lister, ok := eng.Sessions().(assistant.SessionOwnerLister); ok {
 		sessions = lister.ListByOwner(reqOwner)
 	} else {
 		sessions = eng.Sessions().List()
@@ -135,15 +144,21 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		ID string `json:"id"`
+		ID            string `json:"id"`
+		PetInstanceID string `json:"petInstanceId"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	reqID := strings.TrimSpace(body.ID)
+	reqPetID := assistant.NormalizePetInstanceID(body.PetInstanceID)
 	reqOwner := owner.From(r.Context())
 	if reqID != "" {
 		if existing, found := eng.Sessions().Get(reqID); found {
 			if existing.OwnerID != "" && reqOwner != "" && existing.OwnerID != reqOwner {
 				apibase.WriteAPIError(w, http.StatusNotFound, "session not found")
+				return
+			}
+			if assistant.NormalizePetInstanceID(existing.PetInstanceID) != reqPetID {
+				apibase.WriteAPIError(w, http.StatusBadRequest, assistant.ErrPetInstanceMismatch.Error())
 				return
 			}
 			writeJSON(w, http.StatusOK, sessionDetailOf(eng, reqOwner, existing))
@@ -153,6 +168,9 @@ func (h *Handler) createSession(w http.ResponseWriter, r *http.Request) {
 	sess := eng.Sessions().GetOrCreate(reqID)
 	if sess.OwnerID == "" && reqOwner != "" {
 		sess.OwnerID = reqOwner
+	}
+	if sess.PetInstanceID == "" {
+		sess.PetInstanceID = reqPetID
 	}
 	eng.Sessions().Save(sess)
 	writeJSON(w, http.StatusOK, sessionDetailOf(eng, reqOwner, sess))
@@ -267,7 +285,8 @@ func (h *Handler) analyzeSession(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	reqOwner := owner.From(r.Context())
 	var body struct {
-		Model string `json:"model"`
+		Model         string `json:"model"`
+		PetInstanceID string `json:"petInstanceId"`
 	}
 	if r.Body != nil {
 		raw, err := io.ReadAll(r.Body)
@@ -278,6 +297,14 @@ func (h *Handler) analyzeSession(w http.ResponseWriter, r *http.Request) {
 		if len(strings.TrimSpace(string(raw))) > 0 {
 			if err := json.Unmarshal(raw, &body); err != nil {
 				apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON body")
+				return
+			}
+		}
+	}
+	if strings.TrimSpace(body.PetInstanceID) != "" {
+		if srcSess, found := eng.Sessions().Get(id); found && srcSess != nil {
+			if assistant.NormalizePetInstanceID(srcSess.PetInstanceID) != assistant.NormalizePetInstanceID(body.PetInstanceID) {
+				apibase.WriteAPIError(w, http.StatusBadRequest, assistant.ErrPetInstanceMismatch.Error())
 				return
 			}
 		}
@@ -312,6 +339,7 @@ func sessionDetailOf(eng *assistant.Engine, reqOwner string, sess *assistant.Ses
 	return assistant.SessionDetail{
 		SessionSummary: assistant.SessionSummary{
 			ID:               sess.ID,
+			PetInstanceID:    sess.PetInstanceID,
 			Title:            sess.Title,
 			Model:            sess.Model,
 			Strategy:         sess.Strategy,
@@ -424,9 +452,9 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := eng.ValidateAdvancedRun(req); err != nil {
 		switch {
-		case errors.Is(err, assistant.ErrAdvancedModeDisabled):
+		case errors.Is(err, assistant.ErrAdvancedModeDisabled), errors.Is(err, assistant.ErrHarnessDisabledForPet):
 			apibase.WriteAPIError(w, http.StatusForbidden, err.Error())
-		case errors.Is(err, assistant.ErrInvalidWorkspaceDir):
+		case errors.Is(err, assistant.ErrPetInstanceMismatch), errors.Is(err, assistant.ErrInvalidWorkspaceDir):
 			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
 		default:
 			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
@@ -506,7 +534,7 @@ func (h *Handler) startRun(w http.ResponseWriter, r *http.Request) {
 				}
 				raw, _ := json.Marshal(ev)
 				writeSSE(string(ev.Type), raw)
-			} else if errors.Is(err, assistant.ErrInvalidMedia) || errors.Is(err, assistant.ErrSessionForbidden) {
+			} else if errors.Is(err, assistant.ErrInvalidMedia) || errors.Is(err, assistant.ErrSessionForbidden) || errors.Is(err, assistant.ErrPetInstanceMismatch) || errors.Is(err, assistant.ErrHarnessDisabledForPet) {
 				ev := assistant.Event{
 					Type:      assistant.EventError,
 					SessionID: sessionID,

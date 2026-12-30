@@ -143,20 +143,37 @@ func BuiltinManifestExtras(id string) (map[string]any, bool) {
 	}
 }
 
+// InstanceRuntimeState captures the live animation state and counters for a
+// single pet instance on the in-window stage.
+type InstanceRuntimeState struct {
+	BaseAnimation    BaseAnimation `json:"baseAnimation"`
+	ActiveAction     string        `json:"activeAction,omitempty"`
+	ActionUntil      int64         `json:"actionUntil,omitempty"`
+	ActiveRuns       int           `json:"activeRuns"`
+	PendingApprovals int           `json:"pendingApprovals"`
+	Unreviewed       bool          `json:"unreviewed"`
+	LastError        string        `json:"lastError,omitempty"`
+	LastErrorAt      int64         `json:"lastErrorAt,omitempty"`
+	LastCompletedAt  int64         `json:"lastCompletedAt,omitempty"`
+	WavingUntil      int64         `json:"wavingUntil,omitempty"`
+}
+
 // Snapshot is the immutable state payload broadcast over SSE (/api/pet/events)
-// and returned by GET /api/pet/state.
+// and returned by GET /api/pet/state. Top-level runtime fields mirror the
+// primary instance for backward compatibility with single-pet consumers.
 type Snapshot struct {
-	Version          int64            `json:"version"`
-	BaseAnimation    BaseAnimation    `json:"baseAnimation"`
-	ActiveAction     string           `json:"activeAction,omitempty"`
-	ActionUntil      int64            `json:"actionUntil,omitempty"`
-	ActiveRuns       int              `json:"activeRuns"`
-	PendingApprovals int              `json:"pendingApprovals"`
-	Unreviewed       bool             `json:"unreviewed"`
-	LastError        string           `json:"lastError,omitempty"`
-	LastErrorAt      int64            `json:"lastErrorAt,omitempty"`
-	LastCompletedAt  int64            `json:"lastCompletedAt,omitempty"`
-	WavingUntil      int64            `json:"wavingUntil,omitempty"`
-	Config           config.PetConfig `json:"config"`
-	BuiltinPets      []BuiltinPet     `json:"builtinPets"`
+	Version          int64                           `json:"version"`
+	BaseAnimation    BaseAnimation                   `json:"baseAnimation"`
+	ActiveAction     string                          `json:"activeAction,omitempty"`
+	ActionUntil      int64                           `json:"actionUntil,omitempty"`
+	ActiveRuns       int                             `json:"activeRuns"`
+	PendingApprovals int                             `json:"pendingApprovals"`
+	Unreviewed       bool                            `json:"unreviewed"`
+	LastError        string                          `json:"lastError,omitempty"`
+	LastErrorAt      int64                           `json:"lastErrorAt,omitempty"`
+	LastCompletedAt  int64                           `json:"lastCompletedAt,omitempty"`
+	WavingUntil      int64                           `json:"wavingUntil,omitempty"`
+	InstanceStates   map[string]InstanceRuntimeState `json:"instanceStates,omitempty"`
+	Config           config.PetConfig                `json:"config"`
+	BuiltinPets      []BuiltinPet                    `json:"builtinPets"`
 }

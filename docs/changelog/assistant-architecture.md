@@ -1,3 +1,11 @@
+## 2026-12-30 — `pet-kit` Phase 2：Per-Pet Assistant 隔离、AnySearch 联网工具与多悬浮 Pet Dialogue 窗
+
+- `internal/anysearch/client.go` 新增 `SearchContext`/`ExtractContext`；`internal/assistant/websearch_provider.go` 实现 `WebSearchToolProvider`（只读 `web_search`/`web_extract`、`http(s)` 白名单、24 KiB UTF-8 截断、APIKey 错误脱敏）。
+- `internal/assistant/` 打通 `PetInstanceID` 会话隔离与严格权限裁决（`CloneFiltered` 剥离 Harness、0 工具纯闲聊零元工具/零管理目录、`AdvancedMode` 后端强拦 403、跨 Pet 会话复用拒 400、`PetPersonaContextProvider` 随机 8-hex 围栏防注入）。
+- `internal/pet/service.go` 升级为按 `instanceId` 维护独立运行态（`Snapshot.InstanceStates` + 顶层主实例兼容镜像），`/api/pet/{wake,action,ack}` 支持可选 `instanceId`。
+- `web/static/pet/pet-chat.{js,css}` 重构为 `PetChatManager` + `PetChatWindow` 多悬浮可拖动/缩放窗架构（z-index `9200..9350 < 9400`、零重复实例 ID、全局唯一 `Escape` 路由、单窗切模型 `PATCH /api/pet/instances/{id}`、10 大特性零回归）。
+- 独立审核 `PASS` 后收口 2 项 P2：`openCapabilitiesOverlay` 增加 `capsSeq` 与 `!win.state.open` 守卫；`ValidateAdvancedRun` 对禁用 Harness 的分析会话统一预检返回 `ErrHarnessDisabledForPet`（`403`）。
+
 ## 2026-12-30 — `pet-kit` Phase 1：窗外独立窗口退役、纯窗内多 Pet 后端与零依赖内核底座
 
 - 彻底退役 Windows 独立透明 WebView2 窗外宠物宿主（删除 `host_pet_window.go`/`host_pet_stub.go`/`internal/pet/placement*.go`/`web/static/pet-window.html`/`web/static/pet/pet-window.js`），移除 `internal.pet_chat.toggle` UIBridge 命令、`petToken` 旁路鉴权与 `pet.Service` `ConfigSaver`/`a.petSaveMu`，`/api/pet/*` 统一走 `authMW`；审批系统 `approval.Broker.WindowToken` 完好保留。

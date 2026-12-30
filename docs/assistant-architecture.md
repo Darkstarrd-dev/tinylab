@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-30，pet-kit Phase 1：窗外独立窗口退役、纯窗内多 Pet 配置/记忆/manifest v3 与零依赖 `pet-kit` 基础三模块）：** 彻底删除窗外 WebView2 宠物宿主与 `petToken` 旁路鉴权（`/api/pet/*` 统一受管理面 `authMW` 保护，审批系统 `approval.Broker.WindowToken` 完好保留）；`Config.Pet` 升级为 `StageMode`/`Social`/`Instances[]` + 主实例兼容镜像（`pet.outsideWindow`/`pet.anchor` 经 Pattern B 自动剥离迁移）；新增 `GET /api/pet/manifest/{id}` 白名单 v3 透传、`internal/pet/memory.go`（16 KiB 原子存储 + `GET/PUT/POST reset`）、`/api/pet/instances*` CRUD、`web/static/pet-kit/`（`pet-runtime.js`/`actor-world.js`/`render2d.js`/`index.js`）及 `pet-authoring-skill.js` `3.0.0`。过程叙述见 docs/changelog/assistant-architecture.md。
+> **最后核对（2026-12-30，pet-kit Phase 2：Per-Pet Assistant 隔离、AnySearch 联网工具与多悬浮 Pet Dialogue 窗）：** `internal/anysearch` 增补 `SearchContext`/`ExtractContext`；`internal/assistant/` 新增 `WebSearchToolProvider`（按实例开关叠加）与 `pet_profile.go`（`PetProfileResolver`/`PetPersonaContextProvider` 随机 8-hex 围栏防注入），全链路打通 `PetInstanceID` 会话隔离、跨 Pet 复用拒 400、`CloneFiltered` 剥离 Harness（禁用时 `tools[]` 为空且强拒 `AdvancedMode` 返 403）及 `?petInstanceId=` 过滤；`internal/pet/service.go` 升级为按 `instanceId` 追踪状态（`InstanceStates` + 主实例顶层镜像）；`web/static/pet/pet-chat.{js,css}` 重构为 `PetChatManager` + `PetChatWindow` 多悬浮可拖动/缩放窗架构（z-index `9200..9350 < 9400`、零重复实例 ID、单窗切模型走 `/api/pet/instances/{id}`、10 大特性零回归）。过程叙述见 docs/changelog/assistant-architecture.md。
 
 ## 1. 定位与设计原则
 
@@ -15,9 +15,9 @@
 
 | 接口 | 文件 | 职责与未来扩展示例 |
 |---|---|---|
-| `ToolProvider` | `types.go` / `registry.go` | 能力提供者插件（内置 `HarnessToolProvider`；未来可注册 Notes、Download、Gallery、外部 MCP 客户端、自定义工作流） |
-| `ResourceProvider` | `types.go` / `registry.go` | URI 寻址只读资源提供者（内置 `HarnessToolProvider` 映射 `tinylab://*`） |
-| `ContextProvider` | `types.go` / `exposure.go` | 按 Priority 组装系统提示词片段（内置 `CoreInstructionContextProvider` + `CatalogContextProvider`；未来可插拔长期记忆、技能 Playbook、工作区状态） |
+| `ToolProvider` | `types.go` / `registry.go` | 能力提供者插件（内置 `HarnessToolProvider` 与按 Pet 实例按需叠加的 `WebSearchToolProvider`；未来可注册 Notes、Download、Gallery、外部 MCP 客户端、自定义工作流） |
+| `ResourceProvider` | `types.go` / `registry.go` | URI 寻址只读资源提供者（内置 `HarnessToolProvider` 映射 `tinylab://*`；`CloneFiltered(false)` 时随 Harness 一并剥离） |
+| `ContextProvider` | `types.go` / `exposure.go` / `pet_profile.go` | 按 Priority 组装系统提示词片段（内置 `CoreInstructionContextProvider` Priority 10、`PetPersonaContextProvider` Priority 15 随机 8-hex 围栏记忆、`CatalogContextProvider` Priority 20、`AttachedSessionLogContextProvider` Priority 45） |
 | `ExposureStrategy` | `exposure.go` | 控制发送给模型的 `tools[]` 与能力目录提示词：内置 `hybrid`（默认）、`full`、`progressive` |
 | `PolicyEngine` | `policy.go` | 按 `RiskLevel`（`read`/`action`/`write`/`destructive`）裁决 `allow` / `require_approval` / `deny`：内置 `tiered`（默认）、`auto`、`read-only` |
 | `Hook` | `hooks.go` | 生命周期中间件（`BeforeTurn`/`BeforeToolCall`/`AfterToolCall`/`AfterTurn`）：内置 `AuditLogHook`、`ResultBudgetHook`；未来可挂桌面小精灵动画同步、Token 预算、自动记忆归纳 |
@@ -57,34 +57,31 @@
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
-| `/api/assistant/capabilities` | `GET` | 返回 `CatalogSnapshot`（domains/tools/resources/strategy/policy/harnessReadOnly） |
-| `/api/assistant/sessions` | `GET` / `POST` | 列出 / 创建会话 |
-| `/api/assistant/sessions/{id}` | `GET` / `DELETE` | 读取会话详情（含轻量 `attachedContext` 摘要，不含正文） / 重置删除会话（同步清理内存 `SessionLog`） |
+| `/api/assistant/capabilities` | `GET` | 返回 `CatalogSnapshot`（支持可选 `?petInstanceId=<id>` 按实例裁剪可见工具、资源与 `advancedModeAvailable`） |
+| `/api/assistant/sessions` | `GET` / `POST` | 列出 / 创建会话（支持 `?petInstanceId=<id>` 过滤；`POST` body 支持 `petInstanceId`，`"default"` 兼容历史 `""` 会话；复用已有 ID 跨 Pet 冲突返回 `400`） |
+| `/api/assistant/sessions/{id}` | `GET` / `DELETE` | 读取会话详情（含轻量 `attachedContext` 摘要与 `petInstanceId`，不含正文） / 重置删除会话（同步清理内存 `SessionLog`） |
 | `/api/assistant/sessions/{id}/log` | `GET` | 读取会话完整步级执行日志（`format=json` 默认或 `format=markdown`；重启后内存为空时自动降级重建并标记 `partial: true`，严格 owner 隔离） |
 | `/api/assistant/sessions/{id}/log/save` | `POST` | 将会话完整日志原子导出至 `{configDir}/session-logs/session-<YYYYMMDD-HHMMSS>-<shortId>.md`，响应仅返回相对路径与字节数，绝不泄露宿主机绝对路径 |
-| `/api/assistant/sessions/{id}/analyze` | `POST` | 使用当前选中模型新建隔离诊断会话并挂载源会话脱敏日志上下文（`AttachedSessionLogContextProvider` 随机 8-hex 围栏防注入、强制 `tiered`/`read-only` 且禁用 `AdvancedMode`、不自动发问） |
-| `/api/assistant/runs` | `POST` | 启动多步运行并返回 `text/event-stream` SSE（豁免全局 1 MiB body 限流，独立施加 24 MiB `MaxBytesReader` 返回 413；支持最多 4 张图片 `images[]` 与纯图片消息；豁免 WriteTimeout，20s keepalive），事件类型：`run_start`、`user_message`、`step_start`、`thinking_delta`、`text_delta`、`tool_call_start`、`approval_required`、`approval_resolved`、`tool_call_result`、`domains_updated`、`run_done`、`error` |
+| `/api/assistant/sessions/{id}/analyze` | `POST` | 使用当前选中模型新建隔离诊断会话并挂载源会话脱敏日志上下文（继承源 `petInstanceId`，若显式传值冲突返回 `400`；随机 8-hex 围栏防注入、强制 `tiered`/`read-only` 且禁用 `AdvancedMode`、不自动发问） |
+| `/api/assistant/runs` | `POST` | 启动多步运行并返回 `text/event-stream` SSE（支持 `petInstanceId`；跨 Pet 会话冲突返回 `400`；未授权 Harness 实例请求 `advancedMode: true` 返回 `403`；豁免全局 1 MiB body 限流，独立施加 24 MiB `MaxBytesReader` 返回 413；支持最多 4 张图片 `images[]` 与纯图片消息；豁免 WriteTimeout，20s keepalive），事件类型：`run_start`、`user_message`、`step_start`、`thinking_delta`、`text_delta`、`tool_call_start`、`approval_required`、`approval_resolved`、`tool_call_result`、`domains_updated`、`run_done`、`error` |
 | `/api/assistant/media/{mediaId}` | `GET` | 读取归属当前 `owner.Middleware` 的持久化图片附件（严格 UUID v4 校验、防跨 owner IDOR 返回 404，响应头含白名单 `Content-Type`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`、`Cache-Control: private, max-age=3600`） |
 | `/api/assistant/runs/{runId}/approvals/{approvalId}` | `POST` | 提交审批 `{approved: bool, reason?: string, nonce?: string}`（4 层防自审批守卫：拒 Bearer、校验同源 Origin、校验 UI session/token、校验 `uiConfirmNonce`） |
 | `/api/assistant/runs/{runId}/cancel` | `POST` | 中止运行中的 Run（按 owner 校验归属） |
 
-## 6. Desktop Pet 高优先级对话 Modal（`pet-chat.js` / `pet-chat.css`）
+## 6. Desktop Pet 多悬浮对话窗（`pet-chat.js` / `pet-chat.css`）
 
-原 Playground Normal 模式下的 Assistant Mode 已彻底剥离并整合为桌面宠物独立对话 Modal（`#pet-chat-modal-overlay`），在含/不含 `-tags playground` 的全部构建变体中均可独立使用：
+原单例对话 Modal 已重构为 **`PetChatManager` + `PetChatWindow` 多悬浮可拖动对话窗架构**（共享 `#pet-chat-windows-root`，`pointer-events: none`），在含/不含 `-tags playground` 的全部构建变体中均可独立运行并保持旧门面函数 100% 向后兼容：
 
-- **交互形态**：双击桌面宠物打开/关闭（`230ms` 单双击消抖，拖拽不误触发），右键菜单辅助入口「打开/关闭助手对话」。打开时宠物随机停靠于弹窗四角之一（`top-left` / `top-right` / `bottom-left` / `bottom-right`，严格 clamp 在视口或屏幕工作区边界内），再次双击停靠宠物即可关闭。
-- **层级阶梯**：`#modal-overlay (50) < .pet-context-menu (1200) < #pet-chat-modal-overlay (9300) < .pet-overlay-root.pet-chat-docked (9400) < .pet-chat-caps-overlay (9450) < .pet-chat-log-overlay (9455) < .pet-chat-lightbox (9460) < .pet-chat-adv-confirm-overlay (9470) < .pet-chat-secret-confirm-overlay (9475) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
-- **Advanced Mode 与背景 Overlay 透明度控制**：顶栏提供 `Advanced` 切换胶囊（后端默认关闭；未启用或处于 SessionLog 诊断会话时自动置灰禁用；首次开启弹出风险确认层 `z-index: 9470`），开启后输入框上方显示当前工作区与策略横幅，审批卡片针对 `local_shell`/`local_edit`/`local_write` 渲染风险徽标（`WRITE`/`DESTRUCTIVE`）、转义等宽命令代码块、工作目录/路径摘要并透传 `uiConfirmNonce`；紧邻 `Advanced` 胶囊旁提供背景 Overlay 透明度滑条（`0–100`，默认 `100`），通过 `--pet-chat-overlay-alpha`、`--pet-chat-overlay-blur` 与 `.is-overlay-clear` 同步线性调节背景遮罩透明度与模糊度（`0%` 完全透明无模糊，便于观察背后页面自动跳转），状态持久化于 `localStorage`（`tinylab_pet_chat_overlay_opacity`）并阻断事件冒泡避免误关弹窗。
-- **富文本与多模态能力**：顶部模型胶囊双向同步 `PetConfig.Model` 与 `openPetModelPicker`、能力目录弹层、可折叠持久化历史会话侧栏（`GET/DELETE /api/assistant/sessions*`）、共享 `web/static/md-render.js`（GFM 表格 `.tl-table-wrap`、KaTeX 行内/块级公式、`highlight.js`+FNV-1a/LRU 缓存与 `.tl-code-copy` 复制、零 XSS 与无 `DOMPurify` 安全降级，零 Playground 依赖）、流式局部增量更新与滚底保护、思考折叠区、工具步骤卡片、`ui_navigate`/`ui_modal` 切换提示条、内联审批卡片、底部 `Ctrl+V` 粘贴/拖拽/选图入口（白名单 PNG/JPEG/WebP/GIF、限 4 张、离屏缩放压缩、44×44 预览条、非视觉模型软提示、上游报错保留草稿）、气泡缩略图网格与独立灯箱（滚轮 0.5x–6x、左键拖拽平移、`Esc` 优先关闭灯箱）。
-- **SessionLog 完整轨迹、保存与隔离分析（`session_log.go` + `session_log_context.go`）**：默认纯内存有界 LRU（64 会话 / 4 MiB / 256 步，零默认落盘），采集同 Run 去重的系统提示词、TTFT、Provider/KeyName/RequestID、思考、全部元工具/注册工具调用参数与脱敏结果预览、审批耗时与首步错误回滚；会话列表删除按钮旁提供「分析」与「保存」图标按钮——「保存」将完整 Markdown 文档原子落盘至 `{configDir}/session-logs/`，「分析」以当前模型新建诊断会话并挂载防注入围栏日志上下文（仅注入上下文，不自动发问），支持顶部上下文横幅与纯 `textContent` 日志预览弹层（`z-index: 9455`）。
-- **多模态媒体外置持久化（`internal/assistant/media.go`）**：图片经四重校验（张数 ≤ 4、MIME 白名单拒绝 SVG、解码前粗估与单张 ≤ 5 MiB/总 ≤ 16 MiB、文件头魔数一致）后，以 `{uuidv4}.{ext}` 原子写入 `{configDir}/assistant-media`（目录 `0700`/文件 `0600`），会话 JSON 仅保存轻量化 `StoredMessage.Attachments` 引用（解耦 OpenAI wire `LLMMessage.MarshalJSON`）；`SaveBatch` 写盘前预占 `inFlight` 引用计数，配合 `FileSessionStore`/`MemorySessionStore` 的启动加载、消息裁剪、LRU 淘汰与删除钩子执行并发安全孤儿 GC；`ProxyLLMClient` 通过 `buildWireMessages` 水合为 OpenAI `image_url` data URL 数组（缺失媒体优雅降级），`logredact` 仅扫描文本字段。
+- **交互形态**：支持同时打开多只 Pet 的独立对话窗（首次错开 `36px` 阶梯定位），标题栏展示对应 Pet 迷你头像/昵称、`Web`/`Harness` 能力徽标、独立模型胶囊（点击仅 `PATCH /api/pet/instances/{id}` 更新该实例，绝不覆盖全局或其他实例）、窗口磨砂透明度滑条、宽屏展开钮、最小化/折叠钮与关闭钮；支持标题栏拖动定位（记忆坐标 `localStorage`）、右下角缩放尺寸（最小 `360×420`）与点击置顶。
+- **DOM 隔离与严格层级阶梯**：窗口实例内部禁止使用重复 `#pet-chat-*` ID，统一采用 `data-role` + `this.refs`；全局捕获期 `Escape` 监听器仅在 Manager 注册一次（仅最后一个窗口关闭时触发 `'close'` 事件通知 `pet-overlay.js` 解除停靠）。层级阶梯：`pet-overlay-root (45) < #modal-overlay (50) < .pet-context-menu (1200) < .pet-chat-window (基础 9200，焦点归一化上限 9350) < .pet-overlay-root.pet-chat-docked (9400) < .pet-chat-caps-overlay (9450) < .pet-chat-log-overlay (9455) < .pet-chat-lightbox (9460) < .pet-chat-adv-confirm-overlay (9470) < .pet-chat-yolo-confirm-overlay (9472) < .pet-chat-secret-confirm-overlay (9475) < .pet-model-picker-overlay (9500) < .pet-context-menu.pet-chat-docked-menu (9600) < #login-overlay (9999) < #harness-approval-layer (12000) < #native-picker-blocker (2147483646)`。
+- **10 大既有特性零回归**：Markdown/GFM/KaTeX/Highlight.js 复制与 DOMPurify、每窗独立五槽位 50ms 节流增量更新、多模态 4 图粘贴/选图/拖放/压缩/拒 SVG/灯箱缩放平移、Advanced Mode（受全局 + 实例 `harnessEnabled` 双门控）与 `uiConfirmNonce`、YOLO Mode（受实例 `harnessEnabled` 门控）、Simple Mode、Secret Vault 7 组正则脱敏与三态确认弹窗、SessionLog `TRACE`/`DIAG`/导出/诊断/`textContent` 预览与 `previewSeq` 竞态隔离、Manager 合流去抖自动刷新主界面（保护 Free Hub）、以及 per-window `runSeq`/`loadSeq` 异步竞态保护。
 
 ## 7. 桌面宠物视觉伴侣模块（`internal/pet/` + `web/static/pet-kit/` + `web/static/pet/`）
 
 桌面宠物作为 `internal/assistant/` 的纯窗内视觉伴侣，采用纯 Go 零 CGO、零数据库、零前端框架与零依赖原生 JS 内核实现：
 
 - **配置与平滑迁移（`internal/config/`）**：`Config.Pet`（`PetConfig`）包含 `enabled`（默认 `false`）、`visible`（`*bool`，默认 `true`）、`stageMode`（`"ground"` | `"free2d"`，默认 `"ground"`）、`social`（`autonomousEnabled` 默认 `false`、`cooldownSec` `[30,3600]` 默认 `120`、`maxTurns` `[2,6]` 默认 `3`、`memoryCompactAt` `[6,32]` 默认 `12`）、`instances[]`（最多 12 只，含 `id`/`petId`/`name`/`enabled`/`isPrimary`/`size`/`model`/`personaPrompt`/`traits`/`webSearchEnabled`/`harnessEnabled`/`combatArchetype`/`position`）与 `customPets[]`；顶层 `petId`/`model`/`size` 始终与唯一主实例双向镜像，旧单 Pet 配置自动迁移至 `instances[0]`（`id: "default"`, `isPrimary: true`, `harnessEnabled: true`）；已退役的 `pet.outsideWindow`/`pet.anchor` 经 `persistence.go::deprecatedFieldPaths` Pattern B 自动剥离迁移。
-- **状态归约与实时推送（`internal/pet/service.go`）**：`internal/api/router.go` 通过 `assistant.Engine.AddEventObserver` 将 `run_start` / `approval_required` / `approval_resolved` / `run_done` / `error` 事件接入 `pet.Service`。纯函数 `ReduceBaseAnimation` 严格按优先级归约：`waiting` > `running` > `activeAction` > `failed` > `review` > `waving` > `idle`，并通过 `/api/pet/state` 与 `/api/pet/events` SSE 推送快照；`/api/pet/*` 全路由统一受管理面 `authMW` 保护（不再存在 `petToken` 旁路）。
+- **Per-Pet 状态归约与实时推送（`internal/pet/service.go`）**：`internal/api/router.go` 通过 `assistant.Engine.AddEventObserver` 将 `ev.PetInstanceID` 对应的 `run_start` / `approval_required` / `approval_resolved` / `run_done` / `error` 事件派发给 `pet.Service` 的按实例 tracker（`OnRunStartInstance`/`OnApprovalPendingInstance`/`OnApprovalResolvedInstance`/`OnRunEndInstance`）。纯函数 `ReduceBaseAnimation` 严格按优先级归约：`waiting` > `running` > `activeAction` > `failed` > `review` > `waving` > `idle`；`Snapshot.InstanceStates` 输出每实例状态，顶层既有字段继续镜像主实例；`/api/pet/{wake,action,ack}` 支持可选 `instanceId`（空路由至主实例）。`/api/pet/*` 全路由统一受管理面 `authMW` 保护。
 - **资产存储、v3 扩展透传与精简记忆（`internal/pet/store.go` + `memory.go`）**：内置两款 SVG 宠物（`builtin-tinylab` / `builtin-neko`），自定义资产存于 `{configDir}/pets/custom/`；`ReadManifestExtras` + `GET /api/pet/manifest/{id}` 仅白名单暴露 `schemaVersion`/`description`/`persona`/`stats`/`combat`/`skills`/`puzzle`/`rpg`（防符号链接/越界/非白名单泄露）；`MemoryStore` 将单实例关系表与精简回忆以 `fsutil.AtomicWrite`（`0600`）落盘至 `{petsDir}/memory/<instanceId>.json`（regex 校验 + 硬上限 `16 KiB` 自动裁旧），暴露 `GET/PUT /api/pet/instances/{id}/memory` 与 `POST /api/pet/instances/{id}/memory/reset`；`POST/PATCH/DELETE /api/pet/instances*` 维护多实例 CRUD（删除自定义外观自动将所有引用实例回退至 `builtin-tinylab`）。
 - **解耦内核与窗内前端（`web/static/pet-kit/` + `web/static/pet/`）**：`pet-kit` 为零外部依赖、零 TinyLab 耦合、支持 Browser/Node 双环境的共享底座（Phase 1 已落地 `pet-runtime.js`/`actor-world.js`/`render2d.js`/`index.js`）；`pet-engine.js` 提供窗内三级动画管线（L1/L2/L3）与指针交互，`pet-overlay.js` 仅在主窗口内挂载并保持对话弹窗四角停靠；`pet-authoring-skill.js` 升级至 `3.0.0`，与 `docs/pet-kit-plan/pet-bundle-authoring-guide.md` 对齐。
 

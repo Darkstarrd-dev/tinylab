@@ -161,8 +161,13 @@ func TestHarnessProvider_UIDomainClassification(t *testing.T) {
 			t.Errorf("classifyHarnessRisk(%q) = %q, want %q", name, r, RiskAction)
 		}
 	}
-	// CoreInstructionContextProvider 应包含 UI 导航引导
-	instr, err := (CoreInstructionContextProvider{}).BuildContext(context.Background(), ContextBuildInput{})
+	// CoreInstructionContextProvider 在挂载 Harness 工具时应包含 UI 导航引导
+	instr, err := (CoreInstructionContextProvider{}).BuildContext(context.Background(), ContextBuildInput{
+		Catalog: CatalogSnapshot{
+			TotalTools: 1,
+			Tools:      []ToolSpec{{Name: "ui_navigate", Source: "harness", Domain: "ui"}},
+		},
+	})
 	if err != nil || !strings.Contains(instr, "ui_navigate") || !strings.Contains(instr, "ui_modal") {
 		t.Fatalf("CoreInstructionContextProvider missing UI guidance: %q (err=%v)", instr, err)
 	}

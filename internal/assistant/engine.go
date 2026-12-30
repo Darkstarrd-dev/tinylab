@@ -43,9 +43,11 @@ type EngineOptions struct {
 	Media           *MediaStore
 	Logger          *console.Logger
 	DefaultStrategy ExposureStrategy
-	DefaultPolicy   PolicyEngine
-	Approvals       *ApprovalBroker
+	DefaultPolicy      PolicyEngine
+	Approvals          *ApprovalBroker
 	AdvancedRuntime    AdvancedRuntime
+	PetProfiles        PetProfileResolver
+	WebSearchProvider  ToolProvider
 	Hooks              []Hook
 	MaxSteps           int
 	MaxRepeatToolCalls int
@@ -73,6 +75,8 @@ type Engine struct {
 	policy    PolicyEngine
 	approvals          *ApprovalBroker
 	advanced           AdvancedRuntime
+	petProfiles        PetProfileResolver
+	webSearch          ToolProvider
 	maxSteps           int
 	maxRepeatToolCalls int
 
@@ -182,6 +186,8 @@ func NewEngine(opts EngineOptions) *Engine {
 		policy:             policy,
 		approvals:          approvals,
 		advanced:           opts.AdvancedRuntime,
+		petProfiles:        opts.PetProfiles,
+		webSearch:          opts.WebSearchProvider,
 		maxSteps:           maxSteps,
 		maxRepeatToolCalls: maxRepeat,
 		hooks:              append([]Hook(nil), opts.Hooks...),
@@ -721,6 +727,11 @@ func (e *Engine) CreateAnalysisSession(ownerID, sourceSessionID, targetModel str
 
 	newSess := e.sessions.GetOrCreate("")
 	newSess.OwnerID = ownerID
+	if srcSess, ok := e.sessions.Get(sourceSessionID); ok && srcSess != nil {
+		newSess.PetInstanceID = NormalizePetInstanceID(srcSess.PetInstanceID)
+	} else {
+		newSess.PetInstanceID = NormalizePetInstanceID("")
+	}
 	newSess.Model = strings.TrimSpace(targetModel)
 	newSess.Strategy = e.strategy.Name()
 	// 安全护栏 1：挂载不可信历史日志的分析会话强制使用 tiered（若 Harness 只读或源会话为 read-only 则保持 read-only），绝不默认 auto。
@@ -803,10 +814,56 @@ func (e *Engine) hooksSnapshot() []Hook {
 	return append([]Hook(nil), e.hooks...)
 }
 
+func (e *Engine) resolvePetRunProfile(instanceID string) PetRuntimeProfile {
+	petID := NormalizePetInstanceID(instanceID)
+	if e.petProfiles == nil {
+		// 未注入 PetProfileResolver 的最小测试装配保持既有默认行为（允许 Harness）。
+		return PetRuntimeProfile{
+			InstanceID:     petID,
+			HarnessEnabled: true,
+		}
+	}
+	profile := e.petProfiles.ResolvePetProfile(petID)
+	profile.InstanceID = NormalizePetInstanceID(profile.InstanceID)
+	if profile.InstanceID == "" {
+		profile.InstanceID = petID
+	}
+	return profile
+}
+
+func (e *Engine) buildRunRegistry(base *Registry, profile PetRuntimeProfile) *Registry {
+	runReg := base.CloneFiltered(profile.HarnessEnabled)
+	if profile.WebSearchEnabled && e.webSearch != nil {
+		runReg = runReg.WithOverlay(e.webSearch, nil)
+	}
+	if strings.TrimSpace(profile.Name) != "" ||
+		strings.TrimSpace(profile.PersonaPrompt) != "" ||
+		strings.TrimSpace(profile.MemorySummary) != "" ||
+		len(profile.Traits) > 0 {
+		runReg = runReg.WithOverlay(nil, PetPersonaContextProvider{Profile: profile})
+	}
+	return runReg
+}
+
 // Capabilities returns a live CatalogSnapshot for API/UI self-discovery.
 func (e *Engine) Capabilities(ctx context.Context) CatalogSnapshot {
-	snap := e.reg.CatalogSnapshot(ctx, e.strategy.Name(), e.policy.Name())
-	if e.advanced != nil && e.advanced.Enabled() {
+	return e.CapabilitiesForPet(ctx, "")
+}
+
+// CapabilitiesForPet returns a CatalogSnapshot filtered by the target pet
+// instance's Harness/WebSearch permissions.
+func (e *Engine) CapabilitiesForPet(ctx context.Context, petInstanceID string) CatalogSnapshot {
+	var runReg *Registry
+	harnessAllowed := true
+	if strings.TrimSpace(petInstanceID) != "" || e.petProfiles != nil {
+		profile := e.resolvePetRunProfile(petInstanceID)
+		harnessAllowed = profile.HarnessEnabled
+		runReg = e.buildRunRegistry(e.reg, profile)
+	} else {
+		runReg = e.reg
+	}
+	snap := runReg.CatalogSnapshot(ctx, e.strategy.Name(), e.policy.Name())
+	if harnessAllowed && e.advanced != nil && e.advanced.Enabled() {
 		snap.AdvancedModeAvailable = true
 		snap.AdvancedModeShell = e.advanced.EffectiveShell()
 		snap.AdvancedWorkspaceLabel = e.advanced.WorkspaceLabel()
@@ -814,17 +871,28 @@ func (e *Engine) Capabilities(ctx context.Context) CatalogSnapshot {
 	return snap
 }
 
-// ValidateAdvancedRun pre-validates an Advanced Mode run request before HTTP
-// SSE 200 headers are committed, returning ErrAdvancedModeDisabled (403) or
-// ErrInvalidWorkspaceDir (400) on failure.
+// ValidateAdvancedRun pre-validates pet session binding and Advanced Mode
+// authorization before HTTP SSE 200 headers are committed.
 func (e *Engine) ValidateAdvancedRun(req RunRequest) error {
+	petID := NormalizePetInstanceID(req.PetInstanceID)
+	isAnalysis := false
+	if req.SessionID != "" {
+		if sess, ok := e.sessions.Get(req.SessionID); ok && sess != nil {
+			if NormalizePetInstanceID(sess.PetInstanceID) != petID {
+				return ErrPetInstanceMismatch
+			}
+			isAnalysis = sess.AttachedContext != nil
+		}
+	}
 	if !req.AdvancedMode {
 		return nil
 	}
-	if req.SessionID != "" {
-		if sess, ok := e.sessions.Get(req.SessionID); ok && sess != nil && sess.AttachedContext != nil {
-			return nil
-		}
+	profile := e.resolvePetRunProfile(petID)
+	if !profile.HarnessEnabled {
+		return ErrHarnessDisabledForPet
+	}
+	if isAnalysis {
+		return nil
 	}
 	if e.advanced == nil || !e.advanced.Enabled() {
 		return ErrAdvancedModeDisabled
@@ -906,11 +974,30 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		}
 	}
 
+	petID := NormalizePetInstanceID(req.PetInstanceID)
+	if req.SessionID != "" {
+		if existing, found := e.sessions.Get(req.SessionID); found && existing != nil {
+			if existing.OwnerID != "" && req.OwnerID != "" && existing.OwnerID != req.OwnerID {
+				return nil, ErrSessionForbidden
+			}
+			if NormalizePetInstanceID(existing.PetInstanceID) != petID {
+				return nil, ErrPetInstanceMismatch
+			}
+		}
+	}
+
 	sess := e.sessions.GetOrCreate(req.SessionID)
 	// 防跨 owner 劫持已有会话：已绑定 OwnerID 的会话只允许同一 owner 续写。
 	if sess.OwnerID != "" && req.OwnerID != "" && sess.OwnerID != req.OwnerID {
 		return nil, ErrSessionForbidden
 	}
+	if sess.PetInstanceID == "" {
+		sess.PetInstanceID = petID
+	} else if NormalizePetInstanceID(sess.PetInstanceID) != petID {
+		return nil, ErrPetInstanceMismatch
+	}
+
+	profile := e.resolvePetRunProfile(petID)
 
 	policy := e.policy
 	if strings.TrimSpace(req.Policy) != "" {
@@ -923,7 +1010,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	// 2. 禁止 PolicyAuto（强制回落为 PolicyTiered）；
 	// 3. 强制关闭 AdvancedMode。
 	if sess.AttachedContext != nil {
-		if (e.reg != nil && e.reg.HarnessReadOnly()) || sess.Policy == PolicyReadOnly {
+		if (profile.HarnessEnabled && e.reg != nil && e.reg.HarnessReadOnly()) || sess.Policy == PolicyReadOnly {
 			policy = ResolvePolicyEngine(PolicyReadOnly)
 		} else if policy.Name() == PolicyAuto {
 			policy = ResolvePolicyEngine(PolicyTiered)
@@ -932,15 +1019,21 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		sess.AdvancedMode = false
 	}
 
-	// Per-Run ScopedRegistry: local_* tools are NEVER registered on the shared e.reg.
-	runReg := e.reg
+	// Per-Run ScopedRegistry:
+	// - HarnessToolProvider (and its ResourceProvider) is strictly stripped when profile.HarnessEnabled == false;
+	// - WebSearchToolProvider is overlaid ONLY when profile.WebSearchEnabled == true;
+	// - local_* tools are NEVER registered on the shared e.reg.
+	runReg := e.buildRunRegistry(e.reg, profile)
 	workspaceLabel := ""
 	var extraAdvancedTools []LLMToolDef
 	if req.AdvancedMode {
+		if !profile.HarnessEnabled {
+			return nil, ErrHarnessDisabledForPet
+		}
 		if e.advanced == nil || !e.advanced.Enabled() {
 			return nil, ErrAdvancedModeDisabled
 		}
-		harnessRO := e.reg != nil && e.reg.HarnessReadOnly()
+		harnessRO := runReg.HarnessReadOnly()
 		basePolicy := policy
 		if harnessRO {
 			basePolicy = ResolvePolicyEngine(PolicyReadOnly)
@@ -949,7 +1042,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 		if err != nil {
 			return nil, err
 		}
-		runReg = e.reg.WithOverlay(bundle.Provider, bundle.ContextProvider)
+		runReg = runReg.WithOverlay(bundle.Provider, bundle.ContextProvider)
 		if bundle.Policy != nil {
 			policy = bundle.Policy
 		}
@@ -1022,6 +1115,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 	safeEmit := func(ev Event) {
 		ev.RunID = runID
 		ev.SessionID = sess.ID
+		ev.PetInstanceID = petID
 		ev.Timestamp = time.Now().UnixMilli()
 		e.notifyObservers(ev)
 		if emit == nil {
@@ -1032,9 +1126,10 @@ func (e *Engine) Run(ctx context.Context, req RunRequest, emit func(Event)) (*Ru
 
 	startedAt := time.Now()
 	summary := &RunSummary{
-		RunID:        runID,
-		SessionID:    sess.ID,
-		Model:        req.Model,
+		RunID:         runID,
+		SessionID:     sess.ID,
+		PetInstanceID: petID,
+		Model:         req.Model,
 		Strategy:     strategy.Name(),
 		Policy:       policy.Name(),
 		AdvancedMode: req.AdvancedMode,
@@ -2183,6 +2278,7 @@ func summaryToMap(s *RunSummary) map[string]any {
 	return map[string]any{
 		"runId":         s.RunID,
 		"sessionId":     s.SessionID,
+		"petInstanceId": s.PetInstanceID,
 		"model":         s.Model,
 		"strategy":      s.Strategy,
 		"policy":        s.Policy,

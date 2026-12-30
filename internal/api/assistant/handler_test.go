@@ -358,3 +358,81 @@ func TestSessionLogEndpointsAndIDOR(t *testing.T) {
 		t.Error("expected in-memory SessionLog to be deleted on DELETE /sessions/{id}")
 	}
 }
+
+type apiStaticPetResolver map[string]assistant.PetRuntimeProfile
+
+func (r apiStaticPetResolver) ResolvePetProfile(id string) assistant.PetRuntimeProfile {
+	if p, ok := r[assistant.NormalizePetInstanceID(id)]; ok {
+		return p
+	}
+	return assistant.PetRuntimeProfile{InstanceID: assistant.NormalizePetInstanceID(id)}
+}
+
+func TestPetIsolationEndpoints(t *testing.T) {
+	reg := assistant.NewRegistry()
+	hp := assistant.NewHarnessToolProvider(apiFakeHarness{})
+	reg.RegisterToolProvider(hp)
+	reg.RegisterResourceProvider(hp)
+	eng := assistant.NewEngine(assistant.EngineOptions{
+		Registry: reg,
+		LLM:      &apiScriptedLLM{steps: []*assistant.LLMChatResponse{{Content: "hi"}}},
+		PetProfiles: apiStaticPetResolver{
+			"default": {InstanceID: "default", Name: "Main", HarnessEnabled: true},
+			"chat-2":  {InstanceID: "chat-2", Name: "Mochi", HarnessEnabled: false, WebSearchEnabled: false},
+		},
+	})
+	h := NewHandler(nil, eng)
+	r := chi.NewRouter()
+	r.Route("/api/assistant", h.Register)
+	srv := httptest.NewServer(r)
+	t.Cleanup(srv.Close)
+	jar, _ := cookiejar.New(nil)
+	client := &http.Client{Jar: jar}
+
+	// 1. POST /sessions 绑定 petInstanceId=chat-2
+	sResp, err := client.Post(srv.URL+"/api/assistant/sessions", "application/json", strings.NewReader(`{"id":"s-chat2","petInstanceId":"chat-2"}`))
+	if err != nil || sResp.StatusCode != http.StatusOK {
+		t.Fatalf("create chat-2 session failed: err=%v resp=%v", err, sResp)
+	}
+	sResp.Body.Close()
+
+	// 2. GET /sessions?petInstanceId=chat-2 只返回 chat-2 的会话
+	lResp, err := client.Get(srv.URL + "/api/assistant/sessions?petInstanceId=chat-2")
+	if err != nil || lResp.StatusCode != http.StatusOK {
+		t.Fatalf("list chat-2 sessions failed: err=%v resp=%v", err, lResp)
+	}
+	var listBody struct {
+		Sessions []assistant.SessionSummary `json:"sessions"`
+	}
+	_ = json.NewDecoder(lResp.Body).Decode(&listBody)
+	lResp.Body.Close()
+	if len(listBody.Sessions) != 1 || listBody.Sessions[0].ID != "s-chat2" {
+		t.Fatalf("unexpected filtered sessions: %+v", listBody.Sessions)
+	}
+
+	// 3. 跨 Pet 复用 sessionId 拒绝 400
+	xResp, err := client.Post(srv.URL+"/api/assistant/runs", "application/json", strings.NewReader(`{"sessionId":"s-chat2","petInstanceId":"default","model":"m","message":"hijack"}`))
+	if err != nil || xResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on cross-pet session reuse, got err=%v resp=%v", err, xResp)
+	}
+	xResp.Body.Close()
+
+	// 4. 禁用 Harness 的 Pet 请求 advancedMode=true 返回 403
+	aResp, err := client.Post(srv.URL+"/api/assistant/runs", "application/json", strings.NewReader(`{"petInstanceId":"chat-2","model":"m","message":"shell","advancedMode":true}`))
+	if err != nil || aResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 on disabled harness advancedMode, got err=%v resp=%v", err, aResp)
+	}
+	aResp.Body.Close()
+
+	// 5. GET /capabilities?petInstanceId=chat-2 返回 0 工具
+	cResp, err := client.Get(srv.URL + "/api/assistant/capabilities?petInstanceId=chat-2")
+	if err != nil || cResp.StatusCode != http.StatusOK {
+		t.Fatalf("get chat-2 capabilities failed: err=%v resp=%v", err, cResp)
+	}
+	var capSnap assistant.CatalogSnapshot
+	_ = json.NewDecoder(cResp.Body).Decode(&capSnap)
+	cResp.Body.Close()
+	if capSnap.TotalTools != 0 || capSnap.TotalResources != 0 {
+		t.Fatalf("expected 0 tools/resources for chat-2, got %+v", capSnap)
+	}
+}

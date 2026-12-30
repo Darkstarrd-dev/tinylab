@@ -44,6 +44,41 @@ func (r *Registry) HarnessReadOnly() bool {
 	return fn()
 }
 
+// CloneFiltered 返回基于当前 Registry 的浅拷贝副本；当 includeHarness 为 false 时
+// 彻底剥离 ID 为 "harness" 的 ToolProvider / ResourceProvider 与 readOnly 探针，
+// 确保未授权 Harness 的 Pet 实例在任何直调或元工具路径下都绝无越权可能。
+func (r *Registry) CloneFiltered(includeHarness bool) *Registry {
+	r.mu.RLock()
+	tp := make([]ToolProvider, 0, len(r.toolProviders))
+	for _, p := range r.toolProviders {
+		if !includeHarness && p.ID() == "harness" {
+			continue
+		}
+		tp = append(tp, p)
+	}
+	rp := make([]ResourceProvider, 0, len(r.resourceProviders))
+	for _, p := range r.resourceProviders {
+		if !includeHarness && p.ID() == "harness" {
+			continue
+		}
+		rp = append(rp, p)
+	}
+	cp := make([]ContextProvider, len(r.contextProviders))
+	copy(cp, r.contextProviders)
+	roFn := r.readOnlyFn
+	if !includeHarness {
+		roFn = nil
+	}
+	r.mu.RUnlock()
+
+	return &Registry{
+		toolProviders:     tp,
+		resourceProviders: rp,
+		contextProviders:  cp,
+		readOnlyFn:        roFn,
+	}
+}
+
 // WithOverlay returns a lightweight shallow-copied Registry view that includes
 // optional per-run ToolProvider and ContextProvider overlays without mutating
 // the shared base Registry.

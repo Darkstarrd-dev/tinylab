@@ -638,7 +638,7 @@ func (h *Handler) resetInstanceMemory(w http.ResponseWriter, r *http.Request) {
 	apibase.WriteJSON(w, http.StatusOK, empty)
 }
 
-// wake handles POST /api/pet/wake.
+// wake handles POST /api/pet/wake with optional instanceId.
 func (h *Handler) wake(w http.ResponseWriter, r *http.Request) {
 	svc, ok := h.requireService(w)
 	if !ok {
@@ -646,14 +646,20 @@ func (h *Handler) wake(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	var body struct {
-		DurationMs int `json:"durationMs"`
+		InstanceID string `json:"instanceId"`
+		DurationMs int    `json:"durationMs"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
+	instID := strings.TrimSpace(body.InstanceID)
+	if instID != "" && !domainpet.IsValidInstanceID(instID) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid instance id")
+		return
+	}
 	var d time.Duration
 	if body.DurationMs > 0 {
 		d = time.Duration(body.DurationMs) * time.Millisecond
 	}
-	snap := svc.Wake(d)
+	snap := svc.WakeInstance(instID, d)
 	apibase.WriteJSON(w, http.StatusOK, snap)
 }
 
@@ -665,6 +671,7 @@ func (h *Handler) triggerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
 	var body struct {
+		InstanceID string `json:"instanceId"`
 		Action     string `json:"action"`
 		DurationMs int    `json:"durationMs"`
 	}
@@ -672,21 +679,39 @@ func (h *Handler) triggerAction(w http.ResponseWriter, r *http.Request) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid JSON")
 		return
 	}
+	instID := strings.TrimSpace(body.InstanceID)
+	if instID != "" && !domainpet.IsValidInstanceID(instID) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid instance id")
+		return
+	}
 	var d time.Duration
 	if body.DurationMs > 0 {
 		d = time.Duration(body.DurationMs) * time.Millisecond
 	}
-	snap := svc.TriggerAction(body.Action, d)
+	snap := svc.TriggerInstanceAction(instID, body.Action, d)
 	apibase.WriteJSON(w, http.StatusOK, snap)
 }
 
-// acknowledge handles POST /api/pet/ack.
-func (h *Handler) acknowledge(w http.ResponseWriter, _ *http.Request) {
+// acknowledge handles POST /api/pet/ack with optional instanceId.
+func (h *Handler) acknowledge(w http.ResponseWriter, r *http.Request) {
 	svc, ok := h.requireService(w)
 	if !ok {
 		return
 	}
-	snap := svc.Acknowledge()
+	instID := ""
+	if r != nil && r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+		var body struct {
+			InstanceID string `json:"instanceId"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		instID = strings.TrimSpace(body.InstanceID)
+	}
+	if instID != "" && !domainpet.IsValidInstanceID(instID) {
+		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid instance id")
+		return
+	}
+	snap := svc.AcknowledgeInstance(instID)
 	apibase.WriteJSON(w, http.StatusOK, snap)
 }
 

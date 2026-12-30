@@ -27,6 +27,10 @@ var (
 	ErrInvalidWorkspaceDir = errors.New("invalid workspace directory")
 	// ErrInvalidApprovalNonce 表示审批请求携带的 uiConfirmNonce 缺失或不匹配。
 	ErrInvalidApprovalNonce = errors.New("invalid approval confirmation nonce")
+	// ErrPetInstanceMismatch 表示会话已绑定其他 Pet 实例，拒绝跨实例串写。
+	ErrPetInstanceMismatch = errors.New("session belongs to a different pet instance")
+	// ErrHarnessDisabledForPet 表示当前 Pet 实例未授权使用 Harness 工具与本地高级模式。
+	ErrHarnessDisabledForPet = errors.New("harness tools are disabled for this pet instance")
 )
 
 // RiskLevel classifies the side-effect level of a capability for PolicyEngine.
@@ -287,18 +291,20 @@ const (
 // Event is emitted by Engine.Run to stream progress to any consumer (HTTP SSE,
 // future desktop pet, CLI, etc.).
 type Event struct {
-	Type      EventType      `json:"type"`
-	RunID     string         `json:"runId,omitempty"`
-	SessionID string         `json:"sessionId,omitempty"`
-	Step      int            `json:"step,omitempty"`
-	Timestamp int64          `json:"ts"`
-	Data      map[string]any `json:"data,omitempty"`
+	Type          EventType      `json:"type"`
+	RunID         string         `json:"runId,omitempty"`
+	SessionID     string         `json:"sessionId,omitempty"`
+	PetInstanceID string         `json:"petInstanceId,omitempty"`
+	Step          int            `json:"step,omitempty"`
+	Timestamp     int64          `json:"ts"`
+	Data          map[string]any `json:"data,omitempty"`
 }
 
 // RunRequest starts one user turn inside an assistant session.
 type RunRequest struct {
-	SessionID string                 `json:"sessionId,omitempty"`
-	Model     string                 `json:"model"`
+	SessionID     string                 `json:"sessionId,omitempty"`
+	PetInstanceID string                 `json:"petInstanceId,omitempty"`
+	Model         string                 `json:"model"`
 	Message   string                 `json:"message"`
 	Images    []ImageAttachmentInput `json:"images,omitempty"`
 	// DecodedImages 由 HTTP handler 预解码注入，避免二次解码并在落盘后立即释放，禁止从 JSON 读取。
@@ -320,6 +326,7 @@ type RunRequest struct {
 type RunSummary struct {
 	RunID         string    `json:"runId"`
 	SessionID     string    `json:"sessionId"`
+	PetInstanceID string    `json:"petInstanceId,omitempty"`
 	Model         string    `json:"model"`
 	Strategy      string    `json:"strategy"`
 	Policy        string    `json:"policy"`
