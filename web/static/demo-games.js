@@ -21,11 +21,14 @@
 //   container: HTMLElement,   // empty stage element; mount the canvas here
 //   width:     number,        // stage CSS px at launch time
 //   height:    number,
-//   phaser:    window.Phaser, // guaranteed loaded before the entry runs
+//   phaser:    window.Phaser, // guaranteed loaded unless manifest sets phaser:false
+//   petKit:    window.PetKit, // decoupled zero-dependency pet-kit kernel (or null)
 //   saveState(obj)  -> Promise,   // PUT /api/games/<id>/state (any JSON)
 //   loadState()     -> Promise<object|null>,  // null when nothing stored
 //   petAssetUrl(petId, fileName) -> string,   // Desktop Pet asset URL
 //   getPetState()       -> Promise<object|null>, // GET /api/pet/state
+//   getPetManifest(petId) -> Promise<object|null>, // GET /api/pet/manifest/{id}
+//   getPetInstances()   -> Promise<object|null>, // alias for getPetState()
 //   llmChat({model, messages}) -> Promise< parsed chat-completion JSON >
 //   getAssistantConfig()  -> Promise<object|null>, // GET /api/settings -> assistant slice
 // }
@@ -232,6 +235,7 @@ function dgMakeHost(id, stageEl) {
     width: stageEl.clientWidth || 800,
     height: stageEl.clientHeight || 450,
     phaser: window.Phaser || null,
+    petKit: window.PetKit || null,
     saveState: function (obj) {
       return fetch('/api/games/' + encodeURIComponent(id) + '/state', {
         method: 'PUT',
@@ -257,12 +261,23 @@ function dgMakeHost(id, stageEl) {
         return r.json();
       });
     },
+    getPetManifest: function (petId) {
+      return fetch('/api/pet/manifest/' + encodeURIComponent(petId)).then(function (r) {
+        if (!r.ok) throw new Error('getPetManifest -> ' + r.status);
+        return r.json();
+      });
+    },
+    getPetInstances: function () {
+      return host.getPetState();
+    },
     llmChat: function (req) {
-      return fetch('/v1/chat/completions', {
+      var opts = {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: req.model, messages: req.messages, stream: false })
-      }).then(function (r) {
+      };
+      if (req && req.signal) opts.signal = req.signal;
+      return fetch('/v1/chat/completions', opts).then(function (r) {
         if (!r.ok) throw new Error('llmChat -> ' + r.status);
         return r.json();
       });
@@ -287,7 +302,8 @@ function dgLaunch(id) {
   }
   if (!meta) return Promise.reject(new Error('unknown game: ' + id));
   dgSetStatus(t('demoGamesLoading'));
-  return dgLoadPhaser()
+  var engineReady = (meta.phaser === false) ? Promise.resolve() : dgLoadPhaser();
+  return engineReady
     .then(function () { return dgLoadGame(meta.id, meta.entry, meta.v); })
     .then(function (def) {
       dgStopGame();
@@ -576,8 +592,10 @@ window.__dgames = {
   idRe: DG_ID_RE,
   loadPhaser: dgLoadPhaser,
   injectScript: dgInjectScript,
-  // VM-test backdoor: inject a fake running game (same role as petSM.register).
+  // VM-test backdoor: inject a fake running game or games list.
   setCurrent: function (c) { dgCurrent = c; },
+  setGames: function (list) { dgGames = Array.isArray(list) ? list : []; },
+  setUi: function (ui) { dgUi = ui; },
   isFullscreen: dgIsFullscreen,
   setFullscreen: dgSetFullscreen,
   toggleFullscreen: dgToggleFullscreen

@@ -152,19 +152,76 @@ async function hostTests() {
     assert.strictEqual(fetches[0].url, '/api/games/alpha/state');
   });
 
-  await pcheck('petAssetUrl, getPetState and llmChat wire shapes', async () => {
+  await pcheck('petAssetUrl, getPetState, getPetManifest, getPetInstances, petKit and llmChat wire shapes', async () => {
+    ctx.window.PetKit = { VERSION: '0.3.0' };
     const host = dg.makeHost('alpha', stage);
+    assert.strictEqual(host.petKit, ctx.window.PetKit);
     assert.strictEqual(host.petAssetUrl('pet 1', 'main.webp'), '/api/pet/assets/pet%201/main.webp');
     ctx.fetch = stubFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ config: { petId: 'pet 1' } }) }));
     const petState = await host.getPetState();
     assert.deepStrictEqual(petState, { config: { petId: 'pet 1' } });
     assert.strictEqual(fetches[0].url, '/api/pet/state');
+    const petInst = await host.getPetInstances();
+    assert.deepStrictEqual(petInst, { config: { petId: 'pet 1' } });
+    assert.strictEqual(fetches[1].url, '/api/pet/state');
+    ctx.fetch = stubFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ combat: { archetype: 'shoto' } }) }));
+    const manifest = await host.getPetManifest('builtin tinylab');
+    assert.deepStrictEqual(manifest, { combat: { archetype: 'shoto' } });
+    assert.strictEqual(fetches[0].url, '/api/pet/manifest/builtin%20tinylab');
     ctx.fetch = stubFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ choices: [] }) }));
     const out = await host.llmChat({ model: 'm1', messages: [{ role: 'user', content: 'hi' }] });
     assert.deepStrictEqual(out, { choices: [] });
     assert.strictEqual(fetches[0].url, '/v1/chat/completions');
+    assert.strictEqual(fetches[0].opts.signal, undefined);
     const body = JSON.parse(fetches[0].opts.body);
     assert.deepStrictEqual(body, { model: 'm1', messages: [{ role: 'user', content: 'hi' }], stream: false });
+    const fakeSignal = { aborted: false };
+    await host.llmChat({ model: 'm2', messages: [{ role: 'user', content: 'ping' }], signal: fakeSignal });
+    assert.strictEqual(fetches[1].opts.signal, fakeSignal);
+  });
+
+  await pcheck('launch skips loadPhaser when manifest sets phaser:false, keeps loading by default', async () => {
+    let injected = [];
+    const origDoc = ctx.document;
+    const origT = ctx.t;
+    const origPhaser = ctx.window.Phaser;
+    ctx.t = (k) => k;
+    ctx.window.Phaser = null;
+    ctx.document = {
+      querySelector: () => null,
+      head: {
+        appendChild(s) {
+          injected.push(s.src);
+          if (s.src.includes('phaser.min.js')) ctx.window.Phaser = { loaded: true };
+          s.onload();
+        }
+      },
+      createElement() { return { src: '', onload: null, onerror: null }; }
+    };
+    const fakeStage = { clientWidth: 640, clientHeight: 360, innerHTML: '' };
+    dg.setUi({ stage: fakeStage });
+    try {
+      // phaser:false 跳过 phaser.min.js
+      TR.register({ id: 'no-phaser', title: 'No Phaser', launch: () => ({ dispose() {} }) });
+      dg.setGames([{ id: 'no-phaser', title: 'No Phaser', entry: 'main.js', phaser: false }]);
+      await dg.launch('no-phaser');
+      assert.strictEqual(injected.some((u) => u.includes('phaser.min.js')), false, 'phaser:false must skip loadPhaser');
+      dg.stop();
+
+      // 缺省 phaser 仍加载 phaser.min.js
+      injected = [];
+      ctx.window.Phaser = null;
+      TR.register({ id: 'with-phaser', title: 'With Phaser', launch: () => ({ destroy() {} }) });
+      dg.setGames([{ id: 'with-phaser', title: 'With Phaser', entry: 'main.js' }]);
+      await dg.launch('with-phaser');
+      assert.strictEqual(injected.some((u) => u.includes('phaser.min.js')), true, 'default game must load Phaser');
+      dg.stop();
+    } finally {
+      ctx.document = origDoc;
+      ctx.t = origT;
+      ctx.window.Phaser = origPhaser;
+      dg.setUi(null);
+    }
   });
 
   console.log('stop semantics:');

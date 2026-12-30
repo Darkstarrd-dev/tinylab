@@ -12,13 +12,15 @@ function check(name, fn) {
 
 console.log('pet-kit core headless tests:');
 
-check('exports VERSION, Runtime, ActorWorld, Render2D, AiBrain', () => {
+check('exports VERSION, Runtime, ActorWorld, Render2D, AiBrain, InputCore, CombatCore', () => {
   assert.strictEqual(typeof PetKit.VERSION, 'string');
   assert.ok(PetKit.Runtime);
   assert.ok(PetKit.ActorWorld);
   assert.ok(PetKit.Render2D);
   assert.ok(PetKit.AiBrain);
-  assert.deepStrictEqual(Object.keys(PetKit), ['VERSION', 'Runtime', 'ActorWorld', 'Render2D', 'AiBrain']);
+  assert.ok(PetKit.InputCore);
+  assert.ok(PetKit.CombatCore);
+  assert.deepStrictEqual(Object.keys(PetKit), ['VERSION', 'Runtime', 'ActorWorld', 'Render2D', 'AiBrain', 'InputCore', 'CombatCore']);
 });
 
 check('resolveCharacterProfile merges v1/v2/v3 manifests with 3 built-in archetypes', () => {

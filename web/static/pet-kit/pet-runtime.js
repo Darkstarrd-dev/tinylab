@@ -92,8 +92,8 @@
         input: { motion: '', buttons: ['LP'], priority: 10 },
         animation: 'atk-lp',
         frameData: { startup: cfg.lpStartup, active: 3, recovery: cfg.lpRecovery },
-        hit: { level: 'mid', damage: cfg.lpDmg, chipDamage: 0, hitstun: 13, blockstun: 10, hitstop: 5, knockback: { vx: 120, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 26, y: -116, w: 72, h: 36 } },
-        cancelInto: ['normal', 'special', 'super'],
+        hit: { level: 'mid', damage: cfg.lpDmg, chipDamage: 0, hitstun: 13, blockstun: 10, hitstop: 5, knockback: { vx: 120, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 26, y: -116, w: 74, h: 36 } },
+        cancelInto: cfg.lpCancels || ['normal', 'special', 'super'],
         fx: { type: 'impact', color: cfg.color }
       },
       {
@@ -103,31 +103,79 @@
         input: { motion: '', buttons: ['HP'], priority: 12 },
         animation: 'atk-hp',
         frameData: { startup: cfg.hpStartup, active: 4, recovery: cfg.hpRecovery },
-        hit: { level: 'mid', damage: cfg.hpDmg, chipDamage: 0, hitstun: 18, blockstun: 14, hitstop: 8, knockback: { vx: 210, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 30, y: -120, w: 92, h: 48 } },
+        hit: { level: 'mid', damage: cfg.hpDmg, chipDamage: 0, hitstun: 18, blockstun: 14, hitstop: 8, knockback: { vx: 210, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 30, y: -120, w: 94, h: 48 } },
         cancelInto: ['special', 'super'],
         fx: { type: 'slash', color: cfg.color }
       },
       {
         id: prefix + '-lk',
-        name: 'Light Kick',
+        name: 'Forward Kick',
         category: 'normal',
         input: { motion: '', buttons: ['LK'], priority: 10 },
         animation: 'atk-lk',
         frameData: { startup: cfg.lkStartup, active: 3, recovery: cfg.lkRecovery },
-        hit: { level: 'low', damage: cfg.lkDmg, chipDamage: 0, hitstun: 13, blockstun: 10, hitstop: 5, knockback: { vx: 130, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 24, y: -56, w: 78, h: 36 } },
-        cancelInto: ['normal', 'special', 'super'],
+        hit: { level: 'mid', damage: cfg.lkDmg, chipDamage: 0, hitstun: 13, blockstun: 10, hitstop: 5, knockback: { vx: 130, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 24, y: -82, w: 82, h: 40 } },
+        cancelInto: cfg.lkCancels || ['normal', 'special', 'super'],
         fx: { type: 'impact', color: cfg.color }
       },
       {
         id: prefix + '-hk',
-        name: 'Heavy Kick',
+        name: 'High Roundhouse',
         category: 'normal',
         input: { motion: '', buttons: ['HK'], priority: 12 },
         animation: 'atk-hk',
         frameData: { startup: cfg.hkStartup, active: 4, recovery: cfg.hkRecovery },
-        hit: { level: 'mid', damage: cfg.hkDmg, chipDamage: 0, hitstun: 20, blockstun: 15, hitstop: 9, knockback: { vx: 250, vy: 0 }, knockdown: cfg.hkKnockdown, zDepth: cfg.zDepth, hitbox: { x: 28, y: -96, w: 98, h: 52 } },
+        hit: { level: 'mid', damage: cfg.hkDmg, chipDamage: 0, hitstun: 20, blockstun: 15, hitstop: 9, knockback: { vx: 250, vy: 0 }, knockdown: cfg.hkKnockdown, zDepth: cfg.zDepth, hitbox: { x: 28, y: -108, w: 102, h: 56 } },
         cancelInto: ['super'],
         fx: { type: 'impact', color: cfg.color }
+      },
+      {
+        id: prefix + '-crouch-lk',
+        name: 'Low Quick Kick',
+        category: 'normal',
+        crouchOnly: true,
+        input: { motion: '', buttons: ['LK'], priority: 14 },
+        animation: 'atk-crouch-lk',
+        frameData: { startup: cfg.lkStartup, active: 3, recovery: cfg.lkRecovery },
+        hit: { level: 'low', damage: Math.max(24, Math.round(cfg.lkDmg * 0.92)), chipDamage: 0, hitstun: 13, blockstun: 10, hitstop: 5, knockback: { vx: 120, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 22, y: -42, w: 82, h: 36 } },
+        cancelInto: ['normal', 'special', 'super'],
+        fx: { type: 'impact', color: cfg.color }
+      },
+      {
+        id: prefix + '-crouch-hk',
+        name: 'Leg Sweep',
+        category: 'normal',
+        crouchOnly: true,
+        input: { motion: '', buttons: ['HK'], priority: 15 },
+        animation: 'atk-crouch-hk',
+        frameData: { startup: cfg.hkStartup + 1, active: 4, recovery: cfg.hkRecovery + 4 },
+        hit: { level: 'low', damage: Math.round(cfg.hkDmg * 0.95), chipDamage: 0, hitstun: 22, blockstun: 14, hitstop: 9, knockback: { vx: 180, vy: 210 }, knockdown: true, zDepth: cfg.zDepth, hitbox: { x: 26, y: -38, w: 104, h: 38 } },
+        cancelInto: ['super'],
+        fx: { type: 'slash', color: cfg.color }
+      },
+      {
+        id: prefix + '-air-hp',
+        name: 'Jump Punch',
+        category: 'normal',
+        airOk: true,
+        airOnly: true,
+        input: { motion: '', buttons: ['LP', 'HP'], priority: 13 },
+        animation: 'atk-air-p',
+        frameData: { startup: 5, active: 6, recovery: 12 },
+        hit: { level: 'high', damage: Math.round(cfg.hpDmg * 0.8), chipDamage: 0, hitstun: 16, blockstun: 12, hitstop: 7, knockback: { vx: 150, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 20, y: -96, w: 80, h: 64 } },
+        fx: { type: 'impact', color: cfg.color }
+      },
+      {
+        id: prefix + '-air-hk',
+        name: 'Jump Kick',
+        category: 'normal',
+        airOk: true,
+        airOnly: true,
+        input: { motion: '', buttons: ['LK', 'HK'], priority: 13 },
+        animation: 'atk-air-k',
+        frameData: { startup: 6, active: 7, recovery: 12 },
+        hit: { level: 'high', damage: Math.round(cfg.hkDmg * 0.78), chipDamage: 0, hitstun: 17, blockstun: 13, hitstop: 7, knockback: { vx: 165, vy: 0 }, zDepth: cfg.zDepth, hitbox: { x: 22, y: -82, w: 88, h: 60 } },
+        fx: { type: 'slash', color: cfg.color }
       },
       {
         id: prefix + '-throw',
@@ -136,13 +184,10 @@
         input: { motion: '', buttons: ['LP+LK'], priority: 30 },
         animation: 'throw-exec',
         frameData: { startup: 5, active: 3, recovery: 18 },
-        hit: { level: 'throw', damage: cfg.throwDmg, chipDamage: 0, hitstun: 24, blockstun: 0, hitstop: 8, knockback: { vx: 280, vy: 260 }, knockdown: true, zDepth: cfg.zDepth, hitbox: { x: 16, y: -118, w: 58, h: 96 } },
+        hit: { level: 'throw', damage: cfg.throwDmg, chipDamage: 0, hitstun: 24, blockstun: 0, hitstop: 8, knockback: { vx: 290, vy: 260 }, knockdown: true, zDepth: cfg.zDepth, hitbox: { x: 12, y: -120, w: 66, h: 100 } },
         fx: { type: 'impact', color: '#ffffff' }
-      },
-      cfg.special1,
-      cfg.special2,
-      cfg.superArt
-    ];
+      }
+    ].concat(cfg.extras || []);
   }
 
   var DEFAULT_ARCHETYPES = {
@@ -169,7 +214,7 @@
         hurtboxCrouch: { x: -36, y: -96,  w: 72, h: 96 },
         hurtboxAir:    { x: -34, y: -130, w: 68, h: 108 },
         zDepthDefault: 28,
-        aiStyle: { preferRange: 'mid', antiAirSkillId: 'shoto-rising', projectileSkillId: 'shoto-wave', superSkillId: 'shoto-super' }
+        aiStyle: { preferRange: 'mid', antiAirSkillId: 'shoto-rising', projectileSkillId: 'shoto-wave', rushSkillId: 'shoto-hurricane', superSkillId: 'shoto-super' }
       },
       skills: makeBaseSkills('shoto', {
         lpStartup: 4, lpRecovery: 8, lpDmg: 40,
@@ -177,38 +222,52 @@
         lkStartup: 5, lkRecovery: 9, lkDmg: 42,
         hkStartup: 10, hkRecovery: 20, hkDmg: 95, hkKnockdown: false,
         throwDmg: 110, zDepth: 28, color: '#58b7ff',
-        special1: {
-          id: 'shoto-wave', name: 'Energy Wave', category: 'special',
-          input: { motion: '236', buttons: ['LP', 'HP'], priority: 50 },
-          meterGain: { use: 6, hit: 12, block: 4 },
-          animation: 'sp-projectile',
-          frameData: { startup: 13, active: 4, recovery: 24 },
-          hit: { level: 'mid', damage: 80, chipDamage: 12, hitstun: 18, blockstun: 14, hitstop: 7, knockback: { vx: 230, vy: 0 }, zDepth: 30 },
-          projectile: { speed: 500, radius: 24, spawnOffset: { x: 56, y: -92 }, ttlFrames: 95, hits: 1, color: '#58b7ff', style: 'energy-orb' },
-          cancelInto: ['super'],
-          fx: { type: 'fire-burst', color: '#58b7ff' }
-        },
-        special2: {
-          id: 'shoto-rising', name: 'Rising Upper', category: 'special',
-          input: { motion: '623', buttons: ['LP', 'HP'], priority: 60 },
-          meterGain: { use: 8, hit: 14, block: 5 },
-          animation: 'sp-anti-air',
-          frameData: { startup: 5, active: 9, recovery: 28, invulnFrames: [1, 7] },
-          movement: { onFrame: 5, vx: 130, vy: 650 },
-          hit: { level: 'mid', damage: 115, chipDamage: 14, hitstun: 24, blockstun: 16, hitstop: 9, knockback: { vx: 210, vy: 460 }, knockdown: true, zDepth: 34, hitbox: { x: 16, y: -172, w: 76, h: 138 } },
-          cancelInto: ['super'],
-          fx: { type: 'uppercut-flame', color: '#38a1ff' }
-        },
-        superArt: {
-          id: 'shoto-super', name: 'Hyper Wave', category: 'super',
-          input: { motion: '236236', buttons: ['LP', 'HP'], priority: 90 },
-          meterCost: 100,
-          animation: 'super-art',
-          frameData: { startup: 8, active: 10, recovery: 30, invulnFrames: [1, 12] },
-          hit: { level: 'mid', damage: 240, chipDamage: 32, hitstun: 28, blockstun: 20, hitstop: 12, knockback: { vx: 360, vy: 300 }, knockdown: true, zDepth: 42 },
-          projectile: { speed: 660, radius: 38, spawnOffset: { x: 64, y: -96 }, ttlFrames: 100, hits: 5, color: '#38b6ff', style: 'beam' },
-          fx: { type: 'super-flash', color: '#38b6ff' }
-        }
+        extras: [
+          {
+            id: 'shoto-wave', name: 'Energy Wave', category: 'special',
+            input: { motion: '236', buttons: ['P'], priority: 50 },
+            meterGain: { use: 6, hit: 12, block: 4 },
+            animation: 'sp-projectile',
+            frameData: { startup: 13, active: 4, recovery: 24 },
+            hit: { level: 'mid', damage: 80, chipDamage: 12, hitstun: 18, blockstun: 14, hitstop: 7, knockback: { vx: 230, vy: 0 }, zDepth: 30 },
+            projectile: { speed: 500, radius: 24, spawnOffset: { x: 56, y: -92 }, ttlFrames: 95, hits: 1, color: '#58b7ff', style: 'energy-orb' },
+            cancelInto: ['super'],
+            fx: { type: 'fire-burst', color: '#58b7ff' }
+          },
+          {
+            id: 'shoto-rising', name: 'Flame Upper', category: 'special',
+            input: { motion: '623', buttons: ['P'], priority: 60 },
+            meterGain: { use: 8, hit: 14, block: 5 },
+            animation: 'sp-anti-air',
+            frameData: { startup: 5, active: 9, recovery: 28, invulnFrames: [1, 8] },
+            movement: { onFrame: 5, vx: 135, vy: 660 },
+            hit: { level: 'mid', damage: 115, chipDamage: 14, hitstun: 24, blockstun: 16, hitstop: 9, knockback: { vx: 210, vy: 460 }, knockdown: true, zDepth: 34, hitbox: { x: 16, y: -172, w: 78, h: 142 } },
+            cancelInto: ['super'],
+            fx: { type: 'uppercut-flame', color: '#ff6a2b' }
+          },
+          {
+            id: 'shoto-hurricane', name: 'Cyclone Kick', category: 'special',
+            input: { motion: '214', buttons: ['K'], priority: 52 },
+            meterGain: { use: 7, hit: 10, block: 4 },
+            animation: 'sp-rush',
+            frameData: { startup: 8, active: 16, recovery: 20 },
+            movement: { onFrame: 8, vx: 360, vy: 90 },
+            multiHit: { count: 2, interval: 7 },
+            hit: { level: 'mid', damage: 52, chipDamage: 8, hitstun: 18, blockstun: 13, hitstop: 6, knockback: { vx: 190, vy: 120 }, zDepth: 32, hitbox: { x: 8, y: -112, w: 92, h: 66 } },
+            cancelInto: ['super'],
+            fx: { type: 'dash-afterimage', color: '#58b7ff' }
+          },
+          {
+            id: 'shoto-super', name: 'Vacuum Beam', category: 'super',
+            input: { motion: '236236', buttons: ['P'], priority: 90 },
+            meterCost: 100,
+            animation: 'super-art',
+            frameData: { startup: 8, active: 10, recovery: 30, invulnFrames: [1, 12] },
+            hit: { level: 'mid', damage: 56, chipDamage: 9, hitstun: 28, blockstun: 20, hitstop: 9, knockback: { vx: 280, vy: 220 }, knockdown: true, zDepth: 42 },
+            projectile: { speed: 680, radius: 40, spawnOffset: { x: 64, y: -96 }, ttlFrames: 105, hits: 5, hitCooldown: 6, color: '#38b6ff', style: 'beam' },
+            fx: { type: 'super-flash', color: '#38b6ff' }
+          }
+        ]
       })
     },
     rushdown: {
@@ -221,7 +280,7 @@
         catchphrases: ['Too slow!', 'Keep up!']
       },
       stats: {
-        maxHp: 900, maxMeter: 100, meterStocks: 3,
+        maxHp: 920, maxMeter: 100, meterStocks: 3,
         walkSpeed: 285, backWalkSpeed: 225, dashSpeed: 580,
         jumpVelocity: 840, gravity: 2250, weight: 0.85,
         attackPower: 0.96, defensePower: 0.92
@@ -234,46 +293,61 @@
         hurtboxCrouch: { x: -32, y: -90,  w: 64, h: 90 },
         hurtboxAir:    { x: -30, y: -122, w: 60, h: 102 },
         zDepthDefault: 26,
-        aiStyle: { preferRange: 'close', antiAirSkillId: 'rush-kick', projectileSkillId: 'rush-dash', superSkillId: 'rush-super' }
+        aiStyle: { preferRange: 'close', antiAirSkillId: 'rush-claw-up', projectileSkillId: 'rush-flurry', rushSkillId: 'rush-blink', superSkillId: 'rush-super' }
       },
       skills: makeBaseSkills('rush', {
-        lpStartup: 3, lpRecovery: 6, lpDmg: 34,
+        lpStartup: 3, lpRecovery: 6, lpDmg: 34, lpCancels: ['normal', 'special', 'super'],
         hpStartup: 6, hpRecovery: 13, hpDmg: 72,
-        lkStartup: 4, lkRecovery: 7, lkDmg: 36,
+        lkStartup: 4, lkRecovery: 7, lkDmg: 36, lkCancels: ['normal', 'special', 'super'],
         hkStartup: 8, hkRecovery: 16, hkDmg: 82, hkKnockdown: false,
         throwDmg: 95, zDepth: 26, color: '#39d9a9',
-        special1: {
-          id: 'rush-dash', name: 'Cyclone Rush', category: 'special',
-          input: { motion: '214', buttons: ['LK', 'HK'], priority: 50 },
-          meterGain: { use: 6, hit: 12, block: 4 },
-          animation: 'sp-rush',
-          frameData: { startup: 7, active: 10, recovery: 18 },
-          movement: { onFrame: 7, vx: 420, vy: 0 },
-          hit: { level: 'mid', damage: 78, chipDamage: 10, hitstun: 20, blockstun: 12, hitstop: 7, knockback: { vx: 210, vy: 0 }, zDepth: 28, hitbox: { x: 20, y: -110, w: 80, h: 72 } },
-          cancelInto: ['super'],
-          fx: { type: 'dash-afterimage', color: '#39d9a9' }
-        },
-        special2: {
-          id: 'rush-kick', name: 'Rising Spin', category: 'special',
-          input: { motion: '623', buttons: ['LK', 'HK'], priority: 60 },
-          meterGain: { use: 7, hit: 13, block: 5 },
-          animation: 'sp-anti-air',
-          frameData: { startup: 4, active: 8, recovery: 24, invulnFrames: [1, 6] },
-          movement: { onFrame: 4, vx: 170, vy: 690 },
-          hit: { level: 'mid', damage: 96, chipDamage: 11, hitstun: 22, blockstun: 14, hitstop: 8, knockback: { vx: 190, vy: 430 }, knockdown: true, zDepth: 30, hitbox: { x: 14, y: -164, w: 74, h: 132 } },
-          cancelInto: ['super'],
-          fx: { type: 'slash', color: '#2bd9a9' }
-        },
-        superArt: {
-          id: 'rush-super', name: 'Flurry Finale', category: 'super',
-          input: { motion: '236236', buttons: ['LK', 'HK'], priority: 90 },
-          meterCost: 100,
-          animation: 'super-art',
-          frameData: { startup: 6, active: 14, recovery: 24, invulnFrames: [1, 10] },
-          movement: { onFrame: 6, vx: 520, vy: 0 },
-          hit: { level: 'mid', damage: 225, chipDamage: 28, hitstun: 30, blockstun: 18, hitstop: 11, knockback: { vx: 340, vy: 320 }, knockdown: true, zDepth: 36, hitbox: { x: 16, y: -128, w: 104, h: 96 } },
-          fx: { type: 'super-flash', color: '#39d9a9' }
-        }
+        extras: [
+          {
+            id: 'rush-flurry', name: 'Gale Claw Thrust', category: 'special',
+            input: { motion: '236', buttons: ['P'], priority: 52 },
+            meterGain: { use: 6, hit: 8, block: 3 },
+            animation: 'sp-rush',
+            frameData: { startup: 6, active: 15, recovery: 16 },
+            movement: { onFrame: 6, vx: 400, vy: 0 },
+            multiHit: { count: 3, interval: 5 },
+            hit: { level: 'mid', damage: 34, chipDamage: 5, hitstun: 18, blockstun: 11, hitstop: 5, knockback: { vx: 150, vy: 0 }, zDepth: 28, hitbox: { x: 22, y: -112, w: 86, h: 66 } },
+            cancelInto: ['super'],
+            fx: { type: 'slash', color: '#39d9a9' }
+          },
+          {
+            id: 'rush-claw-up', name: 'Rising Cat Slash', category: 'special',
+            input: { motion: '214', buttons: ['P'], priority: 60 },
+            meterGain: { use: 7, hit: 13, block: 5 },
+            animation: 'sp-anti-air',
+            frameData: { startup: 4, active: 9, recovery: 23, invulnFrames: [1, 6] },
+            movement: { onFrame: 4, vx: 165, vy: 690 },
+            hit: { level: 'mid', damage: 98, chipDamage: 12, hitstun: 22, blockstun: 14, hitstop: 8, knockback: { vx: 190, vy: 430 }, knockdown: true, zDepth: 30, hitbox: { x: 14, y: -164, w: 76, h: 134 } },
+            cancelInto: ['super'],
+            fx: { type: 'uppercut-flame', color: '#2bd9a9' }
+          },
+          {
+            id: 'rush-blink', name: 'Shadow Blink', category: 'special',
+            input: { motion: '623', buttons: ['K'], priority: 55 },
+            meterGain: { use: 6, hit: 11, block: 4 },
+            animation: 'dash',
+            frameData: { startup: 5, active: 10, recovery: 14, invulnFrames: [1, 5] },
+            movement: { onFrame: 5, vx: 560, vy: 0 },
+            hit: { level: 'low', damage: 64, chipDamage: 7, hitstun: 18, blockstun: 12, hitstop: 6, knockback: { vx: 170, vy: 0 }, zDepth: 28, hitbox: { x: 20, y: -64, w: 80, h: 52 } },
+            cancelInto: ['super'],
+            fx: { type: 'dash-afterimage', color: '#39d9a9' }
+          },
+          {
+            id: 'rush-super', name: 'Phantom Flurry', category: 'super',
+            input: { motion: '214214', buttons: ['P'], priority: 92 },
+            meterCost: 100,
+            animation: 'super-art',
+            frameData: { startup: 6, active: 25, recovery: 22, invulnFrames: [1, 10] },
+            movement: { onFrame: 6, vx: 520, vy: 0 },
+            multiHit: { count: 5, interval: 5 },
+            hit: { level: 'mid', damage: 52, chipDamage: 7, hitstun: 26, blockstun: 16, hitstop: 7, knockback: { vx: 210, vy: 120 }, knockdown: true, zDepth: 36, hitbox: { x: 18, y: -128, w: 108, h: 96 } },
+            fx: { type: 'super-flash', color: '#39d9a9' }
+          }
+        ]
       })
     },
     heavy: {
@@ -286,7 +360,7 @@
         catchphrases: ['Stand firm.', 'Brace yourself!']
       },
       stats: {
-        maxHp: 1280, maxMeter: 100, meterStocks: 3,
+        maxHp: 1200, maxMeter: 100, meterStocks: 3,
         walkSpeed: 168, backWalkSpeed: 130, dashSpeed: 360,
         jumpVelocity: 690, gravity: 2350, weight: 1.35,
         attackPower: 1.2, defensePower: 1.15
@@ -299,7 +373,7 @@
         hurtboxCrouch: { x: -44, y: -108, w: 88, h: 108 },
         hurtboxAir:    { x: -40, y: -144, w: 80, h: 120 },
         zDepthDefault: 38,
-        aiStyle: { preferRange: 'close', antiAirSkillId: 'heavy-slam', projectileSkillId: 'heavy-charge', superSkillId: 'heavy-super' }
+        aiStyle: { preferRange: 'close', antiAirSkillId: 'heavy-quake', projectileSkillId: 'heavy-cannon', rushSkillId: 'heavy-command-grab', superSkillId: 'heavy-super' }
       },
       skills: makeBaseSkills('heavy', {
         lpStartup: 6, lpRecovery: 10, lpDmg: 52,
@@ -307,37 +381,47 @@
         lkStartup: 7, lkRecovery: 12, lkDmg: 56,
         hkStartup: 14, hkRecovery: 26, hkDmg: 132, hkKnockdown: true,
         throwDmg: 160, zDepth: 38, color: '#ff8a3d',
-        special1: {
-          id: 'heavy-charge', name: 'Iron Charge', category: 'special',
-          input: { motion: '[4]6', buttons: ['LP', 'HP'], chargeFrames: 30, priority: 55 },
-          meterGain: { use: 9, hit: 15, block: 6 },
-          animation: 'sp-rush',
-          frameData: { startup: 11, active: 9, recovery: 24, armorFrames: [1, 10] },
-          movement: { onFrame: 11, vx: 380, vy: 0 },
-          hit: { level: 'mid', damage: 130, chipDamage: 18, hitstun: 24, blockstun: 16, hitstop: 12, knockback: { vx: 340, vy: 220 }, knockdown: true, zDepth: 40, hitbox: { x: 24, y: -132, w: 96, h: 86 } },
-          cancelInto: ['super'],
-          fx: { type: 'impact', color: '#ff8a3d' }
-        },
-        special2: {
-          id: 'heavy-slam', name: 'Crater Slam', category: 'special',
-          input: { motion: '623', buttons: ['LP', 'HP'], priority: 60 },
-          meterGain: { use: 10, hit: 16, block: 6 },
-          animation: 'sp-anti-air',
-          frameData: { startup: 9, active: 8, recovery: 30, armorFrames: [1, 8] },
-          movement: { onFrame: 9, vx: 90, vy: 520 },
-          hit: { level: 'mid', damage: 145, chipDamage: 20, hitstun: 26, blockstun: 18, hitstop: 13, knockback: { vx: 260, vy: 480 }, knockdown: true, zDepth: 44, hitbox: { x: 18, y: -168, w: 96, h: 146 } },
-          cancelInto: ['super'],
-          fx: { type: 'uppercut-flame', color: '#ff6a1a' }
-        },
-        superArt: {
-          id: 'heavy-super', name: 'Titan Breaker', category: 'super',
-          input: { motion: '41236', buttons: ['HP', 'HK'], priority: 90 },
-          meterCost: 100,
-          animation: 'super-art',
-          frameData: { startup: 10, active: 12, recovery: 34, invulnFrames: [1, 12], armorFrames: [1, 18] },
-          hit: { level: 'mid', damage: 300, chipDamage: 40, hitstun: 32, blockstun: 22, hitstop: 15, knockback: { vx: 420, vy: 360 }, knockdown: true, zDepth: 48, hitbox: { x: 20, y: -168, w: 128, h: 142 } },
-          fx: { type: 'super-flash', color: '#ff5c1a' }
-        }
+        extras: [
+          {
+            id: 'heavy-cannon', name: 'Charged Cannon', category: 'special',
+            input: { motion: '[4]6', buttons: ['P'], chargeFrames: 30, priority: 55 },
+            meterGain: { use: 9, hit: 15, block: 6 },
+            animation: 'sp-projectile',
+            frameData: { startup: 12, active: 6, recovery: 24 },
+            hit: { level: 'mid', damage: 135, chipDamage: 20, hitstun: 24, blockstun: 16, hitstop: 12, knockback: { vx: 330, vy: 220 }, knockdown: true, zDepth: 42 },
+            projectile: { speed: 460, radius: 38, spawnOffset: { x: 64, y: -100 }, ttlFrames: 110, hits: 2, hitCooldown: 10, color: '#ff8a3d', style: 'fire-wave' },
+            cancelInto: ['super'],
+            fx: { type: 'fire-burst', color: '#ff8a3d' }
+          },
+          {
+            id: 'heavy-quake', name: 'Armor Quake', category: 'special',
+            input: { motion: '22', buttons: ['P'], priority: 58 },
+            meterGain: { use: 10, hit: 16, block: 6 },
+            animation: 'atk-hp',
+            frameData: { startup: 13, active: 6, recovery: 28, armorFrames: [1, 15] },
+            hit: { level: 'low', damage: 140, chipDamage: 18, hitstun: 26, blockstun: 16, hitstop: 13, knockback: { vx: 260, vy: 360 }, knockdown: true, zDepth: 48, hitbox: { x: -30, y: -96, w: 162, h: 96 } },
+            cancelInto: ['super'],
+            fx: { type: 'impact', color: '#ff6a1a' }
+          },
+          {
+            id: 'heavy-command-grab', name: 'Titan Suplex', category: 'throw',
+            input: { motion: '41236', buttons: ['P'], priority: 62 },
+            meterGain: { use: 10, hit: 18, block: 0 },
+            animation: 'throw-exec',
+            frameData: { startup: 6, active: 4, recovery: 24, armorFrames: [1, 6] },
+            hit: { level: 'throw', damage: 185, chipDamage: 0, hitstun: 28, blockstun: 0, hitstop: 13, knockback: { vx: 340, vy: 380 }, knockdown: true, zDepth: 42, hitbox: { x: 10, y: -136, w: 86, h: 120 } },
+            fx: { type: 'impact', color: '#ffb74d' }
+          },
+          {
+            id: 'heavy-super', name: 'Doomsday Hammer', category: 'super',
+            input: { motion: '632146', buttons: ['P'], priority: 95 },
+            meterCost: 100,
+            animation: 'super-art',
+            frameData: { startup: 10, active: 10, recovery: 34, invulnFrames: [1, 12], armorFrames: [1, 18] },
+            hit: { level: 'mid', damage: 310, chipDamage: 42, hitstun: 34, blockstun: 22, hitstop: 16, knockback: { vx: 430, vy: 380 }, knockdown: true, zDepth: 50, hitbox: { x: 18, y: -172, w: 134, h: 146 } },
+            fx: { type: 'super-flash', color: '#ff5c1a' }
+          }
+        ]
       })
     }
   };

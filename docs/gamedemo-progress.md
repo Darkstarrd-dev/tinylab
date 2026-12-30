@@ -2,21 +2,21 @@
 
 > Demo 页游戏插件架构的单一事实来源：游戏作为**磁盘插件**按需加载，改游戏代码不重编译、不重启进程。
 > Demo 2D 精灵测试台（`web/static/assistant-demo.js`，现由 Desktop Pet 资产驱动）见 [`assistant-architecture.md`](assistant-architecture.md) §7，本文不重复；两者仅在暂停缝（§5）与 Demo 页共存布局上相交。
-> 最后核对：2026-12-30（Demo 游戏宿主 host adapter 迁至 Desktop Pet 资产接口：`demo-games.js` 移除已退役的 `sheetImageUrl`/`getAssistantActions`，改提供 `petAssetUrl(petId, fileName)` → `/api/pet/assets/{id}/{file}` 与 `getPetState()` → `GET /api/pet/state`，同步更新 `web/demo-games.test.js`）。
+> 最后核对：2026-12-30（`pet-kit` Phase 4 独立审核 `PASS` 并收口 3 P1 + 3 P2：`demo-games.js` 的 `host.llmChat` 支持透传可选 `signal`，`PetFighter/main.js` 改经 `host.llmChat` 调用并补齐手柄重映射 UI 与 `block-low` 兜底姿态，表格补齐 `PetFighter` 描述。过程叙述见 docs/changelog/gamedemo-progress.md）。
 
 ## 1. 功能面总览
 
 | 层 | 位置 | 职责 |
 |---|---|---|
 | 配置 | `internal/config/types.go`（`GamesDir` 根字段，`yaml/json:"gamesDir,omitempty"`）、`internal/config/paths.go`（`ResolveGamesDir` 三段式：空→`{configDir}/games`、相对→拼 configDir、绝对→原样） | 游戏插件根目录解析；存档目录恒为 `{configDir}/gamedata`（无配置项） |
-| API | `internal/api/games/register.go`（`SeedGames/SeedFromEmbedded/CtxWithSrcFS/SetEmbeddedGames`）、`internal/api/settings/register.go`（GamesDir 搬移 + 迁移后按需 SeedFromEmbedded）、`internal/app/app.go`（启动时 `fs.Sub(web.Games,"games")`→`games.SetEmbeddedGames` 注册内嵌集） | `GET /api/games` 列表（扫目录+manifest 校验+entry mtime）、`POST /api/games/seed` 按需播种（复制内嵌集 Unit01~06 到磁盘，已存在跳过，返回 `{seeded,skipped}`）、`GET/PUT /api/games/{id}/state` 存档 KV（`fsutil.AtomicWrite`）；`GET /api/settings` 暴露 `gamesDir`/`configDir`，`PATCH /api/settings` 的 `gamesDir` 变更触发目录创建→顶层条目移动（`os.Rename` 失败回退递归拷贝）→已存在目标跳过不覆盖→空旧目录移除→空新目录 `SeedFromEmbedded` |
+| API | `internal/api/games/register.go`（`SeedGames/SeedFromEmbedded/CtxWithSrcFS/SetEmbeddedGames`）、`internal/api/settings/register.go`（GamesDir 搬移 + 迁移后按需 SeedFromEmbedded）、`internal/app/app.go`（启动时 `fs.Sub(web.Games,"games")`→`games.SetEmbeddedGames` 注册内嵌集） | `GET /api/games` 列表（扫目录+manifest 校验+entry mtime）、`POST /api/games/seed` 按需播种（复制内嵌集 Unit01~06 与 `PetFighter` 到磁盘，已存在跳过，返回 `{seeded,skipped}`）、`GET/PUT /api/games/{id}/state` 存档 KV（`fsutil.AtomicWrite`）；`GET /api/settings` 暴露 `gamesDir`/`configDir`，`PATCH /api/settings` 的 `gamesDir` 变更触发目录创建→顶层条目移动（`os.Rename` 失败回退递归拷贝）→已存在目标跳过不覆盖→空旧目录移除→空新目录 `SeedFromEmbedded` |
 | 路由 | `internal/api/router.go` + `internal/api/router_demo.go` + `web/games.go` | `/api` 组内 `r.Route("/games", ...)`（继承鉴权+1MB cap，含 `POST /seed`）；`r.Get("/games/*")` 磁盘静态（`StripPrefix`+`http.Dir`，no-store，**不鉴权**，注册在 `serveUI` 通配之前）；`registerDemoStatic` 仅 `MkdirAll`+挂载静态，**启动不再自动播种**，由 Designer “Example Unit” 按钮按需 `POST /api/games/seed` |
 | Path Settings | `web/static/download.js`（`openPathSettingsModal` 的 `gamesDir` 行）、`web/static/settings/settings_modal.js`（`openPathModal` 全量 sections 含 `gamesDir`）、`web/static/i18n.js`（`gamesDir/gamesDirDesc/gamesDirMoved` en+cn） | 统一 Path Settings 弹窗：Default Games Dir 行（placeholder `configDir/games`），PATCH 后自动迁移磁盘内容 |
-| 内嵌默认集 | `web/games.go`（无 build tag，`//go:embed all:games` → `web.Games`）、`web/games/Unit0{1..6}/` | 编译期内嵌的六个分阶段示例（Unit01 Hello / Unit02 Sprites / Unit03 Input+Physics / Unit04 Tweens&Time / Unit05 Camera&Particles / Unit06 Mini Survivor，中文注释充足，参考 C:/omp/Phaser 分阶段教学改编为 TRGames host 容器形态）；按需 `POST /api/games/seed` 时复制到磁盘，已存在的不覆盖 |
+| 内嵌默认集 | `web/games.go`（无 build tag，`//go:embed all:games` → `web.Games`）、`web/games/Unit0{1..6}/`、`web/games/PetFighter/` | 编译期内嵌的六个 Phaser 分阶段示例（Unit01~06）与无 Phaser 的原生 `pet-kit` 格斗 Demo（`PetFighter`，`phaser: false`）；按需 `POST /api/games/seed` 时复制到磁盘，已存在的不覆盖 |
 | 前端宿主 | `web/static/demo-games.js` | `window.TRGames` 注册表、Phaser 懒加载、游戏脚本注入（mtime 缓存击穿）、host adapter、Demo 页游戏区 UI（选择/启动/停止/重载）、`__dgames` 测试缝 |
 | 引擎 vendor | `web/static/vendor/phaser/`（`phaser.min.js` v4.2.1 + `README.md` 记录来源/SHA-256 + `LICENSE` MIT） | 经典 script UMD，`window.Phaser`；首次启动游戏时注入 `/vendor/phaser/phaser.min.js`，不经主页面预加载 |
 | Demo 页集成 | `web/static/app-demo.js`（`DEMO_TOOLS=[ademo,tilemap,design]` 下拉：`demoActiveTool/demoMenuOpen` 状态机、`renderDemoWithMenu` 按需渲染（ademo=Assistant Demo、tilemap=TileMap Editor、design=Game Designer）、`F6→toggleDemoMenu`）、`web/static/app-router.js`（`case ademo/tilemap/design→renderDemoWithMenu`、离开清理 `cleanupGameDesigner`）、`web/static/auth.js`（`#demo-menu` 三件套：click/mousemove/keydown）、`web/static/style-editor.css`（`.dgn-root` 作用域、`.dgn-stage/.dgn-status/.dgn-preview-toolbar/.dgn-tab/.dgn-console`）、`web/static/i18n.js`（`design/designer*` en+cn + `designerExampleUnits/designerExampleSeeding/designerExampleSeeded/designerExampleExists/designerPreview/designerConsole/designerConsoleClear/designerConsoleEmpty`）、两个 index 变体 `.demo-nav-wrap#demo-menu`+`demo-designer.js` 脚本 | Demo 导航与 Utility/Gallery 同构：点击 toggle + 外部点击关闭 + Esc 关闭 + 页内再次触发 toggle（hover 已移除）；`localStorage.demoActi…
-| Game Designer | `web/static/demo-designer.js`（独立 Demo 工具 `GameDesigner.render/cleanup`：复用 `EditorLayout` 工厂（tree/input/gutter/status）+ `?root=games` 的 editor 后端（tree/open/save/delete 均 scope 到 games 目录）+ Phaser 预览（Blob 注入 `TRGames.register` 的 entry → `__dgames.loadPhaser/injectScript/makeHost` → `launch`）+ 右侧 Preview/Console 切换（`.dgn-preview-toolbar`+`.dgn-console[role=log]`+`.dgn-stage.is-hidden/.dgn-console.is-visible`，`localStorage.designerConsoleVisible`，`console.*`/`onerror`/`unhandledrejection`/`launch` 抛错含 stack，`DGN_CONSOLE_MAX=500/TRUNCATE=4000`）；经 Demo 下拉 `design` 项渲染；**与 collapse explorer 同列**的 `Example Unit` 按钮（`.dgn-example-unit`，svg+tooltip `designerExampleUnits`，按需 `POST /api/games/seed` 后 `dgnLoadTree`）） | games 作用域的文件编辑（新建项目=`game.json{ id=目录名, entry: main.js}`+`main.js` 模板→`TRGames.register/Phaser.Game`、`Ctrl+S`、新建文件、删除项目/文件）+ 右侧 Phaser 实时预览（`Run/Reload` Blob 热注入，`Stop` 销毁）+ Console（`console.*`/`window.onerror`/`unhandledrejection`/`launch` 抛错/`injectScript` 失败含 stack，`DGN_CONSOLE_MAX=500/TRUNCATE=4000`，`localStorage.designerConsoleVisible` 持久，`Clear` 清空）；藏 markdown 控件（`.dgn-root`）、显 `JS`/`Saved/Preview error` 状态；工具内增删改经 `GET /api/games` 立即出现在 `Demo→Games` 下拉。示例：Designer 内点 `Example Unit`（与 collapse explorer 同列）按需创建 Unit01~06，已存在的跳过；用户可在 Explorer 删除已建示例以腾出 Demo Games 下拉 |
+| Game Designer | `web/static/demo-designer.js`（独立 Demo 工具 `GameDesigner.render/cleanup`：复用 `EditorLayout` 工厂（tree/input/gutter/status）+ `?root=games` 的 editor 后端（tree/open/save/delete 均 scope 到 games 目录）+ Phaser 预览（Blob 注入 `TRGames.register` 的 entry → `__dgames.loadPhaser/injectScript/makeHost` → `launch`）+ 右侧 Preview/Console 切换（`.dgn-preview-toolbar`+`.dgn-console[role=log]`+`.dgn-stage.is-hidden/.dgn-console.is-visible`，`localStorage.designerConsoleVisible`，`console.*`/`onerror`/`unhandledrejection`/`launch` 抛错含 stack，`DGN_CONSOLE_MAX=500/TRUNCATE=4000`）；经 Demo 下拉 `design` 项渲染；**与 collapse explorer 同列**的 `Example Unit` 按钮（`.dgn-example-unit`，svg+tooltip `designerExampleUnits`，按需 `POST /api/games/seed` 后 `dgnLoadTree`）） | games 作用域的文件编辑（新建项目=`game.json{ id=目录名, entry: main.js}`+`main.js` 模板→`TRGames.register/Phaser.Game`、`Ctrl+S`、新建文件、删除项目/文件）+ 右侧 Phaser 实时预览（`Run/Reload` Blob 热注入，`Stop` 销毁）+ Console（`console.*`/`window.onerror`/`unhandledrejection`/`launch` 抛错/`injectScript` 失败含 stack，`DGN_CONSOLE_MAX=500/TRUNCATE=4000`，`localStorage.designerConsoleVisible` 持久，`Clear` 清空）；藏 markdown 控件（`.dgn-root`）、显 `JS`/`Saved/Preview error` 状态；工具内增删改经 `GET /api/games` 立即出现在 `Demo→Games` 下拉。示例：Designer 内点 `Example Unit`（与 collapse explorer 同列）按需创建 Unit01~06 与 `PetFighter`，已存在的跳过；用户可在 Explorer 删除已建示例以腾出 Demo Games 下拉 |
 | TileMap Editor | `web/static/utility/editor/tilemap_editor.js`（独立 Demo 工具：画布+调色板+图层面板；Tiled JSON 直出→Phaser `tilemapTiledJSON`；经 Demo 下拉 `tilemap` 项渲染，不再包裹 `renderEditor` 注入类别 Tab） | Tiled JSON 编辑器，参考 Godot TileSet/TileMapLayer + Tiled TMJ；导出与 Phaser 4 `make.tilemap/addTilesetImage/createLayer` 契约一致 |
 | 运行时目录 | `{configDir}/games/`（插件）、`{configDir}/gamedata/{id}.json`（存档） | gitignored 运行时数据，首次运行生成（类比 config.yaml） |
 
@@ -46,12 +46,15 @@
   |---|---|---|
   | `container` | HTMLElement | 空舞台元素，canvas 挂载于此 |
   | `width`/`height` | number | 启动时舞台 CSS px（之后不跟踪 resize，重启适应） |
-  | `phaser` | window.Phaser | 保证入口执行前已加载 |
+  | `phaser` | window.Phaser \| null | 缺省加载（除非 `game.json` 显式声明 `"phaser": false`） |
+  | `petKit` | window.PetKit \| null | 零依赖解耦内核（`Runtime`/`ActorWorld`/`Render2D`/`AiBrain`/`InputCore`/`CombatCore`） |
   | `saveState(obj)` | Promise | `PUT /api/games/<id>/state`，任意 JSON ≤1MB |
   | `loadState()` | Promise\<obj\|null\> | 无存档 → null（404 映射） |
   | `petAssetUrl(petId, fileName)` | string | `/api/pet/assets/{id}/{fileName}`，复用 Desktop Pet 资产服务 |
   | `getPetState()` | Promise\<obj\> | `GET /api/pet/state`，读取当前活跃 Desktop Pet 与动画元数据 |
-  | `llmChat({model,messages})` | Promise\<parsed\> | `POST /v1/chat/completions`（stream:false）透传代理解析后 JSON |
+  | `getPetManifest(petId)` | Promise\<obj\> | `GET /api/pet/manifest/{id}`，读取白名单 v3 角色扩展表 |
+  | `getPetInstances()` | Promise\<obj\> | 等价于 `getPetState()`，供游戏读取场上实例列表 |
+  | `llmChat({model,messages,signal?})` | Promise\<parsed\> | `POST /v1/chat/completions`（stream:false）透传代理解析后 JSON，可选透传 `AbortSignal` |
 - **测试缝**：游戏应暴露 `window.__trgame = {game, getState()}` 供 CDP 断言（survivor 参考实现）。
 - **不得依赖**宿主 UI 全局（`t`/`escapeHtml`/DOM 结构）；游戏内文本直接英文原文。saveState 失败不得破坏游戏流程（参考实现 try/catch + then 双忽略）。
 
@@ -59,7 +62,7 @@
 
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
-| `GET /api/games` | 是（/api 组） | `{"games":[{id,title,version,entry,v}]}`；`v` = entry 文件 mtime UnixMilli（前端缓存击穿用）；games 目录不存在 → `{"games":[]}` |
+| `GET /api/games` | 是（/api 组） | `{"games":[{id,title,version,entry,phaser?,v}]}`；`phaser` 为可选布尔值（缺省省略，视为 `true`）；`v` = entry 文件 mtime UnixMilli（前端缓存击穿用）；games 目录不存在 → `{"games":[]}` |
 | `GET /api/games/{id}/state` | 是 | 200 + 原样 JSON 字节；无文件 → 404；id 非法（正则外/路径分隔符）→ 400 |
 | `PUT /api/games/{id}/state` | 是（1MB cap） | body 必须 `json.Valid`；原子写 `{configDir}/gamedata/{id}.json` → `{"ok":true}` |
 | `GET /games/<id>/*` | **否**（与主静态同惯例） | 磁盘原样服务 + `no-store`；`http.StripPrefix("/games/")`（**必须**，否则 FileServer 按完整 URL.Path 找 `{gamesDir}/games/...` → 404） |
@@ -76,7 +79,7 @@
 ## 5. 前端宿主（demo-games.js）
 
 - **注册表**：`dgRegistry[id] = {def, src}`；`dgLoadGame` 注入 `/games/<id>/<entry>?v=<mtime>`，onload 后校验 `TRGames.register` 已被调用（未调用 → "did not call TRGames.register" 错误入状态行）；同 id 在途注入去重（`dgLoadPromises`）。
-- **Phaser 懒加载**：`dgLoadPhaser()` 首次启动游戏时注入 vendor script，单例 promise；`window.Phaser` 缺失则报错。主页面零启动成本。
+- **Phaser 懒加载**：`dgLoadPhaser()` 首次启动需 Phaser 的游戏时注入 vendor script，单例 promise；`game.json` 显式 `"phaser": false` 时 `dgLaunch` 与 `demo-designer.js` 预览均跳过 `loadPhaser()` 直启原生 `pet-kit` 游戏（缺省仍加载 Phaser，兼容 `Unit01~06`）。主页面零启动成本。
 - **启动/停止**：`dgLaunch` = loadPhaser → loadGame → stop 旧局 → 清舞台 → `def.launch(host)`；`dgStopGame` = destroy/dispose → 清舞台 DOM → 解除测试台暂停 → 同步按钮态。
 - **测试台暂停缝**：游戏运行时经 `window.__ademo.setPaused(true)` 冻结测试台物理/SM（`ademoLoop` 跳过 step，画面定格；`assistant-demo.js` 唯一为此新增的代码，6 行 + `isPaused` 查询）。停止/切页恢复。避免 WASD 同时驱动游戏与测试台实体。
 - **布局**：`:has(.dg-root)` 门控——有游戏区时 `#page-content` 变滚动 flex 列（测试台 `flex:1 1 0; min-height:340px`，游戏区 `46vh` 舞台）；无游戏区时测试台独占，CSS 零影响（VM 测试守护 `:has` 门存在）。

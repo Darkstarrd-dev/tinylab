@@ -72,6 +72,7 @@ type gameManifest struct {
 	Title   string `json:"title"`
 	Version string `json:"version"`
 	Entry   string `json:"entry"`
+	Phaser  *bool  `json:"phaser,omitempty"`
 }
 
 // gameSummary is one entry in the GET /api/games listing.
@@ -80,6 +81,7 @@ type gameSummary struct {
 	Title   string `json:"title"`
 	Version string `json:"version"`
 	Entry   string `json:"entry"`
+	Phaser  *bool  `json:"phaser,omitempty"`
 	V       int64  `json:"v"` // entry file mtime in Unix milliseconds
 }
 
@@ -208,6 +210,7 @@ func (h *Handler) loadManifest(gameDir, id string) (gameSummary, bool) {
 		Title:   m.Title,
 		Version: m.Version,
 		Entry:   m.Entry,
+		Phaser:  m.Phaser,
 		V:       info.ModTime().UnixMilli(),
 	}, true
 }

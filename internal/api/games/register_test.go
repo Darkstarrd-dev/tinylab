@@ -17,6 +17,7 @@ import (
 	"github.com/tinylab/tinylab/internal/config"
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/registry"
+	"github.com/tinylab/tinylab/web"
 )
 
 // setupGameRouter builds a Handler over a temp config dir, with GamesDir
@@ -342,5 +343,76 @@ func TestSeedGames_SkipsExisting(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(gamesDir, "exist", "game.json")); !os.IsNotExist(err) {
 		t.Errorf("game.json should not have been added to a skipped dir, stat err = %v", err)
+	}
+}
+
+func TestListGames_PhaserFlagPassthrough(t *testing.T) {
+	gamesRoot := filepath.Join(t.TempDir(), "games")
+	r, _ := setupGameRouter(t, gamesRoot)
+	writeGame(t, gamesRoot, "native",
+		`{"id":"native","title":"Native","version":"1.0.0","entry":"main.js","phaser":false}`, "main.js")
+	writeGame(t, gamesRoot, "legacy",
+		`{"id":"legacy","title":"Legacy","version":"1.0.0","entry":"main.js"}`, "main.js")
+
+	games := getGames(t, r)
+	if len(games) != 2 {
+		t.Fatalf("expected 2 games, got %d", len(games))
+	}
+	byID := map[string]map[string]any{}
+	for _, g := range games {
+		byID[g["id"].(string)] = g
+	}
+	if ph, ok := byID["native"]["phaser"].(bool); !ok || ph {
+		t.Fatalf("expected native.phaser == false, got %#v", byID["native"]["phaser"])
+	}
+	if _, exists := byID["legacy"]["phaser"]; exists {
+		t.Fatalf("expected legacy.phaser omitted when unset, got %#v", byID["legacy"]["phaser"])
+	}
+}
+
+func TestSeedEmbeddedPetFighter(t *testing.T) {
+	gamesDir := filepath.Join(t.TempDir(), "games")
+	if err := os.MkdirAll(gamesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 使用真实内嵌的 web.Games 验证 PetFighter 完整随包播种且 manifest 有效
+	sub, err := os.ReadDir(filepath.Join("..", "..", "..", "web", "games", "PetFighter"))
+	if err != nil || len(sub) == 0 {
+		t.Fatalf("expected web/games/PetFighter files on disk: %v", err)
+	}
+	rawJSON, err := web.Games.ReadFile("games/PetFighter/game.json")
+	if err != nil {
+		t.Fatalf("embedded games/PetFighter/game.json missing: %v", err)
+	}
+	var m gameManifest
+	if err := json.Unmarshal(rawJSON, &m); err != nil {
+		t.Fatalf("invalid embedded PetFighter game.json: %v", err)
+	}
+	if m.ID != "PetFighter" || m.Entry != "main.js" || m.Phaser == nil || *m.Phaser {
+		t.Fatalf("unexpected PetFighter manifest: %+v", m)
+	}
+	if _, err := web.Games.ReadFile("games/PetFighter/main.js"); err != nil {
+		t.Fatalf("embedded games/PetFighter/main.js missing: %v", err)
+	}
+	seeded, err := SeedGames(web.Games, gamesDir, nil)
+	if err != nil {
+		t.Fatalf("SeedGames(web.Games) failed: %v", err)
+	}
+	if len(seeded) != 1 || seeded[0] != "games" {
+		t.Fatalf("expected top-level dir seeded under Map/FS root, got %v", seeded)
+	}
+	r, _ := setupGameRouter(t, filepath.Join(gamesDir, "games"))
+	list := getGames(t, r)
+	found := false
+	for _, g := range list {
+		if g["id"] == "PetFighter" {
+			found = true
+			if ph, ok := g["phaser"].(bool); !ok || ph {
+				t.Fatalf("expected listed PetFighter phaser=false, got %#v", g["phaser"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("PetFighter not listed after seeding: %v", list)
 	}
 }

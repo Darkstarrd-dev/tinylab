@@ -8,15 +8,17 @@ Zero-dependency, build-free vanilla JS + Canvas 2D runtime core shared by deskto
 - **No host coupling**: Never references host-specific globals, hardcoded endpoints, or browser storage directly. Assets and persistence are injected via explicit adapters.
 - **Dual environment**: Runs identically in browsers (`window.PetKit`) and headless Node/Bun (`require('./web/static/pet-kit')`).
 
-## Modules (Phase 3 Baseline)
+## Modules (Phase 4 Baseline — v0.3.0)
 
 | File | Export | Responsibility |
 | --- | --- | --- |
-| `pet-runtime.js` | `PetKit.Runtime` | Archetype defaults (`shoto`/`rushdown`/`heavy`), chroma keying (`keyMagenta`), frame detection, v1/v2/v3 character profile resolution, deterministic JS `SpriteClock`, and adapter-driven LRU asset loader |
+| `pet-runtime.js` | `PetKit.Runtime` | Archetype defaults (`shoto`/`rushdown`/`heavy` with full normal/crouch/air/throw/special/super move sets), chroma keying (`keyMagenta`), frame detection, v1/v2/v3 character profile resolution, deterministic JS `SpriteClock`, and adapter-driven LRU asset loader |
 | `actor-world.js` | `PetKit.ActorWorld` | Unified 3-axis `(x, y, z)` lightweight physics & anti-overlap solver supporting `ground`, `free2d`, `side2d`, and `belt25d` modes |
-| `render2d.js` | `PetKit.Render2D` | Canvas 2D bottom-center aligned sprite frame drawing (with facing flip, DPR scaling, squash/stretch, hit flash) and height-aware procedural ground shadows |
-| `ai-brain.js` | `PetKit.AiBrain` | Zero-token social behavior controller (`ground`/`free2d`), bounded `MemoryManager` (`<= 16 KiB` + async LLM compaction & fallback + reset epoch guard), and token-guarded `SocialOrchestrator` |
-| `index.js` | `PetKit` | Aggregated entrypoint exporting `{ VERSION, Runtime, ActorWorld, Render2D, AiBrain }` |
+| `render2d.js` | `PetKit.Render2D` | Canvas 2D bottom-center aligned sprite frame drawing, height-aware ground shadows, dynamic fighter camera (`createStageCamera`), bounded procedural FX system (`createFxSystem`), arcade HUD & input history (`drawFighterHUD`), and hitbox/hurtbox/pushbox debug overlay (`drawDebugBoxes`) |
+| `ai-brain.js` | `PetKit.AiBrain` | Dual-track AI: (1) zero-token social behavior controller (`ground`/`free2d`), bounded `MemoryManager` (`<= 16 KiB` + async LLM compaction & fallback + reset epoch guard), and token-guarded `SocialOrchestrator`; (2) 60Hz personality-driven fighting AI (`createFighterAI`) outputting real virtual motion sequences |
+| `input-core.js` | `PetKit.InputCore` | SOCD resolution, facing-aware numpad notation, KOF 4-key / SF 6-key mapping, multi-gamepad polling with deadzone & hotplug listeners, bounded 60Hz ring buffer, SF/KOF motion & charge matching, negative edge, dash detection, and coalesced input history |
+| `combat-core.js` | `PetKit.CombatCore` | 60Hz deterministic arcade fighting state machine (`createFighterMatch`), reusable hit/block/armor/zDepth resolver (`resolveAttackHit`), pushbox/hurtbox/hitbox (with reserved `zDepth`), high/mid/low blocking, throw/tech, hitstop, super flash, cancel chains, multi-hit, projectile clash, combo scaling, and Training auto-refill |
+| `index.js` | `PetKit` | Aggregated entrypoint exporting `{ VERSION, Runtime, ActorWorld, Render2D, AiBrain, InputCore, CombatCore }` |
 
 ## Browser Usage
 
@@ -27,6 +29,8 @@ Load scripts in order before host glue code:
 <script src="/pet-kit/actor-world.js"></script>
 <script src="/pet-kit/render2d.js"></script>
 <script src="/pet-kit/ai-brain.js"></script>
+<script src="/pet-kit/input-core.js"></script>
+<script src="/pet-kit/combat-core.js"></script>
 <script src="/pet-kit/index.js"></script>
 ```
 
@@ -35,8 +39,9 @@ Load scripts in order before host glue code:
 ```js
 const PetKit = require('./web/static/pet-kit');
 const profile = PetKit.Runtime.resolveCharacterProfile(manifest, { archetype: 'shoto' });
-const clock = PetKit.Runtime.createSpriteClock(profile);
-const world = PetKit.ActorWorld.createWorld({ mode: 'ground', bounds: { minX: 0, maxX: 800, minY: 0, maxY: 600 } });
+const match = PetKit.CombatCore.createFighterMatch({ p1Profile: profile, p2Archetype: 'rushdown', seed: 42 });
+const ai = PetKit.AiBrain.createFighterAI({ difficulty: 'normal', profile });
+const step = match.stepFrame(ai.nextInput(match.getState(), 'p1'), { rawDir: 5, buttons: [] });
 ```
 
 ## Adapter Injection

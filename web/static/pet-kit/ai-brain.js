@@ -1405,6 +1405,349 @@
     };
   }
 
+  // ===================== 4. 实时 60Hz 性格驱动格斗 AI 轨 =====================
+
+  var FIGHTER_DIR_MIRROR = { 1: 3, 2: 2, 3: 1, 4: 6, 5: 5, 6: 4, 7: 9, 8: 8, 9: 7 };
+  var FIGHTER_DIFFICULTY_PROFILES = {
+    easy:   { reactionFrames: 14, blockRate: 0.28, antiAirRate: 0.18, superRate: 0.35, specialRate: 0.26, throwRate: 0.10, jumpRate: 0.12 },
+    normal: { reactionFrames: 7,  blockRate: 0.56, antiAirRate: 0.48, superRate: 0.68, specialRate: 0.46, throwRate: 0.16, jumpRate: 0.16 },
+    hard:   { reactionFrames: 3,  blockRate: 0.82, antiAirRate: 0.78, superRate: 0.92, specialRate: 0.68, throwRate: 0.22, jumpRate: 0.20 }
+  };
+
+  function toRawDirFromRel(relDir, facing) {
+    var d = (typeof relDir === 'number' && relDir >= 1 && relDir <= 9) ? Math.round(relDir) : 5;
+    return facing === -1 ? (FIGHTER_DIR_MIRROR[d] || 5) : d;
+  }
+
+  function resolvePrimaryButtonForSkill(skill) {
+    if (!skill || !skill.input || !Array.isArray(skill.input.buttons) || skill.input.buttons.length === 0) {
+      return ['LP'];
+    }
+    var tok = String(skill.input.buttons[0] || '').toUpperCase().trim();
+    if (tok === 'P') return ['HP'];
+    if (tok === 'K') return ['HK'];
+    if (tok.indexOf('+') >= 0) return tok.split('+').filter(Boolean);
+    return [tok];
+  }
+
+  function compileSkillToRelFrames(skill) {
+    if (!skill || !skill.input) return [];
+    var motion = String(skill.input.motion || '').trim();
+    var btns = resolvePrimaryButtonForSkill(skill);
+    var seq = [];
+
+    if (!motion) {
+      var relDir = skill.crouchOnly ? 2 : 5;
+      seq.push({ relDir: relDir, buttons: btns });
+      return seq;
+    }
+
+    if (motion === '22') {
+      seq.push({ relDir: 2, buttons: [] });
+      seq.push({ relDir: 2, buttons: [] });
+      seq.push({ relDir: 5, buttons: [] });
+      seq.push({ relDir: 5, buttons: [] });
+      seq.push({ relDir: 2, buttons: btns });
+      return seq;
+    }
+
+    var chargeMatch = motion.match(/^\[([1-9])\]([1-9])$/);
+    if (chargeMatch) {
+      var holdDir = Number(chargeMatch[1]);
+      var releaseDir = Number(chargeMatch[2]);
+      var holdFrames = Math.max(30, Math.round(Number(skill.input.chargeFrames) || 30)) + 4;
+      for (var c = 0; c < holdFrames; c++) {
+        seq.push({ relDir: holdDir, buttons: [] });
+      }
+      seq.push({ relDir: releaseDir, buttons: [] });
+      seq.push({ relDir: releaseDir, buttons: btns });
+      return seq;
+    }
+
+    // 常规数字记法：每段保留 1~2 帧以确保真实走通 InputCore 环形缓冲
+    for (var i = 0; i < motion.length; i++) {
+      var d = Number(motion[i]);
+      if (!(d >= 1 && d <= 9)) continue;
+      if (i === motion.length - 1) {
+        seq.push({ relDir: d, buttons: [] });
+        seq.push({ relDir: d, buttons: btns });
+      } else {
+        seq.push({ relDir: d, buttons: [] });
+      }
+    }
+    return seq;
+  }
+
+  /**
+   * Creates a zero-latency 60Hz personality-driven fighting AI.
+   * Outputs real virtual motion frame sequences so AI uses the exact same
+   * InputCore pipeline and Input History HUD as human players.
+   */
+  function createFighterAI(opts) {
+    opts = opts || {};
+    var diffKey = FIGHTER_DIFFICULTY_PROFILES[opts.difficulty] ? opts.difficulty : 'normal';
+    var diff = FIGHTER_DIFFICULTY_PROFILES[diffKey];
+    var rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    var profile = opts.profile || {};
+    var rawTraits = opts.traits || (profile.persona && profile.persona.traits) || {};
+    var traits = {
+      liveliness: clamp(rawTraits.liveliness, 0, 1, 0.6),
+      aggression: clamp(rawTraits.aggression, 0, 1, 0.5),
+      sociability: clamp(rawTraits.sociability, 0, 1, 0.6),
+      caution: clamp(rawTraits.caution, 0, 1, 0.5)
+    };
+    var skills = Array.isArray(profile.skills) ? profile.skills : [];
+    var aiStyle = (profile.combat && profile.combat.aiStyle) || {};
+
+    function findSkill(id, predicate) {
+      if (id) {
+        for (var i = 0; i < skills.length; i++) {
+          if (skills[i] && skills[i].id === id) return skills[i];
+        }
+      }
+      if (predicate) {
+        for (var j = 0; j < skills.length; j++) {
+          if (skills[j] && predicate(skills[j])) return skills[j];
+        }
+      }
+      return null;
+    }
+
+    var superSkill = findSkill(aiStyle.superSkillId, function (s) { return s.category === 'super'; });
+    var projSkill = findSkill(aiStyle.projectileSkillId, function (s) { return !!s.projectile && s.category === 'special'; });
+    var antiAirSkill = findSkill(aiStyle.antiAirSkillId, function (s) { return s.category === 'special' && s.input && s.input.motion === '623'; });
+    var rushSkill = findSkill(aiStyle.rushSkillId, function (s) { return s.category === 'special' && !s.projectile && s !== antiAirSkill; });
+    var throwSkill = findSkill('', function (s) { return s.category === 'throw' && (!s.input || !s.input.motion); });
+    var normals = skills.filter(function (s) { return s && s.category === 'normal' && !s.airOnly; });
+
+    var queue = [];
+    var cooldown = 0;
+    var holdRelDir = 5;
+    var holdFrames = 0;
+    var staleFrames = 0;
+    var lastTotalHp = -1;
+
+    function randUnit() {
+      var v = Number(rng());
+      if (!isFinite(v) || v < 0) return 0;
+      return v >= 1 ? 0.999999 : v;
+    }
+
+    function enqueueSkill(skill) {
+      if (!skill) return false;
+      var frames = compileSkillToRelFrames(skill);
+      if (frames.length === 0) return false;
+      queue = frames;
+      return true;
+    }
+
+    function enqueueDashForward() {
+      queue = [
+        { relDir: 6, buttons: [] },
+        { relDir: 5, buttons: [] },
+        { relDir: 6, buttons: [] },
+        { relDir: 6, buttons: [] }
+      ];
+    }
+
+    function reset() {
+      queue = [];
+      cooldown = 0;
+      holdRelDir = 5;
+      holdFrames = 0;
+      staleFrames = 0;
+      lastTotalHp = -1;
+    }
+
+    function nextInput(matchState, selfSlot) {
+      if (!matchState || matchState.phase !== 'fighting') {
+        queue = [];
+        holdFrames = 0;
+        return { rawDir: 5, buttons: [] };
+      }
+      var self = selfSlot === 'p2' ? matchState.p2 : matchState.p1;
+      var opp = selfSlot === 'p2' ? matchState.p1 : matchState.p2;
+      if (!self || !opp) return { rawDir: 5, buttons: [] };
+
+      var totalHp = (self.hp || 0) + (opp.hp || 0);
+      var dist = Math.abs((opp.x || 0) - (self.x || 0));
+      if (lastTotalHp < 0 || totalHp < lastTotalHp || dist < 130) {
+        staleFrames = 0;
+      } else {
+        staleFrames += 1;
+      }
+      lastTotalHp = totalHp;
+
+      // 正在执行拟真搓招序列时逐帧弹出
+      if (queue.length > 0) {
+        var step = queue.shift();
+        return {
+          rawDir: toRawDirFromRel(step.relDir, self.facing),
+          buttons: step.buttons.slice()
+        };
+      }
+
+      // 普攻命中/被防后自动尝试取消必杀或超杀
+      if (self.state === 'attack' && self.hasConnected && dist < 210) {
+        if (superSkill && self.meter >= (superSkill.meterCost || 100) && randUnit() < diff.superRate) {
+          if (enqueueSkill(superSkill)) {
+            var sf = queue.shift();
+            return { rawDir: toRawDirFromRel(sf.relDir, self.facing), buttons: sf.buttons.slice() };
+          }
+        }
+        var cancelSp = rushSkill || projSkill || antiAirSkill;
+        if (cancelSp && randUnit() < diff.specialRate + traits.aggression * 0.25) {
+          if (enqueueSkill(cancelSp)) {
+            var spf = queue.shift();
+            return { rawDir: toRawDirFromRel(spf.relDir, self.facing), buttons: spf.buttons.slice() };
+          }
+        }
+      }
+
+      // 若正在持续基础动作且未到决策冷却
+      if (holdFrames > 0) {
+        holdFrames -= 1;
+        return { rawDir: toRawDirFromRel(holdRelDir, self.facing), buttons: [] };
+      }
+
+      if (cooldown > 0) {
+        cooldown -= 1;
+        // 等待间隙默认向对手方向轻度移动，避免双方原地发呆
+        var idleDir = dist > 150 ? 6 : 5;
+        return { rawDir: toRawDirFromRel(idleDir, self.facing), buttons: [] };
+      }
+
+      cooldown = Math.max(1, diff.reactionFrames + Math.floor(randUnit() * (diff.reactionFrames * 0.6 + 2)));
+
+      // 检测飞向自己的飞行道具
+      var incomingProj = false;
+      var projs = matchState.projectiles || [];
+      for (var pi = 0; pi < projs.length; pi++) {
+        var pr = projs[pi];
+        if (!pr || pr.ownerSlot === selfSlot) continue;
+        var pDist = Math.abs(pr.x - self.x);
+        var movingToward = (pr.x < self.x && pr.facing === 1) || (pr.x > self.x && pr.facing === -1);
+        if (movingToward && pDist < 280) {
+          incomingProj = true;
+          break;
+        }
+      }
+
+      // 防御与对空优先响应
+      var oppAttacking = opp.state === 'attack';
+      var oppAirborne = opp.grounded === false;
+      if (oppAirborne && dist < 210 && self.grounded && antiAirSkill && randUnit() < diff.antiAirRate + traits.caution * 0.15) {
+        if (enqueueSkill(antiAirSkill)) {
+          var aaf = queue.shift();
+          return { rawDir: toRawDirFromRel(aaf.relDir, self.facing), buttons: aaf.buttons.slice() };
+        }
+      }
+
+      if ((incomingProj || (oppAttacking && dist < 230)) && self.grounded) {
+        if (randUnit() < Math.min(0.95, diff.blockRate * (0.75 + traits.caution * 0.45))) {
+          holdRelDir = oppAirborne ? 4 : (randUnit() < 0.6 ? 1 : 4);
+          holdFrames = incomingProj ? 14 : (10 + Math.floor(randUnit() * 10));
+          return { rawDir: toRawDirFromRel(holdRelDir, self.facing), buttons: [] };
+        }
+      }
+
+      // 防双方发呆死锁：超过 140 帧未交手强制主动突进推进
+      if (staleFrames > 140 && dist > 110) {
+        if (randUnit() < 0.55) {
+          enqueueDashForward();
+          var df = queue.shift();
+          return { rawDir: toRawDirFromRel(df.relDir, self.facing), buttons: df.buttons.slice() };
+        }
+        holdRelDir = 6;
+        holdFrames = 24;
+        return { rawDir: toRawDirFromRel(holdRelDir, self.facing), buttons: [] };
+      }
+
+      // 气满且距离合适时释放超杀
+      if (superSkill && self.meter >= (superSkill.meterCost || 100)) {
+        var superRange = superSkill.projectile ? 480 : 185;
+        if (dist < superRange && randUnit() < diff.superRate * (0.65 + traits.aggression * 0.5)) {
+          if (enqueueSkill(superSkill)) {
+            var su = queue.shift();
+            return { rawDir: toRawDirFromRel(su.relDir, self.facing), buttons: su.buttons.slice() };
+          }
+        }
+      }
+
+      var r = randUnit();
+
+      // 近距离（< 135）：普攻打择、投技、必杀压制
+      if (dist < 135) {
+        if (opp.state === 'blockstun' && throwSkill && r < diff.throwRate + traits.aggression * 0.12) {
+          enqueueSkill(throwSkill);
+          var tf = queue.shift();
+          return { rawDir: toRawDirFromRel(tf.relDir, self.facing), buttons: tf.buttons.slice() };
+        }
+        if (r < diff.specialRate * (0.55 + traits.aggression * 0.5)) {
+          var closeSp = rushSkill || antiAirSkill || projSkill;
+          if (closeSp && enqueueSkill(closeSp)) {
+            var csf = queue.shift();
+            return { rawDir: toRawDirFromRel(csf.relDir, self.facing), buttons: csf.buttons.slice() };
+          }
+        }
+        if (normals.length > 0 && r < 0.85) {
+          var pick = normals[Math.floor(randUnit() * normals.length)];
+          enqueueSkill(pick);
+          var nf = queue.shift();
+          return { rawDir: toRawDirFromRel(nf.relDir, self.facing), buttons: nf.buttons.slice() };
+        }
+        holdRelDir = randUnit() < traits.caution ? 4 : 6;
+        holdFrames = 8;
+        return { rawDir: toRawDirFromRel(holdRelDir, self.facing), buttons: [] };
+      }
+
+      // 中距离（135..340）：飞行道具牵制 / 突进 / 跳跃压制
+      if (dist < 340) {
+        if (projSkill && r < 0.25 + traits.caution * 0.35) {
+          if (enqueueSkill(projSkill)) {
+            var pf = queue.shift();
+            return { rawDir: toRawDirFromRel(pf.relDir, self.facing), buttons: pf.buttons.slice() };
+          }
+        }
+        if (rushSkill && r < 0.45 + traits.aggression * 0.35) {
+          if (enqueueSkill(rushSkill)) {
+            var rf = queue.shift();
+            return { rawDir: toRawDirFromRel(rf.relDir, self.facing), buttons: rf.buttons.slice() };
+          }
+        }
+        if (self.grounded && r > 1 - diff.jumpRate * (0.6 + traits.liveliness * 0.6)) {
+          return { rawDir: toRawDirFromRel(9, self.facing), buttons: [] };
+        }
+        holdRelDir = randUnit() < 0.72 + traits.aggression * 0.2 ? 6 : 4;
+        holdFrames = 14 + Math.floor(randUnit() * 10);
+        return { rawDir: toRawDirFromRel(holdRelDir, self.facing), buttons: [] };
+      }
+
+      // 远距离（>= 340）：牵制或前冲拉近
+      if (projSkill && r < 0.28 + traits.caution * 0.32) {
+        if (enqueueSkill(projSkill)) {
+          var lpf = queue.shift();
+          return { rawDir: toRawDirFromRel(lpf.relDir, self.facing), buttons: lpf.buttons.slice() };
+        }
+      }
+      if (r < 0.6 + traits.aggression * 0.3) {
+        enqueueDashForward();
+        var ldf = queue.shift();
+        return { rawDir: toRawDirFromRel(ldf.relDir, self.facing), buttons: ldf.buttons.slice() };
+      }
+      holdRelDir = 6;
+      holdFrames = 20;
+      return { rawDir: toRawDirFromRel(holdRelDir, self.facing), buttons: [] };
+    }
+
+    return {
+      difficulty: diffKey,
+      nextInput: nextInput,
+      reset: reset,
+      getQueueLength: function () { return queue.length; }
+    };
+  }
+
   return {
     MAX_MEMORY_BYTES: MAX_MEMORY_BYTES,
     MAX_MEMORY_ENTRIES: MAX_MEMORY_ENTRIES,
@@ -1419,6 +1762,7 @@
     parseCompactedNotes: parseCompactedNotes,
     createSocialBehavior: createSocialBehavior,
     createMemoryManager: createMemoryManager,
-    createSocialOrchestrator: createSocialOrchestrator
+    createSocialOrchestrator: createSocialOrchestrator,
+    createFighterAI: createFighterAI
   };
 });

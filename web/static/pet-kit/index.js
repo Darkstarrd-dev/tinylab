@@ -18,12 +18,16 @@
   var ActorWorld = existing.ActorWorld || (isCJS ? require('./actor-world.js') : null);
   var Render2D = existing.Render2D || (isCJS ? require('./render2d.js') : null);
   var AiBrain = existing.AiBrain || (isCJS ? require('./ai-brain.js') : null);
+  var InputCore = existing.InputCore || (isCJS ? require('./input-core.js') : null);
+  var CombatCore = existing.CombatCore || (isCJS ? require('./combat-core.js') : null);
 
   return {
-    VERSION: '0.2.0',
+    VERSION: '0.3.0',
     Runtime: Runtime,
     ActorWorld: ActorWorld,
     Render2D: Render2D,
-    AiBrain: AiBrain
+    AiBrain: AiBrain,
+    InputCore: InputCore,
+    CombatCore: CombatCore
   };
 });

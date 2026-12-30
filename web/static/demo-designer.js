@@ -878,8 +878,9 @@
     }
     var ta = inputEl();
     var currentTextById = dgn.current ? dgn.originalById : null;
-    // Resolve manifest entry and source — prefer in-memory textarea values for the entry being edited.
+    // Resolve manifest entry, phaser flag, and source — prefer in-memory textarea values.
     var entryName = 'main.js';
+    var usePhaser = true;
     var entrySrcPromise;
     // Try to resolve entry: if game.json open, parse it; else fetch it from disk.
     var gameJsonId = id + '/game.json';
@@ -888,21 +889,29 @@
       try {
         var parsed = JSON.parse(ta.value);
         if (parsed && typeof parsed.entry === 'string' && parsed.entry) manifestEntry = parsed.entry;
+        if (parsed && parsed.phaser === false) usePhaser = false;
       } catch (ignored) {}
     }
     if (manifestEntry) entryName = manifestEntry;
-    else {
-      // No manifest entry from in-memory; probing disk (will be used after).
-    }
     var entryId = id + '/' + entryName;
     var hasEntryOpen = dgn.current && dgn.current.fileId === entryId;
     if (hasEntryOpen && ta) {
-      entrySrcPromise = Promise.resolve(ta.value);
-    } else if (!manifestEntry) {
-      // Fetch manifest from disk to learn entry, then fetch entry file.
+      // 当编辑器打开的是入口脚本时仍探测一次磁盘 game.json 以获知 phaser: false
       entrySrcPromise = fetch('/games/' + encodeURIComponent(id) + '/game.json', { cache: 'no-store' })
         .then(function (r) {
-          if (r.ok) return r.json().then(function (j) { entryName = (j && j.entry) || 'main.js'; entryId = id + '/' + entryName; return null; }).catch(function () { return null; });
+          if (r.ok) return r.json().then(function (j) { if (j && j.phaser === false) usePhaser = false; }).catch(function () {});
+        }, function () {})
+        .then(function () { return ta.value; });
+    } else if (!manifestEntry) {
+      // Fetch manifest from disk to learn entry & phaser flag, then fetch entry file.
+      entrySrcPromise = fetch('/games/' + encodeURIComponent(id) + '/game.json', { cache: 'no-store' })
+        .then(function (r) {
+          if (r.ok) return r.json().then(function (j) {
+            entryName = (j && j.entry) || 'main.js';
+            entryId = id + '/' + entryName;
+            if (j && j.phaser === false) usePhaser = false;
+            return null;
+          }).catch(function () { return null; });
           return null;
         })
         .then(function () {
@@ -920,7 +929,8 @@
     return entrySrcPromise
       .then(function (src) {
         if (!src || !String(src).trim()) { var ee = new Error('entry is empty'); dgnConsolePush('error', [ee.message]); throw ee; }
-        return seam.loadPhaser().then(function () { return src; });
+        var loadEngine = usePhaser ? seam.loadPhaser() : Promise.resolve();
+        return loadEngine.then(function () { return src; });
       })
       .then(function (src) {
         // Delete prior registry entry (reload semantics — mirrors dg-reload flow).
