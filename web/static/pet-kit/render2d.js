@@ -714,12 +714,433 @@
     ctx.restore();
   }
 
+  // ===================== 2.5D 清版横版闯关舞台与 HUD =====================
+
+  /**
+   * Procedurally paints a multi-layer parallax arcade street stage and a
+   * clear playable depth belt (minZ..maxZ) with zero external image assets.
+   */
+  function drawBeltStageBackground(ctx, camX, viewW, viewH, groundBand) {
+    if (!ctx) return;
+    groundBand = groundBand || {};
+    var topY = num(groundBand.topY, Math.round(viewH * 0.56));
+    var bottomY = num(groundBand.bottomY, Math.round(viewH * 0.90));
+    var cx = num(camX, 0);
+
+    ctx.save();
+    // 1. 夜空渐变
+    var sky = ctx.createLinearGradient(0, 0, 0, topY);
+    sky.addColorStop(0, '#070b18');
+    sky.addColorStop(0.55, '#152344');
+    sky.addColorStop(1, '#2a3763');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, viewW, topY);
+
+    // 远景天际线剪影（0.22x 视差）
+    var farShift = -(cx * 0.22);
+    ctx.fillStyle = '#0d172e';
+    var startFar = Math.floor(-farShift / 120) - 2;
+    for (var i = startFar; i < startFar + Math.ceil(viewW / 120) + 4; i++) {
+      var fx = farShift + i * 120;
+      var fh = 76 + (((i * 73) & 127) % 88);
+      ctx.fillRect(fx, topY - fh, 102, fh);
+    }
+
+    // 中景街铺与灯柱（0.58x 视差）
+    var midShift = -(cx * 0.58);
+    var startMid = Math.floor(-midShift / 220) - 1;
+    for (var m = startMid; m < startMid + Math.ceil(viewW / 220) + 3; m++) {
+      var mx = midShift + m * 220;
+      var mh = 92 + ((Math.abs(m * 31) % 3) * 24);
+      ctx.fillStyle = (m & 1) === 0 ? '#1b2742' : '#212d4a';
+      ctx.fillRect(mx, topY - mh, 186, mh);
+      // 霓虹店招
+      var neonColors = ['#38bdf8', '#f472b6', '#facc15', '#34d399'];
+      ctx.fillStyle = neonColors[Math.abs(m) % neonColors.length];
+      ctx.globalAlpha = 0.72;
+      ctx.fillRect(mx + 22, topY - mh + 18, 86, 12);
+      ctx.globalAlpha = 1;
+      // 橱窗光
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.16)';
+      ctx.fillRect(mx + 18, topY - 46, 62, 34);
+      ctx.fillRect(mx + 96, topY - 46, 68, 34);
+      // 街灯
+      ctx.fillStyle = '#475569';
+      ctx.fillRect(mx + 196, topY - 128, 6, 128);
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.arc(mx + 199, topY - 130, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. 人行道路缘与护栏
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(0, topY - 14, viewW, 14);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, topY);
+    ctx.lineTo(viewW, topY);
+    ctx.stroke();
+
+    // 3. 2.5D 可行走纵深地面带
+    var road = ctx.createLinearGradient(0, topY, 0, viewH);
+    road.addColorStop(0, '#1e293b');
+    road.addColorStop(0.76, '#141c2f');
+    road.addColorStop(1, '#090d18');
+    ctx.fillStyle = road;
+    ctx.fillRect(0, topY, viewW, viewH - topY);
+
+    // 纵深辅助横线（凸显 minZ..maxZ 活动带）
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.lineWidth = 1;
+    for (var l = 1; l <= 3; l++) {
+      var ly = topY + ((bottomY - topY) * l) / 4;
+      ctx.beginPath();
+      ctx.moveTo(0, ly);
+      ctx.lineTo(viewW, ly);
+      ctx.stroke();
+    }
+
+    // 滚动路面虚线
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.32)';
+    var dashY = Math.round((topY + bottomY) / 2);
+    var dashOffset = -(((cx * 1.0) % 120 + 120) % 120);
+    for (var dx = dashOffset - 120; dx < viewW + 120; dx += 120) {
+      ctx.fillRect(dx, dashY - 3, 62, 6);
+    }
+
+    // 底部纵深界标线
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, bottomY);
+    ctx.lineTo(viewW, bottomY);
+    ctx.stroke();
+
+    // 若当前处于锁屏区域，左右边界绘制淡淡的能量警戒光柱
+    if (groundBand.zoneLocked) {
+      ctx.fillStyle = 'rgba(248, 113, 113, 0.22)';
+      ctx.fillRect(0, topY, 6, bottomY - topY);
+      ctx.fillRect(viewW - 6, topY, 6, bottomY - topY);
+    }
+
+    ctx.restore();
+  }
+
+  function drawProceduralBrawlerActor(ctx, pt, actor, scale, timeSec) {
+    var z = scale;
+    var facing = actor.facing === -1 ? -1 : 1;
+    var isBoss = actor.role === 'boss';
+    var isElite = actor.role === 'elite';
+    var color = actor.team === 'player'
+      ? '#38bdf8'
+      : (isBoss ? '#ef4444' : (isElite ? '#f59e0b' : '#a855f7'));
+    var h = (isBoss ? 156 : (isElite ? 128 : 114)) * z;
+    var w = (isBoss ? 84 : (isElite ? 62 : 52)) * z;
+    var bob = actor.state === 'idle' ? Math.sin(timeSec * 6) * 2.5 * z : 0;
+    ctx.save();
+    ctx.translate(pt.x, pt.y);
+    ctx.scale(facing, 1);
+    ctx.globalAlpha = actor.state === 'ko' ? 0.55 : 1;
+    ctx.fillStyle = actor.flashFrames > 0 ? '#ffffff' : color;
+    ctx.strokeStyle = '#090d18';
+    ctx.lineWidth = Math.max(1.5, 2.2 * z);
+    ctx.fillRect(-w / 2, -h + bob, w, h);
+    ctx.strokeRect(-w / 2, -h + bob, w, h);
+    ctx.fillStyle = '#090d18';
+    ctx.fillRect(-w * 0.14, -h * 0.82 + bob, w * 0.56, h * 0.16);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(w * 0.10, -h * 0.78 + bob, w * 0.18, h * 0.08);
+    if (actor.state === 'attack' && actor.movePhase === 'active') {
+      ctx.fillStyle = '#ffd166';
+      ctx.beginPath();
+      ctx.arc(w * 0.72, -h * 0.54 + bob, 14 * z, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Renders a full 2.5D belt-scroller frame: background, depth-sorted shadows,
+   * pickups, actors, projectiles, FX, overhead enemy HP bars, player/boss HUD,
+   * flashing GO -> sign, optional input history, and zDepth debug layer.
+   */
+  function drawBrawlerScene(ctx, sessionState, opts) {
+    if (!ctx || !sessionState) return;
+    opts = opts || {};
+    var viewW = Math.max(320, num(opts.viewW, 960));
+    var viewH = Math.max(240, num(opts.viewH, 540));
+    var worldViewW = Math.max(480, num(sessionState.viewWidth, 1280));
+    var scale = viewW / worldViewW;
+    var topY = num(opts.groundTopY, Math.round(viewH * 0.56));
+    var bottomY = num(opts.groundBottomY, Math.round(viewH * 0.90));
+    var minZ = num(sessionState.minZ, 0);
+    var maxZ = Math.max(minZ + 1, num(sessionState.maxZ, 180));
+    var camX = num(sessionState.camX, 0);
+    var timeSec = num(opts.timeSec, (sessionState.frame || 0) / 60);
+
+    function toBeltScreen(wx, wy, wz) {
+      var zRatio = clampVal((num(wz, minZ) - minZ) / (maxZ - minZ), 0, 1);
+      var gy = topY + zRatio * (bottomY - topY);
+      return {
+        x: (num(wx, 0) - camX) * scale,
+        y: gy - num(wy, 0) * scale,
+        groundY: gy,
+        zoom: scale
+      };
+    }
+
+    drawBeltStageBackground(ctx, camX * scale, viewW, viewH, {
+      topY: topY,
+      bottomY: bottomY,
+      minZ: minZ,
+      maxZ: maxZ,
+      zoneLocked: sessionState.zoneLocked
+    });
+
+    // 超闪背景暗化
+    if (sessionState.superFlashFrames > 0) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(5, 10, 24, 0.50)';
+      ctx.fillRect(0, 0, viewW, viewH);
+      ctx.restore();
+    }
+
+    // 1. 收集并按 z ASC 稳定排序实体与道具
+    var renderItems = [];
+    var pickups = Array.isArray(sessionState.pickups) ? sessionState.pickups : [];
+    for (var p = 0; p < pickups.length; p++) {
+      renderItems.push({ kind: 'pickup', z: num(pickups[p].z, 0), data: pickups[p] });
+    }
+    var actors = Array.isArray(sessionState.actors) ? sessionState.actors : [];
+    for (var a = 0; a < actors.length; a++) {
+      renderItems.push({ kind: 'actor', z: num(actors[a].z, 0), data: actors[a] });
+    }
+    renderItems.sort(function (u, v) {
+      if (u.z !== v.z) return u.z - v.z;
+      if (u.kind !== v.kind) return u.kind === 'pickup' ? -1 : 1;
+      return String(u.data.id || '') < String(v.data.id || '') ? -1 : 1;
+    });
+
+    // 先画脚底阴影与可选 zDepth 纵深调试带
+    for (var s = 0; s < renderItems.length; s++) {
+      var item = renderItems[s];
+      var spt = toBeltScreen(item.data.x, item.data.y, item.data.z);
+      if (item.kind === 'pickup') {
+        drawGroundShadow(ctx, spt.x, spt.groundY, 18 * scale, item.data.y * scale, { maxHeight: 160 * scale, alpha: 0.25 });
+      } else {
+        var rBase = (item.data.role === 'boss' ? 54 : 38) * scale;
+        drawGroundShadow(ctx, spt.x, spt.groundY, rBase, item.data.y * scale, { maxHeight: 280 * scale, alpha: 0.32 });
+        if (opts.showBoxes) {
+          var zBand = num(item.data.zDepthDefault, 28);
+          var zTop = toBeltScreen(item.data.x, 0, item.data.z - zBand).groundY;
+          var zBot = toBeltScreen(item.data.x, 0, item.data.z + zBand).groundY;
+          ctx.save();
+          ctx.fillStyle = item.data.team === 'player' ? 'rgba(56, 189, 248, 0.16)' : 'rgba(248, 113, 113, 0.14)';
+          ctx.strokeStyle = item.data.team === 'player' ? 'rgba(56, 189, 248, 0.6)' : 'rgba(248, 113, 113, 0.5)';
+          ctx.lineWidth = 1;
+          ctx.fillRect(spt.x - 42 * scale, zTop, 84 * scale, Math.max(4, zBot - zTop));
+          ctx.strokeRect(spt.x - 42 * scale, zTop, 84 * scale, Math.max(4, zBot - zTop));
+          ctx.restore();
+        }
+      }
+    }
+
+    // 2. 按 z 顺序绘制道具、角色与敌人头顶小血条
+    for (var i = 0; i < renderItems.length; i++) {
+      var ri = renderItems[i];
+      var pt = toBeltScreen(ri.data.x, ri.data.y, ri.data.z);
+      if (ri.kind === 'pickup') {
+        var pk = ri.data;
+        var bob = Math.sin(timeSec * 5 + i) * 4 * scale;
+        ctx.save();
+        ctx.fillStyle = pk.kind === 'heal' ? '#22c55e' : '#38bdf8';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y - 16 * scale + bob, 12 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#090d18';
+        ctx.font = 'bold ' + Math.max(9, Math.round(12 * scale)) + 'px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(pk.kind === 'heal' ? '+' : 'E', pt.x, pt.y - 15 * scale + bob);
+        ctx.restore();
+      } else {
+        var act = ri.data;
+        if (typeof opts.drawActor === 'function') {
+          opts.drawActor(ctx, act, pt, scale);
+        } else {
+          drawProceduralBrawlerActor(ctx, pt, act, scale, timeSec);
+        }
+
+        // 判定框调试层
+        if (opts.showBoxes && act.boxes) {
+          var toLocalScreen = function (wx, wy) { return toBeltScreen(wx, wy, act.z); };
+          drawWorldBox(ctx, act.boxes.pushbox, toLocalScreen, 'rgba(250, 204, 21, 0.85)', 'rgba(250, 204, 21, 0.08)');
+          drawWorldBox(ctx, act.boxes.hurtbox, toLocalScreen, 'rgba(74, 222, 128, 0.92)', 'rgba(74, 222, 128, 0.12)');
+          drawWorldBox(ctx, act.boxes.hitbox, toLocalScreen, 'rgba(248, 113, 113, 0.95)', 'rgba(248, 113, 113, 0.25)');
+        }
+
+        // 杂兵与精英头顶紧凑小血条
+        if (act.team === 'enemy' && act.role !== 'boss' && act.hp > 0) {
+          var bw = (act.role === 'elite' ? 68 : 54) * scale;
+          var bh = 6;
+          var topHead = pt.y - (act.role === 'elite' ? 142 : 128) * scale;
+          var ratio = clampVal(act.hp / Math.max(1, act.maxHp), 0, 1);
+          var lagRatio = clampVal(act.damageLagHp / Math.max(1, act.maxHp), 0, 1);
+          ctx.fillStyle = 'rgba(10, 14, 24, 0.85)';
+          ctx.fillRect(pt.x - bw / 2, topHead, bw, bh);
+          ctx.fillStyle = '#ef4444';
+          ctx.fillRect(pt.x - bw / 2, topHead + 1, bw * lagRatio, bh - 2);
+          ctx.fillStyle = act.role === 'elite' ? '#f59e0b' : '#fb7185';
+          ctx.fillRect(pt.x - bw / 2, topHead + 1, bw * ratio, bh - 2);
+        }
+      }
+    }
+
+    // 3. 飞行道具与特效
+    var projectiles = Array.isArray(sessionState.projectiles) ? sessionState.projectiles : [];
+    for (var prIdx = 0; prIdx < projectiles.length; prIdx++) {
+      var pr = projectiles[prIdx];
+      var ppt = toBeltScreen(pr.x, pr.y, pr.z);
+      var rad = Math.max(7, num(pr.radius, 20) * scale);
+      ctx.save();
+      ctx.fillStyle = pr.color || '#58b7ff';
+      ctx.beginPath();
+      ctx.arc(ppt.x, ppt.y, rad, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(ppt.x, ppt.y, rad * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (opts.fx && typeof opts.fx.drawWorld === 'function') {
+      var baseZ = (minZ + maxZ) / 2;
+      opts.fx.drawWorld(ctx, function (wx, wy) { return toBeltScreen(wx, wy, baseZ); });
+    }
+
+    // 4. 顶部玩家血/气/分数/连击/区域 HUD
+    var player = sessionState.player;
+    ctx.save();
+    var padX = 16;
+    if (player) {
+      var pBarW = Math.min(260, Math.floor(viewW * 0.28));
+      var pHpRatio = clampVal(player.hp / Math.max(1, player.maxHp), 0, 1);
+      var pLagRatio = clampVal(player.damageLagHp / Math.max(1, player.maxHp), 0, 1);
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.85)';
+      ctx.fillRect(padX, 14, pBarW, 18);
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(padX, 16, pBarW * pLagRatio, 14);
+      ctx.fillStyle = pHpRatio > 0.3 ? '#22c55e' : '#f59e0b';
+      ctx.fillRect(padX, 16, pBarW * pHpRatio, 14);
+      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(padX, 14, pBarW, 18);
+
+      // 气槽
+      var mBarW = Math.round(pBarW * 0.78);
+      var mRatio = clampVal(player.meter / Math.max(1, player.maxMeter), 0, 1);
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.85)';
+      ctx.fillRect(padX, 36, mBarW, 10);
+      ctx.fillStyle = player.meter >= 25 ? '#38bdf8' : '#64748b';
+      ctx.fillRect(padX, 38, mBarW * mRatio, 6);
+
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(player.name + '  HP ' + player.hp + '/' + player.maxHp + '  SP ' + Math.floor(player.meter), padX, 50);
+
+      // 可选左侧输入历史
+      if (opts.showInputHistory) {
+        drawInputHistoryPanel(ctx, padX, 72, Math.min(185, Math.floor(viewW * 0.22)), player.inputHistory || [], false);
+      }
+
+      // 连击弹出
+      if (player.comboDisplay >= 2) {
+        ctx.font = 'bold 26px system-ui, sans-serif';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffd166';
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.lineWidth = 4;
+        var ct = player.comboDisplay + ' HITS!';
+        ctx.strokeText(ct, viewW - padX, 76);
+        ctx.fillText(ct, viewW - padX, 76);
+      }
+    }
+
+    // 顶部右侧分数 / 区域
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.font = 'bold 15px monospace';
+    ctx.fillStyle = '#fde68a';
+    ctx.fillText('SCORE ' + String(sessionState.score || 0).padStart(6, '0'), viewW - padX, 14);
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.fillStyle = '#cbd5e1';
+    var zLabel = sessionState.zonesTotal > 0
+      ? ('ZONE ' + Math.min(sessionState.zonesCleared + (sessionState.zoneLocked ? 1 : 0), sessionState.zonesTotal) + '/' + sessionState.zonesTotal)
+      : ('KO ' + (sessionState.kills || 0));
+    ctx.fillText(zLabel + '  ·  KO ' + (sessionState.kills || 0), viewW - padX, 34);
+
+    // 清区前进 GO -> 提示
+    if (sessionState.showGoArrow) {
+      var blink = Math.sin((sessionState.frame || 0) * 0.16) > -0.2;
+      if (blink) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+        ctx.fillRect(viewW - 118, viewH * 0.30 - 18, 96, 36);
+        ctx.strokeStyle = '#ffd166';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(viewW - 118, viewH * 0.30 - 18, 96, 36);
+        ctx.fillStyle = '#ffd166';
+        ctx.font = 'bold 20px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('GO →', viewW - 70, viewH * 0.30);
+      }
+    }
+
+    // 底部 Boss 大血条
+    var boss = sessionState.boss;
+    if (boss && boss.hp > 0) {
+      var bbW = Math.min(540, Math.round(viewW * 0.62));
+      var bbH = 18;
+      var bbX = Math.round((viewW - bbW) / 2);
+      var bbY = viewH - 36;
+      var bRatio = clampVal(boss.hp / Math.max(1, boss.maxHp), 0, 1);
+      var bLag = clampVal(boss.damageLagHp / Math.max(1, boss.maxHp), 0, 1);
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.88)';
+      ctx.fillRect(bbX, bbY, bbW, bbH);
+      ctx.fillStyle = '#facc15';
+      ctx.fillRect(bbX + 2, bbY + 2, (bbW - 4) * bLag, bbH - 4);
+      ctx.fillStyle = boss.bossPhase >= 2 ? '#dc2626' : '#f97316';
+      ctx.fillRect(bbX + 2, bbY + 2, (bbW - 4) * bRatio, bbH - 4);
+      ctx.strokeStyle = boss.bossPhase >= 2 ? '#fca5a5' : 'rgba(255,255,255,0.5)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bbX, bbY, bbW, bbH);
+      ctx.font = 'bold 12px system-ui, sans-serif';
+      ctx.fillStyle = '#f8fafc';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('BOSS · ' + boss.name + (boss.bossPhase >= 2 ? ' [狂暴 PHASE 2]' : '') + '  ' + boss.hp + '/' + boss.maxHp, viewW / 2, bbY - 4);
+    }
+
+    ctx.restore();
+    return { toBeltScreen: toBeltScreen, scale: scale };
+  }
+
   return {
     drawPetFrame: drawPetFrame,
     drawGroundShadow: drawGroundShadow,
     createStageCamera: createStageCamera,
     createFxSystem: createFxSystem,
     drawFighterHUD: drawFighterHUD,
-    drawDebugBoxes: drawDebugBoxes
+    drawDebugBoxes: drawDebugBoxes,
+    drawBeltStageBackground: drawBeltStageBackground,
+    drawBrawlerScene: drawBrawlerScene
   };
 });

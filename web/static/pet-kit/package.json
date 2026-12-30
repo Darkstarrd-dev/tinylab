@@ -1,6 +1,6 @@
 {
   "name": "@tinylab/pet-kit",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Zero-dependency vanilla JS & Canvas 2D runtime core for animated desktop pets and 2D/2.5D action games.",
   "main": "./index.js",
   "license": "MIT",

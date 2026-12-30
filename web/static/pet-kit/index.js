@@ -22,7 +22,7 @@
   var CombatCore = existing.CombatCore || (isCJS ? require('./combat-core.js') : null);
 
   return {
-    VERSION: '0.3.0',
+    VERSION: '0.4.0',
     Runtime: Runtime,
     ActorWorld: ActorWorld,
     Render2D: Render2D,

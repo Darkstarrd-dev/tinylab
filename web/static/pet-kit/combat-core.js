@@ -108,23 +108,24 @@
     };
   }
 
-  function boxesOverlap(a, b, checkZ, defenderZHalf) {
+  function boxesOverlap(a, b, checkZ, defenderZHalf, strictZ) {
     if (!a || !b) return false;
     if (a.right <= b.left || b.right <= a.left) return false;
     if (a.top <= b.bottom || b.top <= a.bottom) return false;
     if (checkZ) {
       var dz = Math.abs(num(a.z, 0) - num(b.z, 0));
-      var maxZ = Math.max(0, num(a.zDepth, DEFAULT_Z_DEPTH)) + Math.max(0, num(defenderZHalf, 0));
+      var maxZ = Math.max(0, num(a.zDepth, DEFAULT_Z_DEPTH)) + (strictZ ? 0 : Math.max(0, num(defenderZHalf, 0)));
       if (dz > maxZ) return false;
     }
     return true;
   }
 
-  function circleIntersectsBox(cx, cy, r, box, z, zDepth, defenderZHalf, checkZ) {
+  function circleIntersectsBox(cx, cy, r, box, z, zDepth, defenderZHalf, checkZ, strictZ) {
     if (!box) return false;
     if (checkZ) {
       var dz = Math.abs(num(z, 0) - num(box.z, 0));
-      if (dz > Math.max(0, num(zDepth, DEFAULT_Z_DEPTH)) + Math.max(0, num(defenderZHalf, 0))) {
+      var maxZ = Math.max(0, num(zDepth, DEFAULT_Z_DEPTH)) + (strictZ ? 0 : Math.max(0, num(defenderZHalf, 0)));
+      if (dz > maxZ) {
         return false;
       }
     }
@@ -202,7 +203,7 @@
     var zDepth = num(hit.zDepth, attacker && attacker.combat ? num(attacker.combat.zDepthDefault, DEFAULT_Z_DEPTH) : DEFAULT_Z_DEPTH);
 
     if (opts.checkZ) {
-      var defZHalf = defender && defender.actor ? num(defender.actor.zHalf, 0) : num(defender && defender.zHalf, 0);
+      var defZHalf = opts.strictZDepth ? 0 : (defender && defender.actor ? num(defender.actor.zHalf, 0) : num(defender && defender.zHalf, 0));
       if (Math.abs(atkZ - defZ) > zDepth + defZHalf) {
         return { outcome: 'whiff', reason: 'z_depth', level: level, zDepth: zDepth };
       }
@@ -237,7 +238,7 @@
     var holdingStandBack = (relDir === 4);
 
     var blocked = false;
-    if (level !== 'throw' && canDefendState && holdingBack) {
+    if (opts.allowBlock !== false && level !== 'throw' && canDefendState && holdingBack) {
       if (level === 'low') {
         blocked = holdingDownBack;
       } else if (level === 'high') {
@@ -359,6 +360,762 @@
     }
   }
 
+  // ===================== 共享战斗管线（供 1v1 格斗与 2.5D 清版复用） =====================
+
+  function addActorMeter(f, amount) {
+    if (!amount || amount <= 0) return;
+    f.meter = clamp(f.meter + amount, 0, f.maxMeter);
+  }
+
+  function stepDamageLag(f) {
+    if (f.damageLagHp > f.hp) {
+      f.damageLagHp = Math.max(f.hp, f.damageLagHp - Math.max(2, (f.damageLagHp - f.hp) * 0.08));
+    } else {
+      f.damageLagHp = f.hp;
+    }
+  }
+
+  function createCombatActor(world, spec) {
+    var profile = resolveProfile(spec.profile, spec.archetype || 'shoto');
+    var pushbox = (profile.combat && profile.combat.pushbox) || { w: 56, h: 120 };
+    var zHalfDefault = Math.max(12, num(spec.zHalf, num(profile.combat && profile.combat.zDepthDefault, DEFAULT_Z_DEPTH)));
+    var facing = spec.facing === -1 ? -1 : 1;
+    var actor = world.addActor({
+      id: spec.id,
+      x: num(spec.x, 0),
+      y: num(spec.y, 0),
+      z: num(spec.z, 0),
+      halfW: Math.max(14, num(spec.halfW, pushbox.w / 2)),
+      height: Math.max(48, num(spec.height, pushbox.h)),
+      zHalf: zHalfDefault,
+      facing: facing,
+      grounded: num(spec.y, 0) <= 0,
+      mass: Math.max(0.5, num(spec.mass, num(profile.stats && profile.stats.weight, 1)))
+    });
+    var minHp = num(spec.minHp, 1);
+    var maxHp = Math.max(minHp, Math.round(num(spec.maxHp, num(profile.stats && profile.stats.maxHp, 1000))));
+    var startHp = spec.hp !== undefined ? clamp(Math.round(num(spec.hp, maxHp)), 0, maxHp) : maxHp;
+    var maxMeter = Math.max(50, Math.round(num(spec.maxMeter, num(profile.stats && profile.stats.maxMeter, 100))));
+    var startMeter = spec.meter !== undefined ? clamp(num(spec.meter, 0), 0, maxMeter) : 0;
+    return {
+      slot: spec.slot || spec.id,
+      id: String(spec.id),
+      team: spec.team || 'player',
+      role: spec.role || (spec.team === 'enemy' ? 'grunt' : 'hero'),
+      name: spec.name || (profile.persona && profile.persona.defaultName) || profile.displayName || String(spec.id).toUpperCase(),
+      archetype: (profile.combat && profile.combat.archetype) || spec.archetype || 'shoto',
+      profile: profile,
+      stats: profile.stats,
+      combat: profile.combat,
+      skills: Array.isArray(profile.skills) ? profile.skills : [],
+      actor: actor,
+      facing: facing,
+      hp: startHp,
+      maxHp: maxHp,
+      damageLagHp: startHp,
+      meter: startMeter,
+      maxMeter: maxMeter,
+      roundWins: 0,
+      state: 'idle',
+      stateFrame: 0,
+      stateTimer: 0,
+      move: null,
+      moveFrame: 0,
+      hasConnected: false,
+      hitIds: {},
+      hitTargetIds: new Set(),
+      hitWindowIdx: 0,
+      armorHitConsumed: false,
+      invulnFrames: 0,
+      crouching: false,
+      lastRelDir: 5,
+      lastRawDir: 5,
+      comboCount: 0,
+      comboDisplay: 0,
+      comboDamage: 0,
+      comboTimer: 0,
+      flashFrames: 0,
+      lastHitHeavy: false,
+      lastSkillName: '',
+      lastSkillFrame: -999,
+      projectileSpawned: false,
+      koTimer: 0,
+      scoreValue: Math.max(0, Math.round(num(spec.scoreValue, spec.role === 'boss' ? 2000 : (spec.role === 'elite' ? 500 : 150)))),
+      dropPickup: spec.dropPickup || null,
+      visual: spec.visual || null,
+      bossPhase: 1,
+      inputBuffer: deps.InputCore.createInputBuffer({ capacity: 60, historyCapacity: 64 })
+    };
+  }
+
+  function resetCombatActorState(f, x, y, z, facing, preserveMeter, fullMeter) {
+    f.actor.x = x;
+    f.actor.y = y;
+    f.actor.z = z;
+    f.actor.vx = 0;
+    f.actor.vy = 0;
+    f.actor.vz = 0;
+    f.actor.grounded = y <= 0;
+    f.actor.facing = facing;
+    f.facing = facing;
+    f.hp = f.maxHp;
+    f.damageLagHp = f.maxHp;
+    if (fullMeter) f.meter = f.maxMeter;
+    else if (!preserveMeter) f.meter = 0;
+    f.state = 'idle';
+    f.stateFrame = 0;
+    f.stateTimer = 0;
+    f.move = null;
+    f.moveFrame = 0;
+    f.hasConnected = false;
+    f.hitIds = {};
+    if (f.hitTargetIds) f.hitTargetIds.clear();
+    f.hitWindowIdx = 0;
+    f.armorHitConsumed = false;
+    f.invulnFrames = 0;
+    f.crouching = false;
+    f.comboCount = 0;
+    f.comboDisplay = 0;
+    f.comboDamage = 0;
+    f.comboTimer = 0;
+    f.flashFrames = 0;
+    f.lastHitHeavy = false;
+    f.projectileSpawned = false;
+    f.koTimer = 0;
+    f.bossPhase = 1;
+    f.inputBuffer.clear();
+  }
+
+  function clearMoveHitSet(f) {
+    f.hitIds = {};
+    if (f.hitTargetIds) f.hitTargetIds.clear();
+  }
+
+  function recordMoveHitTarget(f, targetId) {
+    f.hitIds[targetId] = true;
+    if (f.hitTargetIds) f.hitTargetIds.add(targetId);
+  }
+
+  function hasMoveHitTarget(f, targetId) {
+    return !!(f.hitIds[targetId] || (f.hitTargetIds && f.hitTargetIds.has(targetId)));
+  }
+
+  function applyStartSkill(f, skill, cancelled, ctx) {
+    var cost = Math.max(0, num(ctx.meterCostOverride, num(skill.meterCost, 0)));
+    f.meter = Math.max(0, f.meter - cost);
+    var gainUse = skill.meterGain ? num(skill.meterGain.use, 0) : 0;
+    if (cost === 0 && gainUse > 0) addActorMeter(f, gainUse);
+
+    f.state = 'attack';
+    f.stateFrame = 0;
+    f.move = skill;
+    f.moveFrame = 0;
+    f.hasConnected = false;
+    clearMoveHitSet(f);
+    f.hitWindowIdx = 0;
+    f.armorHitConsumed = false;
+    f.projectileSpawned = false;
+    f.lastSkillName = skill.name || skill.id;
+    f.lastSkillFrame = ctx.frame;
+    f.crouching = !!skill.crouchOnly && !ctx.disableCrouch;
+
+    if (f.actor.grounded) {
+      f.actor.vx = 0;
+      if (ctx.zeroVz) f.actor.vz = 0;
+    }
+    if (typeof ctx.onAction === 'function') ctx.onAction();
+
+    ctx.emit('skill_start', {
+      slot: f.slot,
+      actorId: f.id,
+      team: f.team,
+      skillId: skill.id,
+      skillName: skill.name || skill.id,
+      category: skill.category || 'normal',
+      cancelled: !!cancelled,
+      x: f.actor.x,
+      y: f.actor.y,
+      z: f.actor.z,
+      facing: f.facing,
+      color: (skill.fx && skill.fx.color) || '#ffffff',
+      fxType: (skill.fx && skill.fx.type) || 'impact'
+    });
+
+    if (skill.category === 'super' && typeof ctx.onSuperFlash === 'function') {
+      ctx.onSuperFlash(f, skill);
+    }
+  }
+
+  function findQuickSpecialSkill(f) {
+    var aiStyle = (f.combat && f.combat.aiStyle) || {};
+    var preferId = aiStyle.projectileSkillId || aiStyle.rushSkillId || aiStyle.antiAirSkillId || '';
+    if (preferId) {
+      for (var i = 0; i < f.skills.length; i++) {
+        if (f.skills[i] && f.skills[i].id === preferId) return f.skills[i];
+      }
+    }
+    for (var j = 0; j < f.skills.length; j++) {
+      if (f.skills[j] && f.skills[j].category === 'special') return f.skills[j];
+    }
+    for (var k = 0; k < f.skills.length; k++) {
+      if (f.skills[k] && f.skills[k].category === 'super') return f.skills[k];
+    }
+    return null;
+  }
+
+  function tryTriggerActorSkill(f, opts) {
+    var canCancel = !!opts.canCancel;
+    var isBelt = !!opts.isBelt;
+    var ctx = {
+      frame: opts.frame,
+      emit: opts.emit,
+      onAction: opts.onAction,
+      onSuperFlash: opts.onSuperFlash,
+      disableCrouch: isBelt,
+      zeroVz: isBelt
+    };
+
+    if (canCancel && f.state === 'attack' && f.move && f.hasConnected) {
+      var cancelSkill = deps.InputCore.matchCommands(f.inputBuffer, f.skills, {
+        meter: f.meter,
+        grounded: f.actor.grounded,
+        isCrouching: !isBelt && isDownDir(f.lastRelDir),
+        negativeEdge: true,
+        consume: true,
+        filter: function (cand) {
+          return canSkillCancelInto(f.move, cand);
+        }
+      });
+      if (cancelSkill) {
+        applyStartSkill(f, cancelSkill, true, ctx);
+        return true;
+      }
+      return false;
+    }
+
+    var canAct = f.actor.grounded
+      ? (f.state === 'idle' || f.state === 'walk_f' || f.state === 'walk_b' || f.state === 'crouch' || f.state === 'dash_f')
+      : (f.state === 'jump');
+    if (!canAct) return false;
+
+    // 一键快捷必杀（供 2.5D 清版降低搓招疲劳，仍消耗气槽）
+    if (opts.quickSpecial) {
+      var qSkill = findQuickSpecialSkill(f);
+      if (qSkill) {
+        var qCost = Math.max(num(qSkill.meterCost, 0), num(opts.quickSpecialMeterCost, 25));
+        if (f.meter >= qCost) {
+          ctx.meterCostOverride = qCost;
+          applyStartSkill(f, qSkill, false, ctx);
+          return true;
+        }
+      }
+    }
+
+    var skill = deps.InputCore.matchCommands(f.inputBuffer, f.skills, {
+      meter: f.meter,
+      grounded: f.actor.grounded,
+      isCrouching: !isBelt && isDownDir(f.lastRelDir),
+      negativeEdge: opts.negativeEdge !== false,
+      consume: true,
+      filter: isBelt ? function (cand) { return !cand.crouchOnly; } : undefined
+    });
+    if (skill) {
+      applyStartSkill(f, skill, false, ctx);
+      return true;
+    }
+    return false;
+  }
+
+  function createProjectileEntity(seq, owner, skill) {
+    var pSpec = skill.projectile;
+    if (!pSpec) return null;
+    var off = pSpec.spawnOffset || { x: 56, y: -92 };
+    var px = owner.actor.x + owner.facing * num(off.x, 56);
+    var py = owner.actor.y + Math.max(20, -num(off.y, -92));
+    var radius = Math.max(8, num(pSpec.radius, 24));
+    var speed = Math.max(60, num(pSpec.speed, 500));
+    var hits = Math.max(1, Math.floor(num(pSpec.hits, 1)));
+    return {
+      id: 'proj-' + seq,
+      ownerSlot: owner.slot,
+      ownerId: owner.id,
+      team: owner.team || 'player',
+      x: px,
+      y: py,
+      z: owner.actor.z || 0,
+      vx: owner.facing * speed,
+      facing: owner.facing,
+      radius: radius,
+      ttlFrames: Math.max(10, Math.floor(num(pSpec.ttlFrames, 95))),
+      hitsLeft: hits,
+      maxHits: hits,
+      hitCooldown: Math.max(4, Math.floor(num(pSpec.hitCooldown, 8))),
+      lastHitFrame: -999,
+      lastHitByTarget: {},
+      hitTargetIds: new Set(),
+      zDepth: num(skill.hit && skill.hit.zDepth, owner.combat.zDepthDefault || DEFAULT_Z_DEPTH),
+      color: pSpec.color || '#58b7ff',
+      style: pSpec.style || 'energy-orb',
+      skillSpec: skill
+    };
+  }
+
+  function getMeleeHitboxWorld(f) {
+    if (f.state !== 'attack' || !f.move || !f.move.hit || !f.move.hit.hitbox) return null;
+    var timing = getMoveTiming(f.move);
+    if (f.moveFrame < timing.startup || f.moveFrame >= timing.startup + timing.active) return null;
+    var zDepth = num(f.move.hit.zDepth, f.combat.zDepthDefault || DEFAULT_Z_DEPTH);
+    return worldBoxFromLocal(f.actor, f.move.hit.hitbox, zDepth);
+  }
+
+  function applyCombatOutcome(attacker, defender, skillSpec, res, hitPos, ctx) {
+    if (!res || res.outcome === 'whiff') return false;
+    if (typeof ctx.onAction === 'function') ctx.onAction();
+
+    var hitX = hitPos && typeof hitPos.x === 'number' ? hitPos.x : (attacker.actor.x + defender.actor.x) / 2;
+    var hitY = hitPos && typeof hitPos.y === 'number' ? hitPos.y : Math.max(defender.actor.y + 56, defender.actor.y + 92);
+    var hitZ = defender.actor.z || 0;
+
+    if (ctx.grantAttackerMeter !== false) addActorMeter(attacker, res.attackerMeterGain);
+    addActorMeter(defender, res.defenderMeterGain);
+
+    var stopFrames = ctx.hitstopCap > 0 ? Math.min(ctx.hitstopCap, res.hitstop) : res.hitstop;
+
+    if (res.outcome === 'block') {
+      defender.hp = Math.max(0, defender.hp - res.chip);
+      defender.state = 'blockstun';
+      defender.stateFrame = 0;
+      defender.stateTimer = res.blockstun;
+      defender.crouching = !!res.crouchBlock;
+      defender.actor.vx = attacker.facing * res.knockback.vx;
+      if (typeof ctx.addHitstop === 'function') ctx.addHitstop(stopFrames);
+      ctx.emit('block', {
+        attacker: attacker.slot,
+        attackerId: attacker.id,
+        defender: defender.slot,
+        defenderId: defender.id,
+        x: hitX,
+        y: hitY,
+        z: hitZ,
+        chip: res.chip,
+        level: res.level,
+        skillName: skillSpec.name || skillSpec.id,
+        hitstop: stopFrames
+      });
+      return true;
+    }
+
+    if (res.outcome === 'armor') {
+      defender.hp = Math.max(1, defender.hp - res.damage);
+      defender.armorHitConsumed = true;
+      defender.flashFrames = 6;
+      if (typeof ctx.addHitstop === 'function') ctx.addHitstop(stopFrames);
+      ctx.emit('armor', {
+        attacker: attacker.slot,
+        attackerId: attacker.id,
+        defender: defender.slot,
+        defenderId: defender.id,
+        x: hitX,
+        y: hitY,
+        z: hitZ,
+        damage: res.damage,
+        skillName: skillSpec.name || skillSpec.id
+      });
+      return true;
+    }
+
+    // 真实命中
+    defender.hp = Math.max(0, defender.hp - res.damage);
+    defender.comboCount += 1;
+    defender.comboTimer = 45;
+    if (ctx.trackAttackerCombo) {
+      attacker.comboCount += 1;
+      attacker.comboTimer = 90;
+      attacker.comboDisplay = attacker.comboCount;
+    } else {
+      attacker.comboDisplay = defender.comboCount;
+    }
+    attacker.comboDamage += res.damage;
+    defender.flashFrames = 6;
+    defender.move = null;
+    defender.moveFrame = 0;
+    defender.hasConnected = false;
+    defender.lastHitHeavy = res.damage >= 75 || res.knockdown;
+
+    defender.actor.vx = attacker.facing * res.knockback.vx;
+    if (res.knockback.vy > 0 || !defender.actor.grounded) {
+      defender.actor.vy = Math.max(res.knockback.vy, defender.actor.grounded ? 0 : 280);
+      defender.actor.grounded = false;
+    }
+
+    if (res.knockdown) {
+      defender.state = 'knockdown';
+      defender.stateFrame = 0;
+      defender.stateTimer = DEFAULT_KNOCKDOWN_FRAMES;
+    } else {
+      defender.state = 'hitstun';
+      defender.stateFrame = 0;
+      defender.stateTimer = res.hitstun;
+    }
+
+    if (typeof ctx.addHitstop === 'function') ctx.addHitstop(stopFrames);
+    ctx.emit('hit', {
+      attacker: attacker.slot,
+      attackerId: attacker.id,
+      defender: defender.slot,
+      defenderId: defender.id,
+      x: hitX,
+      y: hitY,
+      z: hitZ,
+      damage: res.damage,
+      level: res.level,
+      combo: ctx.trackAttackerCombo ? attacker.comboDisplay : defender.comboCount,
+      knockdown: !!res.knockdown,
+      skillName: skillSpec.name || skillSpec.id,
+      color: (skillSpec.fx && skillSpec.fx.color) || '#ffd166',
+      fxType: (skillSpec.fx && skillSpec.fx.type) || 'impact',
+      hitstop: stopFrames,
+      isThrow: res.level === 'throw'
+    });
+    return true;
+  }
+
+  function advanceFighterActionState(f, opts) {
+    f.stateFrame += 1;
+    if (f.invulnFrames > 0) f.invulnFrames -= 1;
+    if (f.flashFrames > 0) f.flashFrames -= 1;
+    if (f.comboTimer > 0) {
+      f.comboTimer -= 1;
+      if (f.comboTimer === 0 && f.state !== 'hitstun') {
+        f.comboCount = 0;
+        if (opts.clearComboDisplayOnTimeout) f.comboDisplay = 0;
+      }
+    }
+
+    if (opts.frozenPhase) {
+      if (f.actor.grounded) {
+        f.actor.vx *= 0.85;
+        if (opts.isBelt) f.actor.vz *= 0.85;
+      }
+      return true;
+    }
+
+    if (f.state === 'ko') {
+      f.actor.vx *= 0.82;
+      if (opts.isBelt) f.actor.vz = 0;
+      f.koTimer += 1;
+      return true;
+    }
+
+    // 攻击状态推进（1v1 与 2.5D 清版共用）
+    if (f.state === 'attack' && f.move) {
+      f.moveFrame += 1;
+      var timing = getMoveTiming(f.move);
+      if (timing.invuln && inRange(f.moveFrame, timing.invuln) && f.invulnFrames < 1) {
+        f.invulnFrames = 1;
+      }
+      if (f.move.movement && f.moveFrame === Math.floor(num(f.move.movement.onFrame, timing.startup))) {
+        var mv = f.move.movement;
+        if (typeof mv.vx === 'number') f.actor.vx = f.facing * mv.vx;
+        if (typeof mv.vy === 'number' && mv.vy > 0) {
+          f.actor.vy = mv.vy;
+          f.actor.grounded = false;
+        }
+      }
+      if (f.move.projectile && !f.projectileSpawned && f.moveFrame >= timing.startup) {
+        f.projectileSpawned = true;
+        if (typeof opts.spawnProjectile === 'function') {
+          opts.spawnProjectile(f, f.move);
+        }
+      }
+
+      // 多段近战窗口索引刷新
+      if (f.move.multiHit && f.move.multiHit.count > 1 && f.moveFrame >= timing.startup && f.moveFrame < timing.startup + timing.active) {
+        var interval = Math.max(2, Math.floor(num(f.move.multiHit.interval, 5)));
+        var rel = f.moveFrame - timing.startup;
+        var winIdx = Math.min(f.move.multiHit.count - 1, Math.floor(rel / interval));
+        if (winIdx > f.hitWindowIdx) {
+          f.hitWindowIdx = winIdx;
+          clearMoveHitSet(f);
+        }
+      }
+
+      // 地面招式位移摩擦
+      if (f.actor.grounded && !(f.move.movement && f.moveFrame <= timing.startup + timing.active)) {
+        f.actor.vx *= 0.82;
+        if (opts.isBelt) f.actor.vz *= 0.72;
+      }
+
+      if (f.moveFrame >= timing.total) {
+        f.move = null;
+        f.moveFrame = 0;
+        f.hasConnected = false;
+        clearMoveHitSet(f);
+        f.hitWindowIdx = 0;
+        f.armorHitConsumed = false;
+        f.projectileSpawned = false;
+        if (f.actor.grounded) {
+          f.crouching = !opts.isBelt && isDownDir(f.lastRelDir);
+          f.state = f.crouching ? 'crouch' : 'idle';
+        } else {
+          f.state = 'jump';
+        }
+        f.stateFrame = 0;
+      }
+      return true;
+    }
+
+    if (f.state === 'hitstun') {
+      if (f.actor.grounded) {
+        f.actor.vx *= 0.84;
+        if (opts.isBelt) f.actor.vz *= 0.78;
+      }
+      f.stateTimer -= 1;
+      if (f.stateTimer <= 0 && f.actor.grounded) {
+        f.comboCount = 0;
+        if (typeof opts.onRecover === 'function') opts.onRecover(f);
+        f.crouching = !opts.isBelt && isDownDir(f.lastRelDir);
+        f.state = f.crouching ? 'crouch' : 'idle';
+        f.stateFrame = 0;
+      }
+      return true;
+    }
+
+    if (f.state === 'blockstun') {
+      if (f.actor.grounded) {
+        f.actor.vx *= 0.82;
+        if (opts.isBelt) f.actor.vz *= 0.78;
+      }
+      f.stateTimer -= 1;
+      if (f.stateTimer <= 0) {
+        f.crouching = !opts.isBelt && isDownDir(f.lastRelDir);
+        f.state = f.crouching ? 'crouch' : 'idle';
+        f.stateFrame = 0;
+      }
+      return true;
+    }
+
+    if (f.state === 'knockdown') {
+      f.actor.vx *= 0.78;
+      if (opts.isBelt) f.actor.vz = 0;
+      if (f.actor.grounded) {
+        f.stateTimer -= 1;
+        if (f.stateTimer <= 0) {
+          f.state = 'wakeup';
+          f.stateFrame = 0;
+          f.stateTimer = DEFAULT_WAKEUP_FRAMES;
+          f.invulnFrames = DEFAULT_WAKEUP_INVULN;
+          f.comboCount = 0;
+          if (typeof opts.onRecover === 'function') opts.onRecover(f);
+        }
+      }
+      return true;
+    }
+
+    if (f.state === 'wakeup') {
+      f.actor.vx = 0;
+      if (opts.isBelt) f.actor.vz = 0;
+      f.stateTimer -= 1;
+      if (f.stateTimer <= 0) {
+        f.crouching = false;
+        f.state = 'idle';
+        f.stateFrame = 0;
+      }
+      return true;
+    }
+
+    if (f.state === 'dash_f') {
+      f.actor.vx = f.facing * f.stats.dashSpeed;
+      if (opts.isBelt) f.actor.vz = 0;
+      f.stateTimer -= 1;
+      if (!opts.isBelt && isUpDir(f.lastRelDir) && f.actor.grounded) {
+        f.state = 'jump';
+        f.stateFrame = 0;
+        f.actor.vy = f.stats.jumpVelocity;
+        f.actor.grounded = false;
+        return true;
+      }
+      if (f.stateTimer <= 0 || (!opts.isBelt && isBackDir(f.lastRelDir))) {
+        f.state = 'idle';
+        f.stateFrame = 0;
+        f.actor.vx = 0;
+      }
+      return true;
+    }
+
+    if (f.state === 'dash_b') {
+      f.actor.vx = -f.facing * (f.stats.backWalkSpeed * 1.9);
+      if (opts.isBelt) f.actor.vz = 0;
+      f.stateTimer -= 1;
+      if (f.stateTimer <= 0) {
+        f.state = 'idle';
+        f.stateFrame = 0;
+        f.actor.vx = 0;
+      }
+      return true;
+    }
+
+    if (f.state === 'jump') {
+      return true;
+    }
+
+    return false;
+  }
+
+  function stepProjectilePool(ctx) {
+    var list = ctx.projectiles;
+    if (!list || list.length === 0) return [];
+
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i];
+      p.x += p.vx * FIXED_DT;
+      p.ttlFrames -= 1;
+    }
+
+    // 不同阵营 / 不同持有者飞行道具互消（2.5D 清版额外校验纵深）
+    for (var a = 0; a < list.length; a++) {
+      var pa = list[a];
+      if (pa.hitsLeft <= 0 || pa.ttlFrames <= 0) continue;
+      for (var b = a + 1; b < list.length; b++) {
+        var pb = list[b];
+        if (pb.hitsLeft <= 0 || pb.ttlFrames <= 0) continue;
+        var sameSide = ctx.useTeams ? (pa.team === pb.team) : (pa.ownerId === pb.ownerId);
+        if (sameSide) continue;
+        if (ctx.strictZ && Math.abs(pa.z - pb.z) > Math.max(pa.zDepth, pb.zDepth)) continue;
+        var dx = pa.x - pb.x;
+        var dy = pa.y - pb.y;
+        var rr = pa.radius + pb.radius;
+        if ((dx * dx + dy * dy) <= rr * rr) {
+          var cancel = Math.min(pa.hitsLeft, pb.hitsLeft);
+          pa.hitsLeft -= cancel;
+          pb.hitsLeft -= cancel;
+          ctx.emit('projectile_clash', {
+            x: (pa.x + pb.x) / 2,
+            y: (pa.y + pb.y) / 2,
+            z: (pa.z + pb.z) / 2,
+            colorA: pa.color,
+            colorB: pb.color
+          });
+        }
+      }
+    }
+
+    // 命中目标 Hurtbox
+    for (var k = 0; k < list.length; k++) {
+      var pr = list[k];
+      if (pr.hitsLeft <= 0 || pr.ttlFrames <= 0) continue;
+      if (pr.x < ctx.minX - 120 || pr.x > ctx.maxX + 120) {
+        pr.ttlFrames = 0;
+        continue;
+      }
+      var attacker = ctx.findById(pr.ownerId);
+      if (!attacker) continue;
+      var targets = ctx.getTargetsFor(pr);
+      for (var t = 0; t < targets.length; t++) {
+        var defender = targets[t];
+        if (!defender || defender.id === attacker.id || defender.state === 'ko' || defender.hp <= 0) continue;
+        if (ctx.useTeams && defender.team === pr.team) continue;
+        var lastHitForTarget = pr.lastHitByTarget[defender.id];
+        if (lastHitForTarget !== undefined && (ctx.frame - lastHitForTarget < pr.hitCooldown)) continue;
+        if (ctx.singleHitPerTarget && pr.hitTargetIds.has(defender.id)) continue;
+
+        var defBox = worldBoxFromLocal(defender.actor, getActiveHurtboxLocal(defender));
+        if (circleIntersectsBox(pr.x, pr.y, pr.radius, defBox, pr.z, pr.zDepth, defender.actor.zHalf, true, ctx.strictZ)) {
+          var res = resolveAttackHit(attacker, defender, pr.skillSpec, {
+            defenderRelDir: defender.lastRelDir,
+            attackerZ: pr.z,
+            checkZ: true,
+            strictZDepth: ctx.strictZ,
+            allowBlock: ctx.allowBlock ? ctx.allowBlock(defender) : true
+          });
+          if (res.outcome !== 'whiff') {
+            pr.lastHitByTarget[defender.id] = ctx.frame;
+            pr.hitTargetIds.add(defender.id);
+            if (!ctx.piercingPerWave) pr.hitsLeft -= 1;
+            ctx.onHit(attacker, defender, pr.skillSpec, res, pr);
+            if (pr.hitsLeft <= 0) break;
+          }
+        }
+      }
+    }
+
+    return list.filter(function (item) {
+      return item.hitsLeft > 0 && item.ttlFrames > 0;
+    });
+  }
+
+  function snapshotCombatActor(f) {
+    var hurtLocal = getActiveHurtboxLocal(f);
+    var hurtWorld = worldBoxFromLocal(f.actor, hurtLocal);
+    var hitWorld = getMeleeHitboxWorld(f);
+    var pushW = f.actor.halfW * 2;
+    var pushH = f.actor.height;
+    var pushWorld = {
+      left: f.actor.x - f.actor.halfW,
+      right: f.actor.x + f.actor.halfW,
+      bottom: f.actor.y,
+      top: f.actor.y + pushH,
+      z: f.actor.z,
+      zHalf: f.actor.zHalf
+    };
+    var moveTiming = f.move ? getMoveTiming(f.move) : null;
+    var movePhase = '';
+    if (f.move && moveTiming) {
+      if (f.moveFrame < moveTiming.startup) movePhase = 'startup';
+      else if (f.moveFrame < moveTiming.startup + moveTiming.active) movePhase = 'active';
+      else movePhase = 'recovery';
+    }
+    return {
+      slot: f.slot,
+      id: f.id,
+      team: f.team,
+      role: f.role,
+      name: f.name,
+      archetype: f.archetype,
+      x: f.actor.x,
+      y: f.actor.y,
+      z: f.actor.z,
+      vx: f.actor.vx,
+      vy: f.actor.vy,
+      vz: f.actor.vz,
+      halfW: f.actor.halfW,
+      zHalf: f.actor.zHalf,
+      facing: f.facing,
+      grounded: f.actor.grounded,
+      hp: f.hp,
+      maxHp: f.maxHp,
+      damageLagHp: f.damageLagHp,
+      meter: f.meter,
+      maxMeter: f.maxMeter,
+      roundWins: f.roundWins,
+      state: f.state,
+      stateFrame: f.stateFrame,
+      displayAnim: resolveAnimForState(f),
+      moveId: f.move ? f.move.id : '',
+      moveName: f.move ? (f.move.name || f.move.id) : '',
+      moveFrame: f.moveFrame,
+      moveTotal: moveTiming ? moveTiming.total : 0,
+      moveStartup: moveTiming ? moveTiming.startup : 0,
+      movePhase: movePhase,
+      hasConnected: f.hasConnected,
+      invulnFrames: f.invulnFrames,
+      flashFrames: f.flashFrames,
+      comboDisplay: f.comboDisplay,
+      comboDamage: f.comboDamage,
+      comboCount: f.comboCount,
+      lastSkillName: f.lastSkillName,
+      lastSkillFrame: f.lastSkillFrame,
+      bossPhase: f.bossPhase,
+      zDepthDefault: num(f.combat && f.combat.zDepthDefault, DEFAULT_Z_DEPTH),
+      boxes: {
+        pushbox: pushWorld,
+        hurtbox: hurtWorld,
+        hitbox: hitWorld
+      },
+      inputHistory: f.inputBuffer.getHistory(14)
+    };
+  }
+
   /**
    * Creates a deterministic 60Hz 2D fighter match state machine.
    */
@@ -400,118 +1157,23 @@
     var idleSinceAction = 0;
     var hitstopQueued = { p1: {}, p2: {} };
 
-    function createFighter(slot, profile, startX, facing) {
-      var pushbox = profile.combat.pushbox || { w: 56, h: 120 };
-      var actor = world.addActor({
-        id: slot,
-        x: startX,
-        y: 0,
-        z: 0,
-        halfW: Math.max(16, pushbox.w / 2),
-        height: Math.max(60, pushbox.h),
-        zHalf: Math.max(12, num(profile.combat.zDepthDefault, DEFAULT_Z_DEPTH)),
-        facing: facing,
-        grounded: true,
-        mass: Math.max(0.6, num(profile.stats.weight, 1))
-      });
-      var maxHp = Math.max(400, Math.round(num(profile.stats.maxHp, 1000)));
-      var maxMeter = Math.max(50, Math.round(num(profile.stats.maxMeter, 100)));
-      return {
-        slot: slot,
-        id: slot,
-        name: (profile.persona && profile.persona.defaultName) || profile.displayName || slot.toUpperCase(),
-        archetype: (profile.combat && profile.combat.archetype) || 'shoto',
-        profile: profile,
-        stats: profile.stats,
-        combat: profile.combat,
-        skills: profile.skills || [],
-        actor: actor,
-        facing: facing,
-        hp: maxHp,
-        maxHp: maxHp,
-        damageLagHp: maxHp,
-        meter: mode === 'training' ? maxMeter : 0,
-        maxMeter: maxMeter,
-        roundWins: 0,
-        state: 'idle',
-        stateFrame: 0,
-        stateTimer: 0,
-        move: null,
-        moveFrame: 0,
-        hasConnected: false,
-        hitIds: {},
-        hitWindowIdx: 0,
-        armorHitConsumed: false,
-        invulnFrames: 0,
-        crouching: false,
-        lastRelDir: 5,
-        lastRawDir: 5,
-        comboCount: 0,
-        comboDisplay: 0,
-        comboDamage: 0,
-        comboTimer: 0,
-        flashFrames: 0,
-        lastHitHeavy: false,
-        lastSkillName: '',
-        lastSkillFrame: -999,
-        projectileSpawned: false,
-        inputBuffer: deps.InputCore.createInputBuffer({ capacity: 60, historyCapacity: 64 })
-      };
-    }
-
     var startOffset = Math.min(260, stageWidth * 0.22);
     var p1Start = Math.round(stageWidth / 2 - startOffset);
     var p2Start = Math.round(stageWidth / 2 + startOffset);
-    var p1 = createFighter('p1', p1Profile, p1Start, 1);
-    var p2 = createFighter('p2', p2Profile, p2Start, -1);
+    var p1 = createCombatActor(world, {
+      id: 'p1', slot: 'p1', team: 'player', role: 'hero',
+      profile: p1Profile, x: p1Start, y: 0, z: 0, facing: 1, minHp: 400,
+      meter: mode === 'training' ? num(p1Profile.stats.maxMeter, 100) : 0
+    });
+    var p2 = createCombatActor(world, {
+      id: 'p2', slot: 'p2', team: 'enemy', role: 'hero',
+      profile: p2Profile, x: p2Start, y: 0, z: 0, facing: -1, minHp: 400,
+      meter: mode === 'training' ? num(p2Profile.stats.maxMeter, 100) : 0
+    });
 
     function emit(type, payload) {
       if (frameEvents.length >= MAX_FRAME_EVENTS) return;
-      var ev = Object.assign({ type: type, frame: frame }, payload || {});
-      frameEvents.push(ev);
-    }
-
-    function addMeter(f, amount) {
-      if (!amount || amount <= 0) return;
-      f.meter = clamp(f.meter + amount, 0, f.maxMeter);
-    }
-
-    function resetFighterForRound(f, x, facing, preserveMeter) {
-      f.actor.x = x;
-      f.actor.y = 0;
-      f.actor.z = 0;
-      f.actor.vx = 0;
-      f.actor.vy = 0;
-      f.actor.vz = 0;
-      f.actor.grounded = true;
-      f.actor.facing = facing;
-      f.facing = facing;
-      f.hp = f.maxHp;
-      f.damageLagHp = f.maxHp;
-      if (mode === 'training') {
-        f.meter = f.maxMeter;
-      } else if (!preserveMeter) {
-        f.meter = 0;
-      }
-      f.state = 'idle';
-      f.stateFrame = 0;
-      f.stateTimer = 0;
-      f.move = null;
-      f.moveFrame = 0;
-      f.hasConnected = false;
-      f.hitIds = {};
-      f.hitWindowIdx = 0;
-      f.armorHitConsumed = false;
-      f.invulnFrames = 0;
-      f.crouching = false;
-      f.comboCount = 0;
-      f.comboDisplay = 0;
-      f.comboDamage = 0;
-      f.comboTimer = 0;
-      f.flashFrames = 0;
-      f.lastHitHeavy = false;
-      f.projectileSpawned = false;
-      f.inputBuffer.clear();
+      frameEvents.push(Object.assign({ type: type, frame: frame }, payload || {}));
     }
 
     function resetRound(preserveMeter) {
@@ -524,8 +1186,8 @@
       phase = 'fighting';
       idleSinceAction = 0;
       hitstopQueued = { p1: {}, p2: {} };
-      resetFighterForRound(p1, p1Start, 1, preserveMeter);
-      resetFighterForRound(p2, p2Start, -1, preserveMeter);
+      resetCombatActorState(p1, p1Start, 0, 0, 1, preserveMeter, mode === 'training');
+      resetCombatActorState(p2, p2Start, 0, 0, -1, preserveMeter, mode === 'training');
     }
 
     function resetMatch() {
@@ -549,133 +1211,26 @@
       }
     }
 
-    function startSkill(f, skill, cancelled) {
-      var cost = Math.max(0, num(skill.meterCost, 0));
-      f.meter = Math.max(0, f.meter - cost);
-      var gainUse = skill.meterGain ? num(skill.meterGain.use, 0) : 0;
-      if (cost === 0 && gainUse > 0) addMeter(f, gainUse);
-
-      f.state = 'attack';
-      f.stateFrame = 0;
-      f.move = skill;
-      f.moveFrame = 0;
-      f.hasConnected = false;
-      f.hitIds = {};
-      f.hitWindowIdx = 0;
-      f.armorHitConsumed = false;
-      f.projectileSpawned = false;
-      f.lastSkillName = skill.name || skill.id;
-      f.lastSkillFrame = frame;
-      f.crouching = !!skill.crouchOnly;
-
-      if (f.actor.grounded) {
-        f.actor.vx = 0;
-      }
-      idleSinceAction = 0;
-
-      emit('skill_start', {
+    function onSuperFlash(f, skill) {
+      superFlashFrames = DEFAULT_SUPER_FLASH_FRAMES;
+      superFlashOwner = f.slot;
+      emit('super_flash', {
         slot: f.slot,
-        skillId: skill.id,
         skillName: skill.name || skill.id,
-        category: skill.category || 'normal',
-        cancelled: !!cancelled,
         x: f.actor.x,
-        y: f.actor.y,
-        facing: f.facing,
-        color: (skill.fx && skill.fx.color) || '#ffffff',
-        fxType: (skill.fx && skill.fx.type) || 'impact'
+        y: f.actor.y + 88,
+        color: (skill.fx && skill.fx.color) || '#ffd166'
       });
-
-      if (skill.category === 'super') {
-        superFlashFrames = DEFAULT_SUPER_FLASH_FRAMES;
-        superFlashOwner = f.slot;
-        emit('super_flash', {
-          slot: f.slot,
-          skillName: skill.name || skill.id,
-          x: f.actor.x,
-          y: f.actor.y + 88,
-          color: (skill.fx && skill.fx.color) || '#ffd166'
-        });
-      }
-    }
-
-    function tryTriggerSkill(f, canCancel) {
-      if (canCancel && f.state === 'attack' && f.move && f.hasConnected) {
-        var cancelSkill = deps.InputCore.matchCommands(f.inputBuffer, f.skills, {
-          meter: f.meter,
-          grounded: f.actor.grounded,
-          isCrouching: isDownDir(f.lastRelDir),
-          negativeEdge: true,
-          consume: true,
-          filter: function (cand) {
-            return canSkillCancelInto(f.move, cand);
-          }
-        });
-        if (cancelSkill) {
-          startSkill(f, cancelSkill, true);
-          return true;
-        }
-        return false;
-      }
-
-      var canAct = f.actor.grounded
-        ? (f.state === 'idle' || f.state === 'walk_f' || f.state === 'walk_b' || f.state === 'crouch' || f.state === 'dash_f')
-        : (f.state === 'jump');
-
-      if (!canAct) return false;
-      var skill = deps.InputCore.matchCommands(f.inputBuffer, f.skills, {
-        meter: f.meter,
-        grounded: f.actor.grounded,
-        isCrouching: isDownDir(f.lastRelDir),
-        negativeEdge: true,
-        consume: true
-      });
-      if (skill) {
-        startSkill(f, skill, false);
-        return true;
-      }
-      return false;
     }
 
     function spawnProjectile(owner, skill) {
-      var pSpec = skill.projectile;
-      if (!pSpec) return;
       projectileSeq += 1;
-      var off = pSpec.spawnOffset || { x: 56, y: -92 };
-      var px = owner.actor.x + owner.facing * num(off.x, 56);
-      var py = owner.actor.y + Math.max(20, -num(off.y, -92));
-      var radius = Math.max(8, num(pSpec.radius, 24));
-      var speed = Math.max(60, num(pSpec.speed, 500));
-      var hits = Math.max(1, Math.floor(num(pSpec.hits, 1)));
-      var proj = {
-        id: 'proj-' + projectileSeq,
-        ownerSlot: owner.slot,
-        x: px,
-        y: py,
-        z: owner.actor.z || 0,
-        vx: owner.facing * speed,
-        facing: owner.facing,
-        radius: radius,
-        ttlFrames: Math.max(10, Math.floor(num(pSpec.ttlFrames, 95))),
-        hitsLeft: hits,
-        maxHits: hits,
-        hitCooldown: Math.max(4, Math.floor(num(pSpec.hitCooldown, 8))),
-        lastHitFrame: -999,
-        zDepth: num(skill.hit && skill.hit.zDepth, owner.combat.zDepthDefault || DEFAULT_Z_DEPTH),
-        color: pSpec.color || '#58b7ff',
-        style: pSpec.style || 'energy-orb',
-        skillSpec: skill
-      };
+      var proj = createProjectileEntity(projectileSeq, owner, skill);
+      if (!proj) return;
       projectiles.push(proj);
       emit('projectile_spawn', {
-        id: proj.id,
-        slot: owner.slot,
-        x: proj.x,
-        y: proj.y,
-        style: proj.style,
-        color: proj.color,
-        radius: proj.radius,
-        facing: proj.facing
+        id: proj.id, slot: owner.slot, x: proj.x, y: proj.y,
+        style: proj.style, color: proj.color, radius: proj.radius, facing: proj.facing
       });
     }
 
@@ -689,161 +1244,16 @@
     }
 
     function stepFighterState(f, opp) {
-      f.stateFrame += 1;
-      if (f.invulnFrames > 0) f.invulnFrames -= 1;
-      if (f.flashFrames > 0) f.flashFrames -= 1;
-      if (f.comboTimer > 0) {
-        f.comboTimer -= 1;
-        if (f.comboTimer === 0 && f.state !== 'hitstun') {
-          f.comboCount = 0;
-        }
-      }
-
-      if (phase !== 'fighting') {
-        if (f.actor.grounded) f.actor.vx *= 0.85;
-        return;
-      }
-
-      // 攻击状态推进
-      if (f.state === 'attack' && f.move) {
-        f.moveFrame += 1;
-        var timing = getMoveTiming(f.move);
-        if (timing.invuln && inRange(f.moveFrame, timing.invuln) && f.invulnFrames < 1) {
-          f.invulnFrames = 1;
-        }
-        if (f.move.movement && f.moveFrame === Math.floor(num(f.move.movement.onFrame, timing.startup))) {
-          var mv = f.move.movement;
-          if (typeof mv.vx === 'number') f.actor.vx = f.facing * mv.vx;
-          if (typeof mv.vy === 'number' && mv.vy > 0) {
-            f.actor.vy = mv.vy;
-            f.actor.grounded = false;
-          }
-        }
-        if (f.move.projectile && !f.projectileSpawned && f.moveFrame >= timing.startup) {
-          f.projectileSpawned = true;
-          spawnProjectile(f, f.move);
-        }
-
-        // 多段近战窗口索引刷新
-        if (f.move.multiHit && f.move.multiHit.count > 1 && f.moveFrame >= timing.startup && f.moveFrame < timing.startup + timing.active) {
-          var interval = Math.max(2, Math.floor(num(f.move.multiHit.interval, 5)));
-          var rel = f.moveFrame - timing.startup;
-          var winIdx = Math.min(f.move.multiHit.count - 1, Math.floor(rel / interval));
-          if (winIdx > f.hitWindowIdx) {
-            f.hitWindowIdx = winIdx;
-            f.hitIds = {};
-          }
-        }
-
-        // 地面招式位移摩擦
-        if (f.actor.grounded && !(f.move.movement && f.moveFrame <= timing.startup + timing.active)) {
-          f.actor.vx *= 0.82;
-        }
-
-        if (f.moveFrame >= timing.total) {
-          f.move = null;
-          f.moveFrame = 0;
-          f.hasConnected = false;
-          f.hitIds = {};
-          f.hitWindowIdx = 0;
-          f.armorHitConsumed = false;
-          f.projectileSpawned = false;
-          if (f.actor.grounded) {
-            f.crouching = isDownDir(f.lastRelDir);
-            f.state = f.crouching ? 'crouch' : 'idle';
-          } else {
-            f.state = 'jump';
-          }
-          f.stateFrame = 0;
-        }
-        return;
-      }
-
-      if (f.state === 'hitstun') {
-        if (f.actor.grounded) f.actor.vx *= 0.84;
-        f.stateTimer -= 1;
-        if (f.stateTimer <= 0 && f.actor.grounded) {
-          f.comboCount = 0;
+      var handled = advanceFighterActionState(f, {
+        isBelt: false,
+        frozenPhase: phase !== 'fighting',
+        spawnProjectile: spawnProjectile,
+        onRecover: function () {
           opp.comboDisplay = 0;
           opp.comboDamage = 0;
-          f.crouching = isDownDir(f.lastRelDir);
-          f.state = f.crouching ? 'crouch' : 'idle';
-          f.stateFrame = 0;
         }
-        return;
-      }
-
-      if (f.state === 'blockstun') {
-        if (f.actor.grounded) f.actor.vx *= 0.82;
-        f.stateTimer -= 1;
-        if (f.stateTimer <= 0) {
-          f.crouching = isDownDir(f.lastRelDir);
-          f.state = f.crouching ? 'crouch' : 'idle';
-          f.stateFrame = 0;
-        }
-        return;
-      }
-
-      if (f.state === 'knockdown') {
-        f.actor.vx *= 0.78;
-        if (f.actor.grounded) {
-          f.stateTimer -= 1;
-          if (f.stateTimer <= 0) {
-            f.state = 'wakeup';
-            f.stateFrame = 0;
-            f.stateTimer = DEFAULT_WAKEUP_FRAMES;
-            f.invulnFrames = DEFAULT_WAKEUP_INVULN;
-            f.comboCount = 0;
-            opp.comboDisplay = 0;
-            opp.comboDamage = 0;
-          }
-        }
-        return;
-      }
-
-      if (f.state === 'wakeup') {
-        f.actor.vx = 0;
-        f.stateTimer -= 1;
-        if (f.stateTimer <= 0) {
-          f.crouching = false;
-          f.state = 'idle';
-          f.stateFrame = 0;
-        }
-        return;
-      }
-
-      if (f.state === 'dash_f') {
-        f.actor.vx = f.facing * f.stats.dashSpeed;
-        f.stateTimer -= 1;
-        if (isUpDir(f.lastRelDir) && f.actor.grounded) {
-          f.state = 'jump';
-          f.stateFrame = 0;
-          f.actor.vy = f.stats.jumpVelocity;
-          f.actor.grounded = false;
-          return;
-        }
-        if (f.stateTimer <= 0 || isBackDir(f.lastRelDir)) {
-          f.state = 'idle';
-          f.stateFrame = 0;
-          f.actor.vx = 0;
-        }
-        return;
-      }
-
-      if (f.state === 'dash_b') {
-        f.actor.vx = -f.facing * (f.stats.backWalkSpeed * 1.9);
-        f.stateTimer -= 1;
-        if (f.stateTimer <= 0) {
-          f.state = 'idle';
-          f.stateFrame = 0;
-          f.actor.vx = 0;
-        }
-        return;
-      }
-
-      if (f.state === 'jump') {
-        return;
-      }
+      });
+      if (handled) return;
 
       // 地面自由态：检测前冲/后撤、跳跃、蹲姿、行走
       var dash = deps.InputCore.hasDash(f.inputBuffer, { window: 10, consume: true });
@@ -904,111 +1314,12 @@
       }
     }
 
-    function applyHitResult(attacker, defender, skillSpec, res, isProjectile) {
-      if (!res || res.outcome === 'whiff') return false;
-      idleSinceAction = 0;
-
-      var hitX = (attacker.actor.x + defender.actor.x) / 2;
-      var hitY = Math.max(defender.actor.y + 56, (defender.actor.y + 92));
-      if (isProjectile && typeof isProjectile === 'object') {
-        hitX = isProjectile.x;
-        hitY = isProjectile.y;
-      }
-
-      addMeter(attacker, res.attackerMeterGain);
-      addMeter(defender, res.defenderMeterGain);
-
-      if (res.outcome === 'block') {
-        defender.hp = Math.max(0, defender.hp - res.chip);
-        defender.state = 'blockstun';
-        defender.stateFrame = 0;
-        defender.stateTimer = res.blockstun;
-        defender.crouching = !!res.crouchBlock;
-        defender.actor.vx = attacker.facing * res.knockback.vx;
-        hitstop = Math.max(hitstop, res.hitstop);
-        emit('block', {
-          attacker: attacker.slot,
-          defender: defender.slot,
-          x: hitX,
-          y: hitY,
-          chip: res.chip,
-          level: res.level,
-          skillName: skillSpec.name || skillSpec.id,
-          hitstop: res.hitstop
-        });
-        return true;
-      }
-
-      if (res.outcome === 'armor') {
-        defender.hp = Math.max(1, defender.hp - res.damage);
-        defender.armorHitConsumed = true;
-        defender.flashFrames = 6;
-        hitstop = Math.max(hitstop, res.hitstop);
-        emit('armor', {
-          attacker: attacker.slot,
-          defender: defender.slot,
-          x: hitX,
-          y: hitY,
-          damage: res.damage,
-          skillName: skillSpec.name || skillSpec.id
-        });
-        return true;
-      }
-
-      // 真实命中
-      defender.hp = Math.max(0, defender.hp - res.damage);
-      defender.comboCount += 1;
-      defender.comboTimer = 45;
-      attacker.comboDisplay = defender.comboCount;
-      attacker.comboDamage += res.damage;
-      defender.flashFrames = 6;
-      defender.move = null;
-      defender.moveFrame = 0;
-      defender.hasConnected = false;
-      defender.lastHitHeavy = res.damage >= 75 || res.knockdown;
-
-      defender.actor.vx = attacker.facing * res.knockback.vx;
-      if (res.knockback.vy > 0 || !defender.actor.grounded) {
-        defender.actor.vy = Math.max(res.knockback.vy, defender.actor.grounded ? 0 : 280);
-        defender.actor.grounded = false;
-      }
-
-      if (res.knockdown) {
-        defender.state = 'knockdown';
-        defender.stateFrame = 0;
-        defender.stateTimer = DEFAULT_KNOCKDOWN_FRAMES;
-      } else {
-        defender.state = 'hitstun';
-        defender.stateFrame = 0;
-        defender.stateTimer = res.hitstun;
-      }
-
-      hitstop = Math.max(hitstop, res.hitstop);
-      emit('hit', {
-        attacker: attacker.slot,
-        defender: defender.slot,
-        x: hitX,
-        y: hitY,
-        damage: res.damage,
-        level: res.level,
-        combo: defender.comboCount,
-        knockdown: !!res.knockdown,
-        skillName: skillSpec.name || skillSpec.id,
-        color: (skillSpec.fx && skillSpec.fx.color) || '#ffd166',
-        fxType: (skillSpec.fx && skillSpec.fx.type) || 'impact',
-        hitstop: res.hitstop,
-        isThrow: res.level === 'throw'
-      });
-      return true;
-    }
-
-    function getMeleeHitboxWorld(f) {
-      if (f.state !== 'attack' || !f.move || !f.move.hit || !f.move.hit.hitbox) return null;
-      var timing = getMoveTiming(f.move);
-      if (f.moveFrame < timing.startup || f.moveFrame >= timing.startup + timing.active) return null;
-      var zDepth = num(f.move.hit.zDepth, f.combat.zDepthDefault || DEFAULT_Z_DEPTH);
-      return worldBoxFromLocal(f.actor, f.move.hit.hitbox, zDepth);
-    }
+    var outcomeCtx = {
+      emit: emit,
+      onAction: function () { idleSinceAction = 0; },
+      addHitstop: function (frames) { hitstop = Math.max(hitstop, frames); },
+      trackAttackerCombo: false
+    };
 
     function checkThrowTech() {
       var p1Throw = p1.state === 'attack' && p1.move && p1.move.category === 'throw';
@@ -1022,7 +1333,6 @@
       var maxDist = p1.actor.halfW + p2.actor.halfW + 76 + DEFAULT_THROW_RANGE_BONUS;
       if (Math.abs(p1.actor.x - p2.actor.x) > maxDist) return false;
 
-      // 拆投弹开
       p1.move = null;
       p2.move = null;
       p1.state = 'idle';
@@ -1039,99 +1349,26 @@
 
     function resolveMeleePair() {
       if (checkThrowTech()) return;
-
       var h1 = getMeleeHitboxWorld(p1);
       var h2 = getMeleeHitboxWorld(p2);
       var b1 = worldBoxFromLocal(p1.actor, getActiveHurtboxLocal(p1));
       var b2 = worldBoxFromLocal(p2.actor, getActiveHurtboxLocal(p2));
-
       var pending = [];
 
-      if (h1 && !p1.hitIds[p2.slot] && boxesOverlap(h1, b2, true, p2.actor.zHalf)) {
+      if (h1 && !hasMoveHitTarget(p1, p2.slot) && boxesOverlap(h1, b2, true, p2.actor.zHalf, false)) {
         var r1 = resolveAttackHit(p1, p2, p1.move, { defenderRelDir: p2.lastRelDir, checkZ: true });
-        if (r1.outcome !== 'whiff') {
-          pending.push({ atk: p1, def: p2, skill: p1.move, res: r1 });
-        }
+        if (r1.outcome !== 'whiff') pending.push({ atk: p1, def: p2, skill: p1.move, res: r1 });
       }
-      if (h2 && !p2.hitIds[p1.slot] && boxesOverlap(h2, b1, true, p1.actor.zHalf)) {
+      if (h2 && !hasMoveHitTarget(p2, p1.slot) && boxesOverlap(h2, b1, true, p1.actor.zHalf, false)) {
         var r2 = resolveAttackHit(p2, p1, p2.move, { defenderRelDir: p1.lastRelDir, checkZ: true });
-        if (r2.outcome !== 'whiff') {
-          pending.push({ atk: p2, def: p1, skill: p2.move, res: r2 });
-        }
+        if (r2.outcome !== 'whiff') pending.push({ atk: p2, def: p1, skill: p2.move, res: r2 });
       }
-
       for (var i = 0; i < pending.length; i++) {
         var item = pending[i];
-        item.atk.hitIds[item.def.slot] = true;
+        recordMoveHitTarget(item.atk, item.def.slot);
         item.atk.hasConnected = true;
-        applyHitResult(item.atk, item.def, item.skill, item.res, false);
+        applyCombatOutcome(item.atk, item.def, item.skill, item.res, null, outcomeCtx);
       }
-    }
-
-    function stepProjectiles() {
-      if (projectiles.length === 0) return;
-
-      // 推进位置
-      for (var i = 0; i < projectiles.length; i++) {
-        var p = projectiles[i];
-        p.x += p.vx * FIXED_DT;
-        p.ttlFrames -= 1;
-      }
-
-      // 双方飞行道具碰撞互消
-      for (var a = 0; a < projectiles.length; a++) {
-        var pa = projectiles[a];
-        if (pa.hitsLeft <= 0 || pa.ttlFrames <= 0) continue;
-        for (var b = a + 1; b < projectiles.length; b++) {
-          var pb = projectiles[b];
-          if (pb.hitsLeft <= 0 || pb.ttlFrames <= 0) continue;
-          if (pa.ownerSlot === pb.ownerSlot) continue;
-          var dx = pa.x - pb.x;
-          var dy = pa.y - pb.y;
-          var rr = pa.radius + pb.radius;
-          if ((dx * dx + dy * dy) <= rr * rr) {
-            var cancel = Math.min(pa.hitsLeft, pb.hitsLeft);
-            pa.hitsLeft -= cancel;
-            pb.hitsLeft -= cancel;
-            emit('projectile_clash', {
-              x: (pa.x + pb.x) / 2,
-              y: (pa.y + pb.y) / 2,
-              colorA: pa.color,
-              colorB: pb.color
-            });
-          }
-        }
-      }
-
-      // 命中角色 Hurtbox
-      for (var k = 0; k < projectiles.length; k++) {
-        var pr = projectiles[k];
-        if (pr.hitsLeft <= 0 || pr.ttlFrames <= 0) continue;
-        if (pr.x < -120 || pr.x > stageWidth + 120) {
-          pr.ttlFrames = 0;
-          continue;
-        }
-        if (frame - pr.lastHitFrame < pr.hitCooldown) continue;
-        var attacker = pr.ownerSlot === 'p1' ? p1 : p2;
-        var defender = pr.ownerSlot === 'p1' ? p2 : p1;
-        var defBox = worldBoxFromLocal(defender.actor, getActiveHurtboxLocal(defender));
-        if (circleIntersectsBox(pr.x, pr.y, pr.radius, defBox, pr.z, pr.zDepth, defender.actor.zHalf, true)) {
-          var res = resolveAttackHit(attacker, defender, pr.skillSpec, {
-            defenderRelDir: defender.lastRelDir,
-            attackerZ: pr.z,
-            checkZ: true
-          });
-          if (res.outcome !== 'whiff') {
-            pr.hitsLeft -= 1;
-            pr.lastHitFrame = frame;
-            applyHitResult(attacker, defender, pr.skillSpec, res, pr);
-          }
-        }
-      }
-
-      projectiles = projectiles.filter(function (item) {
-        return item.hitsLeft > 0 && item.ttlFrames > 0;
-      });
     }
 
     function concludeRound(roundWinner, reason) {
@@ -1156,11 +1393,8 @@
         emit('ko', { winner: roundWinner, x: roundWinner === 'p1' ? p2.actor.x : p1.actor.x, y: 90 });
       }
       emit('round_end', {
-        round: roundNumber,
-        winner: roundWinner,
-        reason: reason,
-        p1Wins: p1.roundWins,
-        p2Wins: p2.roundWins
+        round: roundNumber, winner: roundWinner, reason: reason,
+        p1Wins: p1.roundWins, p2Wins: p2.roundWins
       });
 
       if (p1.roundWins >= roundsToWin || p2.roundWins >= roundsToWin) {
@@ -1174,16 +1408,9 @@
       frame += 1;
       frameEvents = [];
 
-      // 滞后扣血红条平滑追赶
-      [p1, p2].forEach(function (f) {
-        if (f.damageLagHp > f.hp) {
-          f.damageLagHp = Math.max(f.hp, f.damageLagHp - Math.max(2, (f.damageLagHp - f.hp) * 0.08));
-        } else {
-          f.damageLagHp = f.hp;
-        }
-      });
+      stepDamageLag(p1);
+      stepDamageLag(p2);
 
-      // Step 2 预处理：即使在超级闪光/打击顿帧中仍持续缓冲玩家输入！
       var in1 = p1Input || { rawDir: 5, buttons: [] };
       var in2 = p2Input || { rawDir: 5, buttons: [] };
       var b1 = p1.inputBuffer.pushFrame({ rawDir: in1.rawDir, buttons: in1.buttons, facing: p1.facing });
@@ -1193,7 +1420,7 @@
       p2.lastRawDir = b2.rawDir;
       p2.lastRelDir = b2.relDir;
 
-      // Step 1：超级闪光或打击顿帧冻结角色动作与物理，暂存期间新按下的按键以防解冻首帧漏触发
+      // 超级闪光或打击顿帧冻结动作与物理，暂存期间新按下的按键以防解冻首帧漏触发
       if (superFlashFrames > 0 || hitstop > 0) {
         for (var i1 = 0; i1 < b1.pressed.length; i1++) hitstopQueued.p1[b1.pressed[i1]] = true;
         for (var i2 = 0; i2 < b2.pressed.length; i2++) hitstopQueued.p2[b2.pressed[i2]] = true;
@@ -1202,7 +1429,6 @@
         return { frame: frame, events: frameEvents.slice(), state: getState() };
       }
 
-      // 合并刚刚在顿帧/超闪期间缓冲的新按下按键至当前解冻首帧
       [
         { slot: 'p1', fr: b1 },
         { slot: 'p2', fr: b2 }
@@ -1222,10 +1448,8 @@
 
       if (phase === 'fighting') {
         idleSinceAction += 1;
-        // Step 3：先检查取消链与新招触发
-        tryTriggerSkill(p1, p1.state === 'attack');
-        tryTriggerSkill(p2, p2.state === 'attack');
-
+        tryTriggerActorSkill(p1, { frame: frame, canCancel: p1.state === 'attack', emit: emit, onAction: outcomeCtx.onAction, onSuperFlash: onSuperFlash });
+        tryTriggerActorSkill(p2, { frame: frame, canCancel: p2.state === 'attack', emit: emit, onAction: outcomeCtx.onAction, onSuperFlash: onSuperFlash });
         stepFighterState(p1, p2);
         stepFighterState(p2, p1);
       } else if (phase === 'round_end') {
@@ -1236,7 +1460,6 @@
         }
       }
 
-      // Step 4：ActorWorld side2d 物理推进与防穿透分离
       var wasAir1 = !p1.actor.grounded;
       var wasAir2 = !p2.actor.grounded;
       world.step(FIXED_DT);
@@ -1252,7 +1475,7 @@
             f.move = null;
             f.moveFrame = 0;
             f.hasConnected = false;
-            f.hitIds = {};
+            clearMoveHitSet(f);
             f.state = isDownDir(f.lastRelDir) ? 'crouch' : 'idle';
             f.crouching = isDownDir(f.lastRelDir);
             f.stateFrame = 0;
@@ -1264,16 +1487,28 @@
         }
       });
 
-      // 地面自由态自动面向彼此
       updateFacing(p1, p2);
       updateFacing(p2, p1);
 
       if (phase === 'fighting') {
-        // Step 5 & 6：飞行道具与近战判定
-        stepProjectiles();
+        projectiles = stepProjectilePool({
+          projectiles: projectiles,
+          frame: frame,
+          minX: 0,
+          maxX: stageWidth,
+          useTeams: false,
+          strictZ: false,
+          singleHitPerTarget: false,
+          piercingPerWave: false,
+          findById: function (id) { return id === 'p1' ? p1 : (id === 'p2' ? p2 : null); },
+          getTargetsFor: function (pr) { return [pr.ownerId === 'p1' ? p2 : p1]; },
+          emit: emit,
+          onHit: function (atk, def, skillSpec, res, pr) {
+            applyCombatOutcome(atk, def, skillSpec, res, { x: pr.x, y: pr.y }, outcomeCtx);
+          }
+        });
         resolveMeleePair();
 
-        // Step 7：回合结束与 Training 自动回血回气
         if (mode === 'training') {
           p1.meter = p1.maxMeter;
           p2.meter = p2.maxMeter;
@@ -1287,13 +1522,10 @@
           }
         } else {
           if (roundTimerFrames > 0) roundTimerFrames -= 1;
-          if (p1.hp <= 0 && p2.hp <= 0) {
-            concludeRound('draw', 'ko');
-          } else if (p1.hp <= 0) {
-            concludeRound('p2', 'ko');
-          } else if (p2.hp <= 0) {
-            concludeRound('p1', 'ko');
-          } else if (roundTimerFrames <= 0) {
+          if (p1.hp <= 0 && p2.hp <= 0) concludeRound('draw', 'ko');
+          else if (p1.hp <= 0) concludeRound('p2', 'ko');
+          else if (p2.hp <= 0) concludeRound('p1', 'ko');
+          else if (roundTimerFrames <= 0) {
             var r1 = p1.hp / p1.maxHp;
             var r2 = p2.hp / p2.maxHp;
             var tw = Math.abs(r1 - r2) < 1e-6 ? 'draw' : (r1 > r2 ? 'p1' : 'p2');
@@ -1302,74 +1534,7 @@
         }
       }
 
-      return {
-        frame: frame,
-        events: frameEvents.slice(),
-        state: getState()
-      };
-    }
-
-    function snapshotFighter(f) {
-      var hurtLocal = getActiveHurtboxLocal(f);
-      var hurtWorld = worldBoxFromLocal(f.actor, hurtLocal);
-      var hitWorld = getMeleeHitboxWorld(f);
-      var pushW = f.actor.halfW * 2;
-      var pushH = f.actor.height;
-      var pushWorld = {
-        left: f.actor.x - f.actor.halfW,
-        right: f.actor.x + f.actor.halfW,
-        bottom: f.actor.y,
-        top: f.actor.y + pushH
-      };
-      var moveTiming = f.move ? getMoveTiming(f.move) : null;
-      var movePhase = '';
-      if (f.move && moveTiming) {
-        if (f.moveFrame < moveTiming.startup) movePhase = 'startup';
-        else if (f.moveFrame < moveTiming.startup + moveTiming.active) movePhase = 'active';
-        else movePhase = 'recovery';
-      }
-      return {
-        slot: f.slot,
-        id: f.id,
-        name: f.name,
-        archetype: f.archetype,
-        x: f.actor.x,
-        y: f.actor.y,
-        z: f.actor.z,
-        vx: f.actor.vx,
-        vy: f.actor.vy,
-        facing: f.facing,
-        grounded: f.actor.grounded,
-        hp: f.hp,
-        maxHp: f.maxHp,
-        damageLagHp: f.damageLagHp,
-        meter: f.meter,
-        maxMeter: f.maxMeter,
-        roundWins: f.roundWins,
-        state: f.state,
-        stateFrame: f.stateFrame,
-        displayAnim: resolveAnimForState(f),
-        moveId: f.move ? f.move.id : '',
-        moveName: f.move ? (f.move.name || f.move.id) : '',
-        moveFrame: f.moveFrame,
-        moveTotal: moveTiming ? moveTiming.total : 0,
-        moveStartup: moveTiming ? moveTiming.startup : 0,
-        movePhase: movePhase,
-        hasConnected: f.hasConnected,
-        invulnFrames: f.invulnFrames,
-        flashFrames: f.flashFrames,
-        comboDisplay: f.comboDisplay,
-        comboDamage: f.comboDamage,
-        comboCount: f.comboCount,
-        lastSkillName: f.lastSkillName,
-        lastSkillFrame: f.lastSkillFrame,
-        boxes: {
-          pushbox: pushWorld,
-          hurtbox: hurtWorld,
-          hitbox: hitWorld
-        },
-        inputHistory: f.inputBuffer.getHistory(14)
-      };
+      return { frame: frame, events: frameEvents.slice(), state: getState() };
     }
 
     function getState() {
@@ -1387,20 +1552,12 @@
         hitstop: hitstop,
         superFlashFrames: superFlashFrames,
         superFlashOwner: superFlashOwner,
-        p1: snapshotFighter(p1),
-        p2: snapshotFighter(p2),
+        p1: snapshotCombatActor(p1),
+        p2: snapshotCombatActor(p2),
         projectiles: projectiles.map(function (p) {
           return {
-            id: p.id,
-            ownerSlot: p.ownerSlot,
-            x: p.x,
-            y: p.y,
-            z: p.z,
-            radius: p.radius,
-            facing: p.facing,
-            style: p.style,
-            color: p.color,
-            hitsLeft: p.hitsLeft
+            id: p.id, ownerSlot: p.ownerSlot, x: p.x, y: p.y, z: p.z,
+            radius: p.radius, facing: p.facing, style: p.style, color: p.color, hitsLeft: p.hitsLeft
           };
         }),
         events: frameEvents.slice()
@@ -1421,6 +1578,697 @@
     };
   }
 
+  // ===================== 2.5D 街机清版闯关会话（复用全部战斗核心管线） =====================
+
+  /**
+   * Creates a deterministic 60Hz 2.5D belt-scroller combat session reusing
+   * the shared move timing, cancel chain, projectile, and resolveAttackHit
+   * pipeline with team isolation, strict zDepth checks, multi-target dedup,
+   * pickups, and wave-locked stage zones.
+   */
+  function createBrawlerSession(opts) {
+    opts = opts || {};
+    if (!deps.InputCore || !deps.ActorWorld) {
+      throw new Error('combat-core: InputCore and ActorWorld are required');
+    }
+
+    var stageWidth = Math.max(640, Math.round(num(opts.stageWidth, 3200)));
+    var stageHeight = Math.max(360, Math.round(num(opts.stageHeight, 720)));
+    var viewWidth = Math.max(480, Math.round(num(opts.viewWidth, DEFAULT_STAGE_WIDTH)));
+    var minZ = num(opts.minZ, 0);
+    var maxZ = num(opts.maxZ, 180);
+    var gravity = Math.max(800, Math.round(num(opts.gravity, 2100)));
+    var zSpeedRatio = clamp(num(opts.zSpeedRatio, 0.72), 0.3, 1.2);
+    var quickSpecialMeterCost = Math.max(10, Math.round(num(opts.quickSpecialMeterCost, 25)));
+    var enemyKoDespawnFrames = Math.max(6, Math.floor(num(opts.enemyKoDespawnFrames, 42)));
+    var rng = typeof opts.rng === 'function' ? opts.rng : createMulberry32(opts.seed || 2026);
+
+    var world = deps.ActorWorld.createWorld({
+      mode: 'belt25d',
+      gravity: gravity,
+      bounds: { minX: 0, maxX: stageWidth, minY: 0, maxY: stageHeight, minZ: minZ, maxZ: maxZ }
+    });
+
+    var frame = 0;
+    var phase = 'fighting'; // 'fighting' | 'victory' | 'gameover'
+    var score = 0;
+    var kills = 0;
+    var maxCombo = 0;
+    var hitstop = 0;
+    var superFlashFrames = 0;
+    var superFlashOwner = '';
+    var camX = 0;
+    var projectileSeq = 0;
+    var pickupSeq = 0;
+    var spawnSeq = 0;
+    var projectiles = [];
+    var pickups = [];
+    var frameEvents = [];
+    var actorsMap = new Map();
+    var hitstopQueued = new Map();
+    var prevQuickSp = new Map();
+
+    // 克隆宣言式区域列表
+    var zones = Array.isArray(opts.zones) ? opts.zones.map(function (z, idx) {
+      return {
+        id: z.id || ('zone-' + (idx + 1)),
+        name: z.name || ('Zone ' + (idx + 1)),
+        triggerX: num(z.triggerX, 0),
+        lockMinX: num(z.lockMinX, 0),
+        lockMaxX: num(z.lockMaxX, Math.min(stageWidth, num(z.lockMinX, 0) + viewWidth)),
+        waves: Array.isArray(z.waves) ? z.waves.slice() : [],
+        active: false,
+        cleared: false,
+        waveIndex: -1
+      };
+    }) : [];
+    var activeZoneIndex = -1;
+    var lockMinX = 0;
+    var lockMaxX = stageWidth;
+
+    function emit(type, payload) {
+      if (frameEvents.length >= MAX_FRAME_EVENTS) return;
+      frameEvents.push(Object.assign({ type: type, frame: frame }, payload || {}));
+    }
+
+    function spawnActor(spec) {
+      spec = spec || {};
+      spawnSeq += 1;
+      var id = spec.id ? String(spec.id) : ((spec.team || 'enemy') + '-' + spawnSeq);
+      var f = createCombatActor(world, Object.assign({}, spec, {
+        id: id,
+        slot: spec.slot || id,
+        team: spec.team === 'enemy' ? 'enemy' : 'player',
+        role: spec.role || (spec.team === 'enemy' ? 'grunt' : 'hero'),
+        minHp: 1
+      }));
+      actorsMap.set(id, f);
+      hitstopQueued.set(id, {});
+      prevQuickSp.set(id, false);
+      return f;
+    }
+
+    function spawnPickup(spec) {
+      spec = spec || {};
+      pickupSeq += 1;
+      var p = {
+        id: spec.id ? String(spec.id) : ('pickup-' + pickupSeq),
+        kind: spec.kind === 'meter' ? 'meter' : 'heal',
+        x: clamp(num(spec.x, 100), 20, stageWidth - 20),
+        y: Math.max(0, num(spec.y, 0)),
+        z: clamp(num(spec.z, (minZ + maxZ) / 2), minZ + 8, maxZ - 8),
+        value: Math.max(1, Math.round(num(spec.value, spec.kind === 'meter' ? 50 : 260))),
+        radius: Math.max(12, num(spec.radius, 28)),
+        zDepth: Math.max(14, num(spec.zDepth, 34)),
+        ttlFrames: Math.max(60, Math.floor(num(spec.ttlFrames, 1800)))
+      };
+      pickups.push(p);
+      return p;
+    }
+
+    // 初始实体与道具
+    if (Array.isArray(opts.actors)) {
+      for (var i = 0; i < opts.actors.length; i++) spawnActor(opts.actors[i]);
+    }
+    if (Array.isArray(opts.pickups)) {
+      for (var pi = 0; pi < opts.pickups.length; pi++) spawnPickup(opts.pickups[pi]);
+    }
+
+    function listCombatActors() {
+      var list = [];
+      actorsMap.forEach(function (f) { list.push(f); });
+      return list;
+    }
+
+    function getPlayers() {
+      return listCombatActors().filter(function (f) { return f.team === 'player'; });
+    }
+
+    function getLivingEnemies() {
+      return listCombatActors().filter(function (f) { return f.team === 'enemy' && f.hp > 0; });
+    }
+
+    function getPrimaryPlayer() {
+      var ps = getPlayers();
+      for (var i = 0; i < ps.length; i++) {
+        if (ps[i].hp > 0) return ps[i];
+      }
+      return ps[0] || null;
+    }
+
+    function onSuperFlash(f, skill) {
+      superFlashFrames = Math.round(DEFAULT_SUPER_FLASH_FRAMES * 0.72);
+      superFlashOwner = f.id;
+      emit('super_flash', {
+        slot: f.slot,
+        actorId: f.id,
+        team: f.team,
+        skillName: skill.name || skill.id,
+        x: f.actor.x,
+        y: f.actor.y + 88,
+        z: f.actor.z,
+        color: (skill.fx && skill.fx.color) || '#ffd166'
+      });
+    }
+
+    function spawnProjectile(owner, skill) {
+      projectileSeq += 1;
+      var proj = createProjectileEntity(projectileSeq, owner, skill);
+      if (!proj) return;
+      // 清版模式下玩家波动允许穿透多名同纵深杂兵（单目标去重）
+      if (owner.team === 'player') {
+        proj.hitsLeft = Math.max(proj.hitsLeft, 99);
+      }
+      projectiles.push(proj);
+      emit('projectile_spawn', {
+        id: proj.id, slot: owner.slot, actorId: owner.id, team: owner.team,
+        x: proj.x, y: proj.y, z: proj.z,
+        style: proj.style, color: proj.color, radius: proj.radius, facing: proj.facing
+      });
+    }
+
+    function maybeEmitBossPhase(def) {
+      if (def.role === 'boss' && def.bossPhase === 1 && def.hp > 0 && def.hp / def.maxHp < 0.5) {
+        def.bossPhase = 2;
+        var hooks = def.profile && def.profile.persona && def.profile.persona.dialogueHooks;
+        emit('boss_phase', {
+          actorId: def.id,
+          name: def.name,
+          phase: 2,
+          line: (hooks && (hooks.rage || hooks.taunt || hooks.intro)) || '全力以赴！'
+        });
+      }
+    }
+
+    var outcomeCtx = {
+      emit: emit,
+      addHitstop: function (frames) { hitstop = Math.max(hitstop, frames); },
+      hitstopCap: 6,
+      trackAttackerCombo: true
+    };
+
+    function markActorDefeated(attacker, defender) {
+      if (defender.state === 'ko') return;
+      defender.hp = 0;
+      defender.state = 'ko';
+      defender.stateFrame = 0;
+      defender.move = null;
+      defender.moveFrame = 0;
+      defender.koTimer = 0;
+      defender.actor.solid = false;
+
+      if (defender.team === 'enemy') {
+        kills += 1;
+        score += defender.scoreValue;
+        emit('enemy_ko', {
+          actorId: defender.id,
+          role: defender.role,
+          name: defender.name,
+          score: defender.scoreValue,
+          x: defender.actor.x,
+          y: defender.actor.y + 60,
+          z: defender.actor.z
+        });
+        if (defender.role === 'boss') {
+          emit('boss_ko', {
+            actorId: defender.id,
+            name: defender.name,
+            x: defender.actor.x,
+            y: defender.actor.y + 80,
+            z: defender.actor.z
+          });
+        }
+        if (defender.dropPickup) {
+          spawnPickup(Object.assign({ x: defender.actor.x, z: defender.actor.z, y: 0 }, defender.dropPickup));
+        }
+      } else {
+        emit('player_ko', { actorId: defender.id, name: defender.name, x: defender.actor.x, y: defender.actor.y + 60, z: defender.actor.z });
+      }
+      if (attacker && attacker.team === 'player' && attacker.comboDisplay > maxCombo) {
+        maxCombo = attacker.comboDisplay;
+      }
+    }
+
+    function stepBrawlerMove(f, input) {
+      var handled = advanceFighterActionState(f, {
+        isBelt: true,
+        frozenPhase: phase !== 'fighting',
+        clearComboDisplayOnTimeout: true,
+        spawnProjectile: spawnProjectile
+      });
+      if (handled) return;
+
+      // 跳跃输入（独立于 W/S 纵深移动，支持 input.jump 或 buttons 含 'JUMP'）
+      var buttons = Array.isArray(input.buttons) ? input.buttons : [];
+      var wantJump = !!input.jump || buttons.indexOf('JUMP') >= 0;
+      if (wantJump && f.actor.grounded) {
+        f.actor.vy = f.stats.jumpVelocity;
+        f.actor.grounded = false;
+        f.state = 'jump';
+        f.stateFrame = 0;
+        return;
+      }
+
+      // 自由 8 向移动（优先 moveX/moveZ，否则从 rawDir 解码：上下控制纵深 z！）
+      var mx = 0;
+      var mz = 0;
+      if (typeof input.moveX === 'number' && isFinite(input.moveX)) mx = clamp(input.moveX, -1, 1);
+      else if (f.lastRawDir === 4 || f.lastRawDir === 1 || f.lastRawDir === 7) mx = -1;
+      else if (f.lastRawDir === 6 || f.lastRawDir === 3 || f.lastRawDir === 9) mx = 1;
+
+      if (typeof input.moveZ === 'number' && isFinite(input.moveZ)) mz = clamp(input.moveZ, -1, 1);
+      else if (f.lastRawDir === 7 || f.lastRawDir === 8 || f.lastRawDir === 9) mz = -1;
+      else if (f.lastRawDir === 1 || f.lastRawDir === 2 || f.lastRawDir === 3) mz = 1;
+
+      var len = Math.hypot(mx, mz);
+      if (len > 1) {
+        mx /= len;
+        mz /= len;
+      }
+
+      var speedX = f.stats.walkSpeed * (f.team === 'player' ? 1.12 : 0.85);
+      var speedZ = speedX * zSpeedRatio;
+      f.actor.vx = mx * speedX;
+      f.actor.vz = mz * speedZ;
+
+      if (mx > 0.05) {
+        f.facing = 1;
+        f.actor.facing = 1;
+      } else if (mx < -0.05) {
+        f.facing = -1;
+        f.actor.facing = -1;
+      }
+
+      if (Math.abs(mx) > 0.05 || Math.abs(mz) > 0.05) {
+        f.state = 'walk_f';
+      } else {
+        f.state = 'idle';
+      }
+    }
+
+    function resolveMeleeMultiTargets() {
+      var list = listCombatActors();
+      var pending = [];
+
+      for (var i = 0; i < list.length; i++) {
+        var atk = list[i];
+        if (atk.hp <= 0 || atk.state !== 'attack') continue;
+        var hitBox = getMeleeHitboxWorld(atk);
+        if (!hitBox) continue;
+
+        for (var j = 0; j < list.length; j++) {
+          var def = list[j];
+          if (def.id === atk.id || def.team === atk.team || def.hp <= 0 || def.state === 'ko') continue;
+          if (hasMoveHitTarget(atk, def.id)) continue;
+
+          var hurtBox = worldBoxFromLocal(def.actor, getActiveHurtboxLocal(def));
+          if (!boxesOverlap(hitBox, hurtBox, true, def.actor.zHalf, true)) continue;
+
+          var res = resolveAttackHit(atk, def, atk.move, {
+            defenderRelDir: def.lastRelDir,
+            checkZ: true,
+            strictZDepth: true,
+            allowBlock: def.team === 'player'
+          });
+          if (res.outcome !== 'whiff') {
+            pending.push({ atk: atk, def: def, skill: atk.move, res: res });
+          }
+        }
+      }
+
+      for (var p = 0; p < pending.length; p++) {
+        var item = pending[p];
+        if (item.def.hp <= 0 || hasMoveHitTarget(item.atk, item.def.id)) continue;
+        recordMoveHitTarget(item.atk, item.def.id);
+        item.atk.hasConnected = true;
+        var grantMeter = item.atk.team === 'player' ? true : false;
+        applyCombatOutcome(item.atk, item.def, item.skill, item.res, null, Object.assign({}, outcomeCtx, {
+          grantAttackerMeter: grantMeter
+        }));
+        if (item.atk.team === 'player' && item.atk.comboDisplay > maxCombo) {
+          maxCombo = item.atk.comboDisplay;
+        }
+        if (item.def.hp <= 0) {
+          markActorDefeated(item.atk, item.def);
+        } else {
+          maybeEmitBossPhase(item.def);
+        }
+      }
+    }
+
+    function stepPickups() {
+      if (pickups.length === 0) return;
+      var players = getPlayers();
+      for (var i = pickups.length - 1; i >= 0; i--) {
+        var pk = pickups[i];
+        pk.ttlFrames -= 1;
+        if (pk.ttlFrames <= 0) {
+          pickups.splice(i, 1);
+          continue;
+        }
+        var consumed = false;
+        for (var p = 0; p < players.length; p++) {
+          var pl = players[p];
+          if (pl.hp <= 0) continue;
+          var dz = Math.abs(pl.actor.z - pk.z);
+          var dx = Math.abs(pl.actor.x - pk.x);
+          var dy = Math.abs(pl.actor.y - pk.y);
+          if (dz <= pk.zDepth && dx <= pl.actor.halfW + pk.radius && dy <= 90) {
+            if (pk.kind === 'heal') {
+              pl.hp = Math.min(pl.maxHp, pl.hp + pk.value);
+              pl.damageLagHp = Math.max(pl.damageLagHp, pl.hp);
+            } else {
+              addActorMeter(pl, pk.value);
+            }
+            emit('pickup', {
+              id: pk.id, kind: pk.kind, value: pk.value,
+              actorId: pl.id, x: pk.x, y: pk.y, z: pk.z
+            });
+            consumed = true;
+            break;
+          }
+        }
+        if (consumed) pickups.splice(i, 1);
+      }
+    }
+
+    function spawnZoneWave(zone, waveIdx) {
+      var wave = zone.waves[waveIdx];
+      if (!wave) return;
+      var enemies = Array.isArray(wave.enemies) ? wave.enemies : [];
+      for (var i = 0; i < enemies.length; i++) {
+        spawnActor(Object.assign({}, enemies[i], { team: 'enemy' }));
+      }
+      var wavePickups = Array.isArray(wave.pickups) ? wave.pickups : [];
+      for (var j = 0; j < wavePickups.length; j++) {
+        spawnPickup(wavePickups[j]);
+      }
+      emit('wave_spawned', { zoneId: zone.id, waveIndex: waveIdx, count: enemies.length });
+    }
+
+    function stepZones() {
+      if (zones.length === 0) return;
+      var primary = getPrimaryPlayer();
+      var livingEnemies = getLivingEnemies();
+
+      if (activeZoneIndex === -1) {
+        for (var i = 0; i < zones.length; i++) {
+          var z = zones[i];
+          if (z.cleared || z.active) continue;
+          if (primary && primary.actor.x >= z.triggerX) {
+            z.active = true;
+            z.waveIndex = 0;
+            activeZoneIndex = i;
+            lockMinX = z.lockMinX;
+            lockMaxX = z.lockMaxX;
+            world.setHorizontalBounds(lockMinX, lockMaxX);
+            emit('zone_locked', { zoneId: z.id, name: z.name, lockMinX: lockMinX, lockMaxX: lockMaxX });
+            spawnZoneWave(z, 0);
+            break;
+          }
+        }
+      } else {
+        var curZone = zones[activeZoneIndex];
+        if (livingEnemies.length === 0) {
+          if (curZone.waveIndex + 1 < curZone.waves.length) {
+            curZone.waveIndex += 1;
+            spawnZoneWave(curZone, curZone.waveIndex);
+          } else {
+            curZone.active = false;
+            curZone.cleared = true;
+            activeZoneIndex = -1;
+            lockMinX = 0;
+            lockMaxX = stageWidth;
+            world.setHorizontalBounds(0, stageWidth);
+            emit('zone_cleared', { zoneId: curZone.id, name: curZone.name });
+          }
+        }
+      }
+
+      // 判断全部区域是否清空通关
+      var allCleared = zones.every(function (z) { return z.cleared; });
+      if (allCleared && getLivingEnemies().length === 0 && phase === 'fighting') {
+        phase = 'victory';
+        emit('stage_cleared', { score: score, kills: kills, maxCombo: maxCombo, frame: frame });
+      }
+    }
+
+    function updateCamera() {
+      var primary = getPrimaryPlayer();
+      if (!primary) return;
+      var targetCam;
+      if (activeZoneIndex >= 0) {
+        targetCam = clamp(lockMinX, 0, Math.max(0, stageWidth - viewWidth));
+      } else {
+        targetCam = clamp(primary.actor.x - viewWidth * 0.36, 0, Math.max(0, stageWidth - viewWidth));
+      }
+      camX += (targetCam - camX) * 0.16;
+      if (Math.abs(targetCam - camX) < 0.5) camX = targetCam;
+    }
+
+    function stepFrame(playerInput, enemyInputs) {
+      frame += 1;
+      frameEvents = [];
+
+      var all = listCombatActors();
+      var primary = getPrimaryPlayer();
+      var inputMap = new Map();
+      var rawBuffers = new Map();
+      var spEdges = new Map();
+      var cachedEnemyState = (typeof enemyInputs === 'function') ? getState() : null;
+
+      for (var i = 0; i < all.length; i++) {
+        var f = all[i];
+        stepDamageLag(f);
+        var inp = null;
+        if (f.team === 'player' && primary && f.id === primary.id) {
+          inp = playerInput || { rawDir: 5, buttons: [] };
+        } else if (enemyInputs && typeof enemyInputs === 'object' && enemyInputs[f.id]) {
+          inp = enemyInputs[f.id];
+        } else if (cachedEnemyState && f.team === 'enemy' && f.hp > 0) {
+          inp = enemyInputs(cachedEnemyState, f);
+        } else {
+          inp = { rawDir: 5, buttons: [] };
+        }
+        inputMap.set(f.id, inp);
+
+        // 剥离清版控制键（JUMP/SP）后推入格斗环形缓冲，并独立检测 QUICK_SP 按下边沿防长按连发
+        var rawBtns = Array.isArray(inp.buttons) ? inp.buttons : [];
+        var rawSp = !!inp.quickSpecial || rawBtns.indexOf('SP') >= 0 || rawBtns.indexOf('QUICK_SP') >= 0;
+        spEdges.set(f.id, rawSp && !prevQuickSp.get(f.id));
+        prevQuickSp.set(f.id, rawSp);
+        var combatBtns = rawBtns.filter(function (b) { return b !== 'JUMP' && b !== 'SP' && b !== 'QUICK_SP'; });
+        var fr = f.inputBuffer.pushFrame({ rawDir: inp.rawDir, buttons: combatBtns, facing: f.facing });
+        f.lastRawDir = fr.rawDir;
+        f.lastRelDir = fr.relDir;
+        rawBuffers.set(f.id, fr);
+      }
+
+      // 顿帧 / 超闪期间继续缓存按键（含 QUICK_SP 边沿）
+      if (superFlashFrames > 0 || hitstop > 0) {
+        all.forEach(function (f) {
+          var q = hitstopQueued.get(f.id);
+          var fr = rawBuffers.get(f.id);
+          if (q && fr) {
+            for (var bi = 0; bi < fr.pressed.length; bi++) q[fr.pressed[bi]] = true;
+            if (spEdges.get(f.id)) q.QUICK_SP = true;
+          }
+        });
+        if (superFlashFrames > 0) superFlashFrames -= 1;
+        else hitstop -= 1;
+        return { frame: frame, events: frameEvents.slice(), state: getState() };
+      }
+
+      all.forEach(function (f) {
+        var q = hitstopQueued.get(f.id);
+        var fr = rawBuffers.get(f.id);
+        if (!q || !fr) return;
+        var qKeys = Object.keys(q);
+        for (var qi = 0; qi < qKeys.length; qi++) {
+          var k = qKeys[qi];
+          if (k === 'QUICK_SP') {
+            spEdges.set(f.id, true);
+            continue;
+          }
+          if (!fr.pressedSet[k]) {
+            fr.pressed.push(k);
+            fr.pressedSet[k] = true;
+          }
+        }
+        hitstopQueued.set(f.id, {});
+      });
+
+      if (phase === 'fighting') {
+        for (var s = 0; s < all.length; s++) {
+          var actor = all[s];
+          var inpObj = inputMap.get(actor.id) || {};
+          if (actor.hp > 0) {
+            var wantQuickSp = !!spEdges.get(actor.id);
+            tryTriggerActorSkill(actor, {
+              frame: frame,
+              isBelt: true,
+              canCancel: actor.state === 'attack',
+              quickSpecial: wantQuickSp,
+              quickSpecialMeterCost: quickSpecialMeterCost,
+              emit: emit,
+              onSuperFlash: onSuperFlash
+            });
+          }
+          stepBrawlerMove(actor, inpObj);
+        }
+      }
+
+      // 记录起跳态供落地恢复
+      var wasAirMap = {};
+      all.forEach(function (f) { wasAirMap[f.id] = !f.actor.grounded; });
+      world.step(FIXED_DT);
+      all.forEach(function (f) {
+        if (wasAirMap[f.id] && f.actor.grounded) {
+          f.actor.vx = 0;
+          if (f.state === 'jump' || (f.state === 'attack' && f.move && f.move.airOk)) {
+            f.move = null;
+            f.moveFrame = 0;
+            f.hasConnected = false;
+            clearMoveHitSet(f);
+            f.state = 'idle';
+            f.stateFrame = 0;
+          } else if (f.state === 'hitstun') {
+            f.state = 'knockdown';
+            f.stateFrame = 0;
+            f.stateTimer = Math.round(DEFAULT_KNOCKDOWN_FRAMES * DEFAULT_HIT_GRAVITY_FACTOR);
+          }
+        }
+      });
+
+      if (phase === 'fighting') {
+        projectiles = stepProjectilePool({
+          projectiles: projectiles,
+          frame: frame,
+          minX: lockMinX,
+          maxX: lockMaxX,
+          useTeams: true,
+          strictZ: true,
+          singleHitPerTarget: true,
+          piercingPerWave: true,
+          allowBlock: function (def) { return def.team === 'player'; },
+          findById: function (id) { return actorsMap.get(id) || null; },
+          getTargetsFor: function (pr) {
+            return listCombatActors().filter(function (a) { return a.team !== pr.team && a.hp > 0; });
+          },
+          emit: emit,
+          onHit: function (atk, def, skillSpec, res, pr) {
+            applyCombatOutcome(atk, def, skillSpec, res, { x: pr.x, y: pr.y }, Object.assign({}, outcomeCtx, {
+              grantAttackerMeter: atk.team === 'player'
+            }));
+            if (atk.team === 'player' && atk.comboDisplay > maxCombo) {
+              maxCombo = atk.comboDisplay;
+            }
+            // 敌人飞行道具打中玩家即消耗，玩家波动穿透同纵深杂兵
+            if (atk.team !== 'player') {
+              pr.hitsLeft = 0;
+            }
+            if (def.hp <= 0) {
+              markActorDefeated(atk, def);
+            } else {
+              maybeEmitBossPhase(def);
+            }
+          }
+        });
+
+        resolveMeleeMultiTargets();
+        stepPickups();
+
+        // 清理 KO 超时敌军实体
+        var toRemove = [];
+        actorsMap.forEach(function (f, id) {
+          if (f.team === 'enemy' && f.state === 'ko' && f.koTimer >= enemyKoDespawnFrames) {
+            toRemove.push(id);
+          }
+        });
+        for (var r = 0; r < toRemove.length; r++) {
+          actorsMap.delete(toRemove[r]);
+          hitstopQueued.delete(toRemove[r]);
+          prevQuickSp.delete(toRemove[r]);
+          world.removeActor(toRemove[r]);
+        }
+
+        stepZones();
+
+        // 判负检查
+        var alivePlayers = getPlayers().filter(function (p) { return p.hp > 0; });
+        if (getPlayers().length > 0 && alivePlayers.length === 0 && phase === 'fighting') {
+          phase = 'gameover';
+          emit('game_over', { score: score, kills: kills, maxCombo: maxCombo, frame: frame });
+        }
+      }
+
+      updateCamera();
+      return { frame: frame, events: frameEvents.slice(), state: getState() };
+    }
+
+    function getState() {
+      var sortedActors = world.getDepthSortedActors();
+      var snapActors = [];
+      for (var i = 0; i < sortedActors.length; i++) {
+        var f = actorsMap.get(sortedActors[i].id);
+        if (f) snapActors.push(snapshotCombatActor(f));
+      }
+      var player = snapActors.find(function (a) { return a.team === 'player'; }) || null;
+      var boss = snapActors.find(function (a) { return a.team === 'enemy' && a.role === 'boss' && a.hp > 0; }) || null;
+      var curZone = activeZoneIndex >= 0 ? zones[activeZoneIndex] : null;
+      var clearedCount = zones.filter(function (z) { return z.cleared; }).length;
+      return {
+        frame: frame,
+        phase: phase,
+        stageWidth: stageWidth,
+        stageHeight: stageHeight,
+        viewWidth: viewWidth,
+        minZ: minZ,
+        maxZ: maxZ,
+        camX: camX,
+        lockMinX: lockMinX,
+        lockMaxX: lockMaxX,
+        zoneLocked: activeZoneIndex >= 0,
+        activeZoneId: curZone ? curZone.id : '',
+        activeZoneName: curZone ? curZone.name : '',
+        zonesCleared: clearedCount,
+        zonesTotal: zones.length,
+        showGoArrow: activeZoneIndex === -1 && phase === 'fighting' && clearedCount < zones.length,
+        score: score,
+        kills: kills,
+        maxCombo: maxCombo,
+        hitstop: hitstop,
+        superFlashFrames: superFlashFrames,
+        superFlashOwner: superFlashOwner,
+        player: player,
+        boss: boss,
+        actors: snapActors,
+        pickups: pickups.map(function (p) { return Object.assign({}, p); }),
+        projectiles: projectiles.map(function (p) {
+          return {
+            id: p.id, ownerId: p.ownerId, team: p.team, x: p.x, y: p.y, z: p.z,
+            radius: p.radius, facing: p.facing, style: p.style, color: p.color, hitsLeft: p.hitsLeft
+          };
+        }),
+        events: frameEvents.slice()
+      };
+    }
+
+    return {
+      FIXED_DT: FIXED_DT,
+      stepFrame: stepFrame,
+      getState: getState,
+      getSnapshot: getState,
+      spawnActor: spawnActor,
+      spawnPickup: spawnPickup,
+      getWorld: function () { return world; },
+      getActors: function () { return listCombatActors(); },
+      getDepthSortedActors: function () { return world.getDepthSortedActors(); },
+      getActorById: function (id) { return actorsMap.get(String(id)) || null; },
+      rng: rng
+    };
+  }
+
   return {
     FIXED_DT: FIXED_DT,
     DEFAULT_STAGE_WIDTH: DEFAULT_STAGE_WIDTH,
@@ -1429,6 +2277,7 @@
     resolveAttackHit: resolveAttackHit,
     canSkillCancelInto: canSkillCancelInto,
     createMulberry32: createMulberry32,
-    createFighterMatch: createFighterMatch
+    createFighterMatch: createFighterMatch,
+    createBrawlerSession: createBrawlerSession
   };
 });

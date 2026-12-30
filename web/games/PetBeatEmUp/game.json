@@ -1,0 +1,7 @@
+{
+  "id": "PetBeatEmUp",
+  "title": "Pet Beat 'em Up — 2.5D 清版横版闯关",
+  "version": "1.0.0",
+  "entry": "main.js",
+  "phaser": false
+}

@@ -1,3 +1,9 @@
+- **独立终审 `PASS` 收口**：§8 变更维护清单补全 `pet-kit-social`/`pet-kit-fighter`/`pet-kit-brawler`/`pet-kit-portable` 全部测试条目，与 `PROJECT_MAP.md` §24 对齐。
+
+## 2026-12-30 — `pet-kit` Phase 5 终态抽审与 v0.4.0 同步
+
+- 抽审确认 §7、`internal/pet/memory.go`、`internal/assistant/websearch_provider.go` 及 `pet-kit/` v0.4.0（`PetFighter` + `PetBeatEmUp` 共同复用 `pet-kit` 6 模块且静态解耦扫描零命中）与最终源码一致。
+
 - **独立复审 `PASS` 收口（2 P0 + 3 P1 + 2 P2）**：`pet-overlay.js` 关闭/隐藏改调 `destroyStageDOM()` 完整释放 DOM/Canvas/`pointerCtrl`/定时器并清 `imageCache`；`style.css` 的 `.tinylab-pet-stage` 改为 `position: static; width: 0; height: 0; pointer-events: none;` 消除层叠上下文遮挡与 `z-index: 9400` 困死；`ai-brain.js::invalidate()` 递增 `epoch` 防异步压缩覆盖重置；`settings_pet.js::renderGlobalHost` 就地同步且跳过聚焦元素防未脏态 SSE 失焦；`i18n.js` 补齐 `assistantSaved` 与 `petMemoryCompactNotNeeded`；对齐 `buildWorldBounds` 视觉边距并区分无需压缩反馈。
 
 ## 2026-12-30 — `pet-kit` Phase 3：社交记忆轨 `ai-brain.js`、窗内多 Pet 碰撞舞台与 Settings 多实例记忆管理中心

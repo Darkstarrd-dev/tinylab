@@ -416,3 +416,41 @@ func TestSeedEmbeddedPetFighter(t *testing.T) {
 		t.Fatalf("PetFighter not listed after seeding: %v", list)
 	}
 }
+
+func TestSeedEmbeddedPetBeatEmUp(t *testing.T) {
+	gamesDir := filepath.Join(t.TempDir(), "games")
+	if err := os.MkdirAll(gamesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rawJSON, err := web.Games.ReadFile("games/PetBeatEmUp/game.json")
+	if err != nil {
+		t.Fatalf("embedded games/PetBeatEmUp/game.json missing: %v", err)
+	}
+	var m gameManifest
+	if err := json.Unmarshal(rawJSON, &m); err != nil {
+		t.Fatalf("invalid embedded PetBeatEmUp game.json: %v", err)
+	}
+	if m.ID != "PetBeatEmUp" || m.Entry != "main.js" || m.Phaser == nil || *m.Phaser {
+		t.Fatalf("unexpected PetBeatEmUp manifest: %+v", m)
+	}
+	if _, err := web.Games.ReadFile("games/PetBeatEmUp/main.js"); err != nil {
+		t.Fatalf("embedded games/PetBeatEmUp/main.js missing: %v", err)
+	}
+	if _, err := SeedGames(web.Games, gamesDir, nil); err != nil {
+		t.Fatalf("SeedGames(web.Games) failed: %v", err)
+	}
+	r, _ := setupGameRouter(t, filepath.Join(gamesDir, "games"))
+	list := getGames(t, r)
+	found := false
+	for _, g := range list {
+		if g["id"] == "PetBeatEmUp" {
+			found = true
+			if ph, ok := g["phaser"].(bool); !ok || ph {
+				t.Fatalf("expected listed PetBeatEmUp phaser=false, got %#v", g["phaser"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("PetBeatEmUp not listed after seeding: %v", list)
+	}
+}

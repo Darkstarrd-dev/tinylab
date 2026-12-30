@@ -43,7 +43,7 @@
 | **Phase 2** | M1-B | `anysearch` 上下文支持与 `WebSearchToolProvider` + `assistant` Per-Pet 会话/人设/权限隔离 + `pet-chat.js` 重构为多悬浮对话窗（10 项能力零回归） | [`phase-2-impl.md`](phase-2-impl.md) | [`phase-2-review.md`](phase-2-review.md) | `[x] 已完成` | `PASS` | M1-B 交付（独立审核 PASS，2 项 P2 已收口） |
 | **Phase 3** | M1-C | `ai-brain` 社交记忆轨 + 窗内多 Pet 统一碰撞舞台（地平线/全 2D 切换）+ 高自治 LLM 社交循环与回忆压缩 + `settings_pet.js` 多实例与记忆重置 UI | [`phase-3-impl.md`](phase-3-impl.md) | [`phase-3-review.md`](phase-3-review.md) | `[x] 已完成` | `PASS` | M1-C 交付（独立复审 PASS，2 P0 + 3 P1 + 2 P2 已收口） |
 | **Phase 4** | M2 | `input-core` 搓招与多手柄 + `combat-core` 标准街机格斗核心 + 60Hz 实时 AI + `host.petKit` 透传 + `web/games/PetFighter/` 格斗 Demo | [`phase-4-impl.md`](phase-4-impl.md) | [`phase-4-review.md`](phase-4-review.md) | `[x] 已完成` | `PASS` | M2 交付（独立审核 PASS，3 P1 + 3 P2 已收口） |
-| **Phase 5** | M3 | 2.5D 清版 `zDepth` 多目标薄扩展 + `web/games/PetBeatEmUp/` 横版闯关 Demo + `pet-kit` 独立移植审计与跨品类契约文档封板 | [`phase-5-impl.md`](phase-5-impl.md) | [`phase-5-review.md`](phase-5-review.md) | `[ ] 未开始` | `—` | |
+| **Phase 5** | M3 | 2.5D 清版 `zDepth` 多目标薄扩展 + `web/games/PetBeatEmUp/` 横版闯关 Demo + `pet-kit` 独立移植审计与跨品类契约文档封板 | [`phase-5-impl.md`](phase-5-impl.md) | [`phase-5-review.md`](phase-5-review.md) | `[x] 已完成` | `PASS` | M3 交付（终审 PASS，1 P1 + 3 P2 已收口） |
 
 ### 2.2 配套跨阶段资产规范（供智能体直接读取造包）
 

@@ -1748,6 +1748,299 @@
     };
   }
 
+  // ===================== 5. 2.5D 清版协作进攻令牌 AI 轨（grunt / elite / boss） =====================
+
+  function hashActorSide(id) {
+    var s = String(id || '');
+    var h = 0;
+    for (var i = 0; i < s.length; i++) {
+      h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+    }
+    return (h & 1) === 0 ? 1 : -1;
+  }
+
+  /**
+   * Creates a coordinated 2.5D beat-em-up enemy AI controller with a global
+   * Attack Token Pool so at most `maxSimultaneousAttackers` enemies actively
+   * pressure/attack the player at once while others flank and circle.
+   */
+  function createBrawlerEnemyAI(opts) {
+    opts = opts || {};
+    var maxAttackers = Math.max(1, Math.floor(Number(opts.maxSimultaneousAttackers) || 2));
+    var tokenTimeoutFrames = Math.max(30, Math.floor(Number(opts.tokenTimeoutFrames) || 150));
+    var rng = typeof opts.rng === 'function' ? opts.rng : Math.random;
+    var onBossPhaseChange = typeof opts.onBossPhaseChange === 'function' ? opts.onBossPhaseChange : null;
+
+    var activeTokens = new Map(); // actorId -> { grantedAtFrame, role }
+    var states = new Map();       // actorId -> per-enemy AI runtime
+
+    function randUnit() {
+      var v = Number(rng());
+      if (!isFinite(v) || v < 0) return 0;
+      return v >= 1 ? 0.999999 : v;
+    }
+
+    function ensureEnemyState(actor) {
+      var id = String(actor.id);
+      var st = states.get(id);
+      if (!st) {
+        var side = hashActorSide(id);
+        st = {
+          cooldown: 16 + Math.floor(randUnit() * 20),
+          queue: [],
+          flankSide: side,
+          patrolOffsetZ: (Math.round(randUnit() * 2) - 1) * 32,
+          phase: 1,
+          strayTimer: 0
+        };
+        states.set(id, st);
+      }
+      return st;
+    }
+
+    function pruneTokens(state) {
+      var frame = state.frame || 0;
+      var byId = {};
+      var actors = Array.isArray(state.actors) ? state.actors : [];
+      for (var i = 0; i < actors.length; i++) {
+        byId[actors[i].id] = actors[i];
+      }
+      var toDelete = [];
+      activeTokens.forEach(function (info, id) {
+        var act = byId[id];
+        if (!act || act.hp <= 0 || act.state === 'ko' || act.state === 'knockdown' || act.state === 'hitstun') {
+          toDelete.push(id);
+          return;
+        }
+        if (frame - info.grantedAtFrame > tokenTimeoutFrames && act.state !== 'attack') {
+          toDelete.push(id);
+        }
+      });
+      for (var j = 0; j < toDelete.length; j++) {
+        activeTokens.delete(toDelete[j]);
+      }
+      // 顺带清理已移除敌人的本地记忆
+      var known = Array.from(states.keys());
+      for (var k = 0; k < known.length; k++) {
+        if (!byId[known[k]]) states.delete(known[k]);
+      }
+    }
+
+    function tryAcquireToken(actor, frame) {
+      var id = String(actor.id);
+      if (activeTokens.has(id)) return true;
+      if (activeTokens.size < maxAttackers) {
+        activeTokens.set(id, { grantedAtFrame: frame, role: actor.role || 'grunt' });
+        return true;
+      }
+      // Boss 优先抢占普通杂兵令牌，保证 Boss 战压迫感
+      if (actor.role === 'boss') {
+        var victimId = '';
+        activeTokens.forEach(function (info, key) {
+          if (!victimId && info.role === 'grunt') victimId = key;
+        });
+        if (victimId) {
+          activeTokens.delete(victimId);
+          activeTokens.set(id, { grantedAtFrame: frame, role: 'boss' });
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function pickSkill(skills, predicate) {
+      if (!Array.isArray(skills)) return null;
+      for (var i = 0; i < skills.length; i++) {
+        if (skills[i] && predicate(skills[i])) return skills[i];
+      }
+      return null;
+    }
+
+    function moveInputToward(dx, dz, stopX, stopZ, maxSpeedFactor) {
+      var factor = typeof maxSpeedFactor === 'number' ? maxSpeedFactor : 1;
+      var mx = Math.abs(dx) > stopX ? (dx > 0 ? factor : -factor) : 0;
+      var mz = Math.abs(dz) > stopZ ? (dz > 0 ? factor : -factor) : 0;
+      var rawDir = 5;
+      if (mx < 0 && mz < 0) rawDir = 7;
+      else if (mx === 0 && mz < 0) rawDir = 8;
+      else if (mx > 0 && mz < 0) rawDir = 9;
+      else if (mx < 0 && mz === 0) rawDir = 4;
+      else if (mx > 0 && mz === 0) rawDir = 6;
+      else if (mx < 0 && mz > 0) rawDir = 1;
+      else if (mx === 0 && mz > 0) rawDir = 2;
+      else if (mx > 0 && mz > 0) rawDir = 3;
+      return { rawDir: rawDir, moveX: mx, moveZ: mz, buttons: [] };
+    }
+
+    function nextInput(state, selfActor) {
+      if (!state || state.phase !== 'fighting' || !selfActor || selfActor.hp <= 0) {
+        return { rawDir: 5, moveX: 0, moveZ: 0, buttons: [] };
+      }
+      pruneTokens(state);
+
+      var player = state.player || null;
+      if (!player || player.hp <= 0) {
+        return { rawDir: 5, moveX: 0, moveZ: 0, buttons: [] };
+      }
+
+      var id = String(selfActor.id);
+      var role = selfActor.role || 'grunt';
+      var st = ensureEnemyState(selfActor);
+      var frame = state.frame || 0;
+      var ax = selfActor.actor ? selfActor.actor.x : selfActor.x;
+      var az = selfActor.actor ? selfActor.actor.z : selfActor.z;
+      var px = player.x;
+      var pz = player.z;
+      var dx = px - ax;
+      var dz = pz - az;
+      var absDx = Math.abs(dx);
+      var absDz = Math.abs(dz);
+      var facingToPlayer = dx >= 0 ? 1 : -1;
+
+      // Boss 两阶段狂暴判定
+      if (role === 'boss' && selfActor.maxHp > 0 && (selfActor.hp / selfActor.maxHp) < 0.5 && st.phase === 1) {
+        st.phase = 2;
+        if (onBossPhaseChange) {
+          try { onBossPhaseChange(selfActor, 2); } catch (_) {}
+        }
+      }
+
+      // 受击/倒地/攻击中不可接受新决策（清空未完成的搓招队列）
+      if (selfActor.state === 'hitstun' || selfActor.state === 'knockdown' || selfActor.state === 'ko' || selfActor.state === 'wakeup') {
+        st.queue = [];
+        activeTokens.delete(id);
+        return { rawDir: 5, moveX: 0, moveZ: 0, buttons: [] };
+      }
+
+      // 若正在播放搓招队列，仅在持有令牌时继续弹出
+      if (st.queue.length > 0 && activeTokens.has(id)) {
+        var step = st.queue.shift();
+        return {
+          rawDir: toRawDirFromRel(step.relDir, selfActor.facing || facingToPlayer),
+          moveX: 0,
+          moveZ: 0,
+          buttons: step.buttons.slice()
+        };
+      }
+      st.queue = [];
+
+      if (st.cooldown > 0) st.cooldown -= 1;
+
+      // 精英/Boss 检测同纵深飞来的玩家飞行道具并尝试拉纵深闪避
+      if (role === 'elite' || role === 'boss') {
+        var projs = Array.isArray(state.projectiles) ? state.projectiles : [];
+        for (var pi = 0; pi < projs.length; pi++) {
+          var pr = projs[pi];
+          if (!pr || pr.team === 'enemy') continue;
+          if (Math.abs(pr.z - az) <= 34 && Math.abs(pr.x - ax) < 220) {
+            var movingToward = (pr.x < ax && pr.facing === 1) || (pr.x > ax && pr.facing === -1);
+            if (movingToward) {
+              var dodgeZ = az > ((state.minZ || 0) + (state.maxZ || 180)) / 2 ? -1 : 1;
+              return moveInputToward(0, dodgeZ * 100, 10, 10, 0.95);
+            }
+          }
+        }
+      }
+
+      // 无令牌者保持在玩家两侧外围包夹警戒，不叠罗汉不出拳
+      var hasToken = tryAcquireToken(selfActor, frame);
+      if (!hasToken) {
+        st.strayTimer += 1;
+        if (st.strayTimer > 90) {
+          st.strayTimer = 0;
+          st.patrolOffsetZ = (Math.round(randUnit() * 2) - 1) * 44;
+        }
+        var targetX = px + st.flankSide * 240;
+        var targetZ = clamp(pz + st.patrolOffsetZ, (state.minZ || 0) + 18, (state.maxZ || 180) - 18);
+        return moveInputToward(targetX - ax, targetZ - az, 26, 16, 0.68);
+      }
+
+      // 持有进攻令牌：确保面朝玩家后再出招
+      var skills = Array.isArray(selfActor.skills) ? selfActor.skills : [];
+      var desiredAttackX = (role === 'boss' ? 115 : 98);
+      var desiredZTol = 24;
+
+      if (selfActor.state === 'attack') {
+        return { rawDir: 5, moveX: 0, moveZ: 0, buttons: [] };
+      }
+
+      // 精英或 Boss 远程释放必杀/超杀
+      if ((role === 'elite' || role === 'boss') && st.cooldown <= 0 && absDz <= 28) {
+        var rRoll = randUnit();
+        var isRageBoss = role === 'boss' && st.phase >= 2;
+        if (isRageBoss && absDx >= 90 && absDx <= 420 && rRoll < 0.42) {
+          var superSk = pickSkill(skills, function (s) { return s.category === 'super'; });
+          if (superSk && selfActor.meter >= (superSk.meterCost || 100)) {
+            st.queue = compileSkillToRelFrames(superSk);
+            st.cooldown = 28;
+            var sf = st.queue.shift();
+            return { rawDir: toRawDirFromRel(sf.relDir, facingToPlayer), moveX: 0, moveZ: 0, buttons: sf.buttons.slice() };
+          }
+          var armorSk = pickSkill(skills, function (s) { return s.frameData && Array.isArray(s.frameData.armorFrames); });
+          if (armorSk && absDx <= 185) {
+            st.queue = compileSkillToRelFrames(armorSk);
+            st.cooldown = 20;
+            var af = st.queue.shift();
+            return { rawDir: toRawDirFromRel(af.relDir, facingToPlayer), moveX: 0, moveZ: 0, buttons: af.buttons.slice() };
+          }
+        }
+        if (absDx >= 190 && absDx <= 430 && rRoll < (isRageBoss ? 0.65 : 0.40)) {
+          var projSk = pickSkill(skills, function (s) { return !!s.projectile && s.category === 'special'; });
+          if (projSk) {
+            st.queue = compileSkillToRelFrames(projSk);
+            st.cooldown = isRageBoss ? 22 : 46;
+            var pf = st.queue.shift();
+            return { rawDir: toRawDirFromRel(pf.relDir, facingToPlayer), moveX: 0, moveZ: 0, buttons: pf.buttons.slice() };
+          }
+        }
+      }
+
+      // 近身攻击判定
+      if (absDx <= desiredAttackX && absDz <= desiredZTol) {
+        if (st.cooldown <= 0) {
+          var attackRoll = randUnit();
+          if (role === 'boss' && st.phase >= 2) {
+            st.cooldown = 10 + Math.floor(randUnit() * 10);
+            var heavyBtn = attackRoll < 0.55 ? 'HP' : 'HK';
+            return { rawDir: toRawDirFromRel(5, facingToPlayer), moveX: 0, moveZ: 0, buttons: [heavyBtn] };
+          }
+          if (role === 'boss') {
+            st.cooldown = 18 + Math.floor(randUnit() * 14);
+            return { rawDir: toRawDirFromRel(5, facingToPlayer), moveX: 0, moveZ: 0, buttons: [attackRoll < 0.5 ? 'HP' : 'LK'] };
+          }
+          if (role === 'elite') {
+            st.cooldown = 22 + Math.floor(randUnit() * 16);
+            return { rawDir: toRawDirFromRel(5, facingToPlayer), moveX: 0, moveZ: 0, buttons: [attackRoll < 0.45 ? 'HP' : 'LK'] };
+          }
+          // grunt 低攻击频次
+          st.cooldown = 36 + Math.floor(randUnit() * 26);
+          return { rawDir: toRawDirFromRel(5, facingToPlayer), moveX: 0, moveZ: 0, buttons: [attackRoll < 0.65 ? 'LP' : 'LK'] };
+        }
+        // 冷却期小幅停顿或轻微面朝玩家
+        return { rawDir: toRawDirFromRel(5, facingToPlayer), moveX: 0, moveZ: 0, buttons: [] };
+      }
+
+      // 逼近玩家同纵深攻击位
+      var approachSpeed = role === 'boss' ? (st.phase >= 2 ? 0.98 : 0.85) : (role === 'elite' ? 0.88 : 0.72);
+      var goalX = px + (ax >= px ? 74 : -74);
+      return moveInputToward(goalX - ax, dz, 18, 12, approachSpeed);
+    }
+
+    return {
+      nextInput: nextInput,
+      getActiveAttackerIds: function () { return Array.from(activeTokens.keys()); },
+      getMaxAttackers: function () { return maxAttackers; },
+      getBossPhase: function (id) {
+        var st = states.get(String(id));
+        return st ? st.phase : 1;
+      },
+      reset: function () {
+        activeTokens.clear();
+        states.clear();
+      }
+    };
+  }
+
   return {
     MAX_MEMORY_BYTES: MAX_MEMORY_BYTES,
     MAX_MEMORY_ENTRIES: MAX_MEMORY_ENTRIES,
@@ -1763,6 +2056,7 @@
     createSocialBehavior: createSocialBehavior,
     createMemoryManager: createMemoryManager,
     createSocialOrchestrator: createSocialOrchestrator,
-    createFighterAI: createFighterAI
+    createFighterAI: createFighterAI,
+    createBrawlerEnemyAI: createBrawlerEnemyAI
   };
 });

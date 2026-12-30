@@ -1,3 +1,11 @@
+- **独立终审 `PASS` 收口**：`web/games/PetBeatEmUp/main.js::hydrateFromHost` 为 `host.loadState`/`getPetState`/`getPetManifest` 包裹 `Promise.resolve().then(...)` 防御同步抛错，并在 `rosterSignature` 未变更时跳过二次 `startRun()` 避免重置玩家刚开局进度。
+
+## 2026-12-30 — `pet-kit` Phase 5：`PetBeatEmUp` 2.5D 清版横版闯关 Demo 登记
+
+- 新增内嵌无 Phaser 插件 `web/games/PetBeatEmUp/{game.json,main.js}`（`phaser: false`），完整复用 `host.petKit` 六模块实现 3 区域锁屏波次卷轴、双阶段 Boss、纵深拾取、快捷必杀/搓招、手柄热插拔、高分持久化（失败静默降级）与 `dispose()` 释放。
+- `internal/api/games/register_test.go` 新增 `TestSeedEmbeddedPetBeatEmUp` 校验嵌入 manifest 与播种列表。
+- 同步更新 `docs/gamedemo-progress.md` §1/§8 登记 `PetBeatEmUp`。
+
 ## 2026-12-30 — `pet-kit` Phase 4 独立审核 `PASS` 与 P1/P2 收口
 
 - `web/static/demo-games.js`：`host.llmChat` 支持透传可选 `req.signal`（同步更新 `web/demo-games.test.js`）。

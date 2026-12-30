@@ -170,6 +170,26 @@
       actors.forEach(function (a) { clampActorToBounds(a, bounds, mode); });
     }
 
+    function setHorizontalBounds(minX, maxX) {
+      var nextMin = num(minX, bounds.minX);
+      var nextMax = num(maxX, bounds.maxX);
+      if (nextMax < nextMin) nextMax = nextMin;
+      bounds.minX = nextMin;
+      bounds.maxX = nextMax;
+      actors.forEach(function (a) { clampActorToBounds(a, bounds, mode); });
+    }
+
+    function getDepthSortedActors() {
+      var list = listActors();
+      list.sort(function (a, b) {
+        if (a.z !== b.z) return a.z - b.z;
+        if (a.id < b.id) return -1;
+        if (a.id > b.id) return 1;
+        return 0;
+      });
+      return list;
+    }
+
     function addActor(spec) {
       var a = normalizeActor(spec);
       clampActorToBounds(a, bounds, mode);
@@ -216,8 +236,15 @@
       return true;
     }
 
+    // 2.5D 清版专用：仅当双方处于同一纵深带时触发水平推挤分离，不同行互不挡路
+    function resolveBelt25DPair(a, b, seen, emitEvents) {
+      if (!verticalOverlaps(a, b)) return false;
+      var maxZ = a.zHalf + b.zHalf;
+      if (Math.abs(b.z - a.z) > maxZ - EPS) return false;
+      return resolveHorizontalPair(a, b, seen, emitEvents);
+    }
+
     function resolveEllipticalXZPair(a, b, seen, emitEvents) {
-      if (mode === 'belt25d' && !verticalOverlaps(a, b)) return false;
       var rx = Math.max(1, a.halfW + b.halfW);
       var rz = Math.max(1, a.zHalf + b.zHalf);
       var dx = b.x - a.x;
@@ -296,7 +323,9 @@
             if (!a2.solid) continue;
             var hit = (mode === 'ground' || mode === 'side2d')
               ? resolveHorizontalPair(a1, a2, seen, true)
-              : resolveEllipticalXZPair(a1, a2, seen, true);
+              : (mode === 'belt25d'
+                ? resolveBelt25DPair(a1, a2, seen, true)
+                : resolveEllipticalXZPair(a1, a2, seen, true));
             if (hit) moved = true;
           }
         }
@@ -319,11 +348,13 @@
       setMode: setMode,
       getBounds: function () { return Object.assign({}, bounds); },
       setBounds: setBounds,
+      setHorizontalBounds: setHorizontalBounds,
       getGravity: function () { return mode === 'free2d' ? 0 : gravity; },
       addActor: addActor,
       removeActor: removeActor,
       getActor: getActor,
       listActors: listActors,
+      getDepthSortedActors: getDepthSortedActors,
       step: step
     };
   }

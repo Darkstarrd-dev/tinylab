@@ -1,3 +1,7 @@
+## 2026-12-30 — `pet-kit` Phase 5 终态锚点抽审
+
+- 核对 `internal/config/types.go` 结构体行号锚点：`AssistantConfig` `:525`、`PetInstanceConfig` `:569`、`PetSocialConfig` `:599`、`PetConfig` `:670`、`Config` `:705`，确认 `pet.outsideWindow`/`pet.anchor` Pattern B 迁移与 `KnownFields(true)` 严格解码无回归。
+
 ## 2026-12-30 — `PetConfig` 多实例模型升级与 `pet.outsideWindow`/`pet.anchor` Pattern B 迁移
 
 - `internal/config/types.go` 移除 `PetAnchor`、`PetConfig.OutsideWindow` 与 `PetConfig.Anchor`；新增 `PetTraits`、`PetPosition`、`PetInstanceConfig`、`PetSocialConfig` 并扩展 `PetConfig`（`StageMode`/`Social`/`Instances[]`），顶层 `PetID`/`Model`/`Size` 保留为主实例兼容镜像。

@@ -1,53 +1,134 @@
 # `@tinylab/pet-kit`
 
-Zero-dependency, build-free vanilla JS + Canvas 2D runtime core shared by desktop pet stages and 2D/2.5D action games.
+Zero-dependency, build-free vanilla JS + Canvas 2D runtime core shared by desktop pet stages, 2D arcade fighters, and 2.5D belt-scroller action games. Copy this single directory into any Web, Electron, WebView, Node, or Bun project with zero modifications.
 
 ## Design Rules
 
-- **Zero external dependencies**: Pure JavaScript and standard Canvas 2D APIs.
-- **No host coupling**: Never references host-specific globals, hardcoded endpoints, or browser storage directly. Assets and persistence are injected via explicit adapters.
-- **Dual environment**: Runs identically in browsers (`window.PetKit`) and headless Node/Bun (`require('./web/static/pet-kit')`).
+- **Zero external dependencies**: Pure JavaScript (ES5/ES6 compatible) and standard Canvas 2D APIs.
+- **No host coupling**: Never references host globals, HTTP API paths, or browser storage. Assets, memory persistence, LLM calls, save states, and hardware input devices are injected explicitly via adapters.
+- **Dual environment**: Works identically in browsers (`window.PetKit`) and headless Node/Bun (`require('./pet-kit')`).
 
-## Modules (Phase 4 Baseline — v0.3.0)
+## 1. Directory Structure & 6-Module API Reference (v0.4.0)
 
-| File | Export | Responsibility |
+| File | Export | Key APIs |
 | --- | --- | --- |
-| `pet-runtime.js` | `PetKit.Runtime` | Archetype defaults (`shoto`/`rushdown`/`heavy` with full normal/crouch/air/throw/special/super move sets), chroma keying (`keyMagenta`), frame detection, v1/v2/v3 character profile resolution, deterministic JS `SpriteClock`, and adapter-driven LRU asset loader |
-| `actor-world.js` | `PetKit.ActorWorld` | Unified 3-axis `(x, y, z)` lightweight physics & anti-overlap solver supporting `ground`, `free2d`, `side2d`, and `belt25d` modes |
-| `render2d.js` | `PetKit.Render2D` | Canvas 2D bottom-center aligned sprite frame drawing, height-aware ground shadows, dynamic fighter camera (`createStageCamera`), bounded procedural FX system (`createFxSystem`), arcade HUD & input history (`drawFighterHUD`), and hitbox/hurtbox/pushbox debug overlay (`drawDebugBoxes`) |
-| `ai-brain.js` | `PetKit.AiBrain` | Dual-track AI: (1) zero-token social behavior controller (`ground`/`free2d`), bounded `MemoryManager` (`<= 16 KiB` + async LLM compaction & fallback + reset epoch guard), and token-guarded `SocialOrchestrator`; (2) 60Hz personality-driven fighting AI (`createFighterAI`) outputting real virtual motion sequences |
-| `input-core.js` | `PetKit.InputCore` | SOCD resolution, facing-aware numpad notation, KOF 4-key / SF 6-key mapping, multi-gamepad polling with deadzone & hotplug listeners, bounded 60Hz ring buffer, SF/KOF motion & charge matching, negative edge, dash detection, and coalesced input history |
-| `combat-core.js` | `PetKit.CombatCore` | 60Hz deterministic arcade fighting state machine (`createFighterMatch`), reusable hit/block/armor/zDepth resolver (`resolveAttackHit`), pushbox/hurtbox/hitbox (with reserved `zDepth`), high/mid/low blocking, throw/tech, hitstop, super flash, cancel chains, multi-hit, projectile clash, combo scaling, and Training auto-refill |
-| `index.js` | `PetKit` | Aggregated entrypoint exporting `{ VERSION, Runtime, ActorWorld, Render2D, AiBrain, InputCore, CombatCore }` |
+| `pet-runtime.js` | `PetKit.Runtime` | `resolveCharacterProfile(manifest, overrides)`, `keyMagenta(rgbaPixels)`, `createSpriteClock(profile, opts)`, `createAssetLoader(assetAdapter)`, `DEFAULT_ARCHETYPES` (`shoto`/`rushdown`/`heavy`) |
+| `actor-world.js` | `PetKit.ActorWorld` | `createWorld({ mode, bounds, gravity, onCollision })` with modes `'ground' \| 'free2d' \| 'side2d' \| 'belt25d'`; methods: `addActor`, `removeActor`, `getActor`, `listActors`, `getDepthSortedActors()`, `setBounds`, `setHorizontalBounds(minX, maxX)`, `setMode`, `step(dtSec)` |
+| `render2d.js` | `PetKit.Render2D` | `drawPetFrame`, `drawGroundShadow`, `createStageCamera`, `createFxSystem`, `drawFighterHUD`, `drawDebugBoxes`, `drawBeltStageBackground`, `drawBrawlerScene` |
+| `ai-brain.js` | `PetKit.AiBrain` | `createSocialBehavior` (`ground`/`free2d`), `createMemoryManager(storeAdapter, llmAdapter, opts)` (`<= 16 KiB` + compaction + reset epoch), `createSocialOrchestrator`, `createFighterAI` (60Hz virtual motion sequences), `createBrawlerEnemyAI` (attack token pool + `grunt`/`elite`/`boss` two-phase strategy) |
+| `input-core.js` | `PetKit.InputCore` | `resolveSOCD`, `toRelativeDir`, `DEFAULT_KEY_MAPS`, `listConnectedGamepads`, `attachGamepadListeners`, `createInputDevice`, `createInputBuffer`, `matchCommands`, `hasDash` |
+| `combat-core.js` | `PetKit.CombatCore` | `resolveAttackHit` (shared hit/block/armor/`zDepth`/`strictZDepth` resolver), `worldBoxFromLocal`, `boxesOverlap`, `canSkillCancelInto`, `createMulberry32`, `createFighterMatch` (1v1 versus & training), `createBrawlerSession` (2.5D multi-actor belt-scroller with team isolation, wave zones, pickups, strict `zDepth`, single-window multi-target dedup, and quick special) |
+| `index.js` | `PetKit` | `{ VERSION, Runtime, ActorWorld, Render2D, AiBrain, InputCore, CombatCore }` |
 
-## Browser Usage
+## 2. Standalone Usage (Zero TinyLab Required)
 
-Load scripts in order before host glue code:
+### 2.1 Browser Native HTML Example
 
 ```html
-<script src="/pet-kit/pet-runtime.js"></script>
-<script src="/pet-kit/actor-world.js"></script>
-<script src="/pet-kit/render2d.js"></script>
-<script src="/pet-kit/ai-brain.js"></script>
-<script src="/pet-kit/input-core.js"></script>
-<script src="/pet-kit/combat-core.js"></script>
-<script src="/pet-kit/index.js"></script>
+<!doctype html>
+<html>
+  <body>
+    <canvas id="stage" width="960" height="540"></canvas>
+    <script src="./pet-kit/pet-runtime.js"></script>
+    <script src="./pet-kit/actor-world.js"></script>
+    <script src="./pet-kit/render2d.js"></script>
+    <script src="./pet-kit/ai-brain.js"></script>
+    <script src="./pet-kit/input-core.js"></script>
+    <script src="./pet-kit/combat-core.js"></script>
+    <script src="./pet-kit/index.js"></script>
+    <script>
+      const canvas = document.getElementById('stage');
+      const ctx = canvas.getContext('2d');
+      const { Runtime, InputCore, CombatCore, AiBrain, Render2D } = window.PetKit;
+
+      const hero = Runtime.resolveCharacterProfile({}, { archetype: 'shoto', name: 'Hero' });
+      const grunt = Runtime.resolveCharacterProfile({}, { archetype: 'rushdown', name: 'Grunt' });
+      const input = InputCore.createInputDevice({ type: 'keyboard-p1' });
+      const ai = AiBrain.createBrawlerEnemyAI({ maxSimultaneousAttackers: 2 });
+      const fx = Render2D.createFxSystem();
+      const session = CombatCore.createBrawlerSession({
+        actors: [
+          { id: 'hero', team: 'player', role: 'hero', profile: hero, x: 180, z: 90, meter: 50 },
+          { id: 'g1', team: 'enemy', role: 'grunt', profile: grunt, x: 760, z: 90, maxHp: 240, hp: 240 }
+        ],
+        zones: [{ id: 'z1', triggerX: 100, lockMinX: 0, lockMaxX: 1280, waves: [] }]
+      });
+
+      function tick() {
+        const res = session.stepFrame(input.sample(), (st, e) => ai.nextInput(st, e));
+        fx.consumeEvents(res.events, null);
+        fx.update(1 / 60);
+        Render2D.drawBrawlerScene(ctx, res.state, { viewW: 960, viewH: 540, fx });
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    </script>
+  </body>
+</html>
 ```
 
-## Headless Node / Bun Usage
+### 2.2 Headless Node / Bun Deterministic Simulation
 
 ```js
-const PetKit = require('./web/static/pet-kit');
-const profile = PetKit.Runtime.resolveCharacterProfile(manifest, { archetype: 'shoto' });
-const match = PetKit.CombatCore.createFighterMatch({ p1Profile: profile, p2Archetype: 'rushdown', seed: 42 });
-const ai = PetKit.AiBrain.createFighterAI({ difficulty: 'normal', profile });
-const step = match.stepFrame(ai.nextInput(match.getState(), 'p1'), { rawDir: 5, buttons: [] });
+const PetKit = require('./pet-kit');
+const { Runtime, CombatCore, AiBrain } = PetKit;
+
+const p1 = Runtime.resolveCharacterProfile({}, { archetype: 'shoto' });
+const p2 = Runtime.resolveCharacterProfile({}, { archetype: 'heavy' });
+
+// 1v1 Fighter simulation
+const match = CombatCore.createFighterMatch({ p1Profile: p1, p2Profile: p2, seed: 42 });
+const ai1 = AiBrain.createFighterAI({ difficulty: 'normal', profile: p1, rng: CombatCore.createMulberry32(1) });
+const ai2 = AiBrain.createFighterAI({ difficulty: 'hard', profile: p2, rng: CombatCore.createMulberry32(2) });
+for (let i = 0; i < 60; i++) {
+  match.stepFrame(ai1.nextInput(match.getState(), 'p1'), ai2.nextInput(match.getState(), 'p2'));
+}
+
+// 2.5D Belt-Scroller simulation
+const brawler = CombatCore.createBrawlerSession({
+  actors: [{ id: 'p1', team: 'player', role: 'hero', profile: p1, x: 200, z: 90, meter: 50 }],
+  zones: [
+    {
+      id: 'zone-1', triggerX: 150, lockMinX: 0, lockMaxX: 1280,
+      waves: [{ enemies: [{ id: 'e1', role: 'grunt', profile: p2, x: 320, z: 90, maxHp: 200, hp: 200 }] }]
+    }
+  ]
+});
+const enemyAI = AiBrain.createBrawlerEnemyAI({ maxSimultaneousAttackers: 2 });
+brawler.stepFrame({ rawDir: 6, buttons: ['HP'] }, (st, e) => enemyAI.nextInput(st, e));
 ```
 
-## Adapter Injection
+## 3. Host Adapter Contracts (5 Orthogonal Interfaces)
 
-`Runtime.createAssetLoader(adapter)` accepts:
+| Adapter | Required Methods | Optional Methods | Purpose |
+| --- | --- | --- | --- |
+| **AssetAdapter** (`Runtime.createAssetLoader`) | `resolveUrl(petId, fileName) => string`, `loadImage(url) => Promise<Img\|Canvas\|Bitmap>` | `createCanvas(w, h)`, `createImageBitmap`, `revokeObjectURL`, `maxEntries`, `keyChroma` | Load raster images/spritesheets with LRU eviction and optional magenta chroma keying |
+| **MemoryStoreAdapter** (`AiBrain.createMemoryManager`) | `load(instanceId) => Promise<doc>`, `save(instanceId, doc) => Promise<doc>`, `reset(instanceId) => Promise<doc>` | — | Persist per-instance relations, notes, and recent memories (`<= 16 KiB`) |
+| **LLMAdapter** (`AiBrain.createMemoryManager` / `createSocialOrchestrator`) | `chat({ model?, messages, signal? }) => Promise<string \| { choices }>` | `maxTokens`, `timeoutMs` | Optional dialogue generation and asynchronous memory compaction (deterministic fallback if absent) |
+| **SaveStateAdapter** (Host game wrapper) | `loadState() => Promise<obj \| null>`, `saveState(obj) => Promise<void>` | — | Persist high scores, key remaps, or campaign progress outside `pet-kit` |
+| **InputDeviceAdapter** (`InputCore.createInputDevice`) | `sample() => { rawDir, buttons }`, `destroy()` | `setKeyMap(map)`, `getKeyMap()`, `setDevice(opts)` | Swap between keyboard zones, multi-gamepad polling, AI controllers, or touch pads |
 
-- `resolveUrl(petId, fileName) => string`
-- `loadImage(url) => Promise<HTMLImageElement | ImageBitmap | Canvas>`
-- Optional: `createCanvas(w, h)`, `createImageBitmap`, `revokeObjectURL`, `maxEntries`, `keyChroma`
+## 4. Future Genre Integration Blueprints (Zero Core Changes)
+
+### 4.1 Puzzle Fighter (街霸方块)
+- Keep the match-3 / falling-block board state machine in a separate plugin module.
+- Map chain clears / crash gems to a character's `skills[]` index (e.g., 1-chain → `normal`, 2-chain → `special`, 3+-chain → `super`).
+- Trigger `CombatCore.resolveAttackHit` for deterministic damage/meter/combo scaling and feed events into `Render2D.createFxSystem` + `Runtime.createSpriteClock` to play authentic attack/hit/KO choreography above the board.
+
+### 4.2 Top-Down ARPG
+- Instantiate `ActorWorld.createWorld({ mode: 'free2d', bounds: mapBounds })` (gravity disabled, elliptical `(x, z)` MTV separation).
+- Reuse `CombatCore.createBrawlerSession` by mapping top-down plane coordinates `(x, y)` onto `(x, z)`, enabling `team: 'player' | 'enemy'`, `strictZDepth` hitbox ranges, pickups, and skill cooldowns/meter costs.
+- Drive dungeon enemies and bosses directly via `AiBrain.createBrawlerEnemyAI` with room lock zones (`zones[]`).
+
+### 4.3 Top-Down SRPG (战棋)
+- Read `Runtime.resolveCharacterProfile(manifest)` directly for tactical unit `stats`, `persona`, and `skills[]` (displaying idle/walk animations on grid tiles via `Runtime.createSpriteClock` + `Render2D.drawPetFrame`).
+- On combat engagement, spawn a short-lived `CombatCore.createFighterMatch` (or script a deterministic skill sequence via `resolveAttackHit`) inside a battle cut-in canvas to replay attack, guard, hitstop, and super FX, then sync resulting HP/MP back to the tactical grid.
+
+## 5. Portability Verification
+
+Run the isolated copy test to confirm zero repository or host leakage:
+
+```bash
+node web/pet-kit-portable.test.js
+node web/pet-kit-brawler.test.js
+```
