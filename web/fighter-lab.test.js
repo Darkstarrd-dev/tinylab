@@ -27,8 +27,10 @@ await check('1. Both index.html and index-nopg.html wire CSS, menu item, and scr
     assert.ok(html.includes('data-demo-tool="fighterLab"'), rel + ' missing data-demo-tool="fighterLab"');
     const pkIdx = html.indexOf('src="/pet-kit/index.js"');
     const packIdx = html.indexOf('src="/demo-fighter-lab-pack.js"');
+    const edIdx = html.indexOf('src="/demo-fighter-lab-editor.js"');
     const labIdx = html.indexOf('src="/demo-fighter-lab.js"');
-    assert.ok(pkIdx >= 0 && packIdx > pkIdx && labIdx > packIdx, rel + ' script load order must be pet-kit/index.js -> demo-fighter-lab-pack.js -> demo-fighter-lab.js');
+    assert.ok(pkIdx >= 0 && packIdx > pkIdx && edIdx > packIdx && labIdx > edIdx,
+      rel + ' script load order must be pet-kit/index.js -> demo-fighter-lab-pack.js -> demo-fighter-lab-editor.js -> demo-fighter-lab.js');
   }
 });
 
@@ -53,6 +55,7 @@ await check('2. app-demo, app-router, app-ui-bridge, harness ui_control, and fea
   const featureGo = read('internal/feature/feature.go');
   assert.ok(featureGo.includes('"style-fighter-lab.css"'));
   assert.ok(featureGo.includes('"demo-fighter-lab-pack.js"'));
+  assert.ok(featureGo.includes('"demo-fighter-lab-editor.js"'));
   assert.ok(featureGo.includes('"demo-fighter-lab.js"'));
 });
 
@@ -78,7 +81,7 @@ await check('3. i18n.js has paired en and cn entries for fighterLab and core fla
 });
 
 await check('4. No raw innerHTML injection or backend upload endpoints in Fighter Lab files', () => {
-  for (const rel of ['web/static/demo-fighter-lab-pack.js', 'web/static/demo-fighter-lab.js']) {
+  for (const rel of ['web/static/demo-fighter-lab-pack.js', 'web/static/demo-fighter-lab-editor.js', 'web/static/demo-fighter-lab.js']) {
     const src = read(rel);
     assert.ok(!/\.innerHTML\s*=/.test(src), rel + ' must not assign innerHTML');
     assert.ok(!/\/api\/pet\/import/.test(src), rel + ' must not upload to backend import endpoint');
@@ -568,6 +571,464 @@ await check('7. P0-2 / P1-2 / P1-3 / P2-1 / P2-3: capture Escape, single-image Q
   sb.FighterLab.cleanup();
   const remainingDocCap = (docListeners.get('keydown') || []).filter((x) => x.capture);
   assert.strictEqual(remainingDocCap.length, 0, 'cleanup must remove capture-phase Escape listener');
+});
+
+await check('8. Phase 4 integration: Tune & Export tab, canvas pointer drag hot-update, dirty confirmModal guard, Blob download revoke', async () => {
+  const winListeners = new Map();
+  let confirmResponse = false;
+  let confirmCalls = 0;
+  let createdBlobs = 0;
+  let revokedUrls = [];
+  let copiedText = '';
+  let clickedDownloads = [];
+
+  function makeEl(tag) {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: '',
+      textContent: '',
+      value: '',
+      type: '',
+      hidden: false,
+      checked: false,
+      disabled: false,
+      open: false,
+      clientWidth: 800,
+      clientHeight: 450,
+      children: [],
+      style: {},
+      parentNode: null,
+      firstChild: null,
+      width: 800,
+      height: 450,
+      _listeners: listeners,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, f) { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+        contains(c) { return classes.has(c); }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k); },
+      appendChild(ch) { ch.parentNode = node; node.children.push(ch); node.firstChild = node.children[0] || null; return ch; },
+      removeChild(ch) { const i = node.children.indexOf(ch); if (i >= 0) node.children.splice(i, 1); ch.parentNode = null; node.firstChild = node.children[0] || null; },
+      addEventListener(t, f) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(f); },
+      removeEventListener(t, f) { if (listeners.has(t)) listeners.set(t, listeners.get(t).filter((x) => x !== f)); },
+      emit(t, ev) { for (const f of (listeners.get(t) || [])) f(ev || { target: node, preventDefault() {} }); },
+      click() {
+        if (node.tagName === 'A' && node.download) clickedDownloads.push(node.download);
+        node.emit('click', { target: node, preventDefault() {}, stopPropagation() {} });
+      },
+      setPointerCapture() {},
+      releasePointerCapture() {},
+      querySelectorAll() { return []; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 800, height: 450 }; },
+      getContext() {
+        return {
+          save() {}, restore() {}, setTransform() {}, fillRect() {}, strokeRect() {},
+          beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {}, arc() {},
+          ellipse() {}, translate() {}, scale() {}, rotate() {}, drawImage() {},
+          fillText() {}, strokeText() {}, setLineDash() {}, measureText() { return { width: 40 }; },
+          createLinearGradient() { return { addColorStop() {} }; },
+          createRadialGradient() { return { addColorStop() {} }; }
+        };
+      }
+    };
+    return node;
+  }
+
+  function findAttr(node, k, v) {
+    if (!node) return null;
+    if (node.getAttribute && node.getAttribute(k) === v) return node;
+    for (const ch of (node.children || [])) {
+      const hit = findAttr(ch, k, v);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function findText(node, text) {
+    if (!node) return null;
+    if (node.textContent === text) return node;
+    for (const ch of (node.children || [])) {
+      const hit = findText(ch, text);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  function findClass(node, cls) {
+    if (!node) return null;
+    if ((node.classList && node.classList.contains(cls)) || String(node.className || '').split(/\s+/).indexOf(cls) >= 0) return node;
+    for (const ch of (node.children || [])) {
+      const hit = findClass(ch, cls);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  const bodyEl = makeEl('body');
+  const sb = {
+    console, Math, Date, Object, Array, Number, String, Boolean, JSON, Set, Map, Promise,
+    Uint8Array, ArrayBuffer, TextDecoder, TextEncoder, Error, isFinite, encodeURIComponent,
+    setTimeout, clearTimeout, devicePixelRatio: 1,
+    Blob: function MockBlob(parts, opts) { this.parts = parts; this.type = opts && opts.type; createdBlobs += 1; },
+    navigator: { clipboard: { writeText: async (txt) => { copiedText = txt; } } },
+    document: { body: bodyEl, activeElement: null, createElement: makeEl },
+    localStorage: { getItem: () => null, setItem() {} },
+    addEventListener(t, f) { if (!winListeners.has(t)) winListeners.set(t, new Set()); winListeners.get(t).add(f); },
+    removeEventListener(t, f) { if (winListeners.has(t)) winListeners.get(t).delete(f); },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    fetch: async () => ({ ok: false, json: async () => null }),
+    confirmModal: async () => { confirmCalls += 1; return confirmResponse; },
+    URL: {
+      createObjectURL: () => 'blob:export-1',
+      revokeObjectURL: (u) => { revokedUrls.push(u); }
+    }
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  sb.PetKit = require(path.join(ROOT, 'web/static/pet-kit/index.js'));
+  const ctx = vm.createContext(sb);
+  vm.runInContext(read('web/static/demo-fighter-lab-pack.js'), ctx, { filename: 'demo-fighter-lab-pack.js' });
+  vm.runInContext(read('web/static/demo-fighter-lab-editor.js'), ctx, { filename: 'demo-fighter-lab-editor.js' });
+  vm.runInContext(read('web/static/demo-fighter-lab.js'), ctx, { filename: 'demo-fighter-lab.js' });
+
+  const container = makeEl('div');
+  sb.FighterLab.render(container);
+  await new Promise((r) => setTimeout(r, 15));
+
+  const sess = sb.__flab.getSession();
+  assert.ok(sess && sess.editSession, 'Edit session must initialize automatically');
+
+  // Switch to built-in Tab 5 (Tune & Export)
+  const tuneBtn = findAttr(container, 'data-flab-tab', 'tune');
+  const tunePane = findAttr(container, 'data-flab-pane', 'tune');
+  assert.ok(tuneBtn && tunePane, 'Built-in Tune & Export tab must render without external plugin');
+  tuneBtn.click();
+  assert.strictEqual(tunePane.hidden, false);
+
+  // Select skill hitbox target & drag on canvas directly in idle state (ghost hitbox)
+  const editSel = findClass(container, 'flab-edit-target-sel');
+  assert.ok(editSel);
+  editSel.value = 'hitbox';
+  editSel.emit('change');
+
+  const stBefore = sess.match.getState();
+  const skId = sess.selectedSkillId;
+  const origHb = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
+  const toScreen = (wx, wy) => sess.camera.worldToScreen(wx, wy, 800, 450, Math.round(450 * 0.84));
+  const hbRect = sb.FighterLabEditor.localBoxToScreenRect(origHb, stBefore.p1, toScreen);
+  const canvas = findClass(container, 'flab-canvas');
+  assert.ok(canvas);
+
+  const cx = (hbRect.left + hbRect.right) / 2;
+  const cy = (hbRect.top + hbRect.bottom) / 2;
+  canvas.emit('pointerdown', { button: 0, pointerId: 1, clientX: cx, clientY: cy, preventDefault() {} });
+  canvas.emit('pointermove', { pointerId: 1, clientX: cx + 20, clientY: cy - 10 });
+  canvas.emit('pointerup', { pointerId: 1, clientX: cx + 20, clientY: cy - 10 });
+
+  const afterHb = sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox;
+  assert.ok(afterHb.x > origHb.x, 'Canvas right drag must increase local x on facing=+1');
+  assert.ok(afterHb.y < origHb.y, 'Canvas up drag must make local y more negative');
+  // Mirror P2 dummy must hot-update in sync
+  const p2Hb = sess.p2Profile.skills.find((s) => s.id === skId).hit.hitbox;
+  assert.deepStrictEqual(p2Hb, afterHb, 'Mirror Dummy must stay synced with hot-updated P1 profile');
+
+  // Verify dirty confirmModal guard blocks accidental switch when cancelled
+  const p1Sel = findClass(container, 'flab-pet-select');
+  assert.ok(p1Sel);
+  const origP1 = sess.p1Key;
+  confirmResponse = false;
+  p1Sel.value = 'builtin-neko';
+  p1Sel.emit('change');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(confirmCalls, 1, 'Dirty switch must prompt confirmModal');
+  assert.strictEqual(sess.p1Key, origP1, 'Cancelling confirmModal must preserve current P1');
+  assert.strictEqual(sess.editSession.getDirtySummary().hasChanges, true, 'Cancelling must preserve edits');
+
+  // Verify 3-granularity export copy & download Blob lifecycle
+  findText(tunePane, 'Copy Skill JSON').click();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(JSON.parse(copiedText).id, skId);
+
+  findText(tunePane, 'Copy Combat JSON').click();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(JSON.parse(copiedText).hurtboxStand);
+
+  findText(tunePane, 'Copy pet.json').click();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.strictEqual(JSON.parse(copiedText).schemaVersion, 3);
+
+  findText(tunePane, 'Download pet.json').click();
+  assert.strictEqual(createdBlobs, 1);
+  assert.deepStrictEqual(clickedDownloads, [sess.p1Entry.id + '-pet.json']);
+  assert.deepStrictEqual(revokedUrls, ['blob:export-1'], 'Download Blob URL must be revoked immediately');
+
+  // Confirm discard switch resets edits and switches P1
+  confirmResponse = true;
+  p1Sel.value = 'builtin-neko';
+  p1Sel.emit('change');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(confirmCalls, 2);
+  assert.strictEqual(sess.p1Key, 'builtin-neko');
+  assert.strictEqual(sess.editSession.getDirtySummary().hasChanges, false);
+
+  // Cleanup removes canvas pointer listeners
+  sb.FighterLab.cleanup();
+  const remPointers = (canvas._listeners.get('pointerdown') || []).length +
+    (canvas._listeners.get('pointermove') || []).length +
+    (canvas._listeners.get('pointerup') || []).length +
+    (canvas._listeners.get('pointercancel') || []).length;
+  assert.strictEqual(remPointers, 0, 'cleanupFighterLab must unbind all canvas pointer listeners');
+});
+
+await check('9. Phase 4 review fixes: live box reads, Dummy/Refresh edit preservation, zoom-scaled minScreenSize, layer pick guards, Enter rollback & dirty summary sync', async () => {
+  let confirmResponse = false;
+  let confirmCalls = 0;
+
+  function makeEl(tag) {
+    const attrs = new Map();
+    const classes = new Set();
+    const listeners = new Map();
+    const node = {
+      tagName: String(tag || 'DIV').toUpperCase(),
+      className: '',
+      textContent: '',
+      value: '',
+      type: '',
+      hidden: false,
+      checked: false,
+      disabled: false,
+      open: false,
+      clientWidth: 800,
+      clientHeight: 450,
+      children: [],
+      style: {},
+      parentNode: null,
+      firstChild: null,
+      width: 800,
+      height: 450,
+      _listeners: listeners,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        toggle(c, f) { const on = f === undefined ? !classes.has(c) : !!f; if (on) classes.add(c); else classes.delete(c); return on; },
+        contains(c) {
+          return classes.has(c) || String(node.className || '').split(/\s+/).indexOf(c) >= 0;
+        }
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k); },
+      appendChild(ch) { ch.parentNode = node; node.children.push(ch); node.firstChild = node.children[0] || null; return ch; },
+      removeChild(ch) { const i = node.children.indexOf(ch); if (i >= 0) node.children.splice(i, 1); ch.parentNode = null; node.firstChild = node.children[0] || null; },
+      addEventListener(t, f) { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(f); },
+      removeEventListener(t, f) { if (listeners.has(t)) listeners.set(t, listeners.get(t).filter((x) => x !== f)); },
+      emit(t, ev) { for (const f of (listeners.get(t) || [])) f(ev || { target: node, preventDefault() {} }); },
+      click() { node.emit('click', { target: node, preventDefault() {}, stopPropagation() {} }); },
+      setPointerCapture() {},
+      releasePointerCapture() {},
+      querySelectorAll() { return []; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: node.clientWidth, height: node.clientHeight }; },
+      getContext() {
+        return {
+          save() {}, restore() {}, setTransform() {}, fillRect() {}, strokeRect() {},
+          beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, fill() {}, arc() {},
+          ellipse() {}, translate() {}, scale() {}, rotate() {}, drawImage() {},
+          fillText() {}, strokeText() {}, setLineDash() {}, measureText() { return { width: 40 }; },
+          createLinearGradient() { return { addColorStop() {} }; },
+          createRadialGradient() { return { addColorStop() {} }; }
+        };
+      }
+    };
+    return node;
+  }
+  function findAttr(node, k, v) {
+    if (!node) return null;
+    if (node.getAttribute && node.getAttribute(k) === v) return node;
+    for (const ch of (node.children || [])) { const h = findAttr(ch, k, v); if (h) return h; }
+    return null;
+  }
+  function findText(node, text) {
+    if (!node) return null;
+    if (node.textContent === text) return node;
+    for (const ch of (node.children || [])) { const h = findText(ch, text); if (h) return h; }
+    return null;
+  }
+  function findClass(node, cls) {
+    if (!node) return null;
+    if (node.classList && node.classList.contains(cls)) return node;
+    for (const ch of (node.children || [])) { const h = findClass(ch, cls); if (h) return h; }
+    return null;
+  }
+  function findAllClass(node, cls, acc) {
+    acc = acc || [];
+    if (!node) return acc;
+    if (node.classList && node.classList.contains(cls)) acc.push(node);
+    for (const ch of (node.children || [])) findAllClass(ch, cls, acc);
+    return acc;
+  }
+
+  const doc = { body: makeEl('body'), activeElement: null, createElement: makeEl };
+  const sb = {
+    console, Math, Date, Object, Array, Number, String, Boolean, JSON, Set, Map, Promise,
+    Uint8Array, ArrayBuffer, TextDecoder, TextEncoder, Error, isFinite, encodeURIComponent,
+    setTimeout, clearTimeout, devicePixelRatio: 1,
+    document: doc,
+    localStorage: { getItem: () => null, setItem() {} },
+    addEventListener() {}, removeEventListener() {},
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    fetch: async () => ({ ok: false, json: async () => null }),
+    confirmModal: async () => { confirmCalls += 1; return confirmResponse; },
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} }
+  };
+  sb.window = sb;
+  sb.globalThis = sb;
+  sb.PetKit = require(path.join(ROOT, 'web/static/pet-kit/index.js'));
+  const ctx = vm.createContext(sb);
+  vm.runInContext(read('web/static/demo-fighter-lab-pack.js'), ctx, { filename: 'demo-fighter-lab-pack.js' });
+  vm.runInContext(read('web/static/demo-fighter-lab-editor.js'), ctx, { filename: 'demo-fighter-lab-editor.js' });
+  vm.runInContext(read('web/static/demo-fighter-lab.js'), ctx, { filename: 'demo-fighter-lab.js' });
+
+  const container = makeEl('div');
+  sb.FighterLab.render(container);
+  await new Promise((r) => setTimeout(r, 15));
+  const sess = sb.__flab.getSession();
+
+  // Open Tune & Export tab
+  findAttr(container, 'data-flab-tab', 'tune').click();
+  const tunePane = findAttr(container, 'data-flab-pane', 'tune');
+
+  // P0-1a: Sequential edits to hurtboxStand X then W must preserve BOTH fields
+  const standOrig = Object.assign({}, sess.p1Profile.combat.hurtboxStand);
+  sess.tuneInputEls['hurtboxStand.x'].el.value = '-20';
+  sess.tuneInputEls['hurtboxStand.x'].el.emit('input');
+  assert.strictEqual(sess.p1Profile.combat.hurtboxStand.x, -20);
+  sess.tuneInputEls['hurtboxStand.w'].el.value = '90';
+  sess.tuneInputEls['hurtboxStand.w'].el.emit('input');
+  assert.strictEqual(sess.p1Profile.combat.hurtboxStand.x, -20, 'Editing W must not revert earlier X edit');
+  assert.strictEqual(sess.p1Profile.combat.hurtboxStand.w, 90);
+  assert.notStrictEqual(standOrig.x, -20);
+
+  // P1-3: Focused Enter commit on W = -5 rolls input display value back to clamped '8'
+  const wInp = sess.tuneInputEls['hurtboxStand.w'].el;
+  doc.activeElement = wInp;
+  wInp.value = '-5';
+  wInp.emit('change');
+  assert.strictEqual(sess.p1Profile.combat.hurtboxStand.w, 8);
+  assert.strictEqual(wInp.value, '8', 'Focused Enter commit must roll display value back to clamped minimum');
+  // Invalid invuln pair (start > end) also rolls back
+  const inv0 = sess.tuneInputEls['frameData.invulnFrames.0'].el;
+  const inv1 = sess.tuneInputEls['frameData.invulnFrames.1'].el;
+  doc.activeElement = inv1;
+  inv0.value = '10';
+  inv1.value = '4';
+  inv1.emit('change');
+  assert.strictEqual(inv0.value, '', 'Invalid invuln pair must roll start input back');
+  assert.strictEqual(inv1.value, '', 'Invalid invuln pair must roll end input back');
+  doc.activeElement = null;
+
+  // P0-1b + P2-1: Drag hitbox on canvas, then tweak W in sidebar -> dragged x/y preserved & card/summary marked dirty
+  const skId = sess.selectedSkillId;
+  const origHb = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
+  const canvas = findClass(container, 'flab-canvas');
+  const editSel = findClass(container, 'flab-edit-target-sel');
+  editSel.value = 'hitbox';
+  editSel.emit('change');
+  const toScreen = (wx, wy) => sess.camera.worldToScreen(wx, wy, 800, 450, Math.round(450 * 0.84));
+  const hbRect = sb.FighterLabEditor.localBoxToScreenRect(origHb, sess.match.getState().p1, toScreen);
+  canvas.emit('pointerdown', { button: 0, pointerId: 1, clientX: (hbRect.left + hbRect.right) / 2, clientY: (hbRect.top + hbRect.bottom) / 2, preventDefault() {} });
+  canvas.emit('pointermove', { pointerId: 1, clientX: (hbRect.left + hbRect.right) / 2 + 24, clientY: (hbRect.top + hbRect.bottom) / 2 - 14 });
+  canvas.emit('pointerup', { pointerId: 1, clientX: (hbRect.left + hbRect.right) / 2 + 24, clientY: (hbRect.top + hbRect.bottom) / 2 - 14 });
+  const draggedHb = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
+  assert.ok(draggedHb.x > origHb.x && draggedHb.y < origHb.y);
+  assert.strictEqual(sess.refs.tuneBoxCards.hitbox.classList.contains('is-dirty'), true, 'P2-1: hitbox card must gain is-dirty on canvas drag');
+  assert.ok(sess.refs.tuneSkillSum.textContent.includes('*'), 'P2-1: skill summary must show dirty star on canvas drag');
+
+  // Now edit W from sidebar — dragged x/y must survive!
+  sess.tuneInputEls['hitbox.w'].el.value = '105';
+  sess.tuneInputEls['hitbox.w'].el.emit('input');
+  const afterTweak = sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox;
+  assert.strictEqual(afterTweak.x, draggedHb.x, 'Sidebar W tweak must preserve canvas-dragged x');
+  assert.strictEqual(afterTweak.y, draggedHb.y, 'Sidebar W tweak must preserve canvas-dragged y');
+  assert.strictEqual(afterTweak.w, 105);
+
+  // P1-1: Zoom-scaled minScreenSize keeps opposite right edge anchored at zoom=1.35 and allows 8 world px at effZoom=0.625
+  const origWorldToScreen = sess.camera.worldToScreen.bind(sess.camera);
+  sess.camera.worldToScreen = (wx, wy, vw, vh, gy) => ({
+    x: vw / 2 + (wx - 640) * 1.35,
+    y: gy - wy * 1.35,
+    zoom: 1.35
+  });
+  const zHbBefore = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
+  const zRightEdgeBefore = zHbBefore.x + zHbBefore.w;
+  const zRect = sb.FighterLabEditor.localBoxToScreenRect(
+    zHbBefore,
+    sess.match.getState().p1,
+    (wx, wy) => sess.camera.worldToScreen(wx, wy, 800, 450, Math.round(450 * 0.84))
+  );
+  canvas.emit('pointerdown', { button: 0, pointerId: 2, clientX: zRect.left, clientY: (zRect.top + zRect.bottom) / 2, preventDefault() {} });
+  canvas.emit('pointermove', { pointerId: 2, clientX: zRect.left + 500, clientY: (zRect.top + zRect.bottom) / 2 });
+  canvas.emit('pointerup', { pointerId: 2, clientX: zRect.left + 500, clientY: (zRect.top + zRect.bottom) / 2 });
+  const zHbAfter = sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox;
+  assert.strictEqual(zHbAfter.w, 8, 'Extreme drag at zoom=1.35 must clamp cleanly to world w=8');
+  assert.strictEqual(zHbAfter.x + zHbAfter.w, zRightEdgeBefore, 'Right edge must stay anchored with zero jump at zoom=1.35');
+  sess.camera.worldToScreen = origWorldToScreen;
+
+  // At default 800px canvas (effZoom ~= 0.625), dragging left edge can reach world w=8
+  const lowHbBefore = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
+  sess.editSession.setSkillField(skId, 'hit.hitbox', { x: lowHbBefore.x, y: lowHbBefore.y, w: 60, h: 36 });
+  sess.match.updateProfile('p1', sess.editSession.getEffectiveProfile());
+  sess.p1Profile = sess.editSession.getEffectiveProfile();
+  const lRect = sb.FighterLabEditor.localBoxToScreenRect(
+    { x: lowHbBefore.x, y: lowHbBefore.y, w: 60, h: 36 },
+    sess.match.getState().p1,
+    toScreen
+  );
+  canvas.emit('pointerdown', { button: 0, pointerId: 3, clientX: lRect.left, clientY: (lRect.top + lRect.bottom) / 2, preventDefault() {} });
+  canvas.emit('pointermove', { pointerId: 3, clientX: lRect.left + 500, clientY: (lRect.top + lRect.bottom) / 2 });
+  canvas.emit('pointerup', { pointerId: 3, clientX: lRect.left + 500, clientY: (lRect.top + lRect.bottom) / 2 });
+  assert.strictEqual(sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox.w, 8, 'Low zoom canvas must still allow shrinking to world w=8');
+
+  // P0-2a: Switching Dummy P2 preserves P1 editSession without prompting confirmModal; switching back to __mirror__ re-mirrors
+  const savedP1Hb = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
+  findAttr(container, 'data-flab-tab', 'dummy').click();
+  sess.refs.dummyCharSel.value = 'builtin-neko';
+  sess.refs.dummyCharSel.emit('change');
+  assert.strictEqual(confirmCalls, 0, 'Switching Dummy P2 must not prompt discard confirmModal');
+  assert.strictEqual(sess.editSession.getDirtySummary().hasChanges, true, 'Switching Dummy P2 must preserve P1 dirty edits');
+  assert.deepStrictEqual(sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox, savedP1Hb);
+  sess.refs.dummyCharSel.value = '__mirror__';
+  sess.refs.dummyCharSel.emit('change');
+  assert.deepStrictEqual(sess.p2Profile.skills.find((s) => s.id === skId).hit.hitbox, savedP1Hb, 'Mirroring back must sync edited P1 profile to P2');
+
+  // P0-2b: Refresh while dirty triggers confirmModal; cancelling preserves edits
+  confirmResponse = false;
+  findText(container, 'Refresh').click();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.strictEqual(confirmCalls, 1, 'Refresh while dirty must trigger confirmModal');
+  assert.strictEqual(sess.editSession.getDirtySummary().hasChanges, true, 'Cancelling Refresh must preserve P1 edits');
+
+  // P1-2: Turning off all box layers prevents hidden box picking; selecting editTarget auto-enables layer pill
+  editSel.value = 'none';
+  editSel.emit('change');
+  ['showHitbox', 'showHurtbox', 'showPushbox'].forEach((lk) => {
+    sess.layers[lk] = false;
+    sess.refs.layerPills[lk].classList.toggle('is-on', false);
+  });
+  const hiddenRect = sb.FighterLabEditor.localBoxToScreenRect(savedP1Hb, sess.match.getState().p1, toScreen);
+  canvas.emit('pointerdown', { button: 0, pointerId: 4, clientX: (hiddenRect.left + hiddenRect.right) / 2, clientY: (hiddenRect.top + hiddenRect.bottom) / 2, preventDefault() {} });
+  assert.strictEqual(sess.editTarget, 'none', 'Hidden box layers must not be picked on click');
+  assert.strictEqual(sess.dragState, null);
+
+  editSel.value = 'hitbox';
+  editSel.emit('change');
+  assert.strictEqual(sess.layers.showHitbox, true, 'Explicitly selecting hitbox target must auto-enable showHitbox');
+  assert.strictEqual(sess.refs.layerPills.showHitbox.classList.contains('is-on'), true, 'Hitbox layer pill must show is-on');
+
+  sb.FighterLab.cleanup();
 });
 
 console.log(`\nALL ${passed} fighter-lab tests PASSED`);

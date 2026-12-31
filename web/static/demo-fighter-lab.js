@@ -1,7 +1,7 @@
-// demo-fighter-lab.js — Fighter Lab / 格斗调试台 workbench (Phase 3).
-// Multi-column canvas workbench consuming zero-dependency window.PetKit v0.5.0
-// and pure-frontend window.FighterLabPack (no backend writes, no disk edits).
-// Reserves clean extension hooks for Phase 4 editor plugin (Tune & Export tab + canvas pointers).
+// demo-fighter-lab.js — Fighter Lab / 格斗调试台 workbench (Phase 3 + Phase 4).
+// Multi-column canvas workbench consuming zero-dependency window.PetKit v0.5.0,
+// pure-frontend window.FighterLabPack, and window.FighterLabEditor
+// (strictly in-memory editing + JSON copy/download; no backend writes, no disk edits).
 (function (root) {
   'use strict';
 
@@ -32,6 +32,8 @@
   var DISTANCE_PRESETS = ['close', 'mid', 'far', 'corner-left', 'corner-right'];
   var FIXED_HP_PRESETS = [300, 500, 1000];
   var SPEED_SCALES = [0.25, 0.5, 1];
+  var EDIT_TARGETS = ['none', 'hitbox', 'hurtboxStand', 'hurtboxCrouch', 'hurtboxAir', 'pushbox'];
+  var HIT_LEVELS = ['high', 'mid', 'low', 'throw'];
   var LAYER_DEFS = [
     { key: 'showHitbox', labelKey: 'flabLayerHitbox', fallback: 'Hitbox', color: '#f87171', defaultOn: true },
     { key: 'showHurtbox', labelKey: 'flabLayerHurtbox', fallback: 'Hurtbox', color: '#4ade80', defaultOn: true },
@@ -353,6 +355,7 @@
     var AiBrain = pk.AiBrain;
     var InputCore = pk.InputCore;
     var CombatCore = pk.CombatCore;
+    var Editor = (root && root.FighterLabEditor) || null;
 
     var s = {
       disposed: false,
@@ -385,6 +388,12 @@
       skillSearch: '',
       loopCast: { enabled: false, intervalFrames: 60, counter: 0 },
       layers: defaultLayers(),
+      editTarget: 'none', // 'none' | 'hitbox' | 'hurtboxStand' | 'hurtboxCrouch' | 'hurtboxAir' | 'pushbox'
+      ghostHitbox: true,
+      editSession: null,
+      dragState: null,
+      switchingGuardBusy: false,
+      tuneInputEls: {},
       dummyCfg: {
         enabled: true,
         mode: 'dummy', // 'dummy' | 'ai'
@@ -618,13 +627,26 @@
       }
     }
 
-    function rebuildMatch(preservePositions) {
+    function rebuildMatch(preservePositions, opts) {
+      opts = opts || {};
       s.p1Entry = findEntryByKey(s.p1Key);
       if (!s.p1Entry) return;
       s.p2Entry = currentP2Entry();
+      s.dragState = null;
+      hideCoordTooltip();
 
-      s.p1Profile = Runtime.resolveCharacterProfile(s.p1Entry.manifest || {}, s.p1Entry.overrides || {});
-      s.p2Profile = Runtime.resolveCharacterProfile((s.p2Entry && s.p2Entry.manifest) || {}, (s.p2Entry && s.p2Entry.overrides) || {});
+      if (opts.preserveEditSession && s.editSession) {
+        s.p1Profile = s.editSession.getEffectiveProfile();
+      } else {
+        var baseP1Profile = Runtime.resolveCharacterProfile(s.p1Entry.manifest || {}, s.p1Entry.overrides || {});
+        s.editSession = (Editor && typeof Editor.createEditSession === 'function')
+          ? Editor.createEditSession(s.p1Entry.rawManifest || s.p1Entry.manifest || {}, baseP1Profile, { runtime: Runtime })
+          : null;
+        s.p1Profile = s.editSession ? s.editSession.getEffectiveProfile() : baseP1Profile;
+      }
+      s.p2Profile = s.p2Key === '__mirror__'
+        ? s.p1Profile
+        : Runtime.resolveCharacterProfile((s.p2Entry && s.p2Entry.manifest) || {}, (s.p2Entry && s.p2Entry.overrides) || {});
 
       if (!findSkillById(s.p1Profile, s.selectedSkillId)) {
         s.selectedSkillId = (s.p1Profile.skills && s.p1Profile.skills[0] && s.p1Profile.skills[0].id) || '';
@@ -679,6 +701,314 @@
       }
 
       syncAllUI();
+    }
+
+    // ---------------- Phase 4 Editor Helpers & Hot Update ----------------
+
+    function getDirtySummary() {
+      if (!s.editSession || typeof s.editSession.getDirtySummary !== 'function') {
+        return { hasChanges: false, totalChanges: 0, combatDirty: false, dirtyCombatFields: [], dirtySkillIds: [], dirtySkillFields: {} };
+      }
+      return s.editSession.getDirtySummary();
+    }
+
+    function confirmDiscardEditsIfNeeded() {
+      if (!getDirtySummary().hasChanges) return Promise.resolve(true);
+      if (root && typeof root.confirmModal === 'function') {
+        return Promise.resolve(root.confirmModal(tr('flabSwitchDirtyConfirm', 'Switching characters will discard your unsaved in-memory adjustments. Continue?'))).then(function (ok) {
+          return !!ok;
+        });
+      }
+      return Promise.resolve(true);
+    }
+
+    function getStageMetrics() {
+      var sz = syncCanvasSize();
+      return { w: sz.w, h: sz.h, dpr: sz.dpr, groundY: Math.round(sz.h * 0.84) };
+    }
+
+    function makeToScreen(m) {
+      return function (wx, wy) {
+        return s.camera.worldToScreen(wx, wy, m.w, m.h, m.groundY);
+      };
+    }
+
+    function activeHurtboxKindForFighter(fighter) {
+      if (!fighter) return 'hurtboxStand';
+      if (fighter.grounded === false) return 'hurtboxAir';
+      if (fighter.state === 'crouch' || (fighter.state === 'blockstun' && fighter.crouching)) return 'hurtboxCrouch';
+      var sk = fighter.moveId ? findSkillById(s.p1Profile, fighter.moveId) : null;
+      if (sk && sk.crouchOnly) return 'hurtboxCrouch';
+      return 'hurtboxStand';
+    }
+
+    function resolveEditableBoxSpec(target, st) {
+      if (!Editor || !st || !st.p1 || !s.p1Profile || !target || target === 'none') return null;
+      var p1 = st.p1;
+      var combat = s.p1Profile.combat || {};
+      if (target === 'pushbox') {
+        return combat.pushbox ? { target: 'pushbox', drawKind: 'pushbox', localBox: combat.pushbox, isGhost: false, skillId: '' } : null;
+      }
+      if (target === 'hurtboxStand' || target === 'hurtboxCrouch' || target === 'hurtboxAir') {
+        var box = combat[target];
+        if (!box) return null;
+        var liveKind = activeHurtboxKindForFighter(p1);
+        return { target: target, drawKind: 'hurtbox', localBox: box, isGhost: liveKind !== target, skillId: '' };
+      }
+      if (target === 'hitbox') {
+        var sk = findSkillById(s.p1Profile, s.selectedSkillId);
+        if (!sk || !sk.hit || !sk.hit.hitbox) return null;
+        var isLive = p1.moveId === sk.id && !!(p1.boxes && p1.boxes.hitbox);
+        return { target: 'hitbox', drawKind: 'hitbox', localBox: sk.hit.hitbox, isGhost: !isLive, skillId: sk.id };
+      }
+      return null;
+    }
+
+    function layerKeyForEditTarget(target) {
+      if (target === 'hitbox') return 'showHitbox';
+      if (target === 'hurtboxStand' || target === 'hurtboxCrouch' || target === 'hurtboxAir') return 'showHurtbox';
+      if (target === 'pushbox') return 'showPushbox';
+      return '';
+    }
+
+    function setEditTarget(nextTarget) {
+      var valid = EDIT_TARGETS.indexOf(nextTarget) >= 0 ? nextTarget : 'none';
+      s.editTarget = valid;
+      if (s.refs.editTargetSel && s.refs.editTargetSel.value !== valid) {
+        s.refs.editTargetSel.value = valid;
+      }
+      var lk = layerKeyForEditTarget(valid);
+      if (lk && !s.layers[lk]) {
+        s.layers[lk] = true;
+        if (s.refs.layerPills && s.refs.layerPills[lk]) {
+          s.refs.layerPills[lk].classList.toggle('is-on', true);
+        }
+      }
+      if (valid === 'hitbox' && !s.ghostHitbox) {
+        s.ghostHitbox = true;
+        if (s.refs.ghostHitboxChk) s.refs.ghostHitboxChk.checked = true;
+      }
+      if (s.activeTab === 'tune' && !s.editorPlugin) {
+        renderTuneTab();
+      }
+      drawFrame();
+    }
+
+    function updateTuneDirtyBadge() {
+      var summary = getDirtySummary();
+      var badge = s.refs.tuneDirtyBadge;
+      if (badge) {
+        badge.textContent = summary.hasChanges
+          ? tr('flabEditDirtyCount', '{0} modified').replace('{0}', String(summary.totalChanges))
+          : tr('flabEditClean', 'No changes');
+        badge.classList.toggle('is-warn', summary.hasChanges);
+        badge.classList.toggle('is-ok', !summary.hasChanges);
+      }
+      var tabBtn = s.refs.tabBtns && s.refs.tabBtns.tune;
+      if (tabBtn) {
+        var base = (s.editorPlugin && s.editorPlugin.tabLabel) || tr('flabTabTune', 'Tune & Export');
+        tabBtn.textContent = summary.hasChanges ? (base + ' (' + summary.totalChanges + ')') : base;
+      }
+    }
+
+    function hideCoordTooltip() {
+      var tip = s.refs.coordTooltip;
+      if (tip) tip.hidden = true;
+    }
+
+    function showCoordTooltip(mx, my, boxVal, isPush) {
+      var tip = s.refs.coordTooltip;
+      if (!tip || !boxVal) return;
+      tip.textContent = isPush
+        ? ('w: ' + boxVal.w + ', h: ' + boxVal.h)
+        : ('x: ' + boxVal.x + ', y: ' + boxVal.y + ', w: ' + boxVal.w + ', h: ' + boxVal.h);
+      var wrapW = (s.refs.stageWrap && s.refs.stageWrap.clientWidth) || 800;
+      var wrapH = (s.refs.stageWrap && s.refs.stageWrap.clientHeight) || 450;
+      var tx = Math.min(Math.max(8, mx + 14), Math.max(8, wrapW - 190));
+      var ty = Math.min(Math.max(8, my - 30), Math.max(8, wrapH - 28));
+      tip.style.left = Math.round(tx) + 'px';
+      tip.style.top = Math.round(ty) + 'px';
+      tip.hidden = false;
+    }
+
+    function syncTuneInputsInPlace(opts) {
+      opts = opts || {};
+      var forceFocused = !!opts.forceFocused;
+      if (!s.p1Profile || !s.tuneInputEls) return;
+      var focused = (typeof document !== 'undefined') ? document.activeElement : null;
+      var summary = getDirtySummary();
+      var skillDirty = (summary.dirtySkillFields && summary.dirtySkillFields[s.selectedSkillId]) || [];
+      var combatDirty = summary.dirtyCombatFields || [];
+      var combat = s.p1Profile.combat || {};
+      var sk = findSkillById(s.p1Profile, s.selectedSkillId);
+
+      Object.keys(s.tuneInputEls).forEach(function (key) {
+        var ref = s.tuneInputEls[key];
+        if (!ref || !ref.el) return;
+        var isDirty = ref.scope === 'combat'
+          ? combatDirty.indexOf(ref.dirtyKey) >= 0
+          : skillDirty.indexOf(ref.dirtyKey) >= 0;
+        if (ref.wrap) ref.wrap.classList.toggle('is-dirty', isDirty);
+        ref.el.classList.toggle('is-dirty', isDirty);
+        if (!forceFocused && ref.el === focused) return;
+        var val = null;
+        if (ref.scope === 'combat') {
+          if (ref.subKey) val = combat[ref.dirtyKey] && combat[ref.dirtyKey][ref.subKey];
+          else val = combat[ref.dirtyKey];
+        } else if (sk) {
+          val = ref.read(sk);
+        }
+        if (ref.el.type === 'checkbox') {
+          ref.el.checked = !!val;
+        } else {
+          var nextStr = (val === undefined || val === null) ? '' : String(val);
+          if (ref.el.value !== nextStr) ref.el.value = nextStr;
+        }
+      });
+
+      if (s.refs.tuneBoxCards) {
+        Object.keys(s.refs.tuneBoxCards).forEach(function (kind) {
+          var card = s.refs.tuneBoxCards[kind];
+          if (!card) return;
+          var cardDirty = kind === 'hitbox'
+            ? skillDirty.indexOf('hit.hitbox') >= 0
+            : combatDirty.indexOf(kind) >= 0;
+          card.classList.toggle('is-dirty', cardDirty);
+        });
+      }
+      if (s.refs.tuneCombatSum) {
+        s.refs.tuneCombatSum.textContent = tr('flabEditCombatTitle', 'Combat Boxes') + (summary.combatDirty ? ' *' : '');
+      }
+      if (s.refs.tuneSkillSum) {
+        s.refs.tuneSkillSum.textContent = tr('flabEditSkillTitle', 'Selected Skill') + (sk ? (': ' + (sk.name || sk.id)) : '') + (skillDirty.length ? ' *' : '');
+      }
+
+      if (s.refs.resetSkillBtn) s.refs.resetSkillBtn.disabled = skillDirty.length === 0;
+      if (s.refs.resetCombatBtn) s.refs.resetCombatBtn.disabled = !summary.combatDirty;
+      if (s.refs.resetAllBtn) s.refs.resetAllBtn.disabled = !summary.hasChanges;
+      updateTuneDirtyBadge();
+    }
+
+    function applyEditHotUpdate(opts) {
+      opts = opts || {};
+      if (!s.editSession) return;
+      var next = s.editSession.getEffectiveProfile();
+      s.p1Profile = next;
+      if (s.match) {
+        s.match.updateProfile('p1', next);
+        if (s.p2Key === '__mirror__') {
+          s.p2Profile = next;
+          s.match.updateProfile('p2', next);
+        }
+      }
+      if (s.dummyCtrl) {
+        s.dummyCtrl.setConfig({ profile: s.p2Profile, opponentProfile: s.p1Profile });
+      }
+      updateTimelineUI();
+      updateTuneDirtyBadge();
+      if (s.activeTab === 'tune' && !s.editorPlugin) {
+        if (opts.skipRebuildForm) syncTuneInputsInPlace();
+        else renderTuneTab();
+      }
+      if (s.activeTab === 'skills' && opts.refreshSkills) {
+        renderSkillsTab();
+      }
+      drawFrame();
+    }
+
+    function copyTextToClipboard(text) {
+      if (!text) {
+        notify(tr('flabExportEmpty', 'Nothing to export'), 'warn');
+        return Promise.resolve(false);
+      }
+      var nav = (root && root.navigator) || null;
+      if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+        return nav.clipboard.writeText(text).then(function () {
+          notify(tr('flabExportCopied', 'JSON copied to clipboard'), 'success');
+          return true;
+        }).catch(function () {
+          return copyTextFallback(text);
+        });
+      }
+      return Promise.resolve(copyTextFallback(text));
+    }
+
+    function copyTextFallback(text) {
+      try {
+        if (typeof document === 'undefined' || !document.createElement || !document.body) {
+          throw new Error('clipboard unavailable');
+        }
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.top = '0';
+        document.body.appendChild(ta);
+        if (typeof ta.focus === 'function') ta.focus();
+        if (typeof ta.select === 'function') ta.select();
+        var ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+        document.body.removeChild(ta);
+        if (!ok) throw new Error('execCommand failed');
+        notify(tr('flabExportCopied', 'JSON copied to clipboard'), 'success');
+        return true;
+      } catch (_) {
+        notify(tr('flabExportCopyFailed', 'Failed to copy JSON'), 'error');
+        return false;
+      }
+    }
+
+    function downloadJsonFile(fileName, text) {
+      if (!text) {
+        notify(tr('flabExportEmpty', 'Nothing to export'), 'warn');
+        return false;
+      }
+      if (!root || typeof root.Blob !== 'function' || !root.URL || typeof root.URL.createObjectURL !== 'function' || typeof document === 'undefined') {
+        notify(tr('flabExportCopyFailed', 'Download unavailable'), 'error');
+        return false;
+      }
+      var safeName = String(fileName || 'pet.json').replace(/[^A-Za-z0-9._-]+/g, '_');
+      var blob = new root.Blob([text], { type: 'application/json;charset=utf-8' });
+      var url = root.URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = safeName;
+      a.style.display = 'none';
+      if (document.body && typeof document.body.appendChild === 'function') {
+        document.body.appendChild(a);
+      }
+      if (typeof a.click === 'function') a.click();
+      if (a.parentNode && typeof a.parentNode.removeChild === 'function') {
+        a.parentNode.removeChild(a);
+      }
+      if (typeof root.URL.revokeObjectURL === 'function') {
+        root.URL.revokeObjectURL(url);
+      }
+      notify(tr('flabExportDownloaded', 'Downloaded ') + safeName, 'success');
+      return true;
+    }
+
+    function drawOverlayBoxWithHandles(ctx, screenRect, stroke, fill, lineWidth, drawHandles, dashed) {
+      if (!screenRect) return;
+      ctx.save();
+      if (dashed && typeof ctx.setLineDash === 'function') ctx.setLineDash([6, 4]);
+      ctx.fillStyle = fill;
+      ctx.fillRect(screenRect.left, screenRect.top, screenRect.width, screenRect.height);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineWidth || 2;
+      ctx.strokeRect(screenRect.left, screenRect.top, screenRect.width, screenRect.height);
+      if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+      if (drawHandles && Editor) {
+        var handles = Editor.getBoxHandles(screenRect);
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        for (var i = 0; i < handles.length; i++) {
+          var h = handles[i];
+          ctx.fillRect(h.x - 3.5, h.y - 3.5, 7, 7);
+          ctx.strokeRect(h.x - 3.5, h.y - 3.5, 7, 7);
+        }
+      }
+      ctx.restore();
     }
 
     // ---------------- Combat Events & Log ----------------
@@ -953,6 +1283,11 @@
         var selectedBox = null;
         if (s.editorPlugin && typeof s.editorPlugin.getSelectedBox === 'function') {
           selectedBox = s.editorPlugin.getSelectedBox();
+        } else {
+          var editSpec = resolveEditableBoxSpec(s.editTarget, st);
+          if (editSpec && !editSpec.isGhost) {
+            selectedBox = { slot: 'p1', kind: editSpec.drawKind };
+          }
         }
 
         Render2D.drawFighterHUD(ctx, sz.w, sz.h, st, {
@@ -970,6 +1305,39 @@
           } : false,
           toScreen: toScreen
         });
+
+        // Ghost overlays: allow dragging skill hitbox or non-current hurtbox in idle/paused states
+        if (!s.editorPlugin && Editor && st.p1) {
+          var ghostSpec = resolveEditableBoxSpec(s.editTarget, st);
+          if (ghostSpec && ghostSpec.isGhost) {
+            var gRect = Editor.localBoxToScreenRect(ghostSpec.localBox, st.p1, toScreen);
+            var isHb = ghostSpec.drawKind === 'hitbox';
+            drawOverlayBoxWithHandles(
+              ctx,
+              gRect,
+              isHb ? 'rgba(248, 113, 113, 0.96)' : 'rgba(74, 222, 128, 0.94)',
+              isHb ? 'rgba(248, 113, 113, 0.16)' : 'rgba(74, 222, 128, 0.14)',
+              2.5,
+              true,
+              true
+            );
+          } else if (s.ghostHitbox && s.layers.showHitbox && s.editTarget !== 'hitbox') {
+            var selSk = findSkillById(s.p1Profile, s.selectedSkillId);
+            var isLiveHb = selSk && st.p1.moveId === selSk.id && !!(st.p1.boxes && st.p1.boxes.hitbox);
+            if (selSk && selSk.hit && selSk.hit.hitbox && !isLiveHb) {
+              var passiveRect = Editor.localBoxToScreenRect(selSk.hit.hitbox, st.p1, toScreen);
+              drawOverlayBoxWithHandles(
+                ctx,
+                passiveRect,
+                'rgba(248, 113, 113, 0.72)',
+                'rgba(248, 113, 113, 0.10)',
+                1.5,
+                false,
+                true
+              );
+            }
+          }
+        }
       }
       ctx.restore();
     }
@@ -1106,8 +1474,12 @@
       else if (tabId === 'dummy') renderDummyTab();
       else if (tabId === 'hits') renderHitsTab();
       else if (tabId === 'qa') renderQaTab();
-      else if (tabId === 'tune' && s.editorPlugin && typeof s.editorPlugin.onActivate === 'function') {
-        s.editorPlugin.onActivate();
+      else if (tabId === 'tune') {
+        if (s.editorPlugin && typeof s.editorPlugin.onActivate === 'function') {
+          s.editorPlugin.onActivate();
+        } else {
+          renderTuneTab();
+        }
       }
     }
 
@@ -1121,7 +1493,9 @@
       badge.classList.toggle('is-connected', count > 0);
     }
 
-    async function refreshCatalog(selectKey) {
+    async function refreshCatalog(selectKey, opts) {
+      opts = opts || {};
+      var prevP1Key = s.p1Key;
       var cat = await packApi.loadHostPetCatalog({ tempPacks: s.tempPacks });
       if (s.disposed) return;
       s.catalog = cat;
@@ -1131,10 +1505,13 @@
         s.p1Key = (cat.all[0] && cat.all[0].key) || 'builtin-tinylab';
       }
       renderPetSelectors();
-      rebuildMatch(false);
+      var keepSession = !!opts.preserveEditSession && s.p1Key === prevP1Key && !!s.editSession;
+      rebuildMatch(keepSession, { preserveEditSession: keepSession });
     }
 
     async function handleZipFileLoad(file) {
+      var ok = await confirmDiscardEditsIfNeeded();
+      if (!ok || s.disposed) return;
       try {
         var entry = await packApi.loadZipFile(file, file && file.name, { runtime: Runtime });
         if (s.disposed) { packApi.revokeEntry(entry); return; }
@@ -1147,6 +1524,8 @@
     }
 
     async function handleFolderLoad(files) {
+      var ok = await confirmDiscardEditsIfNeeded();
+      if (!ok || s.disposed) return;
       try {
         var entry = await packApi.loadFolderFiles(files, { runtime: Runtime });
         if (s.disposed) { packApi.revokeEntry(entry); return; }
@@ -1158,7 +1537,12 @@
       }
     }
 
-    function removeTempPack(key) {
+    async function removeTempPack(key) {
+      var removingP1 = s.p1Key === key;
+      if (removingP1) {
+        var ok = await confirmDiscardEditsIfNeeded();
+        if (!ok || s.disposed) return;
+      }
       var idx = -1;
       for (var i = 0; i < s.tempPacks.length; i++) {
         if (s.tempPacks[i].key === key) { idx = i; break; }
@@ -1167,7 +1551,7 @@
       var removed = s.tempPacks.splice(idx, 1)[0];
       packApi.revokeEntry(removed);
       if (s.p2Key === key) s.p2Key = '__mirror__';
-      refreshCatalog();
+      refreshCatalog(undefined, { preserveEditSession: !removingP1 });
     }
 
     // ---------------- Key Remap Modal (scoped inside .flab-root) ----------------
@@ -1533,8 +1917,14 @@
             card.addEventListener('click', function (e) {
               if (e.target && e.target.closest && e.target.closest('button')) return;
               s.selectedSkillId = skill.id;
+              if (s.layers.showHitbox && skill.hit && skill.hit.hitbox) {
+                s.editTarget = 'hitbox';
+                if (s.refs.editTargetSel) s.refs.editTargetSel.value = 'hitbox';
+              }
               updateTimelineUI();
               renderSkillListOnly();
+              if (s.activeTab === 'tune' && !s.editorPlugin) renderTuneTab();
+              drawFrame();
             });
           })(sk);
 
@@ -1645,7 +2035,7 @@
       charSel.value = s.p2Key;
       charSel.addEventListener('change', function () {
         s.p2Key = charSel.value;
-        rebuildMatch(true);
+        rebuildMatch(true, { preserveEditSession: true });
       });
       s.refs.dummyCharSel = charSel;
       grp1.appendChild(charSel);
@@ -2064,6 +2454,469 @@
       pane.appendChild(auditTbl);
     }
 
+    function renderTuneTab() {
+      var pane = s.refs.tabPanes && s.refs.tabPanes.tune;
+      if (!pane || s.editorPlugin) return;
+      clearEl(pane);
+      s.tuneInputEls = {};
+
+      if (!Editor || !s.editSession || !s.p1Profile) {
+        pane.appendChild(el('div', 'flab-empty', tr('flabEditUnavailable', 'Editor module not loaded')));
+        return;
+      }
+
+      var summary = getDirtySummary();
+      var combat = s.p1Profile.combat || {};
+      var combatDirty = summary.dirtyCombatFields || [];
+      var skill = findSkillById(s.p1Profile, s.selectedSkillId);
+      var skillDirty = (skill && summary.dirtySkillFields && summary.dirtySkillFields[skill.id]) || [];
+
+      function regField(regKey, scope, dirtyKey, subKey, wrapEl, inputEl, readFn) {
+        s.tuneInputEls[regKey] = {
+          scope: scope,
+          dirtyKey: dirtyKey,
+          subKey: subKey || '',
+          wrap: wrapEl,
+          el: inputEl,
+          read: readFn || null
+        };
+      }
+
+      function makeNumField(opts) {
+        var wrap = el('label', 'flab-edit-field' + (opts.dirty ? ' is-dirty' : ''));
+        wrap.appendChild(el('span', 'flab-edit-lbl', opts.label));
+        var inp = document.createElement('input');
+        inp.type = 'number';
+        inp.className = 'flab-input flab-edit-num' + (opts.dirty ? ' is-dirty' : '');
+        if (opts.min !== undefined) inp.min = String(opts.min);
+        if (opts.max !== undefined) inp.max = String(opts.max);
+        inp.step = opts.step !== undefined ? String(opts.step) : '1';
+        inp.value = (opts.value === undefined || opts.value === null) ? '' : String(opts.value);
+        inp.addEventListener('input', function () {
+          var raw = inp.value;
+          if (raw === '' || raw === '-') return;
+          var parsed = Number(raw);
+          if (!isFinite(parsed)) return;
+          opts.onChange(parsed);
+        });
+        inp.addEventListener('change', function () {
+          var raw = inp.value.trim();
+          if (raw === '') {
+            if (opts.allowEmpty) opts.onChange(null);
+            syncTuneInputsInPlace({ forceFocused: true });
+            return;
+          }
+          var parsed = Number(raw);
+          if (!isFinite(parsed)) {
+            syncTuneInputsInPlace({ forceFocused: true });
+            return;
+          }
+          opts.onChange(parsed);
+          syncTuneInputsInPlace({ forceFocused: true });
+        });
+        wrap.appendChild(inp);
+        regField(opts.regKey, opts.scope, opts.dirtyKey, opts.subKey, wrap, inp, opts.read);
+        return wrap;
+      }
+
+      // Top dirty status & 3-tier reset bar
+      var topStatus = el('div', 'flab-tune-status');
+      var dirtyBadge = el('span', 'flab-badge flab-dirty-badge ' + (summary.hasChanges ? 'is-warn' : 'is-ok'),
+        summary.hasChanges
+          ? tr('flabEditDirtyCount', '{0} modified').replace('{0}', String(summary.totalChanges))
+          : tr('flabEditClean', 'No changes'));
+      s.refs.tuneDirtyBadge = dirtyBadge;
+      topStatus.appendChild(dirtyBadge);
+
+      var resetBar = el('div', 'flab-tune-resets');
+      var resetSkillBtn = el('button', 'flab-btn', tr('flabEditResetSkill', 'Reset Move'));
+      resetSkillBtn.type = 'button';
+      resetSkillBtn.disabled = skillDirty.length === 0;
+      resetSkillBtn.addEventListener('click', function () {
+        if (!s.selectedSkillId) return;
+        s.editSession.resetSkill(s.selectedSkillId);
+        applyEditHotUpdate({ refreshSkills: true });
+      });
+      s.refs.resetSkillBtn = resetSkillBtn;
+
+      var resetCombatBtn = el('button', 'flab-btn', tr('flabEditResetCombat', 'Reset Combat'));
+      resetCombatBtn.type = 'button';
+      resetCombatBtn.disabled = !summary.combatDirty;
+      resetCombatBtn.addEventListener('click', function () {
+        s.editSession.resetCombat();
+        applyEditHotUpdate({});
+      });
+      s.refs.resetCombatBtn = resetCombatBtn;
+
+      var resetAllBtn = el('button', 'flab-btn is-danger', tr('flabEditResetAll', 'Reset All'));
+      resetAllBtn.type = 'button';
+      resetAllBtn.disabled = !summary.hasChanges;
+      resetAllBtn.addEventListener('click', function () {
+        s.editSession.resetAll();
+        applyEditHotUpdate({ refreshSkills: true });
+      });
+      s.refs.resetAllBtn = resetAllBtn;
+
+      resetBar.appendChild(resetSkillBtn);
+      resetBar.appendChild(resetCombatBtn);
+      resetBar.appendChild(resetAllBtn);
+      topStatus.appendChild(resetBar);
+      pane.appendChild(topStatus);
+
+      pane.appendChild(el('div', 'flab-hint flab-tune-hint', tr('flabEditMemoryHint', 'All edits live in memory only. Disk Pet bundles are never modified.')));
+
+      var scrollArea = el('div', 'flab-tune-scroll');
+
+      // Section 1: Combat Boxes
+      s.refs.tuneBoxCards = {};
+      var combatDetails = document.createElement('details');
+      combatDetails.className = 'flab-tune-section';
+      combatDetails.open = true;
+      var combatSum = document.createElement('summary');
+      combatSum.textContent = tr('flabEditCombatTitle', 'Combat Boxes') + (summary.combatDirty ? ' *' : '');
+      s.refs.tuneCombatSum = combatSum;
+      combatDetails.appendChild(combatSum);
+
+      function appendBoxEditor(parent, targetKind, titleText, isPush, readCurrentBox, isDirty, onUpdate) {
+        var initialBox = readCurrentBox();
+        var card = el('div', 'flab-box-card' + (s.editTarget === targetKind ? ' is-selected' : '') + (isDirty ? ' is-dirty' : ''));
+        s.refs.tuneBoxCards[targetKind] = card;
+        var titleBtn = el('button', 'flab-box-title', titleText + (s.editTarget === targetKind ? ' ●' : ''));
+        titleBtn.type = 'button';
+        titleBtn.title = tr('flabEditPickBoxHint', 'Click to drag/resize this box on canvas');
+        titleBtn.addEventListener('click', function () {
+          setEditTarget(targetKind);
+        });
+        card.appendChild(titleBtn);
+
+        var grid = el('div', 'flab-edit-grid' + (isPush ? ' is-2col' : ' is-4col'));
+        var keys = isPush ? ['w', 'h'] : ['x', 'y', 'w', 'h'];
+        keys.forEach(function (k) {
+          var isSize = k === 'w' || k === 'h';
+          grid.appendChild(makeNumField({
+            regKey: targetKind + '.' + k,
+            scope: targetKind === 'hitbox' ? 'skill' : 'combat',
+            dirtyKey: targetKind === 'hitbox' ? 'hit.hitbox' : targetKind,
+            subKey: targetKind === 'hitbox' ? '' : k,
+            label: k.toUpperCase(),
+            value: initialBox ? initialBox[k] : 0,
+            min: isSize ? Editor.MIN_BOX_SIZE : undefined,
+            dirty: isDirty,
+            read: targetKind === 'hitbox'
+              ? function (sk) { return sk && sk.hit && sk.hit.hitbox ? sk.hit.hitbox[k] : ''; }
+              : null,
+            onChange: function (val) {
+              var current = readCurrentBox() || (isPush ? { w: 56, h: 120 } : { x: 0, y: -100, w: 60, h: 40 });
+              var next = Object.assign({}, current);
+              next[k] = val;
+              onUpdate(next);
+            }
+          }));
+        });
+        card.appendChild(grid);
+        parent.appendChild(card);
+      }
+
+      appendBoxEditor(combatDetails, 'pushbox', tr('flabEditPushbox', 'Pushbox'), true,
+        function () { return (s.p1Profile && s.p1Profile.combat && s.p1Profile.combat.pushbox) || { w: 56, h: 120 }; },
+        combatDirty.indexOf('pushbox') >= 0,
+        function (next) { s.editSession.setCombatBox('pushbox', next); applyEditHotUpdate({ skipRebuildForm: true }); });
+
+      [
+        { key: 'hurtboxStand', label: tr('flabEditHurtStand', 'Hurtbox (Stand)') },
+        { key: 'hurtboxCrouch', label: tr('flabEditHurtCrouch', 'Hurtbox (Crouch)') },
+        { key: 'hurtboxAir', label: tr('flabEditHurtAir', 'Hurtbox (Air)') }
+      ].forEach(function (def) {
+        appendBoxEditor(combatDetails, def.key, def.label, false,
+          function () { return (s.p1Profile && s.p1Profile.combat && s.p1Profile.combat[def.key]) || { x: -34, y: -144, w: 68, h: 144 }; },
+          combatDirty.indexOf(def.key) >= 0,
+          function (next) { s.editSession.setCombatBox(def.key, next); applyEditHotUpdate({ skipRebuildForm: true }); });
+      });
+
+      var zRow = el('div', 'flab-edit-grid is-2col');
+      zRow.appendChild(makeNumField({
+        regKey: 'combat.zDepthDefault',
+        scope: 'combat',
+        dirtyKey: 'zDepthDefault',
+        label: tr('flabEditZDepth', 'zDepth Default'),
+        value: combat.zDepthDefault,
+        min: 8, max: 120,
+        dirty: combatDirty.indexOf('zDepthDefault') >= 0,
+        onChange: function (val) {
+          s.editSession.setCombatField('zDepthDefault', val);
+          applyEditHotUpdate({ skipRebuildForm: true });
+        }
+      }));
+      combatDetails.appendChild(zRow);
+      scrollArea.appendChild(combatDetails);
+
+      // Section 2: Selected Skill Parameters
+      var skDetails = document.createElement('details');
+      skDetails.className = 'flab-tune-section';
+      skDetails.open = true;
+      var skSum = document.createElement('summary');
+      skSum.textContent = tr('flabEditSkillTitle', 'Selected Skill') + (skill ? (': ' + (skill.name || skill.id)) : '') + (skillDirty.length ? ' *' : '');
+      s.refs.tuneSkillSum = skSum;
+      skDetails.appendChild(skSum);
+
+      if (!skill) {
+        skDetails.appendChild(el('div', 'flab-empty', tr('flabEditNoSkill', 'Select a skill in the Skills tab')));
+      } else {
+        var fd = skill.frameData || {};
+        skDetails.appendChild(el('div', 'flab-section-label', tr('flabEditFrameData', 'Frame Data')));
+        var fdGrid = el('div', 'flab-edit-grid is-3col');
+        ['startup', 'active', 'recovery'].forEach(function (fk) {
+          var pathKey = 'frameData.' + fk;
+          fdGrid.appendChild(makeNumField({
+            regKey: pathKey,
+            scope: 'skill',
+            dirtyKey: pathKey,
+            label: fk.charAt(0).toUpperCase() + fk.slice(1),
+            value: fd[fk] !== undefined ? fd[fk] : 0,
+            min: 0,
+            dirty: skillDirty.indexOf(pathKey) >= 0,
+            read: function (sk) { return sk && sk.frameData ? sk.frameData[fk] : 0; },
+            onChange: function (val) {
+              s.editSession.setSkillField(skill.id, pathKey, val);
+              applyEditHotUpdate({ skipRebuildForm: true });
+            }
+          }));
+        });
+        skDetails.appendChild(fdGrid);
+
+        // invulnFrames & armorFrames pair inputs
+        [
+          { key: 'invulnFrames', label: tr('flabEditInvuln', 'Invuln [start, end]') },
+          { key: 'armorFrames', label: tr('flabEditArmor', 'Armor [start, end]') }
+        ].forEach(function (winDef) {
+          var wp = 'frameData.' + winDef.key;
+          var curPair = Array.isArray(fd[winDef.key]) ? fd[winDef.key] : null;
+          var row = el('div', 'flab-edit-pair' + (skillDirty.indexOf(wp) >= 0 ? ' is-dirty' : ''));
+          row.appendChild(el('span', 'flab-edit-lbl', winDef.label));
+          var sInp = document.createElement('input');
+          sInp.type = 'number'; sInp.min = '1'; sInp.className = 'flab-input flab-edit-num';
+          sInp.placeholder = 's';
+          sInp.value = curPair ? String(curPair[0]) : '';
+          var eInp = document.createElement('input');
+          eInp.type = 'number'; eInp.min = '1'; eInp.className = 'flab-input flab-edit-num';
+          eInp.placeholder = 'e';
+          eInp.value = curPair ? String(curPair[1]) : '';
+          function commitPair() {
+            var sv = sInp.value.trim();
+            var ev = eInp.value.trim();
+            if (!sv && !ev) {
+              s.editSession.setSkillField(skill.id, wp, null);
+              applyEditHotUpdate({ skipRebuildForm: true });
+              syncTuneInputsInPlace({ forceFocused: true });
+              return;
+            }
+            var sn = Math.round(Number(sv));
+            var en = Math.round(Number(ev));
+            if (isFinite(sn) && isFinite(en) && sn >= 1 && en >= sn) {
+              s.editSession.setSkillField(skill.id, wp, [sn, en]);
+              applyEditHotUpdate({ skipRebuildForm: true });
+            }
+            syncTuneInputsInPlace({ forceFocused: true });
+          }
+          sInp.addEventListener('change', commitPair);
+          eInp.addEventListener('change', commitPair);
+          regField(wp + '.0', 'skill', wp, '', row, sInp, function (sk) {
+            return sk && sk.frameData && Array.isArray(sk.frameData[winDef.key]) ? sk.frameData[winDef.key][0] : '';
+          });
+          regField(wp + '.1', 'skill', wp, '', row, eInp, function (sk) {
+            return sk && sk.frameData && Array.isArray(sk.frameData[winDef.key]) ? sk.frameData[winDef.key][1] : '';
+          });
+          row.appendChild(sInp);
+          row.appendChild(el('span', 'flab-muted', '–'));
+          row.appendChild(eInp);
+          skDetails.appendChild(row);
+        });
+
+        // Hit section
+        var hit = skill.hit || {};
+        skDetails.appendChild(el('div', 'flab-section-label', tr('flabEditHitTitle', 'Hit Properties')));
+        var hitTop = el('div', 'flab-edit-grid is-2col');
+        var lvlWrap = el('label', 'flab-edit-field' + (skillDirty.indexOf('hit.level') >= 0 ? ' is-dirty' : ''));
+        lvlWrap.appendChild(el('span', 'flab-edit-lbl', tr('flabEditHitLevel', 'Level')));
+        var lvlSel = document.createElement('select');
+        lvlSel.className = 'flab-select';
+        HIT_LEVELS.forEach(function (lv) {
+          var o = el('option', '', lv);
+          o.value = lv;
+          lvlSel.appendChild(o);
+        });
+        lvlSel.value = hit.level || 'mid';
+        lvlSel.addEventListener('change', function () {
+          s.editSession.setSkillField(skill.id, 'hit.level', lvlSel.value);
+          applyEditHotUpdate({ skipRebuildForm: true });
+        });
+        lvlWrap.appendChild(lvlSel);
+        regField('hit.level', 'skill', 'hit.level', '', lvlWrap, lvlSel, function (sk) { return (sk && sk.hit && sk.hit.level) || 'mid'; });
+        hitTop.appendChild(lvlWrap);
+
+        var kdWrap = el('label', 'flab-check flab-edit-check' + (skillDirty.indexOf('hit.knockdown') >= 0 ? ' is-dirty' : ''));
+        var kdChk = document.createElement('input');
+        kdChk.type = 'checkbox';
+        kdChk.checked = !!hit.knockdown;
+        kdChk.addEventListener('change', function () {
+          s.editSession.setSkillField(skill.id, 'hit.knockdown', kdChk.checked);
+          applyEditHotUpdate({ skipRebuildForm: true });
+        });
+        kdWrap.appendChild(kdChk);
+        kdWrap.appendChild(el('span', '', tr('flabEditKnockdown', 'Knockdown')));
+        regField('hit.knockdown', 'skill', 'hit.knockdown', '', kdWrap, kdChk, function (sk) { return !!(sk && sk.hit && sk.hit.knockdown); });
+        hitTop.appendChild(kdWrap);
+        skDetails.appendChild(hitTop);
+
+        var hitNums = el('div', 'flab-edit-grid is-3col');
+        [
+          { path: 'hit.damage', label: tr('flabEditDamage', 'Damage'), val: hit.damage, min: 0 },
+          { path: 'hit.chipDamage', label: tr('flabEditChip', 'Chip'), val: hit.chipDamage, min: 0 },
+          { path: 'hit.hitstun', label: tr('flabEditHitstun', 'Hitstun'), val: hit.hitstun, min: 0 },
+          { path: 'hit.blockstun', label: tr('flabEditBlockstun', 'Blockstun'), val: hit.blockstun, min: 0 },
+          { path: 'hit.hitstop', label: tr('flabEditHitstop', 'Hitstop'), val: hit.hitstop, min: 0 },
+          { path: 'hit.zDepth', label: 'zDepth', val: hit.zDepth, min: 8, max: 120 },
+          { path: 'hit.knockback.vx', label: 'KB vx', val: hit.knockback ? hit.knockback.vx : 0 },
+          { path: 'hit.knockback.vy', label: 'KB vy', val: hit.knockback ? hit.knockback.vy : 0 }
+        ].forEach(function (hf) {
+          hitNums.appendChild(makeNumField({
+            regKey: hf.path,
+            scope: 'skill',
+            dirtyKey: hf.path,
+            label: hf.label,
+            value: hf.val !== undefined ? hf.val : 0,
+            min: hf.min, max: hf.max,
+            dirty: skillDirty.indexOf(hf.path) >= 0,
+            read: function (sk) {
+              var parts = hf.path.split('.');
+              var cur = sk;
+              for (var i = 0; i < parts.length; i++) cur = cur ? cur[parts[i]] : undefined;
+              return cur !== undefined ? cur : 0;
+            },
+            onChange: function (val) {
+              s.editSession.setSkillField(skill.id, hf.path, val);
+              applyEditHotUpdate({ skipRebuildForm: true });
+            }
+          }));
+        });
+        skDetails.appendChild(hitNums);
+
+        if (hit.hitbox) {
+          appendBoxEditor(skDetails, 'hitbox', tr('flabEditHitbox', 'Hitbox (Local)'), false,
+            function () {
+              var curSk = findSkillById(s.p1Profile, skill.id);
+              return (curSk && curSk.hit && curSk.hit.hitbox) || { x: 24, y: -110, w: 72, h: 40 };
+            },
+            skillDirty.indexOf('hit.hitbox') >= 0,
+            function (next) {
+              s.editSession.setSkillField(skill.id, 'hit.hitbox', next);
+              applyEditHotUpdate({ skipRebuildForm: true });
+            });
+        } else {
+          skDetails.appendChild(el('div', 'flab-hint', tr('flabEditNoMeleeHitbox', 'Projectile-only skill — no melee hitbox. Edit projectile properties below.')));
+        }
+
+        // Projectile section (shown only when skill defines projectile)
+        if (skill.projectile && typeof skill.projectile === 'object') {
+          var proj = skill.projectile;
+          var spOff = proj.spawnOffset || { x: 0, y: 0 };
+          skDetails.appendChild(el('div', 'flab-section-label', tr('flabEditProjTitle', 'Projectile')));
+          var projGrid = el('div', 'flab-edit-grid is-3col');
+          [
+            { path: 'projectile.speed', label: tr('flabEditProjSpeed', 'Speed'), val: proj.speed, min: 10 },
+            { path: 'projectile.radius', label: tr('flabEditProjRadius', 'Radius'), val: proj.radius, min: 4 },
+            { path: 'projectile.ttlFrames', label: 'TTL (f)', val: proj.ttlFrames, min: 1 },
+            { path: 'projectile.hits', label: tr('flabEditProjHits', 'Hits'), val: proj.hits, min: 1 },
+            { path: 'projectile.spawnOffset.x', label: 'Spawn X', val: spOff.x },
+            { path: 'projectile.spawnOffset.y', label: 'Spawn Y', val: spOff.y }
+          ].forEach(function (pf) {
+            projGrid.appendChild(makeNumField({
+              regKey: pf.path,
+              scope: 'skill',
+              dirtyKey: pf.path,
+              label: pf.label,
+              value: pf.val !== undefined ? pf.val : 0,
+              min: pf.min,
+              dirty: skillDirty.indexOf(pf.path) >= 0,
+              read: function (sk) {
+                var parts = pf.path.split('.');
+                var cur = sk;
+                for (var i = 0; i < parts.length; i++) cur = cur ? cur[parts[i]] : undefined;
+                return cur !== undefined ? cur : 0;
+              },
+              onChange: function (val) {
+                s.editSession.setSkillField(skill.id, pf.path, val);
+                applyEditHotUpdate({ skipRebuildForm: true });
+              }
+            }));
+          });
+          skDetails.appendChild(projGrid);
+
+          var projMeta = el('div', 'flab-edit-grid is-2col');
+          var styleWrap = el('label', 'flab-edit-field' + (skillDirty.indexOf('projectile.style') >= 0 ? ' is-dirty' : ''));
+          styleWrap.appendChild(el('span', 'flab-edit-lbl', tr('flabEditProjStyle', 'Style')));
+          var styleInp = document.createElement('input');
+          styleInp.type = 'text';
+          styleInp.className = 'flab-input';
+          styleInp.value = proj.style || '';
+          styleInp.addEventListener('change', function () {
+            s.editSession.setSkillField(skill.id, 'projectile.style', styleInp.value);
+            applyEditHotUpdate({ skipRebuildForm: true });
+          });
+          styleWrap.appendChild(styleInp);
+          regField('projectile.style', 'skill', 'projectile.style', '', styleWrap, styleInp, function (sk) { return (sk && sk.projectile && sk.projectile.style) || ''; });
+          projMeta.appendChild(styleWrap);
+
+          var colorWrap = el('label', 'flab-edit-field' + (skillDirty.indexOf('projectile.color') >= 0 ? ' is-dirty' : ''));
+          colorWrap.appendChild(el('span', 'flab-edit-lbl', tr('flabEditProjColor', 'Color')));
+          var colorInp = document.createElement('input');
+          colorInp.type = 'text';
+          colorInp.className = 'flab-input flab-mono';
+          colorInp.value = proj.color || '';
+          colorInp.addEventListener('change', function () {
+            s.editSession.setSkillField(skill.id, 'projectile.color', colorInp.value);
+            applyEditHotUpdate({ skipRebuildForm: true });
+          });
+          colorWrap.appendChild(colorInp);
+          regField('projectile.color', 'skill', 'projectile.color', '', colorWrap, colorInp, function (sk) { return (sk && sk.projectile && sk.projectile.color) || ''; });
+          projMeta.appendChild(colorWrap);
+          skDetails.appendChild(projMeta);
+        }
+      }
+      scrollArea.appendChild(skDetails);
+      pane.appendChild(scrollArea);
+
+      // Sticky 3-granularity export bar
+      var exportBar = el('div', 'flab-export-bar');
+      var copySkillBtn = el('button', 'flab-btn', tr('flabExportSkill', 'Copy Skill JSON'));
+      copySkillBtn.type = 'button';
+      copySkillBtn.disabled = !skill;
+      copySkillBtn.addEventListener('click', function () {
+        copyTextToClipboard(Editor.buildSkillExportJSON(s.editSession, s.selectedSkillId));
+      });
+      var copyCombatBtn = el('button', 'flab-btn', tr('flabExportCombat', 'Copy Combat JSON'));
+      copyCombatBtn.type = 'button';
+      copyCombatBtn.addEventListener('click', function () {
+        copyTextToClipboard(Editor.buildCombatExportJSON(s.editSession));
+      });
+      var copyFullBtn = el('button', 'flab-btn', tr('flabExportFullCopy', 'Copy pet.json'));
+      copyFullBtn.type = 'button';
+      copyFullBtn.addEventListener('click', function () {
+        copyTextToClipboard(Editor.buildFullManifestJSON(s.editSession));
+      });
+      var dlFullBtn = el('button', 'flab-btn is-primary', tr('flabExportFullDownload', 'Download pet.json'));
+      dlFullBtn.type = 'button';
+      dlFullBtn.addEventListener('click', function () {
+        var id = (s.p1Entry && s.p1Entry.id) || (s.p1Profile && s.p1Profile.id) || 'pet';
+        downloadJsonFile(id + '-pet.json', Editor.buildFullManifestJSON(s.editSession));
+      });
+      exportBar.appendChild(copySkillBtn);
+      exportBar.appendChild(copyCombatBtn);
+      exportBar.appendChild(copyFullBtn);
+      exportBar.appendChild(dlFullBtn);
+      pane.appendChild(exportBar);
+    }
+
     function syncAllUI() {
       renderPetSelectors();
       renderPreviewTrackSelect();
@@ -2072,6 +2925,8 @@
       else if (s.activeTab === 'dummy') renderDummyTab();
       else if (s.activeTab === 'hits') renderHitsTab();
       else if (s.activeTab === 'qa') renderQaTab();
+      else if (s.activeTab === 'tune' && !s.editorPlugin) renderTuneTab();
+      updateTuneDirtyBadge();
       if (s.editorPlugin && typeof s.editorPlugin.onContextChange === 'function') {
         try { s.editorPlugin.onContextChange(buildEditorContext()); } catch (_) {}
       }
@@ -2102,8 +2957,23 @@
     p1Group.appendChild(el('span', 'flab-label', 'P1'));
     var p1Select = el('select', 'flab-select flab-pet-select');
     p1Select.addEventListener('change', function () {
-      s.p1Key = p1Select.value;
-      rebuildMatch(false);
+      var targetKey = p1Select.value;
+      if (targetKey === s.p1Key) return;
+      if (!getDirtySummary().hasChanges) {
+        s.p1Key = targetKey;
+        rebuildMatch(false);
+        return;
+      }
+      p1Select.value = s.p1Key;
+      if (s.switchingGuardBusy) return;
+      s.switchingGuardBusy = true;
+      confirmDiscardEditsIfNeeded().then(function (ok) {
+        s.switchingGuardBusy = false;
+        if (!ok || s.disposed) return;
+        s.p1Key = targetKey;
+        p1Select.value = targetKey;
+        rebuildMatch(false);
+      });
     });
     s.refs.p1Select = p1Select;
     p1Group.appendChild(p1Select);
@@ -2117,7 +2987,19 @@
 
     var refreshBtn = el('button', 'flab-btn', tr('flabRefresh', 'Refresh'));
     refreshBtn.type = 'button';
-    refreshBtn.addEventListener('click', function () { refreshCatalog(); });
+    refreshBtn.addEventListener('click', function () {
+      if (!getDirtySummary().hasChanges) {
+        refreshCatalog();
+        return;
+      }
+      if (s.switchingGuardBusy) return;
+      s.switchingGuardBusy = true;
+      confirmDiscardEditsIfNeeded().then(function (ok) {
+        s.switchingGuardBusy = false;
+        if (!ok || s.disposed) return;
+        refreshCatalog();
+      });
+    });
     p1Group.appendChild(refreshBtn);
     topbar.appendChild(p1Group);
 
@@ -2194,6 +3076,7 @@
 
     // Layer pills
     var layerBar = el('div', 'flab-layer-bar');
+    s.refs.layerPills = {};
     LAYER_DEFS.forEach(function (ld) {
       var pill = el('button', 'flab-layer-pill' + (s.layers[ld.key] ? ' is-on' : ''));
       pill.type = 'button';
@@ -2207,20 +3090,21 @@
         pill.classList.toggle('is-on', s.layers[ld.key]);
         drawFrame();
       });
+      s.refs.layerPills[ld.key] = pill;
       layerBar.appendChild(pill);
     });
     stageCol.appendChild(layerBar);
 
     // Playback bar
     var pbBar = el('div', 'flab-playback-bar');
-    var pauseBtn = el('button', 'flab-btn', tr('flabPause', 'Pause'));
+    var pauseBtn = el('button', 'flab-btn flab-pause-btn', tr('flabPause', 'Pause'));
     pauseBtn.type = 'button';
     pauseBtn.title = 'Space';
     pauseBtn.addEventListener('click', function () { setPaused(!s.paused); });
     s.refs.pauseBtn = pauseBtn;
     pbBar.appendChild(pauseBtn);
 
-    var stepBtn = el('button', 'flab-btn', '+1f');
+    var stepBtn = el('button', 'flab-btn flab-step-btn', '+1f');
     stepBtn.type = 'button';
     stepBtn.title = '.';
     stepBtn.addEventListener('click', stepSingleFrame);
@@ -2239,7 +3123,7 @@
     });
     pbBar.appendChild(spdGroup);
 
-    var resetPosBtn = el('button', 'flab-btn', tr('flabResetPos', 'Reset Pos'));
+    var resetPosBtn = el('button', 'flab-btn flab-reset-pos-btn', tr('flabResetPos', 'Reset Pos'));
     resetPosBtn.type = 'button';
     resetPosBtn.title = 'R';
     resetPosBtn.addEventListener('click', function () {
@@ -2251,6 +3135,43 @@
     resetRoundBtn.type = 'button';
     resetRoundBtn.addEventListener('click', handleResetRound);
     pbBar.appendChild(resetRoundBtn);
+
+    // Edit target selector + ghost hitbox toggle (Phase 4)
+    var editGroup = el('div', 'flab-edit-bar');
+    editGroup.appendChild(el('span', 'flab-label', tr('flabEditTargetLabel', 'Edit')));
+    var editTargetSel = document.createElement('select');
+    editTargetSel.className = 'flab-select flab-edit-target-sel';
+    var editLabels = {
+      none: tr('flabEditTargetNone', 'No Edit'),
+      hitbox: tr('flabEditTargetHitbox', 'Skill Hitbox'),
+      hurtboxStand: tr('flabEditTargetHurtStand', 'Stand Hurtbox'),
+      hurtboxCrouch: tr('flabEditTargetHurtCrouch', 'Crouch Hurtbox'),
+      hurtboxAir: tr('flabEditTargetHurtAir', 'Air Hurtbox'),
+      pushbox: tr('flabEditTargetPushbox', 'Pushbox')
+    };
+    EDIT_TARGETS.forEach(function (tk) {
+      var o = el('option', '', editLabels[tk] || tk);
+      o.value = tk;
+      editTargetSel.appendChild(o);
+    });
+    editTargetSel.value = s.editTarget;
+    editTargetSel.addEventListener('change', function () { setEditTarget(editTargetSel.value); });
+    s.refs.editTargetSel = editTargetSel;
+    editGroup.appendChild(editTargetSel);
+
+    var ghostLbl = el('label', 'flab-check is-inline flab-ghost-toggle');
+    var ghostChk = document.createElement('input');
+    ghostChk.type = 'checkbox';
+    ghostChk.checked = s.ghostHitbox;
+    ghostChk.addEventListener('change', function () {
+      s.ghostHitbox = ghostChk.checked;
+      drawFrame();
+    });
+    s.refs.ghostHitboxChk = ghostChk;
+    ghostLbl.appendChild(ghostChk);
+    ghostLbl.appendChild(el('span', '', tr('flabGhostHitbox', 'Pin Hitbox')));
+    editGroup.appendChild(ghostLbl);
+    pbBar.appendChild(editGroup);
 
     // Preview-mode inline controls
     var previewBar = el('div', 'flab-preview-controls');
@@ -2292,15 +3213,137 @@
     s.refs.fsExitBtn = fsExitBtn;
     stageWrap.appendChild(fsExitBtn);
 
-    // Phase 4 pointer forwarding hooks
+    var coordTooltip = el('div', 'flab-coord-tooltip flab-mono');
+    coordTooltip.hidden = true;
+    s.refs.coordTooltip = coordTooltip;
+    stageWrap.appendChild(coordTooltip);
+
+    // Canvas direct box drag/resize pointer interaction (Phase 4) + external hooks
+    function canvasPointerPos(e) {
+      var r = (canvas && typeof canvas.getBoundingClientRect === 'function') ? canvas.getBoundingClientRect() : { left: 0, top: 0 };
+      return { x: (e.clientX || 0) - (r.left || 0), y: (e.clientY || 0) - (r.top || 0) };
+    }
+
+    function hitPickAnyBox(mx, my, st, toScreen) {
+      var order = ['hitbox', activeHurtboxKindForFighter(st.p1), 'pushbox'];
+      for (var i = 0; i < order.length; i++) {
+        var lk = layerKeyForEditTarget(order[i]);
+        if (lk && !s.layers[lk]) continue;
+        var sp = resolveEditableBoxSpec(order[i], st);
+        if (!sp) continue;
+        if (sp.target === 'hitbox' && sp.isGhost && !s.ghostHitbox) continue;
+        var rect = Editor.localBoxToScreenRect(sp.localBox, st.p1, toScreen);
+        var mode = Editor.hitTestBox(mx, my, rect, 7);
+        if (mode) return { spec: sp, rect: rect, mode: mode };
+      }
+      return null;
+    }
+
+    function finishPointerDrag(e) {
+      var drag = s.dragState;
+      s.dragState = null;
+      if (drag && canvas && typeof canvas.releasePointerCapture === 'function' && e && e.pointerId !== undefined) {
+        try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+      }
+      hideCoordTooltip();
+      if (canvas && canvas.style) canvas.style.cursor = 'default';
+      if (drag && s.activeTab === 'tune' && !s.editorPlugin) {
+        syncTuneInputsInPlace();
+      }
+    }
+
     addEvt(canvas, 'pointerdown', function (e) {
-      if (s.pointerHooks && typeof s.pointerHooks.onPointerDown === 'function') s.pointerHooks.onPointerDown(e, buildEditorContext());
+      if (s.pointerHooks && typeof s.pointerHooks.onPointerDown === 'function') {
+        s.pointerHooks.onPointerDown(e, buildEditorContext());
+      }
+      if (s.editorPlugin || !Editor || !s.editSession || s.mode !== 'combat' || !s.match) return;
+      if (e.button !== undefined && e.button !== 0) return;
+      var pt = canvasPointerPos(e);
+      var st = s.match.getState();
+      var toScreen = makeToScreen(getStageMetrics());
+
+      var hitSpec = resolveEditableBoxSpec(s.editTarget, st);
+      var dragRect = null;
+      var dragMode = null;
+      var activeLayerKey = hitSpec ? layerKeyForEditTarget(hitSpec.target) : '';
+      if (hitSpec && (!activeLayerKey || s.layers[activeLayerKey])) {
+        dragRect = Editor.localBoxToScreenRect(hitSpec.localBox, st.p1, toScreen);
+        dragMode = Editor.hitTestBox(pt.x, pt.y, dragRect, 7);
+      }
+      if (!dragMode) {
+        var picked = hitPickAnyBox(pt.x, pt.y, st, toScreen);
+        if (!picked) return;
+        hitSpec = picked.spec;
+        dragRect = picked.rect;
+        dragMode = picked.mode;
+        setEditTarget(hitSpec.target);
+      }
+
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (canvas && typeof canvas.setPointerCapture === 'function' && e.pointerId !== undefined) {
+        try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      s.dragState = {
+        pointerId: e.pointerId,
+        target: hitSpec.target,
+        skillId: hitSpec.skillId,
+        mode: dragMode,
+        startX: pt.x,
+        startY: pt.y,
+        initialRect: dragRect
+      };
+      if (canvas && canvas.style) canvas.style.cursor = Editor.cursorForMode(dragMode);
+      showCoordTooltip(pt.x, pt.y, hitSpec.localBox, hitSpec.target === 'pushbox');
     });
+
     addEvt(canvas, 'pointermove', function (e) {
-      if (s.pointerHooks && typeof s.pointerHooks.onPointerMove === 'function') s.pointerHooks.onPointerMove(e, buildEditorContext());
+      if (s.pointerHooks && typeof s.pointerHooks.onPointerMove === 'function') {
+        s.pointerHooks.onPointerMove(e, buildEditorContext());
+      }
+      if (s.editorPlugin || !Editor || !s.editSession || s.mode !== 'combat' || !s.match) return;
+      var pt = canvasPointerPos(e);
+      var st = s.match.getState();
+      var toScreen = makeToScreen(getStageMetrics());
+
+      if (s.dragState) {
+        var drag = s.dragState;
+        var z0 = toScreen(0, 0);
+        var z1 = toScreen(100, 0);
+        var effZoom = Math.max(0.05, Math.abs(((z1 && z1.x) || 0) - ((z0 && z0.x) || 0)) / 100);
+        var minScreen = Editor.MIN_BOX_SIZE * effZoom;
+        var nextRect = Editor.applyScreenDrag(drag.initialRect, drag.mode, pt.x - drag.startX, pt.y - drag.startY, minScreen);
+        var nextBox = Editor.screenRectToLocalBox(nextRect, st.p1, toScreen, { kind: drag.target });
+        if (!nextBox) return;
+        if (drag.target === 'hitbox') {
+          s.editSession.setSkillField(drag.skillId, 'hit.hitbox', nextBox);
+        } else {
+          s.editSession.setCombatBox(drag.target, nextBox);
+        }
+        applyEditHotUpdate({ skipRebuildForm: true });
+        showCoordTooltip(pt.x, pt.y, nextBox, drag.target === 'pushbox');
+        return;
+      }
+
+      var hoverSpec = resolveEditableBoxSpec(s.editTarget, st);
+      var hoverLayerKey = hoverSpec ? layerKeyForEditTarget(hoverSpec.target) : '';
+      if (hoverSpec && (!hoverLayerKey || s.layers[hoverLayerKey])) {
+        var hRect = Editor.localBoxToScreenRect(hoverSpec.localBox, st.p1, toScreen);
+        var hMode = Editor.hitTestBox(pt.x, pt.y, hRect, 7);
+        if (canvas && canvas.style) canvas.style.cursor = Editor.cursorForMode(hMode);
+      } else if (canvas && canvas.style) {
+        canvas.style.cursor = 'default';
+      }
     });
+
     addEvt(canvas, 'pointerup', function (e) {
-      if (s.pointerHooks && typeof s.pointerHooks.onPointerUp === 'function') s.pointerHooks.onPointerUp(e, buildEditorContext());
+      if (s.pointerHooks && typeof s.pointerHooks.onPointerUp === 'function') {
+        s.pointerHooks.onPointerUp(e, buildEditorContext());
+      }
+      finishPointerDrag(e);
+    });
+
+    addEvt(canvas, 'pointercancel', function (e) {
+      finishPointerDrag(e);
     });
 
     // Drag-and-drop bundle loading
@@ -2376,23 +3419,25 @@
       s.refs.tabPanes[td.id] = pane;
     });
 
-    // Reserved Phase 4 Tune & Export tab slot
+    // Tab 5: Tune & Export (built-in Phase 4 editor; still honors external registerEditorPlugin)
     var tuneTabSlot = el('div', 'flab-tune-tab-slot');
     tuneTabSlot.setAttribute('data-flab-tab-slot', 'tune');
     tabBar.appendChild(tuneTabSlot);
-    var tunePane = el('div', 'flab-tab-pane');
+    var tunePane = el('div', 'flab-tab-pane flab-tune-pane');
     tunePane.setAttribute('data-flab-editor-slot', 'tune');
+    tunePane.setAttribute('data-flab-pane', 'tune');
     tunePane.hidden = true;
     tabBody.appendChild(tunePane);
     s.refs.tabPanes.tune = tunePane;
+    var tuneBtn = el('button', 'flab-tab', (s.editorPlugin && s.editorPlugin.tabLabel) || tr('flabTabTune', 'Tune & Export'));
+    tuneBtn.type = 'button';
+    tuneBtn.setAttribute('role', 'tab');
+    tuneBtn.setAttribute('data-flab-tab', 'tune');
+    tuneBtn.setAttribute('aria-selected', s.activeTab === 'tune' ? 'true' : 'false');
+    tuneBtn.addEventListener('click', function () { setActiveTab('tune'); });
+    tuneTabSlot.appendChild(tuneBtn);
+    s.refs.tabBtns.tune = tuneBtn;
     if (s.editorPlugin && typeof s.editorPlugin.mount === 'function') {
-      var tuneBtn = el('button', 'flab-tab', s.editorPlugin.tabLabel || tr('flabTabTune', 'Tune & Export'));
-      tuneBtn.type = 'button';
-      tuneBtn.setAttribute('role', 'tab');
-      tuneBtn.setAttribute('data-flab-tab', 'tune');
-      tuneBtn.addEventListener('click', function () { setActiveTab('tune'); });
-      tuneTabSlot.appendChild(tuneBtn);
-      s.refs.tabBtns.tune = tuneBtn;
       try { s.editorPlugin.mount(tunePane, buildEditorContext()); s.editorMounted = true; } catch (_) {}
     }
 
@@ -2424,9 +3469,10 @@
       }
     }, true);
 
-    // Global keyboard shortcuts (strictly isolated from editable fields)
+    // Global keyboard shortcuts (strictly isolated from editable fields and IME)
     addEvt(root, 'keydown', function (e) {
       if (s.disposed || s.remapModal) return;
+      if (e && (e.isComposing || e.keyCode === 229)) return;
       if (isEditableTarget(e && e.target)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'Space') {
@@ -2504,6 +3550,11 @@
       }
     }
     s.listeners.length = 0;
+    s.dragState = null;
+    s.editSession = null;
+    if (s.refs && s.refs.canvas && s.refs.canvas.style) {
+      s.refs.canvas.style.cursor = 'default';
+    }
 
     if (s.editorPlugin && typeof s.editorPlugin.unmount === 'function') {
       try { s.editorPlugin.unmount(); } catch (_) {}
@@ -2554,6 +3605,49 @@
       setCanvasPointerHooks: setCanvasPointerHooks,
       LAYER_DEFS: LAYER_DEFS
     };
+  }
+  if (root && root.ShortcutHints && typeof root.ShortcutHints.register === 'function') {
+    var inFlab = function (ctx) {
+      return !ctx.modal && !ctx.dropdown && !!(ctx.fighterLab && ctx.fighterLab.active);
+    };
+    root.ShortcutHints.register([
+      {
+        id: 'flab.exit-fullscreen',
+        binding: { key: 'Escape' },
+        group: 'page',
+        priority: 85,
+        labelKey: 'shActFlabExitFs',
+        when: function (ctx) { return inFlab(ctx) && !!(ctx.fighterLab.fullscreen || ctx.fighterLab.modalOpen); },
+        target: '.flab-fs-exit'
+      },
+      {
+        id: 'flab.pause',
+        binding: { key: ' ' },
+        group: 'page',
+        priority: 60,
+        labelKey: 'shActFlabPause',
+        when: function (ctx) { return inFlab(ctx) && !ctx.fighterLab.modalOpen; },
+        target: '.flab-pause-btn'
+      },
+      {
+        id: 'flab.step',
+        binding: { key: '.' },
+        group: 'page',
+        priority: 60,
+        labelKey: 'shActFlabStep',
+        when: function (ctx) { return inFlab(ctx) && !ctx.fighterLab.modalOpen; },
+        target: '.flab-step-btn'
+      },
+      {
+        id: 'flab.reset-pos',
+        binding: { key: 'r' },
+        group: 'page',
+        priority: 60,
+        labelKey: 'shActFlabResetPos',
+        when: function (ctx) { return inFlab(ctx) && !ctx.fighterLab.modalOpen; },
+        target: '.flab-reset-pos-btn'
+      }
+    ]);
   }
   if (typeof module === 'object' && module.exports) {
     module.exports = Object.assign({}, api, {

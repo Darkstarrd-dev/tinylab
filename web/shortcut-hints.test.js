@@ -330,7 +330,8 @@ function createHarness() {
     'static/utility/editor/editor_shell.js',
     'static/utility/editor-v2/editor-v2-commands.js',
     'static/assistant-demo.js',
-    'static/demo-designer.js'
+    'static/demo-designer.js',
+    'static/demo-fighter-lab.js'
   ]) {
     vm.runInContext(readWeb(rel), sandbox, { filename: rel });
   }
@@ -682,6 +683,20 @@ check('Playground, GIF Editor, Editor V1, Editor V2, Assistant Demo, GameMaker c
   const exitFs = res.overlay.find(x => x.id === 'dgn.exit-fullscreen');
   assert.ok(exitFs && exitFs.keyText.includes('Ctrl+F'), 'dgn.exit-fullscreen should mention Esc / Ctrl+F');
   assert.ok(!res.overlay.some(x => x.id === 'dgn.save') && !res.overlay.some(x => x.id === 'global.shutdown-server'));
+  bodyEl.removeChild(dgnRoot);
+
+  // Fighter Lab context: Space / . / R + fullscreen Esc shadowing shutdown
+  sandbox.demoActiveTool = 'fighterLab';
+  res = Hints.resolve(null, { skipDom: true });
+  assert.strictEqual(res.contextTitle, 'Fighter Lab');
+  ids = res.overlay.map(x => x.id);
+  assert.ok(ids.includes('flab.pause') && ids.includes('flab.step') && ids.includes('flab.reset-pos'));
+  assert.ok(!ids.includes('flab.exit-fullscreen'));
+
+  bodyEl.classList.add('flab-stage-fullscreen');
+  ids = Hints.resolve(null, { skipDom: true }).overlay.map(x => x.id);
+  assert.ok(ids.includes('flab.exit-fullscreen') && !ids.includes('global.shutdown-server'));
+  bodyEl.classList.remove('flab-stage-fullscreen');
 });
 
 // ----- 4. Tier A vs Tier B DOM visibility split -----

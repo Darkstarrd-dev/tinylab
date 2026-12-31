@@ -1,3 +1,14 @@
+## 2026-12-31 — Fighter Lab Phase 4：画布直拖判定框、内存调参导出与快捷键体系封板
+
+- **独立终审复审 `PASS` 收口（0 P0 / 0 P1）**：Phase 1–4 全部通过独立终审 `PASS`，同步 `docs/fighter-lab-plan/README.md` Phase 4 为 `PASS` 并移除 `PROJECT_MAP.md` §23 占位条目。
+
+- **独立终审 `FAIL` 整改（2 P0 + 4 P1 + 2 P2 全收口）**：`appendBoxEditor` 改实时 `readCurrentBox()` 消除过期闭包覆盖；`rebuildMatch` 支持 `preserveEditSession`，切换 Dummy P2 保留 P1 编辑态（回切 `__mirror__` 同步镜像）、`Refresh` 脏态先弹窗确认、移除非 P1 临时包不丢编辑；`minScreenSize` 按 `effZoom` 缩放消除极值锚边跳动；拾框/悬停遵守图层显隐开关且 `setEditTarget` 自动开启对应图层；`change`/非法帧窗强制回滚聚焦输入框显示值；`syncTuneInputsInPlace` 实时同步 `.flab-box-card.is-dirty` 与 `<summary>` `*`；同步更新 `docs/fighter-lab-plan/README.md` Phase 3 为 `PASS`、`docs/assistant-architecture.md` `pet-kit` 为 `v0.5.0`、`docs/gamedemo-progress.md` 补列 `./internal/harness/...`。回归 `web/fighter-lab.test.js` 扩至 9/9。
+
+- 新增 `web/static/demo-fighter-lab-editor.js`（双环境纯数学/编辑会话/脏 Diff/三档还原/三粒度 JSON 导出引擎），严格匹配 `pet-kit/combat-core.js::worldBoxFromLocal` 左右镜像与 Y 向上为负约定，严守零后端写接口。
+- 升级 `web/static/demo-fighter-lab.js` 与 `web/static/style-fighter-lab.css`：画布指针直拖/8 手柄缩放（含常驻幽灵 Hitbox 与坐标浮标）、内置第 5 标签页 `调参导出（Tune & Export）`（脏高亮、三档还原、`combat`+`frameData`+`hit`+`hitbox`+`projectile` 表单、三粒度复制与临时 Blob 下载即时释放）及切换角色 `confirmModal` 脏保护。
+- 全链路接线 `index*.html`、`internal/feature/feature.go`、`web/static/shortcut-hints.js`（`fighterLab` 上下文 + `flab.*` 注册）与 `web/static/i18n.js` 配对中英文词条。
+- 新增 `web/fighter-lab-editor.test.js`（5/5）并扩展 `web/fighter-lab.test.js`（8/8）、`web/shortcut-hints.test.js`；全量 JS 测试与 `i18n-lint` 绿灯。
+
 ## 2026-12-31 — Fighter Lab Phase 3：`Fighter Lab / 格斗调试台` 主工作台与纯前端内存解包器
 
 - **独立审核 `FAIL` 整改（2 P0 + 3 P1 + 3 P2 全收口）**：修复 `selectDemoTool` 提前覆写 `demoActiveTool` 导致的 `cleanupFighterLab()` 漏调（`app-demo.js`/`app-router.js`）；为 `.flab-modal` 与 `flab-stage-fullscreen` 增加 capture 阶段 `Escape` 拦截防止穿透至 `shutdownServer()`；`resolveSheetMeta` 对齐后端 `buildSheetPlan` 补建隐式默认图集；`loadHostPetCatalog` 兼容空 `sheets: {}` 且 `renderQaTab` 对单图宠物零误报；`Full HP`/`Reset Round` 修复 KO 与 `match_end` 状态恢复；暂停态施放即时同步首帧精灵；`normalizeEntryPath`/`stripCommonTopDir`/`hasOwn`/`totalDeclared` 安全加固及 `crouchOnly`/`airOnly` 指令前缀；回归测试扩至 `fighter-lab-pack.test.js` 17/17 与 `fighter-lab.test.js` 7/7。

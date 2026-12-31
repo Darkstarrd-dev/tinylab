@@ -353,6 +353,11 @@
         active: page === 'design',
         previewFocused: dgnFocused,
         fullscreen: dgnFs
+      },
+      fighterLab: {
+        active: page === 'fighterLab',
+        fullscreen: !!(hasDoc && document.body && document.body.classList.contains('flab-stage-fullscreen')),
+        modalOpen: !!(hasDoc && document.querySelector('.flab-modal'))
       }
     };
   }
@@ -429,7 +434,8 @@
       storyMaker: 'shCtxUtility',
       ademo: 'shCtxDemo',
       tilemap: 'shCtxDemo',
-      design: 'shCtxDesigner'
+      design: 'shCtxDesigner',
+      fighterLab: 'shCtxFighterLab'
     };
     return safeT(pageTitleMap[ctx.page] || 'shCtxMonitor');
   }

@@ -1,3 +1,22 @@
+## 2026-12-31 — Fighter Lab Phase 4：画布直拖判定框、内存调参导出与快捷键体系封板
+
+- **独立终审复审 `PASS` 收口（0 P0 / 0 P1）**：`docs/fighter-lab-plan/README.md` Phase 4 更新为 `[x] 已完成 | PASS`，`PROJECT_MAP.md` §19 标记已完成并移除 §23 占位条目归入正文。
+
+- **独立终审 `FAIL` 整改（2 P0 + 4 P1 + 2 P2 全收口）**：
+  - `P0-1`：`web/static/demo-fighter-lab.js::appendBoxEditor` 改为通过 `readCurrentBox()` 实时读取 `s.p1Profile` 当前框体（替代过期渲染期 `boxObj` 闭包），修复连续改双字段及画布拖拽后微调侧栏数值导致先前修改被覆盖丢失的缺陷。
+  - `P0-2`：`rebuildMatch` 增加 `opts.preserveEditSession`；切换 Dummy P2 角色保留 P1 `editSession` 与编辑态（切回 `__mirror__` 立即重镜像）；顶栏 `Refresh` 在有未导出修改时先走 `confirmDiscardEditsIfNeeded()`（`confirmModal`）；移除非 P1 临时包时通过 `refreshCatalog(undefined, { preserveEditSession: true })` 保留 P1 编辑态。
+  - `P1-1`：画布拖拽 `minScreenSize` 按 `Editor.MIN_BOX_SIZE * effZoom` 换算，消除缩小无法拖至 `8` 世界像素及放大（如 `1.35x`）极值反拖锚定边跳变。
+  - `P1-2`：`hitPickAnyBox`/`pointerdown`/`pointermove` hover 校验对应图层开关（关闭后不拾取/不显示拖拽光标）；`setEditTarget` 显式选中目标时自动开启对应图层并同步 pill `.is-on`。
+  - `P1-3`：`syncTuneInputsInPlace({ forceFocused: true })` 在 `makeNumField` `change` 与 `commitPair` 时回滚聚焦态输入显示值为夹紧/有效值。
+  - `P1-4`：`docs/fighter-lab-plan/README.md` Phase 3 审核状态同步更新为 `[x] 已完成 | PASS`。
+  - `P2-1/P2-2`：`syncTuneInputsInPlace` 同步更新 `.flab-box-card.is-dirty` 与 `<summary>` `*` 星标；`docs/assistant-architecture.md` 更新 `pet-kit` 至 `v0.5.0`；`docs/gamedemo-progress.md` §7 `go test -race` 补列 `./internal/harness/...`。
+  - `web/fighter-lab.test.js` 新增第 9 项全链路回归测试覆盖全部上述修复点。
+
+- 新增双环境纯数学/编辑/导出引擎 `web/static/demo-fighter-lab-editor.js`（`window.FighterLabEditor` / CommonJS）：`localBoxToScreenRect`/`screenRectToLocalBox` 经 `toScreenFn(0,0)` 与 `(100,100)` 反推动态镜头原点与缩放，完整支持 `facing = +1/-1` 镜像与 Y 向上为负约定、`pushbox` `{w,h}` 对称模式、最小 `8px` 夹紧与整数取整；`getBoxHandles`/`hitTestBox`/`applyScreenDrag` 实现 8 方向手柄与平移拖拽且极值反向拖动无负宽高/`NaN`；`createEditSession` 深拷贝不可变基准、精确脏 Diff、原型污染防护与三档无残留还原（`resetSkill`/`resetCombat`/`resetAll`）；`buildSkillExportJSON`/`buildCombatExportJSON`/`buildFullManifestJSON` 保留全部未改字段并在缺失 `schemaVersion` 且存在修改时自动补 `3`。
+- 升级 `web/static/demo-fighter-lab.js` 与 `web/static/style-fighter-lab.css`：舞台工具条新增编辑目标选择与「常驻 Hitbox」开关，静止/暂停态可预览并拖拽任意技能幽灵 Hitbox 及非当前姿态 Hurtbox；接入 `pointerdown`/`pointermove`/`pointerup`/`pointercancel`（`setPointerCapture`、动态光标、坐标浮标、点击拾框、热更新 `match.updateProfile('p1', next)` 并同步镜像 Dummy，跳过聚焦输入框防光标跳动）；激活内置第 5 标签页 **`调参导出（Tune & Export）`**（脏计数徽标、三档还原、`combat` 框与 `zDepthDefault`、技能 `frameData`/`hit`/`hitbox`/`projectile` 数值表单与底部三粒度复制/临时 Blob 下载即时 `revokeObjectURL`）；切换 P1（及重载/移除当前脏临时包）弹出项目统一 `confirmModal` 脏保护；键盘快捷监听补齐 IME 守卫并在 `cleanupFighterLab()` 中清理全部指针事件与编辑状态。
+- 全链路接线与快捷键：`web/static/index.html`、`web/static/index-nopg.html` 在 `demo-fighter-lab-pack.js` 与 `demo-fighter-lab.js` 之间引入 `demo-fighter-lab-editor.js`；`internal/feature/feature.go` `Core.StaticFiles` 登记 `"demo-fighter-lab-editor.js"`；`web/static/shortcut-hints.js` 增加 `fighterLab` 上下文与 `shCtxFighterLab` 标题映射，`demo-fighter-lab.js` 注册 `flab.exit-fullscreen`/`flab.pause`/`flab.step`/`flab.reset-pos`；`web/static/i18n.js` 补齐全部配对中英文 `shCtxFighterLab`/`shActFlab*`/`flabEdit*`/`flabExport*`/`flabSwitchDirtyConfirm` 词条。
+- 测试与验证：新增 `web/fighter-lab-editor.test.js`（5 项），扩充 `web/fighter-lab.test.js`（8 项）与 `web/shortcut-hints.test.js`；修复 `setSkillField` 未校验 `setPath` 布尔返回值导致 `__proto__.polluted` 返回 `true` 的缺陷（仍未污染原型，现正确返回 `false`）。
+
 ## 2026-12-31 — Fighter Lab Phase 3：`Fighter Lab / 格斗调试台` 主工作台与纯前端内存解包器
 
 - **独立审核 `FAIL` 整改（2 P0 + 3 P1 + 3 P2 全收口）**：

@@ -57,8 +57,8 @@ flowchart LR
 |---|---|---|---|---|---|---|---|
 | **Phase 1** | M1: 去 Phaser 与既有游戏收口 | 移除 `vendor/phaser/`、`web/games/Unit01~06/`、根目录 `games/`（26 目录）；清理 `internal/api/games` 与 `demo-games.js`；改造 `GameMaker` 与 `Map Editor`；修齐 `PetFighter`/`PetBeatEmUp` v3 多图集加载 | [`phase-1-impl.md`](phase-1-impl.md) | [`phase-1-review.md`](phase-1-review.md) | `[x] 已完成` | `PASS` | 独立复审 PASS（0 P0 / 0 P1） |
 | **Phase 2** | M2: `pet-kit` 调试与 Dummy 内核 | 零依赖升级 `pet-kit` 至 `v0.5.0`：多图集与 Fallback 标记、`forceSkill`/站位/训练选项/热更新档案、帧差优势与完整快照、`createDummyController`、分层 `drawDebugBoxes` + 无头测试与移植证明 | [`phase-2-impl.md`](phase-2-impl.md) | [`phase-2-review.md`](phase-2-review.md) | `[x] 已完成` | `PASS` | 独立复审 PASS（0 P0 / 0 P1） |
-| **Phase 3** | M3: `Fighter Lab` 主工作台与内存解包 | Demo 下拉新增 `Fighter Lab` 工具页；纯前端内存 `.codex-pet`/`.zip` 与文件夹加载 + v3 体检；舞台分层开关 + 暂停/`+1f`/慢放 + 帧态时间轴 + 技能指令表（一键施放/纯动画/循环/实操）+ Dummy 全配置与打击效果读数 | [`phase-3-impl.md`](phase-3-impl.md) | [`phase-3-review.md`](phase-3-review.md) | `[x] 待独立审核` | `待审核` | Phase 3 实施完成（待独立新对话审核） |
-| **Phase 4** | M4: 画布直拖调参、导出与终审封板 | 画布直接鼠标拖拽/手柄缩放 `hitbox`/`hurtbox`/`pushbox` + 侧栏数值双绑编辑 + 脏字段高亮与分粒度重置 + 三粒度 JSON 复制/下载 + 快捷键提示/UI Bridge/Harness 验收 + 全量回归与文档封板 | [`phase-4-impl.md`](phase-4-impl.md) | [`phase-4-review.md`](phase-4-review.md) | `[ ] 未开始` | `待审核` | — |
+| **Phase 3** | M3: `Fighter Lab` 主工作台与内存解包 | Demo 下拉新增 `Fighter Lab` 工具页；纯前端内存 `.codex-pet`/`.zip` 与文件夹加载 + v3 体检；舞台分层开关 + 暂停/`+1f`/慢放 + 帧态时间轴 + 技能指令表（一键施放/纯动画/循环/实操）+ Dummy 全配置与打击效果读数 | [`phase-3-impl.md`](phase-3-impl.md) | [`phase-3-review.md`](phase-3-review.md) | `[x] 已完成` | `PASS` | 独立审核整改完成（`db0070c`，0 P0 / 0 P1） |
+| **Phase 4** | M4: 画布直拖调参、导出与终审封板 | 画布直接鼠标拖拽/手柄缩放 `hitbox`/`hurtbox`/`pushbox` + 侧栏数值双绑编辑 + 脏字段高亮与分粒度重置 + 三粒度 JSON 复制/下载 + 快捷键提示/UI Bridge/Harness 验收 + 全量回归与文档封板 | [`phase-4-impl.md`](phase-4-impl.md) | [`phase-4-review.md`](phase-4-review.md) | `[x] 已完成` | `PASS` | 独立终审复审 PASS（0 P0 / 0 P1） |
 
 ---
 
