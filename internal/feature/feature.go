@@ -145,6 +145,7 @@ func registerDefaults() {
 			"monitor/monitor_quota.js", "monitor/monitor_recent.js", "monitor/monitor_state.js",
 			"providers.js", "providers-detail.js", "providers-keys.js", "providers-models.js", "quickslots.js",
 			"pet-kit/pet-runtime.js", "pet-kit/actor-world.js", "pet-kit/render2d.js", "pet-kit/ai-brain.js", "pet-kit/input-core.js", "pet-kit/combat-core.js", "pet-kit/index.js",
+			"style-fighter-lab.css", "demo-fighter-lab-pack.js", "demo-fighter-lab.js",
 			"pet/pet-engine.js", "pet/pet-social-host.js", "pet/pet-overlay.js",
 			"pet/builtin-tinylab.svg", "pet/builtin-neko.svg",
 			"settings/settings.js", "settings/settings_modal.js", "settings/settings_pet.js", "settings/settings_shortcuts.js",

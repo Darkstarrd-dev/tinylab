@@ -74,7 +74,7 @@ var uiPageSpecs = []UIPageSpec{
 		StoryTabs: []string{"home", "m0", "m2", "m3", "m4", "m5", "batch", "rolechat"},
 	},
 	{ID: "gallery", Label: "Gallery", SubPages: []string{"gallery", "music"}},
-	{ID: "demo", Label: "Demo", SubPages: []string{"ademo", "tilemap", "design", "games"}},
+	{ID: "demo", Label: "Demo", SubPages: []string{"ademo", "tilemap", "design", "games", "fighterLab"}},
 }
 
 var uiModalSpecs = []UIModalSpec{

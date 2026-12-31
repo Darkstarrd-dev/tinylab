@@ -1,3 +1,19 @@
+## 2026-12-31 — Fighter Lab Phase 3：`Fighter Lab / 格斗调试台` 主工作台与纯前端内存解包器
+
+- **独立审核 `FAIL` 整改（2 P0 + 3 P1 + 3 P2 全收口）**：
+  - `P0-1`：`web/static/app-demo.js::selectDemoTool` 不再在 `navigateTo(id)` 前覆写 `demoActiveTool`，确保从恢复态 `currentPage === 'demo'` 切换其他 Demo 子工具时 `demoToolLifecycle('fighterLab', 'suspend')` 正常触发；`web/static/app-router.js` 兜底清理收紧为 `page !== 'fighterLab' && !(page === 'demo' && demoActiveTool === 'fighterLab')`。
+  - `P0-2`：`web/static/demo-fighter-lab.js` 新增 capture 阶段 `Escape` 拦截（挂 `document`，优先退让 `topOpenModal()`，依次收起非录制态 `.flab-modal` 与 `flab-stage-fullscreen` 并 `stopImmediatePropagation()`），配合 `s.remapCapturing` 与 `onCapKey` 确保绝不穿透至 `app-shortcuts.js::shutdownServer()`，且 `cleanupFighterLab()` 按 `capture: true` 精确解绑。
+  - `P1-1`：`web/static/demo-fighter-lab-pack.js::resolveSheetMeta` 对齐后端 `internal/pet/store.go::buildSheetPlan`，顶层 `spritesheetPath` 未出现在 `sheets` 中时自动补建隐式默认图集（`default`/`base`/`_default`）并设为 `defaultSheet`。
+  - `P1-2`：`loadHostPetCatalog` 在 `cp.sprite.sheets` 为空 `{}` 时正确回落单图集维度；`renderQaTab` 对 `entry.isSingleImage` 跳过图集网格缺失错误，仅展示单图 Info 与 Fallback 对照表（`i18n.js` 补 `flabQaSingleImage`）。
+  - `P1-3`：`demo-fighter-lab.js` 抽出 `handleFullHp`（`phase !== 'fighting'` 时先 `setTrainingMode(true)` 再回血清 `ko`/`victory` 态）与 `handleResetRound`（`match_end` 时改调 `resetMatch()`）。
+  - `P2-1/P2-2/P2-3`：暂停态 `castSkillNow` 立即同步 `p1Clock`；`demo-fighter-lab-pack.js` 全路径改 `hasOwn` 防护原型键名、复检 `./C:/` 盘符、`stripCommonTopDir` 过滤 `__MACOSX/` 与 `.DS_Store`、并累计校验 `totalDeclared` 封堵伪造头部总量炸弹；`formatNotation`/`formatArrows`/`formatMappedKeys` 支持 `crouchOnly`（`2 +`/`↓ +`/`<downKey> +`）与 `airOnly`（`j.`/`Air`），`i18n.js` 补 `flabAirPrefix`；`web/fighter-lab-pack.test.js` 扩至 17 项、`web/fighter-lab.test.js` 扩至 7 项。
+
+- 新增 `web/static/demo-fighter-lab-pack.js`（UMD 双环境 `window.FighterLabPack` / CommonJS）：零依赖纯前端内存 ZIP（method 0 Stored + method 8 `DecompressionStream('deflate-raw')` 流式解压防伪造头部炸弹）与本地文件夹（`webkitdirectory`）解包器、路径穿越/符号链接/256 条目/64 MiB 单文件/128 MiB 总量/256 KiB `pet.json` 护栏、单顶层包装目录自动剥离、Blob ObjectURL 集中回收、对齐 `pet-authoring-skill.js` §5–§6 的 v3 规范体检校验器 `validatePetBundle`（含 Fallback 审计）与宿主 Pet 目录聚合 `loadHostPetCatalog`。
+- 新增 `web/static/demo-fighter-lab.js`（`window.FighterLab = { render, cleanup }`、`renderFighterLab`、`cleanupFighterLab`、`window.__flab` 测试缝）：实现实战调试 / 纯动画检视双模式 60Hz 确定性舞台、8 项独立图层开关、暂停/`+1f`/慢放（`0.25x`/`0.5x`/`1x`）、帧态时间轴与 Fallback 高亮、4 个检查器 Tab（技能与三格式指令表 [数字/方向/动态键盘映射]+一键施放/预览动画/循环施放、Dummy 全套配置 [角色/显示/姿态/5 距离预设/6 态防御/自动回血与固定血 KO/Reversal/AI 对练]、打击效果与精确帧差读数/120 条事件流、包体检 QA）及键鼠/手柄重映射弹窗（`localStorage.flabKeyMaps`），并预留 Phase 4 `Tune & Export` Tab 与画布指针钩子挂载槽（零 Phase 4 越界代码，全程 `createElement`/`textContent` 防 XSS，零后端落盘接口）。
+- 新增 `web/static/style-fighter-lab.css`（严格 `.flab-root` 作用域双列响应式、深色/浅色主题变量复用与全屏舞台样式）。
+- 全链路接线：`web/static/index.html`、`web/static/index-nopg.html`、`web/static/app-demo.js`（`DEMO_TOOLS` 增加 `fighterLab`）、`web/static/app-router.js`（路由、`cleanupFighterLab` 与全高铺满）、`web/static/app-ui-bridge.js`（`DEMO_SUBPAGES`）、`internal/harness/ui_control.go`（`uiPageSpecs` `demo` 行）、`internal/feature/feature.go`（`Core.StaticFiles`）及 `web/static/i18n.js`（双语 `fighterLab` + 全量 `flab*` 配对，i18n-lint 0 失败且 0 未使用）。
+- 新增 `web/fighter-lab-pack.test.js`（13 项真实二进制 ZIP 与 v3 校验用例）与 `web/fighter-lab.test.js`（5 项接线/i18n/XSS 守卫/VM 生命周期用例），顺带修复 `formatArrows` 蓄力箭头重复 `→` 与技能卡 `var sk` 闭包捕获。同步更新 `PROJECT_MAP.md`、`docs/gamedemo-progress.md` 与 `docs/fighter-lab-plan/README.md`。
+
 ## 2026-12-31 — Fighter Lab Phase 2：`pet-kit` v0.5.0 格斗调试与 Dummy 内核增强
 
 - **独立审核 `FAIL` 整改（3 P0 + 2 P1 + 5 P2 全收口）**：

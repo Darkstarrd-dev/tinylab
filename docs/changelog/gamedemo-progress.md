@@ -1,3 +1,11 @@
+## 2026-12-31 — Fighter Lab Phase 3：`Fighter Lab / 格斗调试台` 主工作台与纯前端内存解包器
+
+- **独立审核 `FAIL` 整改（2 P0 + 3 P1 + 3 P2 全收口）**：修复 `selectDemoTool` 提前覆写 `demoActiveTool` 导致的 `cleanupFighterLab()` 漏调（`app-demo.js`/`app-router.js`）；为 `.flab-modal` 与 `flab-stage-fullscreen` 增加 capture 阶段 `Escape` 拦截防止穿透至 `shutdownServer()`；`resolveSheetMeta` 对齐后端 `buildSheetPlan` 补建隐式默认图集；`loadHostPetCatalog` 兼容空 `sheets: {}` 且 `renderQaTab` 对单图宠物零误报；`Full HP`/`Reset Round` 修复 KO 与 `match_end` 状态恢复；暂停态施放即时同步首帧精灵；`normalizeEntryPath`/`stripCommonTopDir`/`hasOwn`/`totalDeclared` 安全加固及 `crouchOnly`/`airOnly` 指令前缀；回归测试扩至 `fighter-lab-pack.test.js` 17/17 与 `fighter-lab.test.js` 7/7。
+
+- 新增纯前端内存解包与 v3 规范体检模块 `web/static/demo-fighter-lab-pack.js`（Store + `DecompressionStream('deflate-raw')` 流式解压、`webkitdirectory` 文件夹加载、Blob URL 集中回收、安全护栏、`validatePetBundle` 与 `loadHostPetCatalog`）。
+- 新增多栏格斗调试主工作台 `web/static/demo-fighter-lab.js` 与严格 `.flab-root` 作用域样式 `web/static/style-fighter-lab.css`：实战/纯动画双模式、8 项独立图层开关、暂停/`+1f`/慢放、帧时间轴与 Fallback 高亮、三格式指令表与一键施放/动画预览/循环施放、Dummy 6 态防御/姿态/距离/固定血 KO/Reversal/AI 对练、打击效果与帧差读数/120 条事件流、包体检 QA、作用域键鼠/手柄改键弹窗及 Phase 4 `tune` 扩展挂载槽；全程 `createElement`/`textContent` 防 XSS，零后端写接口。
+- 全链路接线 `index.html`/`index-nopg.html`/`app-demo.js`/`app-router.js`/`app-ui-bridge.js`/`internal/harness/ui_control.go`/`internal/feature/feature.go`/`i18n.js`；新增 `web/fighter-lab-pack.test.js` 与 `web/fighter-lab.test.js`（共 18 项测试通过）。
+
 ## 2026-12-31 — Fighter Lab Phase 1：移除 Phaser 与旧示例、改造 GameMaker/Map Editor、双 Demo 多图集补齐
 
 - 移除 `web/static/vendor/phaser/`、`web/games/Unit01~06/` 与根目录追踪的 `games/`（26 目录）；保留 `.gitignore` `/games/`，Go 运行时不自动删除用户本地磁盘目录。

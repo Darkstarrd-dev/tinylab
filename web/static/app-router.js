@@ -318,6 +318,7 @@ function navigateTo(page) {
   // TileMap cleanup is handled by demoToolLifecycle above; legacy per-page cleanup kept as fallback.
   if (!isDemoTool(page) && page !== 'demo' && typeof TilemapEditor !== 'undefined' && TilemapEditor && typeof TilemapEditor.cleanupTilemap === 'function') { try{ TilemapEditor.cleanupTilemap(); }catch(e0){} }
   if (!isDemoTool(page) && page !== 'demo' && typeof cleanupGameDesigner === 'function') { try{ cleanupGameDesigner(); }catch(e0){} }
+  if (page !== 'fighterLab' && !(page === 'demo' && demoActiveTool === 'fighterLab') && typeof cleanupFighterLab === 'function') { try{ cleanupFighterLab(); }catch(e0){} }
   if (!preserveUtilityState) {
     if (page !== 'editorV2' && typeof cleanupEditorV2 === 'function') cleanupEditorV2();
     if (page !== 'editor' && page !== 'review' && typeof cleanupEditor === 'function') cleanupEditor();
@@ -361,6 +362,7 @@ function navigateTo(page) {
       case 'ademo': return renderDemoWithMenu(container);
       case 'tilemap': return renderDemoWithMenu(container);
       case 'design': return renderDemoWithMenu(container);
+      case 'fighterLab': return renderDemoWithMenu(container);
       case 'editorV2': utilityActiveTool = 'editorV2'; updateUtilityNavLabel(); return renderUtility(container);
       case 'editor': utilityActiveTool = 'editor'; updateUtilityNavLabel(); return renderUtility(container);
       case 'logReader': return typeof renderLogReader === 'function' ? renderLogReader(container) : (container.innerHTML = emptyState('Log Reader unavailable'));
@@ -380,7 +382,7 @@ function navigateTo(page) {
   var isFullHeight = (page === 'playground' || page === 'gallery' || page === 'music' || page === 'endpoint' || page === 'editorV2' || activeTool === 'editorV2' || page === 'editor' || page === 'logReader' || page === 'gif' || page === 'utility' || page === 'fileTransfer' || page === 'storyMaker' || page === 'demo' || isDemoTool(page) || activeTool === 'fileTransfer' || activeTool === 'storyMaker' || galleryTool === 'music' || demoTool);
   if (isFullHeight && mainEl) {
     mainEl.classList.add('main-no-scroll');
-    if (page === 'logReader' || page === 'editorV2' || activeTool === 'editorV2' || page === 'gif' || activeTool === 'gif' || page === 'fileTransfer' || activeTool === 'fileTransfer' || page === 'storyMaker' || activeTool === 'storyMaker') container.style.height = '100%';
+    if (page === 'logReader' || page === 'editorV2' || activeTool === 'editorV2' || page === 'gif' || activeTool === 'gif' || page === 'fileTransfer' || activeTool === 'fileTransfer' || page === 'storyMaker' || activeTool === 'storyMaker' || page === 'fighterLab' || demoTool === 'fighterLab') container.style.height = '100%';
   }
   function restoreFullscreenState() {
     if (wasFullscreen) {

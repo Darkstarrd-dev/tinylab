@@ -1,0 +1,968 @@
+/* style-fighter-lab.css — Strictly scoped styles for Fighter Lab (.flab-root).
+   Reuses TinyLab theme tokens so both dark and light modes look cohesive. */
+
+.flab-root {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 12px;
+  gap: 8px;
+  box-sizing: border-box;
+  color: var(--text);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+
+.flab-error-state {
+  align-items: center;
+  justify-content: center;
+  color: var(--danger, #ef5350);
+  font-weight: 600;
+}
+
+/* ---------- Top global toolbar ---------- */
+.flab-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--glass-bg);
+  flex-shrink: 0;
+}
+
+.flab-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flab-seg-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+}
+.flab-seg-group .flab-btn {
+  border: none;
+  border-right: 1px solid var(--glass-border);
+  border-radius: 0;
+}
+.flab-seg-group .flab-btn:last-child {
+  border-right: none;
+}
+
+.flab-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.flab-spacer {
+  flex: 1 1 auto;
+}
+
+.flab-btn,
+.flab-select,
+.flab-input {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  padding: 4px 9px;
+  font-size: 12px;
+  line-height: 1.35;
+  outline: none;
+  transition: background var(--transition-fast, 0.15s), border-color var(--transition-fast, 0.15s);
+}
+
+.flab-btn {
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.flab-btn:hover {
+  background: var(--glass-hover);
+  border-color: var(--glass-border-hover);
+}
+.flab-btn.is-active {
+  background: var(--interactive-active-bg, color-mix(in srgb, var(--accent) 18%, transparent));
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.flab-btn.is-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #0b0c13;
+  font-weight: 700;
+}
+.flab-btn.is-primary:hover {
+  filter: brightness(1.08);
+}
+.flab-btn.is-danger {
+  color: var(--danger, #ef5350);
+  border-color: color-mix(in srgb, var(--danger, #ef5350) 45%, transparent);
+}
+.flab-btn.is-danger:hover {
+  background: var(--status-danger-bg, rgba(239, 83, 80, 0.14));
+}
+
+.flab-select option,
+.flab-select optgroup {
+  background: var(--option-bg, #1c1c26);
+  color: var(--text);
+}
+
+.flab-pet-select {
+  min-width: 170px;
+  max-width: 260px;
+}
+
+.flab-w-full {
+  width: 100%;
+}
+
+.flab-input:focus,
+.flab-select:focus {
+  border-color: var(--accent);
+}
+
+.flab-input-xs {
+  width: 60px;
+  padding: 3px 6px;
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.flab-mono {
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.flab-muted {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* ---------- Main two-column body ---------- */
+.flab-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(320px, 410px);
+  gap: 10px;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 980px) {
+  .flab-root {
+    overflow-y: auto;
+  }
+  .flab-body {
+    grid-template-columns: 1fr;
+    flex: none;
+    overflow: visible;
+  }
+  .flab-stage-wrap {
+    min-height: 360px;
+  }
+  .flab-side-col {
+    max-height: 560px;
+  }
+}
+
+/* ---------- Stage column ---------- */
+.flab-stage-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.flab-layer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.flab-layer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all var(--transition-fast, 0.15s);
+}
+.flab-layer-pill:hover {
+  background: var(--glass-hover);
+  color: var(--text);
+}
+.flab-layer-pill.is-on {
+  background: var(--glass-active);
+  border-color: var(--glass-border-hover);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.flab-layer-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  flex-shrink: 0;
+}
+.flab-layer-dot.is-dashed {
+  border-style: dashed;
+  border-radius: 2px;
+}
+
+.flab-playback-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.flab-preview-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+.flab-preview-controls[hidden] {
+  display: none !important;
+}
+
+.flab-status-text {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flab-stage-wrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 280px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg, 14px);
+  overflow: hidden;
+  background: #090f1d;
+}
+
+.flab-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.flab-drop-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 74, 110, 0.72);
+  border: 2px dashed var(--accent);
+  color: #f8fafc;
+  font-size: 15px;
+  font-weight: 700;
+  z-index: 8;
+  pointer-events: none;
+}
+.flab-drop-overlay[hidden] {
+  display: none !important;
+}
+
+.flab-fs-exit {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 9;
+  background: rgba(10, 14, 24, 0.85);
+  color: #f8fafc;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+.flab-fs-exit[hidden] {
+  display: none !important;
+}
+
+/* Stage-only fullscreen */
+body.flab-stage-fullscreen .top-header,
+body.flab-stage-fullscreen .flab-topbar,
+body.flab-stage-fullscreen .flab-side-col {
+  display: none !important;
+}
+body.flab-stage-fullscreen .flab-root {
+  padding: 0;
+  gap: 0;
+}
+body.flab-stage-fullscreen .flab-body {
+  display: flex;
+  flex-direction: column;
+}
+body.flab-stage-fullscreen .flab-stage-col {
+  flex: 1 1 auto;
+  height: 100vh;
+  padding: 6px;
+}
+body.flab-stage-fullscreen .flab-stage-wrap {
+  border-radius: 0;
+}
+
+/* ---------- Frame Timeline ---------- */
+.flab-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--glass-bg);
+  flex-shrink: 0;
+}
+
+.flab-timeline-track {
+  position: relative;
+  display: flex;
+  width: 100%;
+  height: 18px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.flab-tl-seg {
+  height: 100%;
+  box-sizing: border-box;
+  border-right: 1px solid rgba(0, 0, 0, 0.28);
+}
+.flab-tl-seg.is-startup { background: #f59e0b; }
+.flab-tl-seg.is-active { background: #ef4444; }
+.flab-tl-seg.is-recovery { background: #3b82f6; }
+.flab-tl-seg.flab-tl-preview { background: linear-gradient(90deg, rgba(56, 189, 248, 0.45), rgba(124, 77, 255, 0.45)); }
+
+.flab-tl-overlay {
+  position: absolute;
+  top: 0;
+  height: 4px;
+  pointer-events: none;
+}
+.flab-tl-overlay.is-invuln { background: #22d3ee; top: 0; }
+.flab-tl-overlay.is-armor { background: #fb923c; top: 4px; }
+
+.flab-tl-playhead {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.8);
+  pointer-events: none;
+}
+
+.flab-timeline-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--text-secondary);
+  min-height: 18px;
+}
+
+.flab-tl-item {
+  white-space: nowrap;
+}
+
+/* ---------- Right side inspector ---------- */
+.flab-side-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--glass-bg);
+  overflow: hidden;
+}
+
+.flab-tab-bar {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--glass-border);
+  padding: 4px 6px 0;
+  gap: 2px;
+  flex-shrink: 0;
+  overflow-x: auto;
+}
+
+.flab-tab {
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: var(--radius-sm, 6px) var(--radius-sm, 6px) 0 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.flab-tab:hover {
+  color: var(--text);
+  background: var(--glass-hover);
+}
+.flab-tab.is-active {
+  color: var(--accent);
+  background: var(--glass-active);
+  border-color: var(--glass-border);
+}
+
+.flab-tune-tab-slot {
+  display: contents;
+}
+
+.flab-tab-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 10px;
+}
+
+.flab-tab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.flab-tab-pane[hidden] {
+  display: none !important;
+}
+
+/* ---------- Chips / Badges ---------- */
+.flab-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.flab-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: var(--input-bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+.flab-chip:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.flab-chip.is-active {
+  background: var(--interactive-active-bg, rgba(79, 195, 247, 0.16));
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.flab-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: var(--badge-inactive-bg, rgba(148, 163, 184, 0.14));
+  color: var(--text-secondary);
+  border: 1px solid var(--glass-border);
+  white-space: nowrap;
+}
+.flab-badge.is-ok {
+  background: var(--status-success-bg, rgba(102, 187, 106, 0.14));
+  color: var(--accent2, #66bb6a);
+  border-color: color-mix(in srgb, var(--accent2, #66bb6a) 40%, transparent);
+}
+.flab-badge.is-warn {
+  background: var(--status-warning-bg, rgba(255, 167, 38, 0.18));
+  color: var(--warn, #ffa726);
+  border-color: color-mix(in srgb, var(--warn, #ffa726) 45%, transparent);
+}
+.flab-badge.is-err {
+  background: var(--status-danger-bg, rgba(239, 83, 80, 0.16));
+  color: var(--danger, #ef5350);
+  border-color: color-mix(in srgb, var(--danger, #ef5350) 45%, transparent);
+}
+.flab-badge.cat-special {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.12);
+}
+.flab-badge.cat-super {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.14);
+}
+.flab-badge.cat-throw {
+  color: #c084fc;
+  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(192, 132, 252, 0.14);
+}
+
+.flab-gp-badge.is-connected {
+  background: var(--status-success-bg);
+  color: var(--accent2, #66bb6a);
+  border-color: color-mix(in srgb, var(--accent2, #66bb6a) 45%, transparent);
+}
+
+/* ---------- Skills tab ---------- */
+.flab-skills-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.flab-loop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flab-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 12px;
+}
+.flab-check.is-inline {
+  font-size: 11px;
+}
+
+.flab-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.flab-skill-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--model-row-bg, var(--glass-bg));
+  cursor: pointer;
+  transition: border-color var(--transition-fast, 0.15s), background var(--transition-fast, 0.15s);
+}
+.flab-skill-card:hover {
+  background: var(--glass-hover);
+  border-color: var(--glass-border-hover);
+}
+.flab-skill-card.is-selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.flab-skill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.flab-skill-name {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.flab-skill-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.flab-cmd-box {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 7px;
+  border-radius: var(--radius-xs, 4px);
+  background: var(--code-bg, rgba(0, 0, 0, 0.2));
+  font-size: 11px;
+}
+.flab-cmd-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.flab-cmd-lbl {
+  width: 28px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+.flab-cmd-row .is-key {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.flab-skill-summary {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.flab-skill-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.flab-anim-browser {
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  padding: 6px 8px;
+  background: var(--glass-bg);
+}
+.flab-anim-browser summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.flab-track-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+.flab-track-btn {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-family: ui-monospace, Consolas, monospace;
+  border-radius: 4px;
+  border: 1px solid var(--glass-border);
+  background: var(--input-bg);
+  color: var(--text);
+  cursor: pointer;
+}
+.flab-track-btn:hover {
+  border-color: var(--accent);
+}
+.flab-track-btn.is-warn {
+  border-color: color-mix(in srgb, var(--warn, #ffa726) 55%, transparent);
+  color: var(--warn, #ffa726);
+}
+
+/* ---------- Dummy tab ---------- */
+.flab-panel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md, 10px);
+  background: var(--model-row-bg, var(--glass-bg));
+}
+
+.flab-section-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--text-muted);
+}
+
+.flab-seg-row,
+.flab-trig-row,
+.flab-hp-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+/* ---------- Hits & Log tab ---------- */
+.flab-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.flab-metric-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--model-row-bg, var(--glass-bg));
+}
+.flab-metric-card.is-wide {
+  grid-column: span 2;
+}
+.flab-metric-lbl {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.flab-metric-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.flab-adv-value {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.1;
+  color: var(--text-secondary);
+}
+.flab-adv-value.is-plus { color: #22c55e; }
+.flab-adv-value.is-minus { color: #ef4444; }
+.flab-adv-value.is-even { color: var(--text-secondary); }
+
+.flab-outcome-badge {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  background: var(--badge-inactive-bg);
+  color: var(--text-secondary);
+}
+.flab-outcome-badge.out-hit { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+.flab-outcome-badge.out-block { background: rgba(56, 189, 248, 0.2); color: #38bdf8; }
+.flab-outcome-badge.out-armor { background: rgba(251, 146, 60, 0.22); color: #fb923c; }
+.flab-outcome-badge.out-throw { background: rgba(192, 132, 252, 0.22); color: #c084fc; }
+.flab-outcome-badge.out-tech { background: rgba(226, 232, 240, 0.22); color: var(--text); }
+.flab-outcome-badge.out-ko { background: rgba(220, 38, 38, 0.3); color: #fca5a5; }
+
+.flab-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.flab-event-log {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 360px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 6px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--log-bg, rgba(0, 0, 0, 0.28));
+}
+
+.flab-event-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  padding: 2px 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+}
+.flab-ev-frame {
+  color: var(--text-muted);
+  min-width: 44px;
+  flex-shrink: 0;
+}
+.flab-ev-type {
+  font-weight: 700;
+  font-size: 10px;
+  min-width: 56px;
+  flex-shrink: 0;
+}
+.flab-ev-type.ev-hit { color: #f87171; }
+.flab-ev-type.ev-block { color: #38bdf8; }
+.flab-ev-type.ev-armor { color: #fb923c; }
+.flab-ev-type.ev-ko { color: #ef4444; }
+.flab-ev-detail {
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+/* ---------- Pack QA tab ---------- */
+.flab-qa-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.flab-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+.flab-table th,
+.flab-table td {
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--glass-border);
+  text-align: left;
+  word-break: break-word;
+}
+.flab-table th {
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 10.5px;
+}
+
+.flab-qa-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--glass-border);
+  font-size: 11px;
+}
+.flab-qa-card.is-err {
+  background: var(--status-danger-bg);
+  border-color: color-mix(in srgb, var(--danger, #ef5350) 45%, transparent);
+}
+.flab-qa-card.is-warn {
+  background: var(--status-warning-bg);
+  border-color: color-mix(in srgb, var(--warn, #ffa726) 45%, transparent);
+}
+.flab-qa-code {
+  font-weight: 700;
+  font-size: 10px;
+}
+.flab-qa-msg {
+  color: var(--text);
+}
+
+.flab-empty {
+  padding: 16px 8px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+/* ---------- Scoped Remap Modal ---------- */
+.flab-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(6px);
+}
+.flab-modal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(640px, 95vw);
+  max-height: 86vh;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg, 14px);
+  background: var(--modal-bg);
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+}
+.flab-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--glass-border);
+}
+.flab-modal-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.flab-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.flab-remap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 6px;
+}
+.flab-remap-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--input-bg);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.flab-remap-item.is-capturing {
+  border-color: var(--accent);
+  background: var(--interactive-active-bg);
+}
+.flab-remap-act {
+  font-weight: 700;
+}
+.flab-remap-key {
+  font-family: ui-monospace, Consolas, monospace;
+  color: var(--accent);
+}
+.flab-remap-gp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--input-bg);
+  font-size: 11px;
+}
+.flab-modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 6px;
+  border-top: 1px solid var(--glass-border);
+}
+
+/* ---------- Light theme polish ---------- */
+[data-theme="light"] .flab-tl-playhead {
+  background: #0f172a;
+}
+[data-theme="light"] .flab-event-log {
+  background: rgba(15, 23, 42, 0.04);
+}
+[data-theme="light"] .flab-cmd-box {
+  background: rgba(15, 23, 42, 0.06);
+}

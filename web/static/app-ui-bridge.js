@@ -102,6 +102,7 @@
     'tilemap',
     'design',
     'games',
+    'fighterLab',
   ]);
 
   function isForbiddenTarget(target) {

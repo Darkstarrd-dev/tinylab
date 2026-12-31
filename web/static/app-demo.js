@@ -6,7 +6,8 @@
 var DEMO_TOOLS = [
   { id: 'ademo', labelKey: 'demo' },
   { id: 'tilemap', labelKey: 'tilemapEditor' },
-  { id: 'design', labelKey: 'gameDesigner' }
+  { id: 'design', labelKey: 'gameDesigner' },
+  { id: 'fighterLab', labelKey: 'fighterLab' }
 ];
 function isDemoTool(id) {
   return DEMO_TOOLS.some(function(tool) { return tool.id === id; });
@@ -17,6 +18,7 @@ function demoHasTool(id) {
   if (id === 'ademo') return typeof renderAssistantDemo === 'function';
   if (id === 'tilemap') return typeof TilemapEditor !== 'undefined' && typeof TilemapEditor.renderTilemap === 'function';
   if (id === 'design') return typeof GameDesigner !== 'undefined' && typeof GameDesigner.render === 'function';
+  if (id === 'fighterLab') return typeof FighterLab !== 'undefined' && typeof FighterLab.render === 'function';
   return isDemoTool(id);
 }
 function updateDemoNavLabel() {
@@ -45,7 +47,8 @@ function demoToolLifecycle(id, phase) {
   var hooks = {
     ademo: { suspend: 'suspendAssistantDemo' },
     tilemap: { suspend: 'cleanupTilemap', resume: null },
-    design: { suspend: 'cleanupGameDesigner' }
+    design: { suspend: 'cleanupGameDesigner' },
+    fighterLab: { suspend: 'cleanupFighterLab' }
   };
   var hook = hooks[id] && hooks[id][phase];
   if (!hook) return;
@@ -97,9 +100,6 @@ function toggleDemoMenu() {
 function selectDemoTool(id) {
   var item = DEMO_TOOLS.filter(function(tool) { return tool.id === id; })[0];
   if (!item || !demoHasTool(id)) return;
-  demoActiveTool = id;
-  updateDemoNavLabel();
-  updateDemoMenuState();
   closeDemoMenu();
   navigateTo(id);
 }
@@ -124,6 +124,10 @@ function renderDemoWithMenu(container) {
   }
   if (demoActiveTool === 'tilemap' && typeof TilemapEditor !== 'undefined' && typeof TilemapEditor.renderTilemap === 'function') {
     try { TilemapEditor.renderTilemap(container); } catch(e){ console.error('renderTilemap failed', e); container.innerHTML = '<div style="padding:12px;color:var(--danger)">TileMap init failed: '+(e&&e.message||e)+'</div>'; }
+    return;
+  }
+  if (demoActiveTool === 'fighterLab' && typeof FighterLab !== 'undefined' && typeof FighterLab.render === 'function') {
+    try { FighterLab.render(container); } catch(e){ console.error('renderFighterLab failed', e); container.innerHTML = '<div style="padding:12px;color:var(--danger)">Fighter Lab init failed: '+escapeHtml(e&&e.message||String(e))+'</div>'; }
     return;
   }
   // Default: Assistant demo
