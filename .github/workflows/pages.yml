@@ -24,65 +24,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Ensure Pillow is available for regenerating ignored keyed images
+        run: |
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install --quiet --break-system-packages pillow
+
       - name: Assemble GitHub Pages site
         # 发布根目录下精确映射至 https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/
         run: |
           rm -rf _site
-          mkdir -p _site/pet-creation-guide
-          python3 - <<'PY'
-          import json, os, shutil
-          from pathlib import Path
-
-          src = Path("docs/pet-creation-guide")
-          dst = Path("_site/pet-creation-guide")
-
-          # 复制网页入口与离线数据文件
-          for fn in ("index.html", "guide.css", "guide.js", "data.js", "log.json"):
-              shutil.copy2(src / fn, dst / fn)
-
-          # 复制确定性脚本（跳过 __pycache__ 与字节码）
-          shutil.copytree(
-              src / "scripts",
-              dst / "scripts",
-              ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
-          )
-
-          # 收集 data.js 与 log.json 实际引用的 assets/* 文件 + final/dist 全量成品
-          needed = set()
-          def collect(obj):
-              if isinstance(obj, dict):
-                  for v in obj.values():
-                      collect(v)
-              elif isinstance(obj, list):
-                  for v in obj:
-                      collect(v)
-              elif isinstance(obj, str) and obj.startswith("assets/"):
-                  if os.path.splitext(obj)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".json", ".codex-pet"):
-                      needed.add(obj)
-
-          data_txt = (src / "data.js").read_text(encoding="utf-8")
-          prefix = "window.PET_GUIDE_DATA = "
-          json_str = data_txt[data_txt.index(prefix) + len(prefix):].strip().rstrip(";")
-          collect(json.loads(json_str))
-          collect(json.loads((src / "log.json").read_text(encoding="utf-8")))
-
-          for sub in ("assets/final", "assets/dist"):
-              for fp in (src / sub).rglob("*"):
-                  if fp.is_file():
-                      needed.add(fp.relative_to(src).as_posix())
-
-          total_bytes = 0
-          for rel in sorted(needed):
-              s = src / rel
-              if not s.is_file():
-                  raise SystemExit(f"Missing referenced asset: {rel}")
-              t = dst / rel
-              t.parent.mkdir(parents=True, exist_ok=True)
-              shutil.copy2(s, t)
-              total_bytes += s.stat().st_size
-
-          print(f"Copied {len(needed)} referenced assets ({total_bytes / (1024 * 1024):.2f} MiB)")
-          PY
+          mkdir -p _site
+          python3 docs/pet-creation-guide/scripts/assemble_pages.py \
+            --src docs/pet-creation-guide \
+            --out _site/pet-creation-guide
           touch _site/.nojekyll
           cat <<'EOF' > _site/index.html
           <!doctype html>

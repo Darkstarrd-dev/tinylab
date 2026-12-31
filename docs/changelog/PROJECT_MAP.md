@@ -1,3 +1,8 @@
+## 2027-01-01 — 修复 GitHub Pages Action 缺失 ignored `keyed` PNG
+
+- 首个 Pages 部署因 `.gitignore` 忽略 `docs/pet-creation-guide/assets/03-phase2/*/keyed/` 在 Runner 上报 `Missing referenced asset: atk-air-k-keyed.png`。
+- 保持 `.gitignore` 不变（零仓库体积膨胀），新增独立脚本 `docs/pet-creation-guide/scripts/assemble_pages.py`（兼容 Linux Python 3.14 `forkserver` 与 Windows `spawn`），由 `rawImage` 确定性 4 核并行再生 50 张 `keyed` PNG（与本地 100% 像素零误差）；`.github/workflows/pages.yml` 改为补装 Pillow 后调用该脚本。
+
 ## 2027-01-01 — Phase 5（M5）独立终审 `PASS` 封板与 3 条 P2 收口
 
 - 独立终审裁决 `PASS`（0 P0 / 0 P1 / 3 P2）。已一次性收口全部 3 条 P2：`build_guide_data.py` 校正 `build_sheet.py` 源码摘录行号（`magentaScore` 105–117、`clearTransparentRgb` 49–62、`packAlign` 671–709、`quantizeAndWebp` 748–759 + 783–802）并重生成 `data.js`；`guide.js` 新增 `pv._holdFrame` 在 `arpg-8dir` 停步定格时清零并暂停 `frameTimerMs` 推进消除闪帧；`.github/workflows/pages.yml` 改按 `data.js`/`log.json` 实际引用 + `assets/final`+`assets/dist` 精准复制并校验零缺文件（artifact 体积由 ~231 MiB 精简至 ~150 MiB）。
