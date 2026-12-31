@@ -521,7 +521,7 @@
 .dg-select-wrap .custom-select-menu::-webkit-scrollbar-thumb{background:var(--glass-border-hover);border-radius:3px}
 .dg-select-wrap .custom-select-menu::-webkit-scrollbar-track{background:transparent}
 .dg-select-wrap{position:relative}
-.ademo-type1-wrap .custom-select-wrapper,.ademo-type2-wrap .custom-select-wrapper{flex:1 1 auto;min-width:72px;max-width:150px;position:relative;z-index:1}
+.ademo-type1-wrap .custom-select-wrapper,.ademo-type2-wrap .custom-select-wrapper{flex:1 1 auto;min-width:72px;max-width:168px;position:relative;z-index:1}
 .ademo-bgmode-wrap .custom-select-wrapper{flex:1 1 auto;min-width:72px;max-width:145px}
 .dg-select-wrap .custom-select-wrapper{position:relative;z-index:1}
 .dg-select-wrap .custom-select-wrapper.open{z-index:1000}

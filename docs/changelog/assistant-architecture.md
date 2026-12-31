@@ -1,3 +1,17 @@
+## 2026-12-31 — Phase 4 独立审核 `PASS` 收口（3 P1 + 4 P2）
+
+- P1-1：`ademoSubstepPlatformer` 在 `!e.onGround && e.crouching` 时自动调用 `ademoSetCrouch(false)`（仍受 `ademoCanStandUp()` 防穿顶保护）。
+- P1-2：`ademoResolveMotion()` 的 `survivor` 分支在 `ademoAim.active` 时优先依据 `e.facing` 决定水平/斜向移动事件，避免鼠标在右按左却播放原生左向动作。
+- P1-3：`web/assistant-demo.test.js` 补齐 `custom-flip-guard`（`leftNativeAnimations` 非 `-left` 后缀）、等距完全隔断无解、`Platformer` 蹲走离台下落、`Survivor` 鼠标右瞄准左移、`RunAndGun` 禁误冲刺及等距 `stepIsoDir` 斜向防穿角断言。
+- P2-1~4：`ademoCanDashMode` 移除 `run-and-gun`；`ademoStepIsoDir` 补正交邻格防穿角校验；`ademoSyncType2Options` 改挂 `ademoRt.syncSubtypes` 并在 `cleanupAssistantDemo` 清理以防闭包累积；`ShortcutHints` 的 `demo.action` 补齐 `ARPG`/`RunAndGun`/`BeatEmUp`/`Platformer` 键位（保留 `Platformer` 的 `demo.move === '← / →'` 兼容既有测试）。
+
+## 2026-12-31 — Phase 4 Assistant Demo 7+1 全形态 2D 精灵测试台升级
+
+- `web/static/assistant-demo.js` 升级 `ADEMO_TYPES` 为 Scroller（`Platformer`/`RunAndGun`/`BeatEmUp`/`SideSTG`）、Topdown（`ARPG`/`VertSTG`/`Survivor`）、Isometric（`Tactic`）共 8 种形态，接入 `GET /api/pet/manifest/{id}` 消费 `locomotion` 元数据并按 URL 去重缓存多图集；基准帧尺寸锁定 `defaultAnimation`/`idle` 并以脚底中心锚定绘制，解决 `192×208` → `256×256` 切帧跳动。
+- `ademoSM.EVENT_ALIASES` 双向兼容连字符与下划线命名，新增 `frameIndex()`/`isFrozen()`/`isFallback()`/`hasState()` 支撑停步保持末朝向（优先 `idle-*`，否则定格第 0 帧）与 HUD 诊断标记；`ademoShouldMirror` 实现真正生效的自动水平镜像并严格防止原生左向（`leftNativeAnimations` 或 `-left`/`_left` 结尾）二次翻转。
+- 新增下蹲/头顶防卡起身、8 向瞄准射击、2.5D `(x,z,y)` 纵深移动与高度阴影、`lock-lr-on-z`/`lock-right`/`lock-up` 朝向锁、冲刺/防御演示、玫瑰魔法弹与火花硬上限池（48/64）以及 10×10 2:1 等距网格 A* 寻路。
+- 同步更新 `web/static/style-demo.css`、`web/static/i18n.js`（全部 `demoSub*`/`demoHint*` en+cn 配对）、`web/static/shortcut-hints.js`（`ctx.demo.type2`）与 `web/assistant-demo.test.js`（覆盖全部 8 种形态与边界断言）。
+
 ## 2026-12-31 — Phase 3 内置默认宠升级为 `builtin-neko-ojousama` 与导出/指南端点
 
 - 移除旧默认 `builtin-tinylab.svg` / `builtin-neko.svg`；`internal/config/{types,defaults}.go` 升级 `DefaultBuiltinID` 至 `builtin-neko-ojousama` 并增加废弃 ID 静默迁移。

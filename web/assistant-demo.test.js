@@ -68,11 +68,20 @@ vm.runInContext(src, ctx, { filename: 'assistant-demo.js' });
 const demo = ctx.window.__ademo;
 
 function resetEnt(x, y) {
+  demo.setType('scroller', 'Platformer');
+  demo.sm.reset();
+  demo.applyLocomotion(null);
+  demo.applyScale(1);
   const e = demo.ent;
   e.x = x; e.y = y; e.w = 48; e.h = 64;
-  e.vx = 0; e.vy = 0; e.facing = 1; e.onGround = false; e.moveTarget = null;
-  demo.keys.left = demo.keys.right = demo.keys.down = demo.keys.shift = demo.keys.ctrl = false;
+  e.vx = 0; e.vy = 0; e.z = 0; e.vz = 0; e.jumpY = 0; e.jumpVy = 0;
+  e.facing = 1; e.onGround = false; e.crouching = false; e.blocking = false;
+  e.moveTarget = null; e.attackUntil = 0; e.dashUntil = 0; e.dashCooldownUntil = 0; e.shootCooldownUntil = 0;
+  e.lastDir8.x = 0; e.lastDir8.y = 1;
+  demo.keys.left = demo.keys.right = demo.keys.up = demo.keys.down = demo.keys.shift = demo.keys.ctrl = demo.keys.shoot = demo.keys.block = false;
+  demo.aim.active = false;
   demo.clearBodies();
+  demo.clearPools();
   demo.stage.w = 800; demo.stage.h = 450;
 }
 // advance the world in 16ms slices (step clamps to 50ms internally)
@@ -258,14 +267,21 @@ check('motionEvent maps movement state to animation events', () => {
 
 console.log('assistant demo topdown (Survivor):');
 
-function resetTopdown(x, y) {
-  demo.setType('topdown');
+function resetTopdown(x, y, sub) {
+  demo.setType('topdown', sub || 'Survivor');
+  demo.sm.reset();
+  demo.applyLocomotion(null);
+  demo.applyScale(1);
   const e = demo.ent;
   e.x = x; e.y = y; e.w = 48; e.h = 64;
-  e.vx = 0; e.vy = 0; e.facing = 1; e.attackUntil = 0; e.moveTarget = null;
-  demo.keys.left = demo.keys.right = demo.keys.up = demo.keys.down = demo.keys.shift = demo.keys.ctrl = false;
+  e.vx = 0; e.vy = 0; e.facing = 1; e.crouching = false; e.blocking = false;
+  e.attackUntil = 0; e.dashUntil = 0; e.dashCooldownUntil = 0; e.shootCooldownUntil = 0;
+  e.moveTarget = null;
+  e.lastDir8.x = 0; e.lastDir8.y = 1;
+  demo.keys.left = demo.keys.right = demo.keys.up = demo.keys.down = demo.keys.shift = demo.keys.ctrl = demo.keys.shoot = demo.keys.block = false;
   demo.aim.active = false;
   demo.clearBodies();
+  demo.clearPools();
   demo.stage.w = 800; demo.stage.h = 450;
 }
 
@@ -310,8 +326,11 @@ check('topdown: attack holds the attack event then falls back to idle', () => {
   assert.strictEqual(demo.motionEvent(), 'attack', 'attack window must surface the attack event');
   demo.ent.attackUntil = 0; // expire
   assert.strictEqual(demo.motionEvent(), 'idle', 'expired attack falls back to idle');
-  demo.setType('scroller');
-  assert.strictEqual(demo.attack(), false, 'attack is topdown-only');
+  demo.setType('scroller', 'Platformer');
+  assert.strictEqual(demo.attack(), true, 'Platformer also supports attack');
+  assert.strictEqual(demo.motionEvent(), 'atk-hp', 'Platformer standing attack emits atk-hp');
+  demo.setType('isometric', 'Tactic');
+  assert.strictEqual(demo.attack(), false, 'attack is disabled in isometric tactic');
 });
 
 check('topdown: collider blocks horizontal walk', () => {
@@ -333,8 +352,13 @@ check('topdown: jump is disabled (scroller-only)', () => {
 console.log('assistant demo types & scale:');
 
 check('setType: level-1 switch resets subtype and respawns centered (topdown)', () => {
+  assert.deepStrictEqual(Array.from(Object.keys(demo.types)), ['scroller', 'topdown', 'isometric']);
+  assert.deepStrictEqual(Array.from(demo.types.scroller), ['Platformer', 'RunAndGun', 'BeatEmUp', 'SideSTG']);
+  assert.deepStrictEqual(Array.from(demo.types.topdown), ['ARPG', 'VertSTG', 'Survivor']);
+  assert.deepStrictEqual(Array.from(demo.types.isometric), ['Tactic']);
+
   demo.setType('topdown');
-  assert.strictEqual(demo.persist.type2, 'Survivor');
+  assert.strictEqual(demo.persist.type2, 'ARPG');
   const e = demo.ent;
   assert.ok(Math.abs(e.x - (800 - e.w) / 2) < 1 && Math.abs(e.y - (450 - e.h) / 2) < 1,
     'topdown spawn must center the entity');
@@ -362,8 +386,12 @@ check('scale: applyScale clamps into 0.01-1.00 and resizes the entity', () => {
 
 check('wiring: i18n defines demo-type / ScaleTo / Desktop Pet guidance keys in en+cn', () => {
   const i18n = fs.readFileSync(path.join(__dirname, 'static/i18n.js'), 'utf8');
-  ['demoTypeTopdown', 'demoTypeIsometric', 'demoSubSurvivor', 'demoSubTactic',
-   'demoScaleToW', 'demoScaleToH', 'demoHintTopdown', 'demoHintTactic',
+  ['demoTypeTopdown', 'demoTypeIsometric',
+   'demoSubPlatformer', 'demoSubRunAndGun', 'demoSubBeatEmUp', 'demoSubSideSTG',
+   'demoSubARPG', 'demoSubVertSTG', 'demoSubSurvivor', 'demoSubTactic',
+   'demoHint', 'demoHintRunAndGun', 'demoHintBeatEmUp', 'demoHintSideSTG',
+   'demoHintARPG', 'demoHintVertSTG', 'demoHintTopdown', 'demoHintTactic',
+   'demoScaleToW', 'demoScaleToH',
    'demoBgMode', 'demoBgFitWidth', 'demoBgFitHeight', 'demoBgPixel',
    'demoNoActions', 'petChatAdvDisabledTip', 'assistantAdvTitle'
   ].forEach(k => {
@@ -586,6 +614,474 @@ check('bgScale: fit-width / fit-height / pixel map to the right scale', () => {
   assert.strictEqual(demo.bgScale('fit-height', 200, 100, 800, 450), 4.5, 'fit-height = H/ih');
   assert.strictEqual(demo.bgScale('pixel', 200, 100, 800, 450), 1, 'pixel = 1:1');
   assert.strictEqual(demo.bgScale('bogus', 200, 100, 800, 450), 4, 'unknown mode falls back to fit-width');
+});
+
+console.log('assistant demo Phase 4 (7+1 modes, locomotion, mirror, pools, iso):');
+
+check('aliases & mirror: hyphen/underscore bidirectional + left-native never double-flips + locomotion fallback', () => {
+  demo.setType('topdown', 'ARPG');
+  demo.applyLocomotion({
+    facingPolicies: { 'arpg-8dir': '8dir' },
+    symmetricMirror: { horizontalMirrorRightToLeft: true, leftNativeAnimations: ['running-left', 'custom-flip-guard'] },
+    projectileStyle: { color: '#ec4899', accentColor: '#fbcfe8', shape: 'rose-orb' }
+  });
+  assert.strictEqual(demo.locomotion().projectileStyle.color, '#ec4899');
+  demo.sm.reset();
+  demo.sm.register('walk-up', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('walk-up-right', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('stg-side-idle', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('running-left', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('custom-flip-guard', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('atk-hp', { cols: 1, rows: 1, start: 0, end: 0, fps: 12, frameW: 256, frameH: 256 });
+
+  // 在被 __proto__ 用例重置 locomotion 前，先验证 leftNativeAnimations 中的非 -left 后缀动作不触发镜像
+  demo.ent.facing = -1;
+  demo.sm.setEvent('custom-flip-guard');
+  assert.strictEqual(demo.isMirroring(), false, 'custom-flip-guard in leftNativeAnimations must NOT mirror');
+  demo.ent.facing = 1;
+
+  // 防止原型污染
+  demo.applyLocomotion({ facingPolicies: JSON.parse('{"__proto__":{"polluted":true}}') });
+  assert.strictEqual(({}).polluted, undefined, 'must ignore __proto__ keys');
+
+  demo.sm.setEvent('walk_up');
+  assert.strictEqual(demo.sm.current(), 'walk-up', 'underscore walk_up resolves to hyphen walk-up');
+  demo.sm.setEvent('walk-up-right');
+  assert.strictEqual(demo.sm.current(), 'walk-up-right');
+  demo.sm.setEvent('stg-side-idle');
+  assert.strictEqual(demo.sm.current(), 'stg-side-idle');
+
+  // 双向反向匹配：注册下划线 walk_down，用连字符 walk-down 查询
+  demo.sm.register('walk_down', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.setEvent('walk-down');
+  assert.strictEqual(demo.sm.current(), 'walk_down', 'hyphen walk-down resolves to underscore walk_down');
+
+  // 自动水平镜像：facing=-1 时右向动作镜像，原生左向绝不二次翻转
+  demo.ent.facing = -1;
+  demo.sm.setEvent('walk-up-right');
+  assert.strictEqual(demo.isMirroring(), true, 'walk-up-right facing=-1 must mirror');
+  demo.sm.setEvent('atk-hp');
+  assert.strictEqual(demo.isMirroring(), true, 'atk-hp facing=-1 must mirror');
+  demo.sm.setEvent('running-left');
+  assert.strictEqual(demo.isMirroring(), false, 'running-left must NOT double-mirror');
+  demo.ent.facing = 1;
+  demo.sm.setEvent('walk-up-right');
+  assert.strictEqual(demo.isMirroring(), false, 'facing=+1 must never mirror');
+});
+
+check('multi-sheet anchor: switching 192x208 idle to 256x256 atk-hp preserves entity box and foot Y', () => {
+  demo.setType('scroller', 'Platformer');
+  demo.sm.reset();
+  demo.applyScale(0.5);
+  demo.sm.register('idle', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('atk-hp', { cols: 1, rows: 1, start: 0, end: 0, fps: 12, frameW: 256, frameH: 256 });
+  demo.spawn();
+  const baseW = demo.ent.w;
+  const baseH = demo.ent.h;
+  const baseBottom = demo.ent.y + demo.ent.h;
+  assert.strictEqual(demo.frameRef().w, 192);
+  assert.strictEqual(demo.frameRef().h, 208);
+
+  demo.sm.setEvent('atk-hp');
+  assert.strictEqual(demo.sm.current(), 'atk-hp');
+  assert.strictEqual(demo.ent.w, baseW, 'wide sheet must not bloat entity collider width');
+  assert.strictEqual(demo.ent.h, baseH, 'wide sheet must not bloat entity collider height');
+  assert.strictEqual(demo.ent.y + demo.ent.h, baseBottom, 'foot Y must remain anchored');
+  demo.applyScale(1);
+});
+
+check('Platformer: crouch shrinks box keeping foot Y, blocks stand-up under ceiling, ignores air down', () => {
+  resetEnt(100, 450 - 64);
+  demo.step(0.016); // land on floor
+  const standH = demo.ent.h;
+  const footY = demo.ent.y + demo.ent.h;
+
+  // 空中按 down 只加速下落，不进入下蹲
+  demo.ent.y = 100; demo.ent.onGround = false; demo.ent.vy = 0;
+  demo.keys.down = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.crouching(), false, 'holding down in mid-air must not crouch');
+  assert.ok(demo.ent.vy > 0, 'fast-fall applies downward velocity');
+
+  // 落地进入下蹲
+  run(1.0);
+  assert.strictEqual(demo.ent.onGround, true);
+  assert.strictEqual(demo.crouching(), true, 'holding down on ground enters crouch');
+  assert.ok(demo.ent.h < standH * 0.72, 'crouch collider height shrinks ~35%, got ' + demo.ent.h + ' vs ' + standH);
+  assert.strictEqual(demo.ent.y + demo.ent.h, footY, 'foot Y stays grounded while crouching');
+  assert.strictEqual(demo.motionEvent(), 'crouch');
+
+  // 蹲走慢速
+  demo.keys.right = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'crouch-walk');
+  assert.ok(Math.abs(demo.ent.vx - 70) < 1, 'crouch-walk speed capped to slow speed');
+  demo.keys.right = false;
+
+  // 头顶放碰撞体：松开 down 时仍保持下蹲，不穿顶
+  const lowCeilY = demo.ent.y - 8;
+  demo.addBody({ x: 0, y: lowCeilY - 16, w: 800, h: 16 });
+  demo.keys.down = false;
+  demo.step(0.016);
+  assert.strictEqual(demo.crouching(), true, 'ceiling blocks stand-up');
+
+  // 移除碰撞体后恢复站立
+  demo.clearBodies();
+  demo.step(0.016);
+  assert.strictEqual(demo.crouching(), false, 'stands up once ceiling cleared');
+  assert.strictEqual(demo.ent.h, standH);
+  assert.strictEqual(demo.ent.y + demo.ent.h, footY);
+
+  // 蹲走离开平台边缘进入空中时（即使仍按住 down）自动退出下蹲并切换 fall
+  demo.addBody({ x: 80, y: 200, w: 60, h: 20 });
+  demo.ent.x = 90; demo.ent.y = 200 - standH; demo.ent.onGround = true; demo.ent.vy = 0;
+  demo.keys.down = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.crouching(), true, 'crouches on platform top');
+  demo.keys.right = true;
+  run(0.85); // 蹲走走出平台右边缘并处于下落空中
+  assert.strictEqual(demo.ent.onGround, false, 'walked off platform edge');
+  assert.strictEqual(demo.crouching(), false, 'exits crouch when walking off platform ledge');
+  assert.strictEqual(demo.motionEvent(), 'fall', 'airborne after ledge emits fall');
+  demo.keys.right = false; demo.keys.down = false;
+});
+
+check('RunAndGun: 5 aim modes emit right events & projectile vectors; collider destroys shot + pool cap', () => {
+  demo.setType('scroller', 'RunAndGun');
+  demo.sm.reset();
+  demo.clearBodies();
+  demo.clearPools();
+  demo.ent.x = 120; demo.ent.y = 450 - 64; demo.ent.w = 48; demo.ent.h = 64; demo.ent.onGround = true; demo.ent.facing = 1;
+  demo.keys.left = demo.keys.right = demo.keys.up = demo.keys.down = demo.keys.shoot = false;
+
+  // 1) 水平瞄准射击
+  demo.shoot(true);
+  assert.strictEqual(demo.motionEvent(), 'aim-right');
+  assert.ok(demo.projectiles[0].vx > 0 && Math.abs(demo.projectiles[0].vy) < 1);
+  demo.clearPools();
+
+  // 2) 正上瞄准
+  demo.keys.up = true;
+  demo.shoot(true);
+  assert.strictEqual(demo.motionEvent(), 'aim-up');
+  assert.ok(Math.abs(demo.projectiles[0].vx) < 1 && demo.projectiles[0].vy < 0);
+  demo.clearPools();
+
+  // 3) 斜上瞄准
+  demo.keys.right = true;
+  demo.shoot(true);
+  assert.strictEqual(demo.motionEvent(), 'aim-diag-up');
+  assert.ok(demo.projectiles[0].vx > 0 && demo.projectiles[0].vy < 0);
+  demo.keys.up = false; demo.keys.right = false;
+  demo.clearPools();
+
+  // 4) 空中斜下瞄准
+  demo.ent.onGround = false; demo.ent.y = 200;
+  demo.keys.down = true; demo.keys.right = true;
+  demo.shoot(true);
+  assert.strictEqual(demo.motionEvent(), 'aim-diag-down');
+  assert.ok(demo.projectiles[0].vx > 0 && demo.projectiles[0].vy > 0);
+  demo.keys.down = false; demo.keys.right = false;
+  demo.clearPools();
+
+  // 5) 地面蹲平射
+  demo.ent.y = 450 - 64; demo.ent.onGround = true;
+  demo.keys.down = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.crouching(), true);
+  demo.shoot(true);
+  assert.strictEqual(demo.motionEvent(), 'crouch-shoot');
+  assert.ok(demo.projectiles[0].vx > 0 && Math.abs(demo.projectiles[0].vy) < 1);
+
+  // 碰墙销毁并产生火花
+  demo.addBody({ x: demo.projectiles[0].x + 25, y: 0, w: 40, h: 450 });
+  run(0.3);
+  assert.strictEqual(demo.projectiles.length, 0, 'projectile must be destroyed on collider impact');
+  assert.ok(demo.sparks.length > 0, 'impact spawns rose sparks');
+
+  // 池上限与切换清理（且 RunAndGun 不误开启冲刺）
+  assert.strictEqual(demo.dash(1, 0), false, 'RunAndGun does not enable dash');
+  for (let i = 0; i < 80; i++) demo.shoot(true);
+  assert.ok(demo.projectiles.length <= 48, 'projectile pool must be capped at 48');
+  demo.setType('scroller', 'Platformer');
+  assert.strictEqual(demo.projectiles.length, 0, 'setType clears projectiles');
+  assert.strictEqual(demo.sparks.length, 0, 'setType clears sparks');
+});
+
+check('BeatEmUp: lock-lr-on-z strictly locks facing on pure Z move, Y jump lands on same Z plane', () => {
+  demo.setType('scroller', 'BeatEmUp');
+  demo.clearBodies();
+  demo.keys.left = demo.keys.right = demo.keys.up = demo.keys.down = false;
+  const startZ = demo.ent.z;
+
+  // 向右建立 facing=+1
+  demo.keys.right = true; demo.step(0.032); demo.keys.right = false;
+  assert.strictEqual(demo.ent.facing, 1);
+
+  // 纯上下移动严格锁定 facing=+1
+  const zBeforeUp = demo.ent.z;
+  demo.keys.up = true; run(0.2); demo.keys.up = false;
+  assert.ok(demo.ent.z < zBeforeUp, 'Z moves up');
+  assert.strictEqual(demo.ent.facing, 1, 'pure Z up must keep facing=+1');
+  demo.keys.down = true; run(0.2); demo.keys.down = false;
+  assert.strictEqual(demo.ent.facing, 1, 'pure Z down must keep facing=+1');
+
+  // 向左建立 facing=-1 后纯上下仍严格锁定 facing=-1
+  demo.keys.left = true; demo.step(0.032); demo.keys.left = false;
+  assert.strictEqual(demo.ent.facing, -1);
+  demo.keys.up = true; run(0.15); demo.keys.up = false;
+  assert.strictEqual(demo.ent.facing, -1, 'pure Z up must keep facing=-1');
+  demo.keys.down = true; run(0.15); demo.keys.down = false;
+  assert.strictEqual(demo.ent.facing, -1, 'pure Z down must keep facing=-1');
+
+  // Y 轴跳跃离地后精确落回当前 Z 平面
+  const jumpZ = demo.ent.z;
+  assert.strictEqual(demo.tryJump(), true);
+  let maxJumpY = 0;
+  for (let i = 0; i < 80; i++) {
+    demo.step(0.016);
+    if (demo.ent.jumpY > maxJumpY) maxJumpY = demo.ent.jumpY;
+  }
+  assert.ok(maxJumpY > 80, 'jumpY must rise above 80px, got ' + maxJumpY);
+  assert.strictEqual(demo.ent.jumpY, 0, 'lands back on ground');
+  assert.strictEqual(demo.ent.z, jumpZ, 'Z plane unchanged after jump');
+  assert.ok(startZ > 0);
+});
+
+check('SideSTG: lock-right never flips/mirrors on backward move, climbs/dives & shoots right', () => {
+  demo.setType('scroller', 'SideSTG');
+  demo.sm.reset();
+  demo.sm.register('stg-side-idle', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('stg-side-up', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('stg-side-down', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  const x0 = demo.ent.x;
+  demo.keys.left = true;
+  run(0.2);
+  assert.ok(demo.ent.x < x0, 'moves left backward');
+  assert.strictEqual(demo.ent.facing, 1, 'SideSTG facing locked right');
+  assert.strictEqual(demo.isMirroring(), false, 'SideSTG never mirrors');
+  demo.keys.left = false;
+
+  demo.keys.up = true; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-side-up');
+  demo.keys.up = false; demo.keys.down = true; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-side-down');
+  demo.keys.down = false; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-side-idle');
+
+  demo.shoot(true);
+  assert.ok(demo.projectiles.length >= 1);
+  demo.projectiles.forEach(p => assert.ok(p.vx > 0, 'SideSTG shots must travel right, got vx=' + p.vx));
+});
+
+check('ARPG: 8-dir normalized move ignores mouse aim, holds last facing on stop (idle-up or freeze walk-up frame 0)', () => {
+  resetTopdown(400, 220, 'ARPG');
+  demo.sm.register('idle', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.register('walk-up', { img: { naturalWidth: 768, naturalHeight: 208 }, cols: 4, rows: 1, start: 0, end: 3, fps: 8 });
+  demo.sm.register('atk-up', { cols: 1, rows: 1, start: 0, end: 0, fps: 10, frameW: 192, frameH: 208 });
+  demo.sm.register('atk-down', { cols: 1, rows: 1, start: 0, end: 0, fps: 10, frameW: 192, frameH: 208 });
+  demo.sm.register('atk-hp', { cols: 1, rows: 1, start: 0, end: 0, fps: 12, frameW: 256, frameH: 256 });
+
+  // 鼠标在左侧也不覆盖 ARPG 朝向
+  demo.aim.active = true; demo.aim.x = 10;
+  demo.keys.right = true; demo.keys.down = true;
+  run(0.5);
+  assert.strictEqual(demo.ent.facing, 1, 'mouse hover must NOT override ARPG facing');
+  const d = Math.hypot(demo.ent.x - 400, demo.ent.y - 220);
+  assert.ok(Math.abs(d - 160 * 0.5) < 3, 'diagonal move normalized to walk speed, got ' + d);
+  demo.keys.right = false; demo.keys.down = false;
+
+  // 向上走并推进帧到 > 0，然后松键停步：无 idle-up 时定格 walk-up 第 0 帧
+  demo.keys.up = true; demo.step(0.016);
+  let rm = demo.resolveMotion();
+  assert.strictEqual(rm.event, 'move_up');
+  demo.sm.setEvent(rm.event, { freezeFrame0: rm.freezeFrame0 });
+  demo.sm.tick(250);
+  assert.ok(demo.sm.frameIndex() > 0, 'walk-up animates while moving');
+  demo.keys.up = false; demo.step(0.016);
+  rm = demo.resolveMotion();
+  assert.strictEqual(rm.event, 'walk-up', 'must hold back facing, not snap to front idle');
+  assert.strictEqual(rm.freezeFrame0, true);
+  demo.sm.setEvent(rm.event, { freezeFrame0: rm.freezeFrame0 });
+  assert.strictEqual(demo.sm.current(), 'walk-up');
+  assert.strictEqual(demo.sm.frameIndex(), 0, 'freezes at frame 0');
+  assert.strictEqual(demo.sm.isFrozen(), true);
+  demo.sm.tick(500);
+  assert.strictEqual(demo.sm.frameIndex(), 0, 'remains frozen at frame 0');
+
+  // 朝上攻击 -> atk-up
+  demo.attack();
+  assert.strictEqual(demo.motionEvent(), 'atk-up');
+  demo.ent.attackUntil = 0;
+
+  // 若包内存在 idle-up，则停步优先播放 idle-up（不定格）
+  demo.sm.register('idle-up', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  rm = demo.resolveMotion();
+  assert.strictEqual(rm.event, 'idle-up');
+  assert.strictEqual(rm.freezeFrame0, false);
+});
+
+check('VertSTG: lock-up banks left/right without flipping and shoots upward', () => {
+  resetTopdown(400, 250, 'VertSTG');
+  demo.keys.left = true; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-vert-left');
+  assert.strictEqual(demo.ent.facing, 1, 'VertSTG stays locked up');
+  assert.strictEqual(demo.isMirroring(), false);
+  demo.keys.left = false; demo.keys.right = true; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-vert-right');
+  demo.keys.right = false; demo.keys.up = true; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-vert-idle');
+  demo.keys.up = false; demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'stg-vert-idle');
+
+  demo.shoot(true);
+  assert.ok(demo.projectiles.length >= 1);
+  demo.projectiles.forEach(p => assert.ok(p.vy < 0, 'VertSTG shots must travel up, got vy=' + p.vy));
+});
+
+check('Survivor: mouse aim left drives facing=-1 + mirror and shoots toward cursor', () => {
+  resetTopdown(400, 200, 'Survivor');
+  demo.sm.register('idle', { cols: 1, rows: 1, start: 0, end: 0, fps: 8, frameW: 192, frameH: 208 });
+  demo.sm.setEvent('idle');
+  demo.aim.active = true;
+  demo.aim.x = 100;
+  demo.aim.y = 232;
+  demo.step(0.016);
+  assert.strictEqual(demo.ent.facing, -1);
+  assert.strictEqual(demo.isMirroring(), true, 'Survivor mirrors idle when aiming left');
+  demo.shoot(true);
+  assert.ok(demo.projectiles[0].vx < 0, 'projectile aims left toward cursor');
+
+  // 鼠标悬停在右侧（facing=+1）且按 ← 后退移动时，水平动画方向跟随鼠标朝向（move_right）
+  demo.ent.attackUntil = 0;
+  demo.aim.x = 700;
+  demo.keys.left = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.ent.facing, 1);
+  assert.strictEqual(demo.motionEvent(), 'move_right', 'Survivor moving left while aiming right emits move_right');
+  demo.keys.left = false;
+});
+
+check('Isometric / Tactic: projection error <1px, A* pathfinds around obstacles, ignores blocked target', () => {
+  demo.setType('isometric', 'Tactic');
+  demo.stage.w = 800; demo.stage.h = 450;
+  demo.clearBodies();
+  demo.spawn();
+
+  // 正反换算精度 < 1px
+  for (let r = 0; r < demo.isoGrid.rows; r++) {
+    for (let c = 0; c < demo.isoGrid.cols; c++) {
+      const s = demo.isoGrid.toScreen(c, r);
+      const back = demo.isoGrid.fromScreen(s.x, s.y);
+      assert.strictEqual(back.col, c, 'iso round-trip col mismatch');
+      assert.strictEqual(back.row, r, 'iso round-trip row mismatch');
+      const s2 = demo.isoGrid.toScreen(back.col, back.row);
+      assert.ok(Math.hypot(s2.x - s.x, s2.y - s.y) < 1, 'projection error must be < 1px');
+    }
+  }
+
+  // 在 (5,4) 放置障碍格
+  const obs = demo.isoGrid.toScreen(5, 4);
+  demo.addBody({ x: obs.x - 10, y: obs.y - 10, w: 20, h: 20 });
+  assert.strictEqual(demo.isoGrid.isBlocked(5, 4), true);
+  assert.strictEqual(demo.moveToIsoCell(5, 4), false, 'blocked target safely ignored');
+  assert.strictEqual(demo.moveToIsoCell(99, 99), false, 'out-of-bounds target safely ignored');
+
+  // 寻路绕过 (5,4) 抵达 (6,4)
+  demo.ent.isoCol = 4; demo.ent.isoRow = 4;
+  const path = demo.isoGrid.findPath(4, 4, 6, 4);
+  assert.ok(path.length > 0, 'A* must find path around single obstacle');
+  assert.ok(!path.some(p => p.col === 5 && p.row === 4), 'path must avoid blocked cell');
+  assert.strictEqual(demo.moveToIsoCell(6, 4), true);
+  run(3.0);
+  assert.strictEqual(demo.ent.isoCol, 6, 'arrives at target col');
+  assert.strictEqual(demo.ent.isoRow, 4, 'arrives at target row');
+  assert.strictEqual(demo.ent.isoPath.length, 0);
+
+  // 等距视角下 (0, -1) 指向屏幕右上 -> 停步保持 walk-up-right；(-1, -1) 指向屏幕正上 -> 停步保持 walk-up
+  assert.strictEqual(demo.stepIsoDir(0, -1), true);
+  run(1.0);
+  assert.strictEqual(demo.ent.isoRow, 3);
+  const stopDiagRm = demo.resolveMotion();
+  assert.strictEqual(stopDiagRm.event, 'walk-up-right', 'Tactic (0,-1) holds up-right facing on stop');
+  assert.strictEqual(stopDiagRm.freezeFrame0, true);
+
+  assert.strictEqual(demo.stepIsoDir(-1, -1), true);
+  run(1.0);
+  assert.strictEqual(demo.ent.isoCol, 5);
+  assert.strictEqual(demo.ent.isoRow, 2);
+  const stopUpRm = demo.resolveMotion();
+  assert.strictEqual(stopUpRm.event, 'walk-up', 'Tactic (-1,-1) holds pure back facing on stop');
+  assert.strictEqual(stopUpRm.freezeFrame0, true);
+
+  // 目标格本身未阻挡，但四周被障碍墙完全隔断：findPath / moveToIsoCell 安全返回无解不死循环
+  demo.clearBodies();
+  const wallCoords = [[7, 7], [8, 7], [9, 7], [7, 8], [9, 8], [7, 9], [8, 9], [9, 9]];
+  wallCoords.forEach(([wc, wr]) => {
+    const wp = demo.isoGrid.toScreen(wc, wr);
+    demo.addBody({ x: wp.x - 10, y: wp.y - 10, w: 20, h: 20 });
+  });
+  assert.strictEqual(demo.isoGrid.isBlocked(8, 8), false, 'isolated target tile itself is unblocked');
+  assert.strictEqual(demo.isoGrid.findPath(4, 4, 8, 8).length, 0, 'unreachable unblocked target returns empty path');
+  assert.strictEqual(demo.moveToIsoCell(8, 8), false, 'moveToIsoCell rejects unreachable target');
+
+  // stepIsoDir 斜向逐格步进禁止穿过相邻两个正交障碍的夹角
+  demo.clearBodies();
+  const o1 = demo.isoGrid.toScreen(5, 4);
+  const o2 = demo.isoGrid.toScreen(4, 5);
+  demo.addBody({ x: o1.x - 10, y: o1.y - 10, w: 20, h: 20 });
+  demo.addBody({ x: o2.x - 10, y: o2.y - 10, w: 20, h: 20 });
+  demo.ent.isoCol = 4; demo.ent.isoRow = 4;
+  assert.strictEqual(demo.stepIsoDir(1, 1), false, 'stepIsoDir must block diagonal corner-cutting');
+});
+
+check('dash & block: Platformer/BeatEmUp/ARPG burst speed + block-high / block-low events', () => {
+  // Platformer dash + block-high / block-low
+  resetEnt(100, 450 - 64);
+  demo.step(0.016);
+  assert.strictEqual(demo.dash(1, 0), true);
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'dash');
+  assert.strictEqual(demo.ent.vx, 560, 'dash burst speed applied');
+  assert.strictEqual(demo.dash(1, 0), false, 'dash respects cooldown');
+  run(0.7); // expire dash + cooldown
+  demo.keys.block = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'block-high', 'standing block emits block-high');
+  demo.keys.down = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.crouching(), true);
+  assert.strictEqual(demo.motionEvent(), 'block-low', 'crouching block emits block-low');
+
+  // BeatEmUp dash + block-high
+  demo.setType('scroller', 'BeatEmUp');
+  assert.strictEqual(demo.dash(1, 0), true);
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'dash');
+  run(0.7);
+  demo.keys.block = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'block-high');
+
+  // ARPG dash + block-high
+  resetTopdown(400, 220, 'ARPG');
+  assert.strictEqual(demo.dash(0, -1), true);
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'dash');
+  assert.ok(demo.ent.vy < -500, 'ARPG dash moves along dash dir');
+  run(0.7);
+  demo.keys.block = true;
+  demo.step(0.016);
+  assert.strictEqual(demo.motionEvent(), 'block-high');
+});
+
+check('cleanup clears projectile and spark pools', () => {
+  demo.setType('scroller', 'SideSTG');
+  demo.shoot(true);
+  assert.ok(demo.projectiles.length > 0);
+  demo.cleanup();
+  assert.strictEqual(demo.projectiles.length, 0);
+  assert.strictEqual(demo.sparks.length, 0);
 });
 
 if (failures) { console.error(failures + ' check(s) failed'); process.exit(1); }

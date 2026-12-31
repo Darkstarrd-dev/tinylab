@@ -347,7 +347,8 @@
         active: page === 'ademo' || page === 'demo',
         tab: typeof global.ademoActiveTab !== 'undefined' ? global.ademoActiveTab : 'ademo',
         bodyMode: !!(adRt && adRt.bodyMode),
-        type1: adPersist ? (adPersist.type1 || 'scroller') : 'scroller'
+        type1: adPersist ? (adPersist.type1 || 'scroller') : 'scroller',
+        type2: adPersist ? (adPersist.type2 || '') : ''
       },
       designer: {
         active: page === 'design',

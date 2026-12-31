@@ -1,3 +1,13 @@
+## 2026-12-31 — Phase 4（M4）独立审核 `PASS` 闭环与 P1/P2 收口
+
+- 独立审核裁决 `PASS`（0 P0，3 P1，4 P2），并一次性收口全部 P1/P2：`Platformer`/`RunAndGun` 蹲走离台下落自动退出下蹲（保留头顶阻挡校验）、`Survivor` 鼠标瞄准激活时水平移动事件同步 `e.facing`、补齐 `custom-flip-guard` 与等距完全隔断无解/斜向防穿角测试、`ademoCanDashMode` 移除 `run-and-gun`、`ademoStepIsoDir` 斜向禁穿相邻障碍夹角、`ademoSyncType2Options` 闭包改挂 `ademoRt.syncSubtypes` 并随 `cleanupAssistantDemo` 清理、`ShortcutHints` `demo.action` 对齐 `ARPG`/`RunAndGun`/`BeatEmUp`/`Platformer` 键位。
+- 更新 `docs/pet-demo-2d-plan/README.md` Phase 4 为 `[x] 已完成 | PASS`，放行 Phase 5。
+
+## 2026-12-31 — Phase 4（M4）Assistant Demo 7+1 全形态 2D 精灵测试台升级
+
+- 升级 `web/static/assistant-demo.js`（`ADEMO_TYPES` 扩展为 Scroller 4 态 / Topdown 3 态 / Isometric Tactic 共 8 种形态）、`web/static/style-demo.css`（`type2` 最大宽 168px）、`web/static/i18n.js`（补齐全部 `demoSub*` 与 `demoHint*` 双语词条）、`web/static/shortcut-hints.js`（`ctx.demo.type2`）及 `web/assistant-demo.test.js`（覆盖全部 8 种形态、双向别名/防二次镜像、多图集锚点、粒子池上限与清理、等距 A* 寻路）。
+- 未触碰 Go 后端、`pet-kit`、内置图集、`PetFighter`/`PetBeatEmUp`/`Fighter Lab` 或 Phase 5 页面与 workflow。全部 JS 测试、`i18n-lint` 与 `go build ./...` 均通过。
+
 ## 2026-12-31 — Phase 3（M3）独立复审 `PASS` 闭环并放行 Phase 4
 
 - 独立复审确认裁决 `PASS`（0 P0）：同步更新 `docs/pet-demo-2d-plan/README.md` Phase 3 为 `[x] 已完成 | PASS`，替换 `PROJECT_MAP.md` 顶部“最后核对”摘要为 Phase 3 闭环态，正式放行 Phase 4（Assistant Demo 7+1 全形态升级）。
