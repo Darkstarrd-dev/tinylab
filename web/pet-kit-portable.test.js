@@ -69,7 +69,8 @@ const PetKit = require(path.join(__dirname, 'pet-kit'));
 
 async function main() {
   const { VERSION, Runtime, ActorWorld, Render2D, AiBrain, InputCore, CombatCore } = PetKit;
-  assert.ok(VERSION && Runtime && ActorWorld && Render2D && AiBrain && InputCore && CombatCore);
+  assert.strictEqual(VERSION, '0.5.0');
+  assert.ok(Runtime && ActorWorld && Render2D && AiBrain && InputCore && CombatCore);
 
   // (a) Runtime
   const shoto = Runtime.resolveCharacterProfile({}, { archetype: 'shoto', name: 'A' });
@@ -135,15 +136,40 @@ async function main() {
   const social = AiBrain.createSocialBehavior({ rng: () => 0.4 });
   social.step(1 / 60, world, { hero: shoto, bg: rush }, {});
 
-  // (g) Render2D smoke check
+  // (g) v0.5.0 debug & dummy APIs
+  const animList = Runtime.listAnimations(shoto);
+  assert.ok(animList.length >= 9);
+  const editedShoto = Runtime.applyProfileEdits(shoto, {
+    skillsById: { 'shoto-lp': { hit: { hitbox: { x: 26, y: -116, w: 180, h: 36 } } } }
+  });
+  assert.strictEqual(shoto.skills.find((s) => s.id === 'shoto-lp').hit.hitbox.w, 74);
+  assert.strictEqual(editedShoto.skills.find((s) => s.id === 'shoto-lp').hit.hitbox.w, 180);
+
+  const dbgMatch = CombatCore.createFighterMatch({ mode: 'training', p1Profile: editedShoto, p2Profile: rush, seed: 9 });
+  assert.strictEqual(dbgMatch.setDistancePreset('close').ok, true);
+  assert.strictEqual(dbgMatch.forceSkill('p1', 'shoto-lp', { ignoreMeter: true }).ok, true);
+  const dummy = AiBrain.createDummyController({ guard: 'all', stance: 'stand', rng: CombatCore.createMulberry32(3) });
+  let sawFrameAdv = false;
+  for (let i = 0; i < 15; i++) {
+    const stepRes = dbgMatch.stepFrame({ rawDir: 5, buttons: [] }, dummy.nextInput(dbgMatch.getState(), 'p2'));
+    if (stepRes.events.some((e) => (e.type === 'hit' || e.type === 'block') && typeof e.frameAdvantage === 'number')) {
+      sawFrameAdv = true;
+    }
+  }
+  assert.strictEqual(sawFrameAdv, true);
+
+  // (h) Render2D smoke check (including layered drawDebugBoxes)
   const grad = { addColorStop() {} };
   const ctx = {
     globalAlpha: 1, fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: '', textBaseline: '',
-    save() {}, restore() {}, translate() {}, scale() {}, beginPath() {}, moveTo() {}, lineTo() {},
+    save() {}, restore() {}, translate() {}, scale() {}, setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {},
     arc() {}, ellipse() {}, fill() {}, stroke() {}, fillRect() {}, strokeRect() {}, fillText() {}, strokeText() {},
     drawImage() {}, createLinearGradient() { return grad; }
   };
   assert.strictEqual(Render2D.drawGroundShadow(ctx, 100, 200, 30, 0), true);
+  Render2D.drawDebugBoxes(ctx, dbgMatch.getState(), (x, y) => ({ x, y: 400 - y, zoom: 1 }), {
+    showHitbox: true, showHurtbox: false, showPushbox: false, showAnchor: true
+  });
   Render2D.drawBrawlerScene(ctx, brawler.getState(), { viewW: 800, viewH: 480 });
 
   console.log('STANDALONE_PORTABLE_OK:' + VERSION);

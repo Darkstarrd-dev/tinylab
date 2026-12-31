@@ -8,16 +8,16 @@ Zero-dependency, build-free vanilla JS + Canvas 2D runtime core shared by deskto
 - **No host coupling**: Never references host globals, HTTP API paths, or browser storage. Assets, memory persistence, LLM calls, save states, and hardware input devices are injected explicitly via adapters.
 - **Dual environment**: Works identically in browsers (`window.PetKit`) and headless Node/Bun (`require('./pet-kit')`).
 
-## 1. Directory Structure & 6-Module API Reference (v0.4.0)
+## 1. Directory Structure & 6-Module API Reference (v0.5.0)
 
 | File | Export | Key APIs |
 | --- | --- | --- |
-| `pet-runtime.js` | `PetKit.Runtime` | `resolveCharacterProfile(manifest, overrides)`, `keyMagenta(rgbaPixels)`, `createSpriteClock(profile, opts)`, `createAssetLoader(assetAdapter)`, `DEFAULT_ARCHETYPES` (`shoto`/`rushdown`/`heavy`) |
+| `pet-runtime.js` | `PetKit.Runtime` | `resolveCharacterProfile(manifest, overrides)`, `resolveSheetFileName(profile, sheetKey)`, `getAnimationSpec(profile, animName)` (with `requestedName`/`isFallback`), `listAnimations(profile)`, `applyProfileEdits(baseProfile, edits)`, `keyMagenta(rgbaPixels)`, `createSpriteClock(profile, opts)` (exposes `requestedAnimation`/`resolvedAnimation`/`isFallback`), `createAssetLoader(assetAdapter)`, `DEFAULT_ARCHETYPES` (`shoto`/`rushdown`/`heavy`) |
 | `actor-world.js` | `PetKit.ActorWorld` | `createWorld({ mode, bounds, gravity, onCollision })` with modes `'ground' \| 'free2d' \| 'side2d' \| 'belt25d'`; methods: `addActor`, `removeActor`, `getActor`, `listActors`, `getDepthSortedActors()`, `setBounds`, `setHorizontalBounds(minX, maxX)`, `setMode`, `step(dtSec)` |
-| `render2d.js` | `PetKit.Render2D` | `drawPetFrame`, `drawGroundShadow`, `createStageCamera`, `createFxSystem`, `drawFighterHUD`, `drawDebugBoxes`, `drawBeltStageBackground`, `drawBrawlerScene` |
-| `ai-brain.js` | `PetKit.AiBrain` | `createSocialBehavior` (`ground`/`free2d`), `createMemoryManager(storeAdapter, llmAdapter, opts)` (`<= 16 KiB` + compaction + reset epoch), `createSocialOrchestrator`, `createFighterAI` (60Hz virtual motion sequences), `createBrawlerEnemyAI` (attack token pool + `grunt`/`elite`/`boss` two-phase strategy) |
+| `render2d.js` | `PetKit.Render2D` | `drawPetFrame`, `drawGroundShadow`, `createStageCamera`, `createFxSystem`, `drawFighterHUD` (supports boolean or layered `showBoxes`, dims P2 when `enabled === false`), `drawDebugBoxes(ctx, matchState, toScreenFn, boxOpts)` (per-layer flags: `showPushbox`/`showHurtbox`/`showHitbox`/`showProjectiles`/`showAnchor`/`showFrameBorder`/`showFrameBadge`, `spriteRects`, `selectedBox` with 8 resize handles), `drawBeltStageBackground`, `drawBrawlerScene` |
+| `ai-brain.js` | `PetKit.AiBrain` | `createSocialBehavior` (`ground`/`free2d`), `createMemoryManager(storeAdapter, llmAdapter, opts)` (`<= 16 KiB` + compaction + reset epoch), `createSocialOrchestrator`, `createFighterAI` (60Hz virtual motion sequences), `createDummyController(opts)` (`dummy`/`ai` mode, `stand`/`crouch`/`jump` stance, 6 guard modes `none`/`all`/`after_first`/`high_only`/`low_only`/`random`, first-frame wakeup/block/hit `reversal` via `forceSkillId`), `createBrawlerEnemyAI` (attack token pool + `grunt`/`elite`/`boss` two-phase strategy) |
 | `input-core.js` | `PetKit.InputCore` | `resolveSOCD`, `toRelativeDir`, `DEFAULT_KEY_MAPS`, `listConnectedGamepads`, `attachGamepadListeners`, `createInputDevice`, `createInputBuffer`, `matchCommands`, `hasDash` |
-| `combat-core.js` | `PetKit.CombatCore` | `resolveAttackHit` (shared hit/block/armor/`zDepth`/`strictZDepth` resolver), `worldBoxFromLocal`, `boxesOverlap`, `canSkillCancelInto`, `createMulberry32`, `createFighterMatch` (1v1 versus & training), `createBrawlerSession` (2.5D multi-actor belt-scroller with team isolation, wave zones, pickups, strict `zDepth`, single-window multi-target dedup, and quick special) |
+| `combat-core.js` | `PetKit.CombatCore` | `resolveAttackHit` (shared hit/block/armor/`zDepth`/`strictZDepth` resolver), `worldBoxFromLocal`, `boxesOverlap`, `canSkillCancelInto`, `createMulberry32`, `createFighterMatch` (1v1 versus & training + debug controls: `forceSkill`, `setPositions`, `setDistancePreset`, `setTrainingOptions`, `setOpponentEnabled`, `updateProfile`, `input.forceSkillId`, `frameAdvantage` & extended actor snapshots), `createBrawlerSession` (2.5D multi-actor belt-scroller with team isolation, wave zones, pickups, strict `zDepth`, single-window multi-target dedup, and quick special) |
 | `index.js` | `PetKit` | `{ VERSION, Runtime, ActorWorld, Render2D, AiBrain, InputCore, CombatCore }` |
 
 ## 2. Standalone Usage (Zero TinyLab Required)
@@ -130,5 +130,21 @@ Run the isolated copy test to confirm zero repository or host leakage:
 
 ```bash
 node web/pet-kit-portable.test.js
+node web/pet-kit-debug.test.js
 node web/pet-kit-brawler.test.js
 ```
+
+## 6. v0.5.0 Debugging & Dummy APIs
+
+- **Runtime diagnostics & immutable edits (`pet-runtime.js`)**:
+  - `getAnimationSpec(profile, animName)` returns `requestedName` and `isFallback` (`true` whenever the requested track is not directly present in `profile.animations` and resolved via `triggers`, fallback chains, or default `idle`). `createSpriteClock` surfaces `requestedAnimation`, `resolvedAnimation`, and `isFallback` on both `getCurrentFrame()` and `getState()`.
+  - `listAnimations(profile)` enumerates all tracks in `profile.animations` with resolved `fileName`, timing totals (`totalMs`), `fps`, `loop`, `next`, `label`, and `tags`.
+  - `applyProfileEdits(baseProfile, edits)` deep-clones `baseProfile` (never mutates it), merges `{ combat, skillsById }`, validates positive finite box dimensions, and ensures `frameData` segments are non-negative integers with `startup + active + recovery >= 1` (note: at combat runtime `getMoveTiming` enforces `Math.max(1, ...)` per phase).
+- **Combat debugging & frame advantage (`combat-core.js`)**:
+  - `snapshotCombatActor` exposes `stateTimer`, `moveLevel`, `moveActive`, `moveRecovery`, `crouching`, `invulnActive`, `armorActive`, `invulnWindow`, `armorWindow`, and `enabled`.
+  - `hit`, `block`, and `armor` events include `skillId`, `skillName`, `level`, `chip`, `hitstun`, `blockstun`, `attackerRecoveryLeft`, and `frameAdvantage` (`defenderStun - attackerRecoveryLeft`, knockdown-aware on `hit`, `0 - attackerRecoveryLeft` on `armor`). Projectile hits compute `attackerRecoveryLeft = 0` once the attacker exits that move.
+  - `createFighterMatch` adds `forceSkill(slot, skillId, opts)`, `setPositions(p1X, p2X, opts)`, `setDistancePreset(preset)` (`close`/`mid`/`far`/`corner-left`/`corner-right`), `setTrainingOptions({ autoRefillHp, infiniteMeter, fixedHp, refillDelayFrames })`, `setOpponentEnabled(enabled)`, `updateProfile(slot, nextProfile)`, and `stepFrame` consumption of `input.forceSkillId` for first-frame reversals.
+- **Training Dummy Controller (`ai-brain.js`)**:
+  - `createDummyController(opts)` runs headless with `mode: 'dummy' | 'ai'`, `stance: 'stand' | 'crouch' | 'jump'`, `guard: 'none' | 'all' | 'after_first' | 'high_only' | 'low_only' | 'random'`, `reversal: { enabled, onWakeup, onBlock, onHit, skillId }`, deterministic RNG, and automatic facing-mirrored raw direction output.
+- **Layered debug overlay (`render2d.js`)**:
+  - `drawDebugBoxes(ctx, matchState, toScreenFn, boxOpts)` supports independent layer toggles, `showAnchor` crosshair, dashed `showFrameBorder` using `spriteRects`, `ARMOR` badge highlighting, `selectedBox` 8-handle highlight, and auto-skips disabled actors. `drawFighterHUD` remains backward compatible with boolean `showBoxes: true` and passes object configs straight through.

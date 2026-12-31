@@ -738,28 +738,28 @@
   function resolveAnimationNameWithFallback(profile, requested) {
     var anims = (profile && profile.animations) || {};
     var name = requested || (profile && profile.defaultAnimation) || 'idle';
-    if (anims[name]) return name;
+    if (Object.prototype.hasOwnProperty.call(anims, name) && anims[name]) return name;
 
     // Check trigger map aliases first
     var triggers = (profile && profile.triggers) || {};
-    var trig = triggers[name];
-    if (typeof trig === 'string' && anims[trig]) return trig;
+    var trig = Object.prototype.hasOwnProperty.call(triggers, name) ? triggers[name] : undefined;
+    if (typeof trig === 'string' && Object.prototype.hasOwnProperty.call(anims, trig) && anims[trig]) return trig;
     if (Array.isArray(trig)) {
       for (var t = 0; t < trig.length; t++) {
-        if (anims[trig[t]]) return trig[t];
+        if (Object.prototype.hasOwnProperty.call(anims, trig[t]) && anims[trig[t]]) return trig[t];
       }
     }
 
     // Fallback chain walk
-    var chain = ANIMATION_FALLBACK_CHAINS[name];
+    var chain = Object.prototype.hasOwnProperty.call(ANIMATION_FALLBACK_CHAINS, name) ? ANIMATION_FALLBACK_CHAINS[name] : null;
     if (chain) {
       for (var i = 0; i < chain.length; i++) {
-        if (anims[chain[i]]) return chain[i];
+        if (Object.prototype.hasOwnProperty.call(anims, chain[i]) && anims[chain[i]]) return chain[i];
       }
     }
     var defName = (profile && profile.defaultAnimation) || 'idle';
-    if (anims[defName]) return defName;
-    if (anims.idle) return 'idle';
+    if (Object.prototype.hasOwnProperty.call(anims, defName) && anims[defName]) return defName;
+    if (Object.prototype.hasOwnProperty.call(anims, 'idle') && anims.idle) return 'idle';
     var keys = Object.keys(anims);
     return keys.length > 0 ? keys[0] : 'idle';
   }
@@ -781,7 +781,11 @@
   function getAnimationSpec(profile, animName) {
     var sprite = (profile && profile.sprite) || {};
     var anims = (profile && profile.animations) || sprite.animations || {};
-    var resolvedName = resolveAnimationNameWithFallback(profile, animName);
+    var rawStr = (animName !== undefined && animName !== null) ? String(animName).trim() : '';
+    var requestedName = rawStr || (profile && profile.defaultAnimation) || 'idle';
+    var hasDirect = Object.prototype.hasOwnProperty.call(anims, requestedName) && !!anims[requestedName];
+    var isFallback = !hasDirect;
+    var resolvedName = resolveAnimationNameWithFallback(profile, requestedName);
     var anim = anims[resolvedName] || { row: 0, col: 0, frames: 1, loop: true };
     var sheets = (profile && profile.sheets) || sprite.sheets || {};
     var sheetKey = anim.sheet || (profile && profile.defaultSheet) || sprite.defaultSheet || '';
@@ -811,6 +815,8 @@
 
     return {
       name: resolvedName,
+      requestedName: requestedName,
+      isFallback: isFallback,
       sheet: sheetKey,
       row: Math.max(0, Math.floor(anim.row || 0)),
       col: Math.max(0, Math.floor(anim.col || 0)),
@@ -825,6 +831,242 @@
       sheetHeight: sh,
       fps: fps
     };
+  }
+
+  /**
+   * Lists every animation track defined in profile.animations in order,
+   * enriched with resolved sheet fileName, timing totals, and optional metadata.
+   */
+  function listAnimations(profile) {
+    if (!profile || typeof profile !== 'object') return [];
+    var sprite = profile.sprite || {};
+    var anims = profile.animations || sprite.animations || {};
+    var keys = Object.keys(anims);
+    var out = [];
+    for (var i = 0; i < keys.length; i++) {
+      var name = keys[i];
+      var raw = anims[name];
+      if (!raw || typeof raw !== 'object') continue;
+      var spec = getAnimationSpec(profile, name);
+      out.push({
+        name: name,
+        sheet: spec.sheet,
+        fileName: resolveSheetFileName(profile, spec.sheet),
+        row: spec.row,
+        col: spec.col,
+        frames: spec.frames,
+        fps: spec.fps,
+        totalMs: spec.totalMs,
+        loop: spec.loop,
+        next: spec.next,
+        frameWidth: spec.frameWidth,
+        frameHeight: spec.frameHeight,
+        label: typeof raw.label === 'string' ? raw.label : '',
+        tags: Array.isArray(raw.tags) ? raw.tags.slice() : []
+      });
+    }
+    return out;
+  }
+
+  function isPositiveFinite(v) {
+    return typeof v === 'number' && isFinite(v) && v > 0;
+  }
+
+  function isPlainObject(v) {
+    return !!v && typeof v === 'object' && !Array.isArray(v);
+  }
+
+  function mergeDeep(target, patch) {
+    if (!isPlainObject(patch)) return deepClone(patch);
+    var out = isPlainObject(target) ? deepClone(target) : {};
+    var keys = Object.keys(patch);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var pv = patch[k];
+      if (pv === undefined) continue;
+      if (isPlainObject(pv) && isPlainObject(out[k])) {
+        out[k] = mergeDeep(out[k], pv);
+      } else {
+        out[k] = deepClone(pv);
+      }
+    }
+    return out;
+  }
+
+  function sanitizeFrameWindow(pair) {
+    if (!Array.isArray(pair) || pair.length < 2) return undefined;
+    var s = Math.floor(typeof pair[0] === 'number' && isFinite(pair[0]) ? pair[0] : 0);
+    var e = Math.floor(typeof pair[1] === 'number' && isFinite(pair[1]) ? pair[1] : 0);
+    if (s <= 0 || e < s) return undefined;
+    return [s, e];
+  }
+
+  function sanitizeSkill(skill, fallbackSkill) {
+    var out = isPlainObject(skill) ? deepClone(skill) : {};
+    var fb = isPlainObject(fallbackSkill) ? fallbackSkill : {};
+    var fbFd = isPlainObject(fb.frameData) ? fb.frameData : {};
+    var fd = isPlainObject(out.frameData) ? out.frameData : {};
+
+    var startup = (typeof fd.startup === 'number' && isFinite(fd.startup) && fd.startup >= 0)
+      ? Math.floor(fd.startup)
+      : ((typeof fbFd.startup === 'number' && isFinite(fbFd.startup) && fbFd.startup >= 0) ? Math.floor(fbFd.startup) : 6);
+    var active = (typeof fd.active === 'number' && isFinite(fd.active) && fd.active >= 0)
+      ? Math.floor(fd.active)
+      : ((typeof fbFd.active === 'number' && isFinite(fbFd.active) && fbFd.active >= 0) ? Math.floor(fbFd.active) : 4);
+    var recovery = (typeof fd.recovery === 'number' && isFinite(fd.recovery) && fd.recovery >= 0)
+      ? Math.floor(fd.recovery)
+      : ((typeof fbFd.recovery === 'number' && isFinite(fbFd.recovery) && fbFd.recovery >= 0) ? Math.floor(fbFd.recovery) : 12);
+
+    if (startup + active + recovery < 1) {
+      active = 1;
+    }
+
+    var cleanFd = deepClone(fd);
+    cleanFd.startup = startup;
+    cleanFd.active = active;
+    cleanFd.recovery = recovery;
+    if (fd.invulnFrames !== undefined) {
+      var inv = sanitizeFrameWindow(fd.invulnFrames);
+      if (inv) cleanFd.invulnFrames = inv;
+      else delete cleanFd.invulnFrames;
+    }
+    if (fd.armorFrames !== undefined) {
+      var arm = sanitizeFrameWindow(fd.armorFrames);
+      if (arm) cleanFd.armorFrames = arm;
+      else delete cleanFd.armorFrames;
+    }
+    out.frameData = cleanFd;
+
+    if (isPlainObject(out.hit)) {
+      var fbHit = isPlainObject(fb.hit) ? fb.hit : {};
+      if (out.hit.hitbox !== undefined) {
+        var fbHb = isPlainObject(fbHit.hitbox) ? fbHit.hitbox : { x: 20, y: -110, w: 60, h: 40 };
+        if (isPlainObject(out.hit.hitbox)) {
+          var hb = out.hit.hitbox;
+          out.hit.hitbox = {
+            x: (typeof hb.x === 'number' && isFinite(hb.x)) ? hb.x : fbHb.x,
+            y: (typeof hb.y === 'number' && isFinite(hb.y)) ? hb.y : fbHb.y,
+            w: isPositiveFinite(hb.w) ? hb.w : (isPositiveFinite(fbHb.w) ? fbHb.w : 1),
+            h: isPositiveFinite(hb.h) ? hb.h : (isPositiveFinite(fbHb.h) ? fbHb.h : 1)
+          };
+        } else {
+          out.hit.hitbox = deepClone(fbHb);
+        }
+      }
+      if (out.hit.damage !== undefined && !(typeof out.hit.damage === 'number' && isFinite(out.hit.damage) && out.hit.damage >= 0)) {
+        out.hit.damage = (typeof fbHit.damage === 'number' && isFinite(fbHit.damage) && fbHit.damage >= 0) ? fbHit.damage : 0;
+      }
+      if (out.hit.chipDamage !== undefined && !(typeof out.hit.chipDamage === 'number' && isFinite(out.hit.chipDamage) && out.hit.chipDamage >= 0)) {
+        out.hit.chipDamage = (typeof fbHit.chipDamage === 'number' && isFinite(fbHit.chipDamage) && fbHit.chipDamage >= 0) ? fbHit.chipDamage : 0;
+      }
+      if (out.hit.hitstun !== undefined && !(typeof out.hit.hitstun === 'number' && isFinite(out.hit.hitstun) && out.hit.hitstun >= 0)) {
+        out.hit.hitstun = (typeof fbHit.hitstun === 'number' && isFinite(fbHit.hitstun) && fbHit.hitstun >= 0) ? fbHit.hitstun : 12;
+      }
+      if (out.hit.blockstun !== undefined && !(typeof out.hit.blockstun === 'number' && isFinite(out.hit.blockstun) && out.hit.blockstun >= 0)) {
+        out.hit.blockstun = (typeof fbHit.blockstun === 'number' && isFinite(fbHit.blockstun) && fbHit.blockstun >= 0) ? fbHit.blockstun : 10;
+      }
+      if (out.hit.hitstop !== undefined && !(typeof out.hit.hitstop === 'number' && isFinite(out.hit.hitstop) && out.hit.hitstop >= 0)) {
+        out.hit.hitstop = (typeof fbHit.hitstop === 'number' && isFinite(fbHit.hitstop) && fbHit.hitstop >= 0) ? fbHit.hitstop : 6;
+      }
+    }
+
+    if (isPlainObject(out.projectile)) {
+      var fbProj = isPlainObject(fb.projectile) ? fb.projectile : {};
+      if (out.projectile.radius !== undefined && !isPositiveFinite(out.projectile.radius)) {
+        out.projectile.radius = isPositiveFinite(fbProj.radius) ? fbProj.radius : 20;
+      }
+      if (out.projectile.speed !== undefined && !isPositiveFinite(out.projectile.speed)) {
+        out.projectile.speed = isPositiveFinite(fbProj.speed) ? fbProj.speed : 480;
+      }
+    }
+
+    return out;
+  }
+
+  /**
+   * Returns a deep-cloned, normalized CharacterProfile with in-memory edits applied.
+   * Never mutates baseProfile. Validates positive finite box dimensions and non-negative
+   * integer frameData segments with startup + active + recovery >= 1.
+   */
+  function applyProfileEdits(baseProfile, edits) {
+    var base = isPlainObject(baseProfile) ? deepClone(baseProfile) : resolveCharacterProfile({}, {});
+    var archKey = normalizeArchetypeKey(base.combat && base.combat.archetype);
+    var arch = DEFAULT_ARCHETYPES[archKey];
+
+    if (!isPlainObject(base.combat)) base.combat = deepClone(arch.combat);
+    if (!Array.isArray(base.skills)) base.skills = deepClone(arch.skills);
+    if (!isPlainObject(base.stats)) base.stats = deepClone(arch.stats);
+
+    var patch = isPlainObject(edits) ? edits : {};
+    var prevCombat = deepClone(base.combat);
+
+    if (isPlainObject(patch.combat)) {
+      var pc = patch.combat;
+      if (pc.pushbox !== undefined) {
+        base.combat.pushbox = normalizePushbox(pc.pushbox, normalizePushbox(prevCombat.pushbox, arch.combat.pushbox));
+      }
+      if (pc.hurtboxStand !== undefined) {
+        base.combat.hurtboxStand = normalizeBox(pc.hurtboxStand, normalizeBox(prevCombat.hurtboxStand, arch.combat.hurtboxStand));
+      }
+      if (pc.hurtboxCrouch !== undefined) {
+        base.combat.hurtboxCrouch = normalizeBox(pc.hurtboxCrouch, normalizeBox(prevCombat.hurtboxCrouch, arch.combat.hurtboxCrouch));
+      }
+      if (pc.hurtboxAir !== undefined) {
+        base.combat.hurtboxAir = normalizeBox(pc.hurtboxAir, normalizeBox(prevCombat.hurtboxAir, arch.combat.hurtboxAir));
+      }
+      if (pc.zDepthDefault !== undefined) {
+        base.combat.zDepthDefault = clampNumber(pc.zDepthDefault, 8, 120, clampNumber(prevCombat.zDepthDefault, 8, 120, arch.combat.zDepthDefault));
+      }
+      if (pc.buttonLayout !== undefined) {
+        base.combat.buttonLayout = pc.buttonLayout === '6btn' ? '6btn' : '4btn';
+      }
+      if (isPlainObject(pc.aiStyle)) {
+        base.combat.aiStyle = mergeDeep(base.combat.aiStyle, pc.aiStyle);
+      }
+    }
+
+    // Ensure baseline combat boxes remain valid positive finite numbers
+    base.combat.pushbox = normalizePushbox(base.combat.pushbox, arch.combat.pushbox);
+    base.combat.hurtboxStand = normalizeBox(base.combat.hurtboxStand, arch.combat.hurtboxStand);
+    base.combat.hurtboxCrouch = normalizeBox(base.combat.hurtboxCrouch, arch.combat.hurtboxCrouch);
+    base.combat.hurtboxAir = normalizeBox(base.combat.hurtboxAir, arch.combat.hurtboxAir);
+
+    var indexById = {};
+    var origById = {};
+    for (var i = 0; i < base.skills.length; i++) {
+      var sk = base.skills[i];
+      if (sk && sk.id) {
+        indexById[sk.id] = i;
+        origById[sk.id] = deepClone(sk);
+      }
+    }
+
+    if (isPlainObject(patch.skillsById)) {
+      var sKeys = Object.keys(patch.skillsById);
+      for (var s = 0; s < sKeys.length; s++) {
+        var sid = sKeys[s];
+        var sPatch = patch.skillsById[sid];
+        if (!isPlainObject(sPatch)) continue;
+        if (indexById[sid] !== undefined) {
+          var mergedSkill = mergeDeep(base.skills[indexById[sid]], sPatch);
+          if (!mergedSkill.id) mergedSkill.id = sid;
+          base.skills[indexById[sid]] = sanitizeSkill(mergedSkill, origById[sid]);
+        } else {
+          var created = deepClone(sPatch);
+          created.id = created.id || sid;
+          base.skills.push(sanitizeSkill(created, null));
+          indexById[sid] = base.skills.length - 1;
+        }
+      }
+    }
+
+    for (var k = 0; k < base.skills.length; k++) {
+      if (isPlainObject(base.skills[k])) {
+        base.skills[k] = sanitizeSkill(base.skills[k], origById[base.skills[k].id] || null);
+      }
+    }
+
+    return base;
   }
 
   /**
@@ -925,7 +1167,9 @@
         : (spec.frames <= 1 ? (finished ? 1 : 0) : (frameIndex / (spec.frames - 1)));
       return {
         animation: requestedAnim,
+        requestedAnimation: spec.requestedName,
         resolvedAnimation: spec.name,
+        isFallback: !!spec.isFallback,
         sheet: spec.sheet,
         row: row,
         col: col,
@@ -963,8 +1207,9 @@
       },
       getState: function () {
         return {
-          requestedAnimation: requestedAnim,
+          requestedAnimation: spec.requestedName,
           resolvedAnimation: spec.name,
+          isFallback: !!spec.isFallback,
           frameIndex: frameIndex,
           elapsedMs: elapsedMs,
           paused: paused,
@@ -1122,6 +1367,8 @@
     resolveAnimationNameWithFallback: resolveAnimationNameWithFallback,
     resolveSheetFileName: resolveSheetFileName,
     getAnimationSpec: getAnimationSpec,
+    listAnimations: listAnimations,
+    applyProfileEdits: applyProfileEdits,
     createSpriteClock: createSpriteClock,
     createAssetLoader: createAssetLoader
   };

@@ -1,3 +1,20 @@
+## 2026-12-31 — Fighter Lab Phase 2：`pet-kit` v0.5.0 格斗调试与 Dummy 内核增强
+
+- **独立审核 `FAIL` 整改（3 P0 + 2 P1 + 5 P2 全收口）**：
+  - `combat-core.js`：修复 `forceSkill` 先落地后校验 `canAct` 导致的空中角色 `{ state:'jump', grounded:true }` 软锁（改为先校验 `canAct` 零副作用，通过后再 `resetToGround`）；新增 `sanitizeFighterStats` 并在 `updateProfile` 经 `Runtime.applyProfileEdits(nextProfile, null)` 深拷贝与清洗，确保非法负宽 `pushbox`/缺失或 `NaN` `stats`/外部引用突变绝不坍缩 `halfW` 或泄漏 `vx: NaN`；飞行道具 `attackerRecoveryLeft` 兼容热更新后 `move.id` 匹配；`setOpponentEnabled(false)` 时若处于 `attack` 则回退 `idle`/`crouch`/`jump`。
+  - `ai-brain.js`：`createDummyController.nextInput` 在 `phase !== 'fighting'` 及 `self.enabled === false` 时调用 `resetDummyRuntime()` 清理残余 `prevState`/`guardArmed`/`calmFrames`/`lastThreatKey`/`randomBlock`，杜绝 KO 跨回合首帧幽灵 Reversal；`after_first` 去掉误判自身反击命中的 `(opp.comboCount || 0) > 0`。
+  - `pet-runtime.js`：`resolveAnimationNameWithFallback` 全路径改用 `Object.prototype.hasOwnProperty.call` 防护原型键名（如 `toString`）；`README.md` 注明 `getMoveTiming` 单段 `Math.max(1, ...)` 运行时语义。
+  - `render2d.js`：`showFrameBadge` 胶囊宽度按 `measureText` 自适应（下限 `92px`）。
+  - `web/pet-kit-debug.test.js`：补齐全部对抗性回归断言（空中 `resetToGround`+`allowInterrupt:false`、空中 `hitstun` 拒绝零副作用、Training/Versus KO 跨回合无幽灵 Reversal、非法 `pushbox`/`NaN` `stats`/外部引用隔离、攻击中及飞行道具在途热更新、非致命扫倒倒地起身、`after_first` 真连与自击不触发、`onHit`+`facing=+1` Reversal、原型键名 `toString`）。
+
+- **零依赖内核升级 `web/static/pet-kit/`（`0.4.0` → `0.5.0`）**：
+  - `pet-runtime.js`：`getAnimationSpec` 增加 `requestedName` / `isFallback`（直接命中 `profile.animations` 为 `false`，走 `triggers`/回退链/缺省兜底为 `true`），`createSpriteClock` 的 `getCurrentFrame()` 与 `getState()` 透出 `requestedAnimation` / `resolvedAnimation` / `isFallback`；新增 `listAnimations(profile)`（复用 `resolveSheetFileName`）与不可变深拷贝校验函数 `applyProfileEdits(baseProfile, edits)`（校验正有限宽高与非负整数 `frameData` 且 `startup+active+recovery>=1`）。
+  - `combat-core.js`：`snapshotCombatActor` 补齐 `stateTimer` / `moveLevel` / `moveActive` / `moveRecovery` / `crouching` / `invulnActive` / `armorActive` / `invulnWindow` / `armorWindow` / `enabled`；`applyCombatOutcome` 在 `hit`/`block`/`armor` 事件附带 `skillId`/`skillName`/`level`/`chip`/`hitstun`/`blockstun`/`attackerRecoveryLeft`/`frameAdvantage`（飞行道具收招后 `attackerRecoveryLeft=0`，倒地按 `knockdown+wakeup-attackerRecoveryLeft` 计算）；`createFighterMatch` 新增 `forceSkill`、`setPositions`、`setDistancePreset`（`close`/`mid`/`far`/`corner-left`/`corner-right`）、`setTrainingOptions`、`setOpponentEnabled`、`updateProfile`，并支持 `stepFrame` 消费 `input.forceSkillId` 以触发首帧 Reversal。
+  - `ai-brain.js`：新增零依赖 `createDummyController(opts)`，支持 `mode: 'dummy' | 'ai'`、`stance: 'stand' | 'crouch' | 'jump'`、6 种防御策略（`none`/`all`/`after_first`/`high_only`/`low_only`/`random`，单招锁存防闪烁、含 `facing` 镜像与 `>18` 帧复位窗口）及 `wakeup`/`blockstun`/`hitstun` 退出首帧 Reversal。
+  - `render2d.js`：升级 `drawDebugBoxes(ctx, matchState, toScreenFn, boxOpts)` 支持独立图层开关、`showAnchor` 亮青十字、`showFrameBorder` 虚线精灵边框、`ARMOR` 徽标高亮、`selectedBox` 8 个 `6×6` 缩放手柄并自动跳过禁用角色；`drawFighterHUD` 向后兼容布尔 `showBoxes` 并在 P2 禁用时隐藏输入历史列并显示 `DUMMY OFF`。
+  - `index.js`、`package.json`、`README.md` 同步升级至 `0.5.0`。
+- **测试**：新增 `web/pet-kit-debug.test.js`（覆盖 Runtime 诊断/热编辑、全部调试控制接口、精确 `frameAdvantage`、Dummy 6 态防御/Reversal/换边镜像与分层 `drawDebugBoxes` 渲染隔离）；扩充 `web/pet-kit-portable.test.js` 验证 `STANDALONE_PORTABLE_OK:0.5.0` 及全部新增调试 API。同步更新 `PROJECT_MAP.md` 与 `docs/fighter-lab-plan/README.md`。
+
 ## 2026-12-31 — Fighter Lab Phase 1：移除 Phaser 与旧示例 + 既有游戏收口 + 双 Demo 多图集补齐
 
 - **独立审核 `FAIL` 整改（P0-1 + P1-1/P1-2 + P2-1/P2-2）**：删除 `web/static/i18n.js` 既有重复键 `cn.petDefaultModel` 使 `node web/tools/i18n-lint.mjs` 归零；同步更新 `PROJECT_MAP.md` `router_demo.go` 行描述（启动自动补种 `PetFighter`/`PetBeatEmUp`、GameMaker 按钮「恢复内置示例」）；修复 `web/static/demo-designer.js` 自定义非 `main.js` 入口未保存时未置 `hasEntryOpen = true` 的预览缺陷；清理 `dgKillAudio`/`dgnKillPreviewAudio` 冗余参数；`PetFighter`/`PetBeatEmUp` 的 `loadRosterAsset` 在无 `fileName` 时透传 `sprite.defaultSheet` 至 `Runtime.resolveSheetFileName`。

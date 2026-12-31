@@ -1748,6 +1748,315 @@
     };
   }
 
+  // ===================== 4.5. 零依赖训练沙袋 / Dummy 控制器 =====================
+
+  var DUMMY_STANCES = { stand: true, crouch: true, jump: true };
+  var DUMMY_GUARDS = { none: true, all: true, after_first: true, high_only: true, low_only: true, random: true };
+  var AFTER_FIRST_RESET_FRAMES = 18;
+  var DUMMY_THREAT_RANGE_X = 360;
+  var DUMMY_PROJ_RANGE_X = 420;
+
+  function makeDeterministicLCG(seed) {
+    var s = (Number(seed) || 1337) >>> 0;
+    return function () {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  function isDummyFreeState(st) {
+    return st === 'idle' || st === 'crouch' || st === 'walk_f' || st === 'walk_b';
+  }
+
+  function lookupMoveLevel(opp, oppProfile) {
+    if (opp && typeof opp.moveLevel === 'string' && opp.moveLevel) {
+      return opp.moveLevel;
+    }
+    var moveId = opp && opp.moveId ? opp.moveId : '';
+    if (!moveId) return 'mid';
+    var skillLists = [];
+    if (oppProfile && Array.isArray(oppProfile.skills)) skillLists.push(oppProfile.skills);
+    if (opp && Array.isArray(opp.skills)) skillLists.push(opp.skills);
+    for (var l = 0; l < skillLists.length; l++) {
+      var list = skillLists[l];
+      for (var i = 0; i < list.length; i++) {
+        var sk = list[i];
+        if (sk && sk.id === moveId) {
+          return (sk.hit && sk.hit.level) || 'mid';
+        }
+      }
+    }
+    return 'mid';
+  }
+
+  /**
+   * Creates a zero-dependency training dummy controller supporting:
+   *   - stance: 'stand' | 'crouch' | 'jump'
+   *   - guard:  'none' | 'all' | 'after_first' | 'high_only' | 'low_only' | 'random'
+   *   - reversal: exact first-frame wakeup / blockstun / hitstun exit forceSkillId
+   *   - mode switch: 'dummy' | 'ai' (lazily delegates to createFighterAI)
+   */
+  function createDummyController(opts) {
+    opts = opts || {};
+    var rng = typeof opts.rng === 'function' ? opts.rng : makeDeterministicLCG(opts.seed || 2026);
+    var config = {
+      mode: opts.mode === 'ai' ? 'ai' : 'dummy',
+      aiDifficulty: FIGHTER_DIFFICULTY_PROFILES[opts.aiDifficulty] ? opts.aiDifficulty : 'normal',
+      stance: DUMMY_STANCES[opts.stance] ? opts.stance : 'stand',
+      guard: DUMMY_GUARDS[opts.guard] ? opts.guard : 'none',
+      reversal: {
+        enabled: !!(opts.reversal && opts.reversal.enabled),
+        onWakeup: opts.reversal && opts.reversal.onWakeup !== undefined ? !!opts.reversal.onWakeup : true,
+        onBlock: opts.reversal && opts.reversal.onBlock !== undefined ? !!opts.reversal.onBlock : true,
+        onHit: opts.reversal && opts.reversal.onHit !== undefined ? !!opts.reversal.onHit : false,
+        skillId: (opts.reversal && typeof opts.reversal.skillId === 'string') ? opts.reversal.skillId : ''
+      },
+      profile: opts.profile || null,
+      opponentProfile: opts.opponentProfile || null
+    };
+
+    var fighterAI = null;
+    var prevState = '';
+    var guardArmed = false;
+    var calmFrames = 0;
+    var lastThreatKey = '';
+    var randomBlock = false;
+
+    function randUnit() {
+      var v = Number(rng());
+      if (!isFinite(v) || v < 0) return 0;
+      return v >= 1 ? 0.999999 : v;
+    }
+
+    function ensureFighterAI() {
+      if (!fighterAI) {
+        fighterAI = createFighterAI({
+          difficulty: config.aiDifficulty,
+          profile: config.profile || {},
+          rng: rng
+        });
+      }
+      return fighterAI;
+    }
+
+    function resetDummyRuntime() {
+      prevState = '';
+      guardArmed = false;
+      calmFrames = 0;
+      lastThreatKey = '';
+      randomBlock = false;
+      if (fighterAI && typeof fighterAI.reset === 'function') fighterAI.reset();
+    }
+
+    function setConfig(partial) {
+      if (!partial || typeof partial !== 'object') return getConfig();
+      var prevMode = config.mode;
+      var prevDiff = config.aiDifficulty;
+      if (partial.mode !== undefined) {
+        config.mode = partial.mode === 'ai' ? 'ai' : 'dummy';
+      }
+      if (partial.aiDifficulty !== undefined && FIGHTER_DIFFICULTY_PROFILES[partial.aiDifficulty]) {
+        config.aiDifficulty = partial.aiDifficulty;
+      }
+      if (partial.stance !== undefined && DUMMY_STANCES[partial.stance]) {
+        config.stance = partial.stance;
+      }
+      if (partial.guard !== undefined && DUMMY_GUARDS[partial.guard]) {
+        config.guard = partial.guard;
+        if (config.guard !== 'after_first') {
+          guardArmed = false;
+          calmFrames = 0;
+        }
+        if (config.guard !== 'random') {
+          lastThreatKey = '';
+          randomBlock = false;
+        }
+      }
+      if (partial.reversal && typeof partial.reversal === 'object') {
+        var rev = partial.reversal;
+        if (rev.enabled !== undefined) config.reversal.enabled = !!rev.enabled;
+        if (rev.onWakeup !== undefined) config.reversal.onWakeup = !!rev.onWakeup;
+        if (rev.onBlock !== undefined) config.reversal.onBlock = !!rev.onBlock;
+        if (rev.onHit !== undefined) config.reversal.onHit = !!rev.onHit;
+        if (rev.skillId !== undefined) config.reversal.skillId = String(rev.skillId || '');
+      }
+      if (partial.profile !== undefined) {
+        config.profile = partial.profile || null;
+        fighterAI = null;
+      }
+      if (partial.opponentProfile !== undefined) {
+        config.opponentProfile = partial.opponentProfile || null;
+      }
+      if (config.aiDifficulty !== prevDiff) {
+        fighterAI = null;
+      }
+      if (config.mode !== prevMode) {
+        resetDummyRuntime();
+      }
+      return getConfig();
+    }
+
+    function getConfig() {
+      return {
+        mode: config.mode,
+        aiDifficulty: config.aiDifficulty,
+        stance: config.stance,
+        guard: config.guard,
+        reversal: {
+          enabled: config.reversal.enabled,
+          onWakeup: config.reversal.onWakeup,
+          onBlock: config.reversal.onBlock,
+          onHit: config.reversal.onHit,
+          skillId: config.reversal.skillId
+        },
+        profile: config.profile,
+        opponentProfile: config.opponentProfile
+      };
+    }
+
+    function setProfile(profile) {
+      config.profile = profile || null;
+      fighterAI = null;
+    }
+
+    function stanceInput(self) {
+      if (config.stance === 'crouch') return { rawDir: 2, buttons: [] };
+      if (config.stance === 'jump') {
+        return { rawDir: self.grounded !== false ? 8 : 5, buttons: [] };
+      }
+      return { rawDir: 5, buttons: [] };
+    }
+
+    function detectThreat(matchState, self, opp, slot) {
+      var oppAttacking = opp.state === 'attack' && opp.movePhase !== 'recovery';
+      var dist = Math.abs((opp.x || 0) - (self.x || 0));
+      if (oppAttacking && dist < DUMMY_THREAT_RANGE_X) {
+        var oppFrame = opp.lastSkillFrame !== undefined ? opp.lastSkillFrame : (opp.stateFrame <= 2 ? 'start' : 'mid');
+        return {
+          key: String(opp.moveId || 'atk') + ':' + String(oppFrame),
+          level: lookupMoveLevel(opp, config.opponentProfile)
+        };
+      }
+      var projs = Array.isArray(matchState.projectiles) ? matchState.projectiles : [];
+      for (var i = 0; i < projs.length; i++) {
+        var pr = projs[i];
+        if (!pr || pr.ownerSlot === slot) continue;
+        var pDist = Math.abs((pr.x || 0) - (self.x || 0));
+        var movingToward = (pr.x < self.x && pr.facing === 1) || (pr.x > self.x && pr.facing === -1);
+        if (movingToward && pDist < DUMMY_PROJ_RANGE_X) {
+          return {
+            key: 'proj:' + String(pr.id || i),
+            level: 'mid'
+          };
+        }
+      }
+      return null;
+    }
+
+    function nextInput(matchState, slot) {
+      var selfSlot = slot === 'p1' ? 'p1' : 'p2';
+      if (!matchState) return { rawDir: 5, buttons: [] };
+      if (config.mode === 'ai') {
+        return ensureFighterAI().nextInput(matchState, selfSlot);
+      }
+
+      var self = selfSlot === 'p1' ? matchState.p1 : matchState.p2;
+      var opp = selfSlot === 'p1' ? matchState.p2 : matchState.p1;
+      if (!self || !opp || self.enabled === false) {
+        resetDummyRuntime();
+        return { rawDir: 5, buttons: [] };
+      }
+      if (matchState.phase && matchState.phase !== 'fighting') {
+        resetDummyRuntime();
+        return stanceInput(self);
+      }
+
+      var frozen = (matchState.hitstop || 0) > 0 || (matchState.superFlashFrames || 0) > 0;
+      var curState = self.state || 'idle';
+      var freeNow = isDummyFreeState(curState);
+
+      // 1. Reversal trigger on the very first actionable frame exiting wakeup / blockstun / hitstun
+      if (!frozen && config.reversal.enabled && config.reversal.skillId && freeNow && self.grounded !== false) {
+        var fireWakeup = config.reversal.onWakeup && prevState === 'wakeup';
+        var fireBlock = config.reversal.onBlock && prevState === 'blockstun';
+        var fireHit = config.reversal.onHit && prevState === 'hitstun';
+        if (fireWakeup || fireBlock || fireHit) {
+          prevState = curState;
+          return { rawDir: 5, buttons: [], forceSkillId: config.reversal.skillId };
+        }
+      }
+
+      if (!frozen) {
+        prevState = curState;
+      }
+
+      // 2. Track after_first combo arming & reset window (self.comboCount tracks hits taken in 1v1)
+      if (config.guard === 'after_first') {
+        if (curState === 'hitstun' || curState === 'knockdown' || (self.comboCount || 0) > 0) {
+          guardArmed = true;
+          calmFrames = 0;
+        } else if (guardArmed && !frozen) {
+          var oppBusy = opp.state === 'attack';
+          if (freeNow && !oppBusy) {
+            calmFrames += 1;
+            if (calmFrames > AFTER_FIRST_RESET_FRAMES) {
+              guardArmed = false;
+              calmFrames = 0;
+            }
+          } else {
+            calmFrames = 0;
+          }
+        }
+      }
+
+      // 3. Evaluate incoming threat & apply guard strategy
+      var threat = detectThreat(matchState, self, opp, selfSlot);
+      var guardRel = 0;
+
+      if (threat && config.guard !== 'none') {
+        if (config.guard === 'all') {
+          guardRel = threat.level === 'low' ? 1 : 4;
+        } else if (config.guard === 'after_first') {
+          if (guardArmed) {
+            guardRel = threat.level === 'low' ? 1 : 4;
+          }
+        } else if (config.guard === 'high_only') {
+          guardRel = 4;
+        } else if (config.guard === 'low_only') {
+          guardRel = 1;
+        } else if (config.guard === 'random') {
+          if (threat.key !== lastThreatKey) {
+            lastThreatKey = threat.key;
+            randomBlock = randUnit() < 0.5;
+          }
+          if (randomBlock) {
+            guardRel = threat.level === 'low' ? 1 : 4;
+          }
+        }
+      } else if (!threat && config.guard === 'random') {
+        lastThreatKey = '';
+        randomBlock = false;
+      }
+
+      if (guardRel > 0) {
+        return {
+          rawDir: toRawDirFromRel(guardRel, self.facing),
+          buttons: []
+        };
+      }
+
+      return stanceInput(self);
+    }
+
+    return {
+      nextInput: nextInput,
+      setConfig: setConfig,
+      getConfig: getConfig,
+      setProfile: setProfile,
+      reset: resetDummyRuntime
+    };
+  }
+
   // ===================== 5. 2.5D 清版协作进攻令牌 AI 轨（grunt / elite / boss） =====================
 
   function hashActorSide(id) {
@@ -2057,6 +2366,7 @@
     createMemoryManager: createMemoryManager,
     createSocialOrchestrator: createSocialOrchestrator,
     createFighterAI: createFighterAI,
+    createDummyController: createDummyController,
     createBrawlerEnemyAI: createBrawlerEnemyAI
   };
 });

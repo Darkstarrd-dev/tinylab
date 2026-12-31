@@ -507,8 +507,8 @@
     ctx.restore();
   }
 
-  function drawWorldBox(ctx, box, toScreenFn, stroke, fill) {
-    if (!box) return;
+  function drawWorldBox(ctx, box, toScreenFn, stroke, fill, lineWidth) {
+    if (!box) return null;
     var tl = toScreenFn(box.left, box.top);
     var br = toScreenFn(box.right, box.bottom);
     var x = Math.min(tl.x, br.x);
@@ -518,45 +518,136 @@
     ctx.fillStyle = fill;
     ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = lineWidth || 1.5;
     ctx.strokeRect(x, y, w, h);
+    return { x: x, y: y, w: w, h: h };
   }
 
-  function drawDebugBoxes(ctx, matchState, toScreenFn) {
+  function drawResizeHandles(ctx, rect) {
+    if (!rect) return;
+    var xs = [rect.x, rect.x + rect.w / 2, rect.x + rect.w];
+    var ys = [rect.y, rect.y + rect.h / 2, rect.y + rect.h];
+    var hs = 6;
+    var half = hs / 2;
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.5;
+    for (var xi = 0; xi < 3; xi++) {
+      for (var yi = 0; yi < 3; yi++) {
+        if (xi === 1 && yi === 1) continue;
+        ctx.fillRect(xs[xi] - half, ys[yi] - half, hs, hs);
+        ctx.strokeRect(xs[xi] - half, ys[yi] - half, hs, hs);
+      }
+    }
+  }
+
+  function normalizeDebugBoxOptions(boxOpts) {
+    if (boxOpts === false) return null;
+    if (boxOpts === undefined || boxOpts === null || boxOpts === true) {
+      return {
+        showPushbox: true,
+        showHurtbox: true,
+        showHitbox: true,
+        showProjectiles: true,
+        showAnchor: false,
+        showFrameBorder: false,
+        showFrameBadge: true,
+        spriteRects: null,
+        selectedBox: null
+      };
+    }
+    return {
+      showPushbox: boxOpts.showPushbox !== false,
+      showHurtbox: boxOpts.showHurtbox !== false,
+      showHitbox: boxOpts.showHitbox !== false,
+      showProjectiles: boxOpts.showProjectiles !== false,
+      showAnchor: !!boxOpts.showAnchor,
+      showFrameBorder: !!boxOpts.showFrameBorder,
+      showFrameBadge: boxOpts.showFrameBadge !== false,
+      spriteRects: boxOpts.spriteRects && typeof boxOpts.spriteRects === 'object' ? boxOpts.spriteRects : null,
+      selectedBox: boxOpts.selectedBox && typeof boxOpts.selectedBox === 'object' ? boxOpts.selectedBox : null
+    };
+  }
+
+  function drawDebugBoxes(ctx, matchState, toScreenFn, boxOpts) {
     if (!ctx || !matchState) return;
+    var opts = normalizeDebugBoxOptions(boxOpts);
+    if (!opts) return;
     ctx.save();
     [matchState.p1, matchState.p2].forEach(function (f) {
-      if (!f || !f.boxes) return;
-      drawWorldBox(ctx, f.boxes.pushbox, toScreenFn, 'rgba(250, 204, 21, 0.9)', 'rgba(250, 204, 21, 0.10)');
-      drawWorldBox(ctx, f.boxes.hurtbox, toScreenFn, 'rgba(74, 222, 128, 0.95)', 'rgba(74, 222, 128, 0.14)');
-      drawWorldBox(ctx, f.boxes.hitbox, toScreenFn, 'rgba(248, 113, 113, 0.98)', 'rgba(248, 113, 113, 0.25)');
+      if (!f || f.enabled === false || !f.boxes) return;
+      var sel = opts.selectedBox && opts.selectedBox.slot === f.slot ? opts.selectedBox.kind : '';
 
-      // 角色头顶实时帧态徽标
-      var head = toScreenFn(f.x, f.y + (f.boxes.hurtbox ? (f.boxes.hurtbox.top - f.y) + 22 : 168));
-      var badge = f.state;
-      if (f.movePhase) {
-        badge = f.movePhase.toUpperCase() + ' ' + f.moveFrame + '/' + f.moveTotal;
-      } else if (f.invulnFrames > 0) {
-        badge = 'INVULN ' + f.invulnFrames + 'f';
+      if (opts.showFrameBorder && opts.spriteRects && opts.spriteRects[f.slot]) {
+        var sr = opts.spriteRects[f.slot];
+        ctx.save();
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([5, 4]);
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(num(sr.x, 0), num(sr.y, 0), Math.max(0, num(sr.w, 0)), Math.max(0, num(sr.h, 0)));
+        if (typeof ctx.setLineDash === 'function') ctx.setLineDash([]);
+        ctx.restore();
       }
-      ctx.font = 'bold 10px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(0,0,0,0.72)';
-      ctx.fillRect(head.x - 46, head.y - 8, 92, 16);
-      ctx.fillStyle = f.movePhase === 'active' ? '#f87171' : (f.movePhase === 'startup' ? '#facc15' : '#e2e8f0');
-      ctx.fillText(badge, head.x, head.y + 3);
+
+      if (opts.showPushbox) {
+        var pushRect = drawWorldBox(ctx, f.boxes.pushbox, toScreenFn, 'rgba(250, 204, 21, 0.9)', 'rgba(250, 204, 21, 0.10)', sel === 'pushbox' ? 2.5 : 1.5);
+        if (sel === 'pushbox') drawResizeHandles(ctx, pushRect);
+      }
+      if (opts.showHurtbox) {
+        var hurtRect = drawWorldBox(ctx, f.boxes.hurtbox, toScreenFn, 'rgba(74, 222, 128, 0.95)', 'rgba(74, 222, 128, 0.14)', sel === 'hurtbox' ? 2.5 : 1.5);
+        if (sel === 'hurtbox') drawResizeHandles(ctx, hurtRect);
+      }
+      if (opts.showHitbox) {
+        var hitRect = drawWorldBox(ctx, f.boxes.hitbox, toScreenFn, 'rgba(248, 113, 113, 0.98)', 'rgba(248, 113, 113, 0.25)', sel === 'hitbox' ? 2.5 : 1.5);
+        if (sel === 'hitbox') drawResizeHandles(ctx, hitRect);
+      }
+
+      if (opts.showAnchor && typeof ctx.moveTo === 'function' && typeof ctx.lineTo === 'function') {
+        var anchor = toScreenFn(f.x, f.y);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(anchor.x - 16, anchor.y);
+        ctx.lineTo(anchor.x + 16, anchor.y);
+        ctx.moveTo(anchor.x, anchor.y - 10);
+        ctx.lineTo(anchor.x, anchor.y + 10);
+        ctx.stroke();
+      }
+
+      if (opts.showFrameBadge) {
+        // 角色头顶实时帧态徽标
+        var head = toScreenFn(f.x, f.y + (f.boxes.hurtbox ? (f.boxes.hurtbox.top - f.y) + 22 : 168));
+        var badge = f.state;
+        if (f.movePhase) {
+          badge = f.movePhase.toUpperCase() + ' ' + f.moveFrame + '/' + f.moveTotal + (f.armorActive ? ' ARMOR' : '');
+        } else if (f.invulnFrames > 0 || f.invulnActive) {
+          badge = 'INVULN ' + (f.invulnFrames || 0) + 'f';
+        } else if (f.armorActive) {
+          badge = 'ARMOR';
+        }
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'center';
+        var measuredW = typeof ctx.measureText === 'function' ? ctx.measureText(badge).width : (badge.length * 6.5);
+        var pillW = Math.max(92, Math.ceil(measuredW + 14));
+        ctx.fillStyle = 'rgba(0,0,0,0.72)';
+        ctx.fillRect(head.x - pillW / 2, head.y - 8, pillW, 16);
+        ctx.fillStyle = f.armorActive ? '#ff9f1c' : (f.movePhase === 'active' ? '#f87171' : (f.movePhase === 'startup' ? '#facc15' : '#e2e8f0'));
+        ctx.fillText(badge, head.x, head.y + 3);
+      }
     });
 
-    var projs = matchState.projectiles || [];
-    for (var i = 0; i < projs.length; i++) {
-      var pr = projs[i];
-      var pt = toScreenFn(pr.x, pr.y);
-      ctx.strokeStyle = 'rgba(248, 113, 113, 0.95)';
-      ctx.fillStyle = 'rgba(248, 113, 113, 0.20)';
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, pr.radius * pt.zoom, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+    if (opts.showProjectiles) {
+      var projs = matchState.projectiles || [];
+      for (var i = 0; i < projs.length; i++) {
+        var pr = projs[i];
+        var pt = toScreenFn(pr.x, pr.y);
+        ctx.strokeStyle = 'rgba(248, 113, 113, 0.95)';
+        ctx.fillStyle = 'rgba(248, 113, 113, 0.20)';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pr.radius * pt.zoom, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -688,12 +779,19 @@
     if (opts.showInputHistory !== false) {
       var panelW = Math.min(200, Math.max(142, Math.floor(viewW * 0.18)));
       drawInputHistoryPanel(ctx, padX, topY + 62, panelW, p1.inputHistory || [], false);
-      drawInputHistoryPanel(ctx, viewW - padX - panelW, topY + 62, panelW, p2.inputHistory || [], true);
+      if (p2.enabled !== false) {
+        drawInputHistoryPanel(ctx, viewW - padX - panelW, topY + 62, panelW, p2.inputHistory || [], true);
+      } else {
+        ctx.font = 'bold 10px monospace';
+        ctx.textAlign = 'right';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
+        ctx.fillText('DUMMY OFF', viewW - padX, topY + 62);
+      }
     }
 
     // 判定框调试层
     if (opts.showBoxes && typeof opts.toScreen === 'function') {
-      drawDebugBoxes(ctx, matchState, opts.toScreen);
+      drawDebugBoxes(ctx, matchState, opts.toScreen, opts.showBoxes === true ? undefined : opts.showBoxes);
     }
 
     // KO / 胜利提示横幅
