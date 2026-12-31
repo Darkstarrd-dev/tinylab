@@ -1,0 +1,199 @@
+{
+  "frameWidth": 256,
+  "frameHeight": 256,
+  "columns": 8,
+  "rows": [
+    {
+      "name": "fight-idle",
+      "row": 0,
+      "frames": 4,
+      "path": "combat/rows/fight-idle.png"
+    },
+    {
+      "name": "walk-forward",
+      "row": 1,
+      "frames": 6,
+      "path": "combat/rows/walk-forward.png"
+    },
+    {
+      "name": "walk-back",
+      "row": 2,
+      "frames": 6,
+      "path": "combat/rows/walk-back.png"
+    },
+    {
+      "name": "dash",
+      "row": 3,
+      "frames": 4,
+      "path": "combat/rows/dash.png"
+    },
+    {
+      "name": "backdash",
+      "row": 4,
+      "frames": 4,
+      "path": "combat/rows/backdash.png"
+    },
+    {
+      "name": "jump-rise",
+      "row": 5,
+      "frames": 3,
+      "path": "combat/rows/jump-rise.png"
+    },
+    {
+      "name": "jump-fall",
+      "row": 6,
+      "frames": 3,
+      "path": "combat/rows/jump-fall.png"
+    },
+    {
+      "name": "block-high",
+      "row": 7,
+      "frames": 2,
+      "path": "combat/rows/block-high.png"
+    },
+    {
+      "name": "block-low",
+      "row": 8,
+      "frames": 2,
+      "path": "combat/rows/block-low.png"
+    },
+    {
+      "name": "hit-light",
+      "row": 9,
+      "frames": 3,
+      "path": "combat/rows/hit-light.png"
+    },
+    {
+      "name": "hit-heavy",
+      "row": 10,
+      "frames": 4,
+      "path": "combat/rows/hit-heavy.png"
+    },
+    {
+      "name": "knockdown",
+      "row": 11,
+      "frames": 5,
+      "path": "combat/rows/knockdown.png"
+    },
+    {
+      "name": "wakeup",
+      "row": 12,
+      "frames": 4,
+      "path": "combat/rows/wakeup.png"
+    },
+    {
+      "name": "ko",
+      "row": 13,
+      "frames": 6,
+      "path": "combat/rows/ko.png"
+    },
+    {
+      "name": "atk-lp",
+      "row": 14,
+      "frames": 4,
+      "path": "combat/rows/atk-lp.png"
+    },
+    {
+      "name": "atk-hp",
+      "row": 15,
+      "frames": 6,
+      "path": "combat/rows/atk-hp.png"
+    },
+    {
+      "name": "atk-lk",
+      "row": 16,
+      "frames": 4,
+      "path": "combat/rows/atk-lk.png"
+    },
+    {
+      "name": "atk-hk",
+      "row": 17,
+      "frames": 6,
+      "path": "combat/rows/atk-hk.png"
+    },
+    {
+      "name": "atk-crouch-lk",
+      "row": 18,
+      "frames": 4,
+      "path": "combat/rows/atk-crouch-lk.png"
+    },
+    {
+      "name": "atk-crouch-hk",
+      "row": 19,
+      "frames": 6,
+      "path": "combat/rows/atk-crouch-hk.png"
+    },
+    {
+      "name": "atk-air-p",
+      "row": 20,
+      "frames": 4,
+      "path": "combat/rows/atk-air-p.png"
+    },
+    {
+      "name": "atk-air-k",
+      "row": 21,
+      "frames": 4,
+      "path": "combat/rows/atk-air-k.png"
+    },
+    {
+      "name": "throw-start",
+      "row": 22,
+      "frames": 3,
+      "path": "combat/rows/throw-start.png"
+    },
+    {
+      "name": "throw-exec",
+      "row": 23,
+      "frames": 6,
+      "path": "combat/rows/throw-exec.png"
+    },
+    {
+      "name": "sp-projectile",
+      "row": 24,
+      "frames": 6,
+      "path": "combat/rows/sp-projectile.png"
+    },
+    {
+      "name": "sp-anti-air",
+      "row": 25,
+      "frames": 7,
+      "path": "combat/rows/sp-anti-air.png"
+    },
+    {
+      "name": "sp-rush",
+      "row": 26,
+      "frames": 6,
+      "path": "combat/rows/sp-rush.png"
+    },
+    {
+      "name": "super-art",
+      "row": 27,
+      "frames": 8,
+      "path": "combat/rows/super-art.png"
+    },
+    {
+      "name": "victory",
+      "row": 28,
+      "frames": 6,
+      "path": "combat/rows/victory.png"
+    },
+    {
+      "name": "aim-right",
+      "row": 29,
+      "frames": 4,
+      "path": "combat/rows/aim-right.png"
+    },
+    {
+      "name": "crouch-shoot",
+      "row": 30,
+      "frames": 4,
+      "path": "combat/rows/crouch-shoot.png"
+    },
+    {
+      "name": "aim-diag-up",
+      "row": 31,
+      "frames": 4,
+      "path": "combat/rows/aim-diag-up.png"
+    }
+  ]
+}

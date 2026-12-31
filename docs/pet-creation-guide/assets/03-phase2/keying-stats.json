@@ -1,0 +1,1530 @@
+{
+  "locomotion/crouch-walk": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 232,
+    "maxH": 341,
+    "frameSizes": [
+      [
+        232,
+        341
+      ],
+      [
+        231,
+        338
+      ],
+      [
+        232,
+        337
+      ],
+      [
+        231,
+        340
+      ],
+      [
+        230,
+        339
+      ],
+      [
+        232,
+        336
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4233,
+    "despilled": 8515,
+    "specksRemoved": 0
+  },
+  "locomotion/aim-right": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 457,
+    "maxH": 344,
+    "frameSizes": [
+      [
+        395,
+        344
+      ],
+      [
+        398,
+        342
+      ],
+      [
+        457,
+        343
+      ],
+      [
+        397,
+        344
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 1916,
+    "despilled": 7446,
+    "specksRemoved": 0
+  },
+  "locomotion/aim-up": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 230,
+    "maxH": 360,
+    "frameSizes": [
+      [
+        213,
+        345
+      ],
+      [
+        230,
+        322
+      ],
+      [
+        213,
+        360
+      ],
+      [
+        213,
+        343
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2162,
+    "despilled": 6949,
+    "specksRemoved": 0
+  },
+  "locomotion/aim-diag-up": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 383,
+    "maxH": 336,
+    "frameSizes": [
+      [
+        333,
+        336
+      ],
+      [
+        349,
+        325
+      ],
+      [
+        383,
+        333
+      ],
+      [
+        333,
+        336
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2348,
+    "despilled": 7257,
+    "specksRemoved": 0
+  },
+  "locomotion/walk-down": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 244,
+    "maxH": 342,
+    "frameSizes": [
+      [
+        244,
+        342
+      ],
+      [
+        244,
+        340
+      ],
+      [
+        244,
+        342
+      ],
+      [
+        244,
+        342
+      ],
+      [
+        244,
+        341
+      ],
+      [
+        244,
+        342
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 6059,
+    "despilled": 9900,
+    "specksRemoved": 0
+  },
+  "locomotion/walk-up-right": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 199,
+    "maxH": 325,
+    "frameSizes": [
+      [
+        196,
+        324
+      ],
+      [
+        196,
+        322
+      ],
+      [
+        199,
+        318
+      ],
+      [
+        196,
+        325
+      ],
+      [
+        195,
+        324
+      ],
+      [
+        198,
+        319
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3224,
+    "despilled": 8199,
+    "specksRemoved": 0
+  },
+  "locomotion/walk-down-right": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 215,
+    "maxH": 306,
+    "frameSizes": [
+      [
+        202,
+        305
+      ],
+      [
+        215,
+        305
+      ],
+      [
+        209,
+        305
+      ],
+      [
+        204,
+        304
+      ],
+      [
+        208,
+        306
+      ],
+      [
+        201,
+        304
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4927,
+    "despilled": 8218,
+    "specksRemoved": 1
+  },
+  "locomotion/stg-side-up": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 208,
+    "maxH": 330,
+    "frameSizes": [
+      [
+        208,
+        330
+      ],
+      [
+        207,
+        329
+      ],
+      [
+        208,
+        328
+      ],
+      [
+        208,
+        324
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 1916,
+    "despilled": 5481,
+    "specksRemoved": 0
+  },
+  "locomotion/stg-side-down": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 312,
+    "maxH": 350,
+    "frameSizes": [
+      [
+        288,
+        341
+      ],
+      [
+        311,
+        350
+      ],
+      [
+        312,
+        344
+      ],
+      [
+        285,
+        345
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2502,
+    "despilled": 7159,
+    "specksRemoved": 0
+  },
+  "locomotion/stg-vert-idle": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 254,
+    "maxH": 328,
+    "frameSizes": [
+      [
+        253,
+        327
+      ],
+      [
+        254,
+        326
+      ],
+      [
+        254,
+        327
+      ],
+      [
+        254,
+        328
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3122,
+    "despilled": 7977,
+    "specksRemoved": 0
+  },
+  "locomotion/stg-vert-left": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 280,
+    "maxH": 340,
+    "frameSizes": [
+      [
+        278,
+        338
+      ],
+      [
+        280,
+        340
+      ],
+      [
+        279,
+        338
+      ],
+      [
+        280,
+        337
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2260,
+    "despilled": 9110,
+    "specksRemoved": 0
+  },
+  "locomotion/stg-vert-right": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 296,
+    "maxH": 325,
+    "frameSizes": [
+      [
+        286,
+        324
+      ],
+      [
+        295,
+        324
+      ],
+      [
+        296,
+        325
+      ],
+      [
+        286,
+        325
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2916,
+    "despilled": 8585,
+    "specksRemoved": 0
+  },
+  "locomotion/atk-up": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 237,
+    "maxH": 324,
+    "frameSizes": [
+      [
+        236,
+        271
+      ],
+      [
+        226,
+        322
+      ],
+      [
+        232,
+        324
+      ],
+      [
+        237,
+        283
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2099,
+    "despilled": 6247,
+    "specksRemoved": 1
+  },
+  "locomotion/atk-down": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 312,
+    "maxH": 328,
+    "frameSizes": [
+      [
+        247,
+        328
+      ],
+      [
+        312,
+        322
+      ],
+      [
+        302,
+        320
+      ],
+      [
+        299,
+        327
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3637,
+    "despilled": 6778,
+    "specksRemoved": 0
+  },
+  "social/talk": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 235,
+    "maxH": 337,
+    "frameSizes": [
+      [
+        234,
+        334
+      ],
+      [
+        234,
+        334
+      ],
+      [
+        229,
+        337
+      ],
+      [
+        229,
+        335
+      ],
+      [
+        234,
+        333
+      ],
+      [
+        235,
+        333
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 6353,
+    "despilled": 9730,
+    "specksRemoved": 0
+  },
+  "social/happy": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 263,
+    "maxH": 332,
+    "frameSizes": [
+      [
+        234,
+        331
+      ],
+      [
+        236,
+        330
+      ],
+      [
+        251,
+        318
+      ],
+      [
+        263,
+        331
+      ],
+      [
+        243,
+        318
+      ],
+      [
+        236,
+        332
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 6634,
+    "despilled": 9886,
+    "specksRemoved": 0
+  },
+  "social/angry": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 235,
+    "maxH": 336,
+    "frameSizes": [
+      [
+        229,
+        314
+      ],
+      [
+        229,
+        324
+      ],
+      [
+        235,
+        335
+      ],
+      [
+        235,
+        336
+      ],
+      [
+        217,
+        331
+      ],
+      [
+        230,
+        328
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 6017,
+    "despilled": 9654,
+    "specksRemoved": 0
+  },
+  "social/shy": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 241,
+    "maxH": 350,
+    "frameSizes": [
+      [
+        241,
+        346
+      ],
+      [
+        237,
+        333
+      ],
+      [
+        232,
+        350
+      ],
+      [
+        235,
+        348
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4391,
+    "despilled": 6694,
+    "specksRemoved": 0
+  },
+  "social/sleep": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 249,
+    "maxH": 319,
+    "frameSizes": [
+      [
+        249,
+        319
+      ],
+      [
+        245,
+        305
+      ],
+      [
+        244,
+        302
+      ],
+      [
+        248,
+        319
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 5215,
+    "despilled": 6685,
+    "specksRemoved": 0
+  },
+  "combat/fight-idle": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 346,
+    "maxH": 341,
+    "frameSizes": [
+      [
+        343,
+        335
+      ],
+      [
+        346,
+        334
+      ],
+      [
+        344,
+        341
+      ],
+      [
+        343,
+        332
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2209,
+    "despilled": 7162,
+    "specksRemoved": 0
+  },
+  "combat/walk-forward": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 295,
+    "maxH": 341,
+    "frameSizes": [
+      [
+        294,
+        341
+      ],
+      [
+        294,
+        340
+      ],
+      [
+        295,
+        338
+      ],
+      [
+        295,
+        341
+      ],
+      [
+        294,
+        340
+      ],
+      [
+        295,
+        338
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4291,
+    "despilled": 10346,
+    "specksRemoved": 0
+  },
+  "combat/walk-back": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 280,
+    "maxH": 342,
+    "frameSizes": [
+      [
+        279,
+        341
+      ],
+      [
+        280,
+        340
+      ],
+      [
+        280,
+        341
+      ],
+      [
+        280,
+        342
+      ],
+      [
+        280,
+        341
+      ],
+      [
+        280,
+        340
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3396,
+    "despilled": 10048,
+    "specksRemoved": 0
+  },
+  "combat/dash": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 380,
+    "maxH": 337,
+    "frameSizes": [
+      [
+        368,
+        324
+      ],
+      [
+        380,
+        331
+      ],
+      [
+        369,
+        337
+      ],
+      [
+        373,
+        332
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4174,
+    "despilled": 7995,
+    "specksRemoved": 0
+  },
+  "combat/backdash": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 280,
+    "maxH": 316,
+    "frameSizes": [
+      [
+        268,
+        312
+      ],
+      [
+        280,
+        309
+      ],
+      [
+        278,
+        316
+      ],
+      [
+        268,
+        308
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3218,
+    "despilled": 6878,
+    "specksRemoved": 0
+  },
+  "combat/jump-rise": {
+    "expected": 3,
+    "actual": 3,
+    "anchor": "center",
+    "maxW": 396,
+    "maxH": 531,
+    "frameSizes": [
+      [
+        396,
+        469
+      ],
+      [
+        390,
+        522
+      ],
+      [
+        372,
+        531
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4245,
+    "despilled": 8294,
+    "specksRemoved": 0
+  },
+  "combat/jump-fall": {
+    "expected": 3,
+    "actual": 3,
+    "anchor": "center",
+    "maxW": 400,
+    "maxH": 470,
+    "frameSizes": [
+      [
+        360,
+        449
+      ],
+      [
+        400,
+        470
+      ],
+      [
+        365,
+        468
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4220,
+    "despilled": 7139,
+    "specksRemoved": 0
+  },
+  "combat/block-high": {
+    "expected": 2,
+    "actual": 2,
+    "anchor": "bottom",
+    "maxW": 559,
+    "maxH": 512,
+    "frameSizes": [
+      [
+        522,
+        512
+      ],
+      [
+        559,
+        494
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3272,
+    "despilled": 6720,
+    "specksRemoved": 0
+  },
+  "combat/block-low": {
+    "expected": 2,
+    "actual": 2,
+    "anchor": "bottom",
+    "maxW": 535,
+    "maxH": 528,
+    "frameSizes": [
+      [
+        525,
+        528
+      ],
+      [
+        535,
+        512
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 12905,
+    "despilled": 6113,
+    "specksRemoved": 0
+  },
+  "combat/hit-light": {
+    "expected": 3,
+    "actual": 3,
+    "anchor": "bottom",
+    "maxW": 376,
+    "maxH": 473,
+    "frameSizes": [
+      [
+        353,
+        473
+      ],
+      [
+        376,
+        468
+      ],
+      [
+        350,
+        472
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3572,
+    "despilled": 7925,
+    "specksRemoved": 0
+  },
+  "combat/hit-heavy": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 306,
+    "maxH": 341,
+    "frameSizes": [
+      [
+        306,
+        321
+      ],
+      [
+        240,
+        330
+      ],
+      [
+        303,
+        338
+      ],
+      [
+        267,
+        341
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2603,
+    "despilled": 7374,
+    "specksRemoved": 0
+  },
+  "combat/knockdown": {
+    "expected": 5,
+    "actual": 5,
+    "anchor": "bottom",
+    "maxW": 396,
+    "maxH": 296,
+    "frameSizes": [
+      [
+        294,
+        296
+      ],
+      [
+        348,
+        266
+      ],
+      [
+        360,
+        229
+      ],
+      [
+        300,
+        273
+      ],
+      [
+        396,
+        180
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3213,
+    "despilled": 8079,
+    "specksRemoved": 1
+  },
+  "combat/wakeup": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 310,
+    "maxH": 348,
+    "frameSizes": [
+      [
+        310,
+        285
+      ],
+      [
+        246,
+        312
+      ],
+      [
+        228,
+        330
+      ],
+      [
+        221,
+        348
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2501,
+    "despilled": 6926,
+    "specksRemoved": 0
+  },
+  "combat/ko": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 392,
+    "maxH": 334,
+    "frameSizes": [
+      [
+        328,
+        334
+      ],
+      [
+        358,
+        304
+      ],
+      [
+        392,
+        224
+      ],
+      [
+        391,
+        205
+      ],
+      [
+        388,
+        197
+      ],
+      [
+        382,
+        190
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3253,
+    "despilled": 10193,
+    "specksRemoved": 0
+  },
+  "combat/atk-lp": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 476,
+    "maxH": 347,
+    "frameSizes": [
+      [
+        321,
+        347
+      ],
+      [
+        468,
+        346
+      ],
+      [
+        476,
+        347
+      ],
+      [
+        321,
+        347
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2353,
+    "despilled": 7317,
+    "specksRemoved": 0
+  },
+  "combat/atk-hp": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 378,
+    "maxH": 328,
+    "frameSizes": [
+      [
+        241,
+        318
+      ],
+      [
+        259,
+        321
+      ],
+      [
+        378,
+        292
+      ],
+      [
+        376,
+        291
+      ],
+      [
+        237,
+        320
+      ],
+      [
+        233,
+        328
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3811,
+    "despilled": 10454,
+    "specksRemoved": 0
+  },
+  "combat/atk-lk": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 288,
+    "maxH": 319,
+    "frameSizes": [
+      [
+        236,
+        319
+      ],
+      [
+        288,
+        319
+      ],
+      [
+        228,
+        319
+      ],
+      [
+        234,
+        319
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2892,
+    "despilled": 5863,
+    "specksRemoved": 0
+  },
+  "combat/atk-hk": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 325,
+    "maxH": 324,
+    "frameSizes": [
+      [
+        282,
+        294
+      ],
+      [
+        275,
+        319
+      ],
+      [
+        325,
+        324
+      ],
+      [
+        323,
+        324
+      ],
+      [
+        267,
+        311
+      ],
+      [
+        258,
+        313
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4933,
+    "despilled": 9700,
+    "specksRemoved": 0
+  },
+  "combat/atk-crouch-lk": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "bottom",
+    "maxW": 334,
+    "maxH": 342,
+    "frameSizes": [
+      [
+        332,
+        329
+      ],
+      [
+        333,
+        328
+      ],
+      [
+        334,
+        342
+      ],
+      [
+        330,
+        329
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2557,
+    "despilled": 7261,
+    "specksRemoved": 0
+  },
+  "combat/atk-crouch-hk": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 405,
+    "maxH": 308,
+    "frameSizes": [
+      [
+        262,
+        306
+      ],
+      [
+        394,
+        290
+      ],
+      [
+        405,
+        290
+      ],
+      [
+        387,
+        293
+      ],
+      [
+        313,
+        308
+      ],
+      [
+        254,
+        307
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4908,
+    "despilled": 10053,
+    "specksRemoved": 0
+  },
+  "combat/atk-air-p": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 355,
+    "maxH": 325,
+    "frameSizes": [
+      [
+        240,
+        325
+      ],
+      [
+        352,
+        317
+      ],
+      [
+        355,
+        320
+      ],
+      [
+        290,
+        324
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 2691,
+    "despilled": 6519,
+    "specksRemoved": 0
+  },
+  "combat/atk-air-k": {
+    "expected": 4,
+    "actual": 4,
+    "anchor": "center",
+    "maxW": 399,
+    "maxH": 325,
+    "frameSizes": [
+      [
+        329,
+        314
+      ],
+      [
+        399,
+        305
+      ],
+      [
+        395,
+        299
+      ],
+      [
+        322,
+        325
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3455,
+    "despilled": 7898,
+    "specksRemoved": 0
+  },
+  "combat/throw-start": {
+    "expected": 3,
+    "actual": 3,
+    "anchor": "bottom",
+    "maxW": 446,
+    "maxH": 515,
+    "frameSizes": [
+      [
+        312,
+        515
+      ],
+      [
+        446,
+        513
+      ],
+      [
+        396,
+        508
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4591,
+    "despilled": 7605,
+    "specksRemoved": 0
+  },
+  "combat/throw-exec": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 318,
+    "maxH": 340,
+    "frameSizes": [
+      [
+        315,
+        299
+      ],
+      [
+        302,
+        317
+      ],
+      [
+        318,
+        337
+      ],
+      [
+        311,
+        340
+      ],
+      [
+        308,
+        310
+      ],
+      [
+        261,
+        328
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3003,
+    "despilled": 9609,
+    "specksRemoved": 0
+  },
+  "combat/sp-projectile": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 427,
+    "maxH": 334,
+    "frameSizes": [
+      [
+        269,
+        334
+      ],
+      [
+        427,
+        327
+      ],
+      [
+        390,
+        326
+      ],
+      [
+        344,
+        324
+      ],
+      [
+        418,
+        334
+      ],
+      [
+        299,
+        334
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 3878,
+    "despilled": 10232,
+    "specksRemoved": 0
+  },
+  "combat/sp-anti-air": {
+    "expected": 7,
+    "actual": 7,
+    "anchor": "center",
+    "maxW": 270,
+    "maxH": 334,
+    "frameSizes": [
+      [
+        270,
+        221
+      ],
+      [
+        259,
+        321
+      ],
+      [
+        229,
+        334
+      ],
+      [
+        176,
+        326
+      ],
+      [
+        177,
+        321
+      ],
+      [
+        177,
+        324
+      ],
+      [
+        232,
+        306
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 6337,
+    "despilled": 9458,
+    "specksRemoved": 0
+  },
+  "combat/sp-rush": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 421,
+    "maxH": 334,
+    "frameSizes": [
+      [
+        262,
+        298
+      ],
+      [
+        389,
+        307
+      ],
+      [
+        399,
+        308
+      ],
+      [
+        392,
+        310
+      ],
+      [
+        421,
+        319
+      ],
+      [
+        286,
+        334
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 4317,
+    "despilled": 10456,
+    "specksRemoved": 0
+  },
+  "combat/super-art": {
+    "expected": 8,
+    "actual": 8,
+    "anchor": "bottom",
+    "maxW": 336,
+    "maxH": 351,
+    "frameSizes": [
+      [
+        178,
+        314
+      ],
+      [
+        237,
+        318
+      ],
+      [
+        248,
+        351
+      ],
+      [
+        234,
+        342
+      ],
+      [
+        314,
+        308
+      ],
+      [
+        336,
+        289
+      ],
+      [
+        316,
+        310
+      ],
+      [
+        194,
+        317
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 5183,
+    "despilled": 12978,
+    "specksRemoved": 0
+  },
+  "combat/victory": {
+    "expected": 6,
+    "actual": 6,
+    "anchor": "bottom",
+    "maxW": 271,
+    "maxH": 346,
+    "frameSizes": [
+      [
+        203,
+        344
+      ],
+      [
+        210,
+        343
+      ],
+      [
+        270,
+        330
+      ],
+      [
+        271,
+        325
+      ],
+      [
+        230,
+        345
+      ],
+      [
+        202,
+        346
+      ]
+    ],
+    "residualMagenta": 0,
+    "holeRemoved": 5268,
+    "despilled": 9659,
+    "specksRemoved": 0
+  }
+}

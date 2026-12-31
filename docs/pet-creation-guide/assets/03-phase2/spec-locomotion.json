@@ -1,0 +1,103 @@
+{
+  "frameWidth": 192,
+  "frameHeight": 208,
+  "columns": 8,
+  "rows": [
+    {
+      "name": "crouch",
+      "row": 0,
+      "frames": 4,
+      "path": "../02-phase1-sample/rows/crouch.png"
+    },
+    {
+      "name": "crouch-walk",
+      "row": 1,
+      "frames": 6,
+      "path": "locomotion/rows/crouch-walk.png"
+    },
+    {
+      "name": "aim-up",
+      "row": 2,
+      "frames": 4,
+      "path": "locomotion/rows/aim-up.png"
+    },
+    {
+      "name": "aim-diag-down",
+      "row": 3,
+      "frames": 4,
+      "path": "locomotion/rows/aim-diag-down.png"
+    },
+    {
+      "name": "walk-up",
+      "row": 4,
+      "frames": 6,
+      "path": "../02-phase1-sample/rows/walk-up.png"
+    },
+    {
+      "name": "walk-down",
+      "row": 5,
+      "frames": 6,
+      "path": "locomotion/rows/walk-down.png"
+    },
+    {
+      "name": "walk-up-right",
+      "row": 6,
+      "frames": 6,
+      "path": "locomotion/rows/walk-up-right.png"
+    },
+    {
+      "name": "walk-down-right",
+      "row": 7,
+      "frames": 6,
+      "path": "locomotion/rows/walk-down-right.png"
+    },
+    {
+      "name": "stg-side-idle",
+      "row": 8,
+      "frames": 4,
+      "path": "../02-phase1-sample/rows/stg-side-idle.png"
+    },
+    {
+      "name": "stg-side-up",
+      "row": 9,
+      "frames": 4,
+      "path": "locomotion/rows/stg-side-up.png"
+    },
+    {
+      "name": "stg-side-down",
+      "row": 10,
+      "frames": 4,
+      "path": "locomotion/rows/stg-side-down.png"
+    },
+    {
+      "name": "stg-vert-idle",
+      "row": 11,
+      "frames": 4,
+      "path": "locomotion/rows/stg-vert-idle.png"
+    },
+    {
+      "name": "stg-vert-left",
+      "row": 12,
+      "frames": 4,
+      "path": "locomotion/rows/stg-vert-left.png"
+    },
+    {
+      "name": "stg-vert-right",
+      "row": 13,
+      "frames": 4,
+      "path": "locomotion/rows/stg-vert-right.png"
+    },
+    {
+      "name": "atk-up",
+      "row": 14,
+      "frames": 4,
+      "path": "locomotion/rows/atk-up.png"
+    },
+    {
+      "name": "atk-down",
+      "row": 15,
+      "frames": 4,
+      "path": "locomotion/rows/atk-down.png"
+    }
+  ]
+}

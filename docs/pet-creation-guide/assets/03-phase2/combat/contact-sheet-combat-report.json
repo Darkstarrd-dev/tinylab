@@ -1,0 +1,2426 @@
+{
+  "frameSize": [
+    256,
+    256
+  ],
+  "columns": 8,
+  "rowCount": 32,
+  "totalBadTransparentRgb": 0,
+  "totalClippedBorder": 0,
+  "totalResidualMagenta": 0,
+  "rows": [
+    {
+      "name": "fight-idle",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15508,
+          "bbox": [
+            29,
+            53,
+            226,
+            246
+          ],
+          "height": 193,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15598,
+          "bbox": [
+            28,
+            54,
+            227,
+            246
+          ],
+          "height": 192,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15733,
+          "bbox": [
+            29,
+            50,
+            227,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15451,
+          "bbox": [
+            29,
+            55,
+            226,
+            246
+          ],
+          "height": 191,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "walk-forward",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15043,
+          "bbox": [
+            43,
+            50,
+            212,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14662,
+          "bbox": [
+            43,
+            51,
+            212,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15083,
+          "bbox": [
+            43,
+            52,
+            213,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15070,
+          "bbox": [
+            43,
+            50,
+            213,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 14673,
+          "bbox": [
+            43,
+            51,
+            212,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 15069,
+          "bbox": [
+            43,
+            52,
+            213,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "walk-back",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14686,
+          "bbox": [
+            48,
+            51,
+            208,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14840,
+          "bbox": [
+            48,
+            51,
+            208,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14795,
+          "bbox": [
+            48,
+            51,
+            208,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14608,
+          "bbox": [
+            48,
+            50,
+            208,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 14775,
+          "bbox": [
+            48,
+            51,
+            208,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 14820,
+          "bbox": [
+            48,
+            51,
+            208,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "dash",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 16479,
+          "bbox": [
+            25,
+            65,
+            230,
+            246
+          ],
+          "height": 181,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 16487,
+          "bbox": [
+            22,
+            61,
+            234,
+            246
+          ],
+          "height": 185,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 16681,
+          "bbox": [
+            25,
+            58,
+            231,
+            246
+          ],
+          "height": 188,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 16200,
+          "bbox": [
+            24,
+            61,
+            232,
+            246
+          ],
+          "height": 185,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "backdash",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15282,
+          "bbox": [
+            46,
+            56,
+            209,
+            246
+          ],
+          "height": 190,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15323,
+          "bbox": [
+            43,
+            58,
+            213,
+            246
+          ],
+          "height": 188,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15466,
+          "bbox": [
+            43,
+            54,
+            212,
+            246
+          ],
+          "height": 192,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15084,
+          "bbox": [
+            46,
+            59,
+            209,
+            246
+          ],
+          "height": 187,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "jump-rise",
+      "frames": 3,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 13973,
+          "bbox": [
+            53,
+            39,
+            202,
+            216
+          ],
+          "height": 177,
+          "bottomPad": 40,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14876,
+          "bbox": [
+            54,
+            29,
+            201,
+            226
+          ],
+          "height": 197,
+          "bottomPad": 30,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14875,
+          "bbox": [
+            58,
+            28,
+            198,
+            228
+          ],
+          "height": 200,
+          "bottomPad": 28,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "jump-fall",
+      "frames": 3,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14442,
+          "bbox": [
+            52,
+            33,
+            204,
+            222
+          ],
+          "height": 189,
+          "bottomPad": 34,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15353,
+          "bbox": [
+            43,
+            29,
+            212,
+            227
+          ],
+          "height": 198,
+          "bottomPad": 29,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14362,
+          "bbox": [
+            51,
+            29,
+            205,
+            226
+          ],
+          "height": 197,
+          "bottomPad": 30,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "block-high",
+      "frames": 2,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 21515,
+          "bbox": [
+            25,
+            44,
+            231,
+            246
+          ],
+          "height": 202,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 21993,
+          "bbox": [
+            17,
+            51,
+            238,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "block-low",
+      "frames": 2,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 16936,
+          "bbox": [
+            42,
+            74,
+            213,
+            246
+          ],
+          "height": 172,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 16963,
+          "bbox": [
+            41,
+            79,
+            215,
+            246
+          ],
+          "height": 167,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "hit-light",
+      "frames": 3,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15708,
+          "bbox": [
+            55,
+            50,
+            201,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 16170,
+          "bbox": [
+            50,
+            52,
+            206,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15137,
+          "bbox": [
+            55,
+            50,
+            200,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "hit-heavy",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14498,
+          "bbox": [
+            40,
+            61,
+            216,
+            246
+          ],
+          "height": 185,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15668,
+          "bbox": [
+            59,
+            56,
+            197,
+            246
+          ],
+          "height": 190,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 16263,
+          "bbox": [
+            41,
+            52,
+            215,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15518,
+          "bbox": [
+            51,
+            50,
+            204,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "knockdown",
+      "frames": 5,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 16090,
+          "bbox": [
+            42,
+            74,
+            213,
+            246
+          ],
+          "height": 172,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15389,
+          "bbox": [
+            27,
+            91,
+            229,
+            246
+          ],
+          "height": 155,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15155,
+          "bbox": [
+            23,
+            113,
+            232,
+            246
+          ],
+          "height": 133,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15068,
+          "bbox": [
+            41,
+            87,
+            215,
+            246
+          ],
+          "height": 159,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 13100,
+          "bbox": [
+            13,
+            141,
+            243,
+            246
+          ],
+          "height": 105,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "wakeup",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 13090,
+          "bbox": [
+            42,
+            89,
+            213,
+            246
+          ],
+          "height": 157,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 13529,
+          "bbox": [
+            60,
+            74,
+            196,
+            246
+          ],
+          "height": 172,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 13541,
+          "bbox": [
+            65,
+            64,
+            191,
+            246
+          ],
+          "height": 182,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 13734,
+          "bbox": [
+            67,
+            54,
+            189,
+            246
+          ],
+          "height": 192,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "ko",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 12899,
+          "bbox": [
+            40,
+            68,
+            215,
+            246
+          ],
+          "height": 178,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 13244,
+          "bbox": [
+            32,
+            84,
+            223,
+            246
+          ],
+          "height": 162,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 12435,
+          "bbox": [
+            23,
+            127,
+            232,
+            246
+          ],
+          "height": 119,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 12277,
+          "bbox": [
+            24,
+            137,
+            232,
+            246
+          ],
+          "height": 109,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 11793,
+          "bbox": [
+            24,
+            141,
+            231,
+            246
+          ],
+          "height": 105,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 11550,
+          "bbox": [
+            26,
+            145,
+            230,
+            246
+          ],
+          "height": 101,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-lp",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 12582,
+          "bbox": [
+            45,
+            68,
+            210,
+            246
+          ],
+          "height": 178,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 13829,
+          "bbox": [
+            8,
+            69,
+            248,
+            246
+          ],
+          "height": 177,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 13917,
+          "bbox": [
+            6,
+            68,
+            250,
+            246
+          ],
+          "height": 178,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 12581,
+          "bbox": [
+            45,
+            68,
+            210,
+            246
+          ],
+          "height": 178,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-hp",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 18848,
+          "bbox": [
+            52,
+            46,
+            203,
+            246
+          ],
+          "height": 200,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 20231,
+          "bbox": [
+            46,
+            44,
+            209,
+            246
+          ],
+          "height": 202,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 19699,
+          "bbox": [
+            9,
+            63,
+            246,
+            246
+          ],
+          "height": 183,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 19779,
+          "bbox": [
+            10,
+            63,
+            246,
+            246
+          ],
+          "height": 183,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 19085,
+          "bbox": [
+            53,
+            45,
+            202,
+            246
+          ],
+          "height": 201,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 18768,
+          "bbox": [
+            55,
+            40,
+            201,
+            246
+          ],
+          "height": 206,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-lk",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14882,
+          "bbox": [
+            55,
+            50,
+            200,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15041,
+          "bbox": [
+            39,
+            50,
+            216,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14745,
+          "bbox": [
+            58,
+            50,
+            198,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14948,
+          "bbox": [
+            56,
+            50,
+            200,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-hk",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14873,
+          "bbox": [
+            41,
+            65,
+            215,
+            246
+          ],
+          "height": 181,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15633,
+          "bbox": [
+            43,
+            49,
+            213,
+            246
+          ],
+          "height": 197,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 17021,
+          "bbox": [
+            27,
+            46,
+            228,
+            246
+          ],
+          "height": 200,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 16456,
+          "bbox": [
+            28,
+            46,
+            227,
+            246
+          ],
+          "height": 200,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 15058,
+          "bbox": [
+            45,
+            54,
+            210,
+            246
+          ],
+          "height": 192,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 15127,
+          "bbox": [
+            48,
+            53,
+            207,
+            246
+          ],
+          "height": 193,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-crouch-lk",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14355,
+          "bbox": [
+            42,
+            77,
+            213,
+            246
+          ],
+          "height": 169,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14958,
+          "bbox": [
+            42,
+            77,
+            213,
+            246
+          ],
+          "height": 169,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14209,
+          "bbox": [
+            42,
+            70,
+            214,
+            246
+          ],
+          "height": 176,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14376,
+          "bbox": [
+            43,
+            77,
+            213,
+            246
+          ],
+          "height": 169,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-crouch-hk",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 13421,
+          "bbox": [
+            54,
+            73,
+            202,
+            246
+          ],
+          "height": 173,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14393,
+          "bbox": [
+            16,
+            82,
+            239,
+            246
+          ],
+          "height": 164,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14684,
+          "bbox": [
+            13,
+            82,
+            242,
+            246
+          ],
+          "height": 164,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14779,
+          "bbox": [
+            11,
+            80,
+            244,
+            246
+          ],
+          "height": 166,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 13430,
+          "bbox": [
+            56,
+            72,
+            199,
+            246
+          ],
+          "height": 174,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 13333,
+          "bbox": [
+            56,
+            73,
+            199,
+            246
+          ],
+          "height": 173,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-air-p",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15213,
+          "bbox": [
+            54,
+            28,
+            202,
+            228
+          ],
+          "height": 200,
+          "bottomPad": 28,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 16466,
+          "bbox": [
+            19,
+            30,
+            236,
+            225
+          ],
+          "height": 195,
+          "bottomPad": 31,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 16834,
+          "bbox": [
+            19,
+            29,
+            237,
+            226
+          ],
+          "height": 197,
+          "bottomPad": 30,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15341,
+          "bbox": [
+            39,
+            28,
+            217,
+            227
+          ],
+          "height": 199,
+          "bottomPad": 29,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "atk-air-k",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 16231,
+          "bbox": [
+            30,
+            34,
+            226,
+            221
+          ],
+          "height": 187,
+          "bottomPad": 35,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 17522,
+          "bbox": [
+            9,
+            37,
+            247,
+            219
+          ],
+          "height": 182,
+          "bottomPad": 37,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 17663,
+          "bbox": [
+            10,
+            39,
+            246,
+            217
+          ],
+          "height": 178,
+          "bottomPad": 39,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 16241,
+          "bbox": [
+            32,
+            31,
+            224,
+            225
+          ],
+          "height": 194,
+          "bottomPad": 31,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "throw-start",
+      "frames": 3,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14489,
+          "bbox": [
+            68,
+            50,
+            187,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15056,
+          "bbox": [
+            54,
+            51,
+            201,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15244,
+          "bbox": [
+            50,
+            53,
+            206,
+            246
+          ],
+          "height": 193,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "throw-exec",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15433,
+          "bbox": [
+            30,
+            60,
+            226,
+            246
+          ],
+          "height": 186,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 16065,
+          "bbox": [
+            34,
+            48,
+            222,
+            246
+          ],
+          "height": 198,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 16242,
+          "bbox": [
+            29,
+            36,
+            227,
+            246
+          ],
+          "height": 210,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 16345,
+          "bbox": [
+            31,
+            34,
+            225,
+            246
+          ],
+          "height": 212,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 16140,
+          "bbox": [
+            32,
+            53,
+            224,
+            246
+          ],
+          "height": 193,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 15183,
+          "bbox": [
+            46,
+            41,
+            209,
+            246
+          ],
+          "height": 205,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "sp-projectile",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 13491,
+          "bbox": [
+            52,
+            59,
+            203,
+            246
+          ],
+          "height": 187,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14081,
+          "bbox": [
+            32,
+            63,
+            223,
+            246
+          ],
+          "height": 183,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14836,
+          "bbox": [
+            6,
+            64,
+            250,
+            246
+          ],
+          "height": 182,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15011,
+          "bbox": [
+            31,
+            65,
+            224,
+            246
+          ],
+          "height": 181,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 13178,
+          "bbox": [
+            37,
+            59,
+            218,
+            246
+          ],
+          "height": 187,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 13089,
+          "bbox": [
+            38,
+            59,
+            218,
+            246
+          ],
+          "height": 187,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "sp-anti-air",
+      "frames": 7,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14619,
+          "bbox": [
+            37,
+            54,
+            218,
+            202
+          ],
+          "height": 148,
+          "bottomPad": 54,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15570,
+          "bbox": [
+            41,
+            20,
+            215,
+            235
+          ],
+          "height": 215,
+          "bottomPad": 21,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 15555,
+          "bbox": [
+            51,
+            16,
+            205,
+            240
+          ],
+          "height": 224,
+          "bottomPad": 16,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14965,
+          "bbox": [
+            69,
+            18,
+            187,
+            237
+          ],
+          "height": 219,
+          "bottomPad": 19,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 14954,
+          "bbox": [
+            68,
+            20,
+            187,
+            235
+          ],
+          "height": 215,
+          "bottomPad": 21,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 14704,
+          "bbox": [
+            68,
+            19,
+            187,
+            236
+          ],
+          "height": 217,
+          "bottomPad": 20,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 6,
+          "nonEmptyPixels": 14837,
+          "bbox": [
+            50,
+            25,
+            206,
+            230
+          ],
+          "height": 205,
+          "bottomPad": 26,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "sp-rush",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 12486,
+          "bbox": [
+            52,
+            75,
+            203,
+            246
+          ],
+          "height": 171,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 13917,
+          "bbox": [
+            16,
+            70,
+            240,
+            246
+          ],
+          "height": 176,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14087,
+          "bbox": [
+            13,
+            69,
+            242,
+            246
+          ],
+          "height": 177,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14678,
+          "bbox": [
+            9,
+            68,
+            247,
+            246
+          ],
+          "height": 178,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 13865,
+          "bbox": [
+            30,
+            63,
+            225,
+            246
+          ],
+          "height": 183,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 13176,
+          "bbox": [
+            46,
+            54,
+            210,
+            246
+          ],
+          "height": 192,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "super-art",
+      "frames": 8,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 13184,
+          "bbox": [
+            72,
+            51,
+            183,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 15123,
+          "bbox": [
+            54,
+            48,
+            201,
+            246
+          ],
+          "height": 198,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 16509,
+          "bbox": [
+            51,
+            28,
+            205,
+            246
+          ],
+          "height": 218,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 17798,
+          "bbox": [
+            55,
+            34,
+            200,
+            246
+          ],
+          "height": 212,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 17615,
+          "bbox": [
+            29,
+            55,
+            226,
+            246
+          ],
+          "height": 191,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 17452,
+          "bbox": [
+            27,
+            67,
+            229,
+            246
+          ],
+          "height": 179,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 6,
+          "nonEmptyPixels": 16721,
+          "bbox": [
+            45,
+            53,
+            211,
+            246
+          ],
+          "height": 193,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 7,
+          "nonEmptyPixels": 14573,
+          "bbox": [
+            68,
+            49,
+            188,
+            246
+          ],
+          "height": 197,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "victory",
+      "frames": 6,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 13774,
+          "bbox": [
+            70,
+            51,
+            185,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14019,
+          "bbox": [
+            68,
+            52,
+            187,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 13710,
+          "bbox": [
+            51,
+            59,
+            204,
+            246
+          ],
+          "height": 187,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 13675,
+          "bbox": [
+            51,
+            62,
+            205,
+            246
+          ],
+          "height": 184,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 4,
+          "nonEmptyPixels": 13696,
+          "bbox": [
+            63,
+            51,
+            193,
+            246
+          ],
+          "height": 195,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 5,
+          "nonEmptyPixels": 13621,
+          "bbox": [
+            71,
+            50,
+            185,
+            246
+          ],
+          "height": 196,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "aim-right",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14265,
+          "bbox": [
+            22,
+            62,
+            233,
+            246
+          ],
+          "height": 184,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14414,
+          "bbox": [
+            22,
+            63,
+            234,
+            246
+          ],
+          "height": 183,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14628,
+          "bbox": [
+            6,
+            63,
+            250,
+            246
+          ],
+          "height": 183,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14283,
+          "bbox": [
+            22,
+            62,
+            234,
+            246
+          ],
+          "height": 184,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "crouch-shoot",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 14011,
+          "bbox": [
+            12,
+            81,
+            243,
+            246
+          ],
+          "height": 165,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 14210,
+          "bbox": [
+            9,
+            78,
+            246,
+            246
+          ],
+          "height": 168,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 14177,
+          "bbox": [
+            9,
+            78,
+            247,
+            246
+          ],
+          "height": 168,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 14033,
+          "bbox": [
+            12,
+            81,
+            243,
+            246
+          ],
+          "height": 165,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    },
+    {
+      "name": "aim-diag-up",
+      "frames": 4,
+      "cells": [
+        {
+          "col": 0,
+          "nonEmptyPixels": 15653,
+          "bbox": [
+            32,
+            52,
+            224,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 1,
+          "nonEmptyPixels": 16055,
+          "bbox": [
+            27,
+            58,
+            229,
+            246
+          ],
+          "height": 188,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 2,
+          "nonEmptyPixels": 16484,
+          "bbox": [
+            17,
+            54,
+            238,
+            246
+          ],
+          "height": 192,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        },
+        {
+          "col": 3,
+          "nonEmptyPixels": 15678,
+          "bbox": [
+            32,
+            52,
+            224,
+            246
+          ],
+          "height": 194,
+          "bottomPad": 10,
+          "clippedBorder": false,
+          "badTransparentRgb": 0,
+          "residualMagentaPixels": 0
+        }
+      ]
+    }
+  ],
+  "output": "assets/03-phase2/combat/contact-sheet-combat.png"
+}

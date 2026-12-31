@@ -1,0 +1,37 @@
+{
+  "frameWidth": 192,
+  "frameHeight": 208,
+  "columns": 8,
+  "rows": [
+    {
+      "name": "talk",
+      "row": 0,
+      "frames": 6,
+      "path": "social/rows/talk.png"
+    },
+    {
+      "name": "happy",
+      "row": 1,
+      "frames": 6,
+      "path": "social/rows/happy.png"
+    },
+    {
+      "name": "angry",
+      "row": 2,
+      "frames": 6,
+      "path": "social/rows/angry.png"
+    },
+    {
+      "name": "shy",
+      "row": 3,
+      "frames": 4,
+      "path": "social/rows/shy.png"
+    },
+    {
+      "name": "sleep",
+      "row": 4,
+      "frames": 4,
+      "path": "social/rows/sleep.png"
+    }
+  ]
+}

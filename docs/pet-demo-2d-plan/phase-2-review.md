@@ -96,7 +96,14 @@ for (const name of required2D) {
     throw new Error('Required 2D/social animation missing: ' + name);
   }
 }
-const report = pack.validatePetBundle ? pack.validatePetBundle(m, p) : { errors: [] };
+const dims = {};
+for (const [sk, sh] of Object.entries(m.sheets || {})) {
+  const rel = sh.path || sh.spritesheetPath;
+  const full = require('path').join('web/static/pet/builtin/neko-ojousama', rel);
+  dims[sk] = { width: sh.columns * sh.frame.width, height: sh.rows * sh.frame.height, bytes: fs.statSync(full).size };
+}
+const rawLen = fs.statSync('web/static/pet/builtin/neko-ojousama/pet.json').size;
+const report = pack.validatePetBundle(m, dims, rawLen, petKit.Runtime);
 const errs = (report && report.errors) || [];
 if (errs.length > 0) throw new Error('validatePetBundle errors: ' + JSON.stringify(errs));
 console.log('ALL skills & 2D animations verified direct-hit, 0 errors!');

@@ -1,3 +1,14 @@
+## 2026-12-31 — Phase 2（M2）`Neko Ojousama v3` 四图集资产完结、独立审核 `PASS` 与 P1/P2 收口
+
+- 完成剩余 48 条动作轨（含 `aim-right`/`crouch-walk` 重绘与 `stg-vert-idle`/`left`/`right` 强浮空重制），经 Gemini Desktop 委派生图 + CLI 逐张零信任审核、投影空白谷重切修复 5 处串格、缩放后洋红微像素清理，全部达成 `badRgb=0` / `clipped=0` / `resMag=0`。
+- 产出 `web/static/pet/builtin/neko-ojousama/`（`pet.json` `schemaVersion: 3`，62 条直命中动画 / 13 招 `shoto-*` 技能，4 图集无损精确 WebP `--palette-colors 256` 总计 `3.36 MiB` ≤ `4.5 MiB`）与 `docs/pet-creation-guide/assets/dist/neko-ojousama-v3.codex-pet`；新增 `internal/pet/pet_test.go::TestBuiltinNekoOjousamaBundle`（目录 + ZIP 导入与 `ReadManifestExtras`）。
+- 独立审核裁决 **`PASS`（0 P0）** 后完成收口：`.gitignore` 将 `dist/` 改为根锚定 `/dist/`（放行 `.codex-pet` 入库）并忽略本地 56.54 MB 中转 zip；将 `aim-diag-up` 与 `aim-right`/`crouch-shoot` 统一迁至 `256×256` 宽格 `sheets/combat.webp`（`locomotion` 16 行、`combat` 32 行）；校准 `sp-rush` 动画时长至 `680ms` 对齐 `frameData`（`700ms`）；补齐 `log.json` `step-17-stg-vert-idle` 的重制前后对比说明；清理 `contact-sheet-locomotion-partial*` 旧中间文件；修正 `phase-2-review.md` P0-2 `validatePetBundle` 调用签名示例；登记 `PROJECT_MAP.md` §18 `pet/builtin/neko-ojousama/`。未提前改动 Phase 3–5 代码或删除旧内置 SVG。
+
+## 2026-12-31 — 确认 Phase 1 视觉检查点并修订 `phase-2-impl.md`
+
+- 用户拍板两项视觉检查点结论：(1) `stg-vert-idle` 在 Phase 2 重制加强浮空感（含 `stg-vert-left`/`stg-vert-right`）；(2) 所有新增侧向动作统一沿用基准表 Pose #2 的 90° 纯侧面单眼轮廓风格。
+- 同步修订 `docs/pet-demo-2d-plan/phase-2-impl.md`（写入 §1.1 锁定决策、复用/重制轨清单、以及对齐 P1-1 的默认无损精确 WebP 导出策略防 `alpha==0` RGB 回渗）与 `docs/pet-demo-2d-plan/README.md`（Phase 1 标记视觉已确认并放行 Phase 2）。不直接在本轮实施 Phase 2。
+
 ## 2026-12-31 — Phase 1（M1）独立审核 `PASS` 与 P1/P2 收口
 
 - 独立审核裁决：`PASS`（0 P0，2 P1，3 P2），`docs/pet-demo-2d-plan/README.md` 更新 Phase 1 为 `[x] 已完成 | PASS`（保留人工目视确认 `stg-vert-idle` 飘动幅度与 90° 纯侧面风格的留意点）。

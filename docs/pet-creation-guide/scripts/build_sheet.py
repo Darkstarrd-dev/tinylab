@@ -672,13 +672,16 @@ def pack_frames_to_row(
         nw = max(1, int(round(sub.width * scale)))
         nh = max(1, int(round(sub.height * scale)))
         resized = sub.resize((nw, nh), Image.Resampling.LANCZOS)
-        # 过滤 Lanczos 引入的极弱噪点 alpha 并清零 alpha==0 的 RGB
+        # 过滤 Lanczos 引入的极弱噪点 alpha 与重采样洋红微像素，清零 alpha==0 的 RGB
         rpx = resized.load()
         for yy in range(nh):
             for xx in range(nw):
                 rr, gg, bb_c, aa = rpx[xx, yy]
                 if aa < 8:
                     rpx[xx, yy] = (0, 0, 0, 0)
+                elif magenta_score(rr, gg, bb_c) >= 0.25:
+                    nr, ng, nb = despilled_pixel(rr, gg, bb_c, 0.95)
+                    rpx[xx, yy] = (nr, ng, nb, aa)
 
         dx = i * frame_w + (frame_w - nw) // 2
         if anchor == "center":
@@ -742,6 +745,20 @@ def cmd_pack_row(args: argparse.Namespace) -> None:
 # ---------------------------------------------------------------------------
 
 
+def quantize_palette_rgba(img: Image.Image, colors: int) -> Image.Image:
+    """对平涂赛璐璐图集做无抖动色板减色（保留 alpha==0 为全零），以显著提升无损精确 WebP 压缩率。"""
+    if colors <= 0:
+        return img
+    # FASTOCTREE 是 Pillow 支持 RGBA 的无抖动量化算法
+    q = img.convert("RGBA").quantize(
+        colors=colors,
+        method=Image.Quantize.FASTOCTREE,
+        dither=Image.Dither.NONE,
+    ).convert("RGBA")
+    clear_transparent_rgb(q)
+    return q
+
+
 def cmd_assemble_sheet(args: argparse.Namespace) -> None:
     spec = json.loads(Path(args.spec).read_text(encoding="utf-8"))
     fw = int(spec["frameWidth"])
@@ -764,6 +781,10 @@ def cmd_assemble_sheet(args: argparse.Namespace) -> None:
         sheet.alpha_composite(row_img, (0, r_idx * fh))
 
     cleared = clear_transparent_rgb(sheet)
+    palette_colors = int(getattr(args, "palette_colors", 0) or 0)
+    if palette_colors > 0:
+        sheet = quantize_palette_rgba(sheet, palette_colors)
+        cleared += clear_transparent_rgb(sheet)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     webp_lossless = None
@@ -795,6 +816,7 @@ def cmd_assemble_sheet(args: argparse.Namespace) -> None:
         "columns": cols,
         "rows": rows,
         "divisible": (sheet.width % fw == 0 and sheet.height % fh == 0),
+        "paletteColors": palette_colors,
         "clearedTransparentRgb": cleared,
         "decodedBadTransparentRgb": decoded_bad_rgb,
     }
@@ -1021,6 +1043,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_as.add_argument("--spec", required=True)
     p_as.add_argument("--out", required=True)
     p_as.add_argument("--quality", type=int, default=90)
+    p_as.add_argument("--palette-colors", type=int, default=0, help="可选无抖动 RGBA 色板减色数（如 256，0=关闭；平涂画风显著减小无损精确 WebP 体积）")
     p_as.add_argument("--lossy", action="store_true", help="显式启用有损 WebP 压缩（默认 lossless+exact 保真零 RGB 残影）")
     p_as.set_defaults(func=cmd_assemble_sheet)
 

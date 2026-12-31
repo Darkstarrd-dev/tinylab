@@ -637,3 +637,65 @@ func TestServiceTriggerActionAndPriority(t *testing.T) {
 		t.Fatalf("expected idle after ClearAction, got %+v", cleared)
 	}
 }
+
+func TestBuiltinNekoOjousamaBundle(t *testing.T) {
+	bundleDir := filepath.Join("..", "..", "web", "static", "pet", "builtin", "neko-ojousama")
+	zipPath := filepath.Join("..", "..", "docs", "pet-creation-guide", "assets", "dist", "neko-ojousama-v3.codex-pet")
+
+	if _, err := os.Stat(filepath.Join(bundleDir, "pet.json")); err != nil {
+		t.Fatalf("builtin neko-ojousama pet.json missing: %v", err)
+	}
+	zipBytes, err := os.ReadFile(zipPath)
+	if err != nil {
+		t.Fatalf("read dist .codex-pet zip: %v", err)
+	}
+
+	checkImported := func(t *testing.T, store *Store, cp config.CustomPet) {
+		t.Helper()
+		if cp.Kind != "bundle" || cp.Sprite == nil {
+			t.Fatalf("expected bundle pet with sprite metadata, got %+v", cp)
+		}
+		if len(cp.Sprite.Sheets) != 4 {
+			t.Fatalf("expected 4 sheets, got %d: %+v", len(cp.Sprite.Sheets), cp.Sprite.Sheets)
+		}
+		for _, sk := range []string{"base", "locomotion", "social", "combat"} {
+			sh, ok := cp.Sprite.Sheets[sk]
+			if !ok {
+				t.Fatalf("missing sheet %q", sk)
+			}
+			if _, mime, err := store.ResolveAssetPath(cp, sh.FileName); err != nil || mime != "image/webp" {
+				t.Fatalf("ResolveAssetPath(%s=%s) failed: mime=%q err=%v", sk, sh.FileName, mime, err)
+			}
+		}
+		if cp.Sprite.Sheets["combat"].FrameWidth != 256 || cp.Sprite.Sheets["combat"].FrameHeight != 256 {
+			t.Fatalf("expected combat 256x256 wide cells, got %dx%d",
+				cp.Sprite.Sheets["combat"].FrameWidth, cp.Sprite.Sheets["combat"].FrameHeight)
+		}
+		extras, err := store.ReadManifestExtras(cp)
+		if err != nil {
+			t.Fatalf("ReadManifestExtras failed: %v", err)
+		}
+		for _, sec := range []string{"schemaVersion", "description", "locomotion", "persona", "stats", "combat", "skills", "rpg"} {
+			if _, ok := extras[sec]; !ok {
+				t.Fatalf("missing allowlisted v3 section %q in extras", sec)
+			}
+		}
+		if ver, _ := extras["schemaVersion"].(float64); ver != 3 {
+			t.Fatalf("expected schemaVersion 3, got %v", extras["schemaVersion"])
+		}
+	}
+
+	storeDir := NewStore(t.TempDir())
+	cpDir, err := storeDir.ImportBundleFromDir(bundleDir)
+	if err != nil {
+		t.Fatalf("ImportBundleFromDir failed: %v", err)
+	}
+	checkImported(t, storeDir, cpDir)
+
+	storeZip := NewStore(t.TempDir())
+	cpZip, err := storeZip.ImportBundleFromZIP(zipBytes, "neko-ojousama-v3.codex-pet")
+	if err != nil {
+		t.Fatalf("ImportBundleFromZIP failed: %v", err)
+	}
+	checkImported(t, storeZip, cpZip)
+}

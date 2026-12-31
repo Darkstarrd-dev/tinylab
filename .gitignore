@@ -53,7 +53,14 @@ coverage.out
 tests/**/results.jsonl
 
 # Build output (build.ps1 -All produces 13 variants here)
-dist/
+# Root-anchored so docs/pet-creation-guide/assets/dist/*.codex-pet stays trackable.
+/dist/
+
+# Local handoff transfer archive & regenerable Phase 2 intermediate outputs
+# (raw/, rejected/, compare/, rows/, contact-sheets, and dist/*.codex-pet stay tracked)
+/docs/pet-creation-guide/assets/03-phase2/neko-ojousama-v3-phase2-48tracks.zip
+/docs/pet-creation-guide/assets/03-phase2/*/keyed/
+/docs/pet-creation-guide/assets/03-phase2/*/frames/
 
 # OpenCode working directory
 .opencode/
