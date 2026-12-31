@@ -432,9 +432,7 @@ function dgEnsureToolbar() {
       if (wasRunning) {
         if (dgUi && dgUi.select) dgUi.select.value = wasRunning;
         else sel.value = wasRunning;
-        if (selWrap && selWrap._customWrap) {
-          // Custom select label will be synced by dgSyncUi select replacement
-        }
+        if (typeof syncCustomSelect === 'function') syncCustomSelect(dgUi && dgUi.select ? dgUi.select : sel);
         return dgLaunch(wasRunning).catch(function () {});
       }
     });
@@ -445,6 +443,9 @@ function dgEnsureToolbar() {
 function dgRenderSelect() {
   if (!dgUi || !dgUi.selWrap) return;
   var sel = dgUi.select;
+  var prevVal = sel ? String(sel.value || '') : '';
+  var hasPrev = prevVal && dgGames.some(function (g) { return String(g.id) === prevVal; });
+  var cur = hasPrev ? prevVal : ((dgGames[0] && dgGames[0].id) || '');
   // If custom-select is available, build custom wrapper; else keep native select options.
   var useCustom = typeof renderCustomSelectHtml === 'function';
   if (useCustom) {
@@ -452,7 +453,6 @@ function dgRenderSelect() {
       return { value: g.id, label: (g.title || g.id) + (g.version ? ' v' + g.version : '') };
     });
     if (!dgGames.length) opts = [{ value: '', label: t('demoGamesEmpty') }];
-    var cur = sel ? sel.value : (dgGames[0] && dgGames[0].id) || '';
     dgUi.selWrap.innerHTML = renderCustomSelectHtml('dg-select-wrap', 'dg-select', opts, cur, 'dgOnSelectChange(this.value)', 'min-width:180px');
     var newSel = dgUi.selWrap.querySelector('#dg-select');
     if (newSel) {
@@ -475,9 +475,9 @@ function dgRenderSelect() {
         opt.textContent = (g.title || g.id) + (g.version ? ' v' + g.version : '');
         sel.appendChild(opt);
       });
-      // Preserve selection across re-render (first load default to first game)
-      if (!sel.value && dgGames[0]) sel.value = dgGames[0].id;
+      sel.value = cur;
     }
+    if (typeof syncCustomSelect === 'function') syncCustomSelect(sel);
   }
 }
 window.dgOnSelectChange = function (v) { if (dgUi && dgUi.select) dgUi.select.value = v; };
@@ -596,6 +596,7 @@ window.__dgames = {
   setCurrent: function (c) { dgCurrent = c; },
   setGames: function (list) { dgGames = Array.isArray(list) ? list : []; },
   setUi: function (ui) { dgUi = ui; },
+  renderSelect: dgRenderSelect,
   isFullscreen: dgIsFullscreen,
   setFullscreen: dgSetFullscreen,
   toggleFullscreen: dgToggleFullscreen

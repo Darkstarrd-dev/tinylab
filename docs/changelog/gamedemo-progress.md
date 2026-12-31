@@ -1,3 +1,10 @@
+## 2026-12-31 — 启动自动补种非 `UnitNN` 内嵌 Demo 并修复 Games 下拉首载空白
+
+- `internal/api/games/register.go` 抽出 `SeedMissingGames` 并新增 `SeedAutoDemosFromEmbedded`：启动时自动将 `web/games/` 中非 `Unit01..Unit99` 的缺失内嵌 Demo（含 `PetFighter` 与 `PetBeatEmUp`）补种进已有/新建 `gamesDir`（不覆盖用户已修改目录）；`Unit01~06` 维持 Designer `Example Unit` 按需 `POST /api/games/seed`。
+- `internal/app/app.go` 在 `games.SetEmbeddedGames(sub)` 后调用 `games.SeedAutoDemosFromEmbedded`，同步更新 `internal/api/router_demo.go` 注释与 `internal/api/games/register_test.go`（`TestSeedAutoDemosFromEmbedded_ExistingDir`）。
+- `web/static/demo-games.js::dgRenderSelect` 修复初始空 `<select>`（`value === ''`）导致 `renderCustomSelectHtml` 触发器首载空白的缺陷，并在重绘与 `Reload` 后同步调用 `syncCustomSelect`；`web/static/style-demo.css` 恢复 `.dg-select-wrap .custom-select-menu` 细滚动条以提示可滚动。
+- 同步 `web/demo-games.test.js`（新增 `dgRenderSelect` 首载默认与选中保持用例）与 `docs/gamedemo-progress.md`。
+
 - **独立终审 `PASS` 收口**：`web/games/PetBeatEmUp/main.js::hydrateFromHost` 为 `host.loadState`/`getPetState`/`getPetManifest` 包裹 `Promise.resolve().then(...)` 防御同步抛错，并在 `rosterSignature` 未变更时跳过二次 `startRun()` 避免重置玩家刚开局进度。
 
 ## 2026-12-30 — `pet-kit` Phase 5：`PetBeatEmUp` 2.5D 清版横版闯关 Demo 登记

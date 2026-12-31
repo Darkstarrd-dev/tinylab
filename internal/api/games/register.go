@@ -333,6 +333,22 @@ func keysOf(m map[string]bool) []string {
 	return out
 }
 
+// exampleUnitRe matches the on-demand Phaser teaching units (Unit01~Unit99)
+// created by Game Designer's "Example Unit" button via POST /api/games/seed.
+var exampleUnitRe = regexp.MustCompile(`^Unit\d{2}$`)
+
+// SeedAutoDemosFromEmbedded copies embedded built-in demos (everything outside
+// the on-demand Unit01..Unit99 teaching examples) that are not already on disk
+// into gamesDir. Existing directories are never overwritten.
+func SeedAutoDemosFromEmbedded(gamesDir string, warnf func(string, ...any)) ([]string, error) {
+	if embeddedGames == nil {
+		return nil, nil
+	}
+	return SeedMissingGames(embeddedGames, gamesDir, func(name string) bool {
+		return !exampleUnitRe.MatchString(name)
+	}, warnf)
+}
+
 // SeedGames copies every game directory from src (an embedded FS whose top
 // level contains one directory per game) into gamesDir. A destination
 // directory that already exists is skipped entirely and never overwritten. Non-
@@ -341,6 +357,13 @@ func keysOf(m map[string]bool) []string {
 // copied successfully. Files are written 0600 then made 0644, mirroring the
 // project's temp-file + rename write discipline.
 func SeedGames(src fs.FS, gamesDir string, warnf func(string, ...any)) (seeded []string, err error) {
+	return SeedMissingGames(src, gamesDir, nil, warnf)
+}
+
+// SeedMissingGames copies top-level game directories from src matching include
+// (all directories when include is nil) that do not already exist in gamesDir.
+// Existing directories are skipped untouched so user edits are preserved.
+func SeedMissingGames(src fs.FS, gamesDir string, include func(name string) bool, warnf func(string, ...any)) (seeded []string, err error) {
 	entries, err := fs.ReadDir(src, ".")
 	if err != nil {
 		return nil, err
@@ -350,6 +373,9 @@ func SeedGames(src fs.FS, gamesDir string, warnf func(string, ...any)) (seeded [
 			continue
 		}
 		name := e.Name()
+		if include != nil && !include(name) {
+			continue
+		}
 		target := filepath.Join(gamesDir, name)
 		if _, err := os.Stat(target); err == nil {
 			// Already on disk: keep the user's copy untouched.

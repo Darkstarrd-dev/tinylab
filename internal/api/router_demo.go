@@ -19,9 +19,9 @@ func (rt *Router) registerDemoAPIRoutes(r chi.Router, gamesHandler *games.Handle
 }
 
 // registerDemoStatic ensures the on-disk games directory exists and mounts
-// the no-store static file server for /games/*. The embedded default set is
-// NOT auto-seeded on startup — the user creates example units on demand via
-// POST /api/games/seed (Designer "Example Unit" button).
+// the no-store static file server for /games/*. Built-in non-Unit demos (e.g.
+// PetFighter, PetBeatEmUp) are auto-seeded once on startup in internal/app/app.go;
+// Unit01~06 remain on demand via POST /api/games/seed (Designer "Example Unit").
 // Ordering: must be called before the catch-all serveUI route so the specific
 // /games/* pattern wins.
 func (rt *Router) registerDemoStatic(r chi.Router) {

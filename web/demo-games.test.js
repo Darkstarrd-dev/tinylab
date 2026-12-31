@@ -252,6 +252,43 @@ async function hostTests() {
     assert.strictEqual(dg.current(), null);
   });
 
+  await pcheck('dgRenderSelect defaults custom-select label to first game when initial select is empty', () => {
+    let rendered = null;
+    let syncedId = null;
+    const origRender = ctx.renderCustomSelectHtml;
+    const origSync = ctx.syncCustomSelect;
+    const origDoc = ctx.document;
+    const fakeSel = { value: '', innerHTML: '', options: [], appendChild(o) { this.options.push(o); } };
+    const fakeWrap = { innerHTML: '', querySelector(q) { if (q === '#dg-select') return fakeSel; return null; } };
+    ctx.document = { createElement() { return { value: '', textContent: '' }; } };
+    ctx.renderCustomSelectHtml = (wrapId, selId, opts, cur) => {
+      rendered = { wrapId, selId, opts, cur };
+      return '<div class="custom-select-wrapper"></div>';
+    };
+    ctx.syncCustomSelect = (el) => { syncedId = el === fakeSel ? fakeSel.value : null; };
+    try {
+      dg.setGames([
+        { id: 'PetBeatEmUp', title: 'Pet BeatEmUp', version: '1.0.0' },
+        { id: 'PetFighter', title: 'Pet Fighter', version: '1.0.0' }
+      ]);
+      dg.setUi({ select: fakeSel, selWrap: fakeWrap });
+      dg.renderSelect();
+      assert.strictEqual(rendered.cur, 'PetBeatEmUp', 'first load must select first game instead of blank string');
+      assert.strictEqual(fakeSel.value, 'PetBeatEmUp');
+      assert.strictEqual(syncedId, 'PetBeatEmUp');
+
+      // Preserves valid selection across refresh
+      fakeSel.value = 'PetFighter';
+      dg.renderSelect();
+      assert.strictEqual(rendered.cur, 'PetFighter', 'preserves existing valid selection');
+    } finally {
+      ctx.renderCustomSelectHtml = origRender;
+      ctx.syncCustomSelect = origSync;
+      ctx.document = origDoc;
+      dg.setUi(null);
+    }
+  });
+
   console.log(failures ? ('FAILED: ' + failures + ' check(s)') : 'all checks passed');
   process.exit(failures ? 1 : 0);
 }

@@ -431,11 +431,20 @@ func (a *App) buildComponents() error {
 	a.apiRouter.SetHarness(a.harnessService)
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
 	a.apiRouter.SetLocalEnginesApplyFn(a.applyLocalEnginesConfig)
-	// Wire the embedded games FS so POST /api/games/seed can materialize
-	// the staged example units on demand. The embed is read once at startup
-	// and never overwritten on disk (SeedGames skips existing dirs).
+	// Wire the embedded games FS and auto-seed missing built-in demos (everything
+	// outside Unit01..Unit99, e.g. PetFighter / PetBeatEmUp) so old execution
+	// directories automatically surface newly added demos. Existing directories
+	// are never overwritten; Unit01~06 stay on demand via POST /api/games/seed.
 	if sub, err := fs.Sub(web.Games, "games"); err == nil {
 		games.SetEmbeddedGames(sub)
+		gamesDir := config.ResolveGamesDir(cfg.GamesDir, a.configDir)
+		if mkErr := os.MkdirAll(gamesDir, 0o755); mkErr != nil {
+			a.logger.Warn("games: create dir %s failed: %v", gamesDir, mkErr)
+		} else if seeded, seedErr := games.SeedAutoDemosFromEmbedded(gamesDir, a.logger.Warn); seedErr != nil {
+			a.logger.Warn("games: auto-seed embedded demos failed: %v", seedErr)
+		} else if len(seeded) > 0 {
+			a.logger.Info("games: auto-seeded embedded demos: %v", seeded)
+		}
 	} else {
 		a.logger.Warn("embedded games unavailable: %v", err)
 	}

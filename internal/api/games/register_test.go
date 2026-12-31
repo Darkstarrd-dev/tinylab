@@ -454,3 +454,57 @@ func TestSeedEmbeddedPetBeatEmUp(t *testing.T) {
 		t.Fatalf("PetBeatEmUp not listed after seeding: %v", list)
 	}
 }
+
+func TestSeedAutoDemosFromEmbedded_ExistingDir(t *testing.T) {
+	src := fstest.MapFS{
+		"Unit01/game.json":      &fstest.MapFile{Data: []byte(`{"id":"Unit01","title":"Unit 01","version":"1","entry":"main.js"}`)},
+		"Unit01/main.js":        &fstest.MapFile{Data: []byte("// unit01")},
+		"PetFighter/game.json":  &fstest.MapFile{Data: []byte(`{"id":"PetFighter","title":"Pet Fighter","version":"1","entry":"main.js","phaser":false}`)},
+		"PetFighter/main.js":    &fstest.MapFile{Data: []byte("// fresh fighter")},
+		"PetBeatEmUp/game.json": &fstest.MapFile{Data: []byte(`{"id":"PetBeatEmUp","title":"Pet BeatEmUp","version":"1","entry":"main.js","phaser":false}`)},
+		"PetBeatEmUp/main.js":   &fstest.MapFile{Data: []byte("// fresh brawler")},
+		"legacy/game.json":      &fstest.MapFile{Data: []byte(`{"id":"legacy","title":"Legacy","version":"1","entry":"main.js"}`)},
+		"legacy/main.js":        &fstest.MapFile{Data: []byte("// fresh legacy")},
+	}
+	prev := embeddedGames
+	SetEmbeddedGames(src)
+	t.Cleanup(func() { SetEmbeddedGames(prev) })
+
+	// Simulate an old execution directory containing a user-modified legacy game
+	// and missing the newly added built-in pet demos.
+	gamesDir := filepath.Join(t.TempDir(), "games")
+	if err := os.MkdirAll(filepath.Join(gamesDir, "legacy"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gamesDir, "legacy", "main.js"), []byte("// user legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	seeded, err := SeedAutoDemosFromEmbedded(gamesDir, nil)
+	if err != nil {
+		t.Fatalf("SeedAutoDemosFromEmbedded failed: %v", err)
+	}
+	gotSet := map[string]bool{}
+	for _, s := range seeded {
+		gotSet[s] = true
+	}
+	if !gotSet["PetFighter"] || !gotSet["PetBeatEmUp"] {
+		t.Fatalf("expected PetFighter and PetBeatEmUp auto-seeded, got %v", seeded)
+	}
+	if gotSet["Unit01"] {
+		t.Fatalf("Unit01 must remain on-demand only, got seeded %v", seeded)
+	}
+	if gotSet["legacy"] {
+		t.Fatalf("existing legacy dir must be skipped, got seeded %v", seeded)
+	}
+	legacyBytes, err := os.ReadFile(filepath.Join(gamesDir, "legacy", "main.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(legacyBytes) != "// user legacy" {
+		t.Fatalf("existing legacy game overwritten: %q", legacyBytes)
+	}
+	if _, err := os.Stat(filepath.Join(gamesDir, "Unit01")); !os.IsNotExist(err) {
+		t.Fatalf("Unit01 should not be created by auto-seed")
+	}
+}
