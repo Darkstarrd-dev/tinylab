@@ -2785,12 +2785,39 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   font-size:12px;
   color:var(--text-secondary);
 }
+.pet-stage-mode-host{
+  width:220px;
+  flex-shrink:0;
+}
 .pet-persona-head{
   display:flex;
   justify-content:space-between;
   align-items:center;
   gap:8px;
   margin-bottom:4px;
+  flex-wrap:wrap;
+}
+.pet-persona-actions{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.pet-btn-tip-wrap{
+  display:inline-flex;
+}
+.pet-btn-tip-wrap > .btn:disabled{
+  pointer-events:none;
+}
+.pet-btn-tip-wrap.is-disabled{
+  cursor:not-allowed;
+}
+.pet-traits-head{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
 }
 .pet-persona-textarea{
   width:100%;
@@ -2864,6 +2891,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   .pet-instance-form-grid,
   .pet-traits-grid,
   .pet-social-grid{grid-template-columns:1fr;}
+  .pet-stage-mode-row{flex-direction:column;align-items:stretch;}
+  .pet-stage-mode-host{width:100%;}
 }
 
 

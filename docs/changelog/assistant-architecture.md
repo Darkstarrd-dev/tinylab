@@ -1,3 +1,10 @@
+## 2026-12-31 — Desktop Pet 设置弹窗下拉样式、随机性格与人设生成（含审核整改）
+
+- `web/static/settings/settings_pet.js` 新增 `createPetSelectControl` 封装，将 Stage Mode（`#pet-stage-mode-select`）、Appearance（`#pet-inst-petid`）、Combat Archetype（`#pet-inst-archetype`）迁移至项目自定义 `renderCustomSelectHtml`（保留测试降级原生 `<select>`），并补齐干净 SSE 更新下的 `syncCustomSelect`、外观列表变化时的 `rebuildCustomSelectOptions`（含异常快照下回退至首项并同步 `_petInstDraft.petId`）以及失败回滚。
+- 为 Personality Traits 新增 `Random` 按钮（`#pet-inst-traits-random-btn`），使用 `Math.floor(Math.random() * 21) / 20` 等概率随机化四项参数（21 个 `0.05` 刻度）并仅标记草稿脏态。
+- 为 Persona Prompt 新增 `Persona Generator` 按钮（`#pet-inst-gen-persona-btn`）：仅在配置了 `Instance Model` 时可用，外包 `<span id="pet-inst-gen-persona-tip-wrap" class="pet-btn-tip-wrap">` 承载 `data-tooltip`（搭配禁用态 `pointer-events: none` 确保禁用与启用态均正常弹出主题气泡）；调用 `POST /v1/chat/completions`（非流式、`max_tokens: 1024`、省略 `temperature`、`90s` 超时、安全解析字符串错误避免 `[object Object]`）；剥离成对 `<think>...</think>`、尾部未闭合 `<think>...` 及孤立 `</think>` 前内容；非空原文时在原文下方空一行追加，空原文时按昵称/外观/性格与 `data-lang` 生成初始草稿；`cancelPersonaGeneration()` 同步解锁文本框与按钮并在切换实例、切/清模型、填入默认人设、保存、增删实例与关闭弹窗时统一触发。
+- 同步更新 `web/static/style.css`（`.pet-stage-mode-host`/`.pet-persona-actions`/`.pet-traits-head` 及 `@media(max-width:600px)` 下 `.pet-stage-mode-row` 纵向堆叠防挤压）、`web/static/i18n.js`（6 对 `en`/`cn` 键）与 `web/settings-assistant-modal.test.js`（补齐失败回滚、外观回退、均匀分布、`data-lang=cn`、全形态 `<think>`、错误对象/非 JSON、超时与全链路竞态单测）。
+
 - **独立终审 `PASS` 收口**：§8 变更维护清单补全 `pet-kit-social`/`pet-kit-fighter`/`pet-kit-brawler`/`pet-kit-portable` 全部测试条目，与 `PROJECT_MAP.md` §24 对齐。
 
 ## 2026-12-30 — `pet-kit` Phase 5 终态抽审与 v0.4.0 同步

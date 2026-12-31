@@ -43,6 +43,12 @@ var _petPreviewPaused = false;
 var _petPreviewGen = 0;
 var _petPreviewObserver = null;
 
+var _petPersonaGenSeq = 0;
+var _petPersonaGenAbort = null;
+var _petPersonaGenTimer = null;
+var _petPersonaGenBusy = false;
+var PET_PERSONA_GEN_TIMEOUT_MS = 90000;
+
 function trPet(key, fallback, args) {
   var val = '';
   if (typeof t === 'function') {
@@ -69,8 +75,27 @@ function destroyPetModalPreview() {
   }
 }
 
+function cancelPersonaGeneration() {
+  _petPersonaGenSeq += 1;
+  if (_petPersonaGenTimer) {
+    try { clearTimeout(_petPersonaGenTimer); } catch (_) {}
+    _petPersonaGenTimer = null;
+  }
+  if (_petPersonaGenAbort) {
+    try { _petPersonaGenAbort.abort(); } catch (_) {}
+    _petPersonaGenAbort = null;
+  }
+  _petPersonaGenBusy = false;
+  var ta = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+    ? document.getElementById('pet-inst-persona')
+    : null;
+  if (ta) ta.readOnly = false;
+  syncPersonaGeneratorButton();
+}
+
 function cleanupPetModalState() {
   _petModalGen += 1;
+  cancelPersonaGeneration();
   window.__petModalOnSnapshot = null;
   _petModalAdvDraft = null;
   _petModalAdvDirty = false;
@@ -505,6 +530,82 @@ function addPetToggleRow(container, id, label, desc, checked, disabled, onChange
   return inp;
 }
 
+function createPetSelectControl(wrapperId, selectId, options, selectedValue, onChange, hostClass) {
+  var list = Array.isArray(options) ? options : [];
+  if (typeof renderCustomSelectHtml === 'function') {
+    var host = document.createElement('div');
+    if (hostClass) host.className = hostClass;
+    host.innerHTML = renderCustomSelectHtml(wrapperId, selectId, list, selectedValue);
+    var hiddenSel = host.querySelector ? host.querySelector('#' + selectId) : null;
+    if (hiddenSel && typeof onChange === 'function') {
+      hiddenSel.addEventListener('change', function() { onChange(hiddenSel.value, hiddenSel); });
+    }
+    return { el: host, selectEl: hiddenSel };
+  }
+  var sel = document.createElement('select');
+  sel.id = selectId;
+  sel.className = 'form-input';
+  if (hostClass) sel.className += ' ' + hostClass;
+  list.forEach(function(opt) {
+    var o = document.createElement('option');
+    o.value = opt.value;
+    o.textContent = opt.label;
+    if (String(selectedValue) === String(opt.value)) o.selected = true;
+    sel.appendChild(o);
+  });
+  sel.value = selectedValue;
+  if (typeof onChange === 'function') {
+    sel.addEventListener('change', function() { onChange(sel.value, sel); });
+  }
+  return { el: sel, selectEl: sel };
+}
+
+function appearanceSelectOptions(snap) {
+  return allAppearances(snap).map(function(item) {
+    return { value: item.id, label: item.label };
+  });
+}
+
+function syncAppearanceSelectOptions(snap) {
+  var appOptions = appearanceSelectOptions(snap);
+  var sig = JSON.stringify(appOptions);
+  var targetVal = _petInstDraft ? _petInstDraft.petId : '';
+  var hasTarget = appOptions.some(function(o) { return String(o.value) === String(targetVal); });
+  if (!hasTarget && snap) {
+    var curInst = findInstanceById(snap, _petSelectedInstanceId);
+    if (curInst && curInst.petId && appOptions.some(function(o) { return String(o.value) === String(curInst.petId); })) {
+      targetVal = curInst.petId;
+      if (_petInstDraft) _petInstDraft.petId = targetVal;
+    } else if (appOptions.length > 0) {
+      targetVal = appOptions[0].value;
+      if (_petInstDraft) _petInstDraft.petId = targetVal;
+    }
+  }
+  var appWrap = document.getElementById('pet-inst-petid-wrap');
+  if (appWrap) {
+    if (appWrap.dataset && appWrap.dataset.optionsSig === sig) return;
+    if (appWrap.dataset) appWrap.dataset.optionsSig = sig;
+    if (typeof rebuildCustomSelectOptions === 'function') {
+      rebuildCustomSelectOptions('pet-inst-petid-wrap', 'pet-inst-petid', appOptions, targetVal);
+      return;
+    }
+  }
+  var appSel = document.getElementById('pet-inst-petid');
+  if (appSel && appSel.tagName === 'SELECT') {
+    if (appSel.dataset && appSel.dataset.optionsSig === sig) return;
+    if (appSel.dataset) appSel.dataset.optionsSig = sig;
+    appSel.textContent = '';
+    appOptions.forEach(function(opt) {
+      var o = document.createElement('option');
+      o.value = opt.value;
+      o.textContent = opt.label;
+      if (String(targetVal) === String(opt.value)) o.selected = true;
+      appSel.appendChild(o);
+    });
+    appSel.value = targetVal;
+  }
+}
+
 // ===================== Global & Social Controls Host =====================
 
 function renderGlobalHost(globalHost, snap) {
@@ -533,7 +634,10 @@ function renderGlobalHost(globalHost, snap) {
       var cdEl = document.getElementById('pet-social-cooldown');
       var mtEl = document.getElementById('pet-social-maxturns');
       var caEl = document.getElementById('pet-social-compactat');
-      if (modeEl && modeEl !== activeEl) modeEl.value = _petGlobalDraft.stageMode;
+      if (modeEl && modeEl !== activeEl) {
+        modeEl.value = _petGlobalDraft.stageMode;
+        if (typeof syncCustomSelect === 'function') syncCustomSelect(modeEl);
+      }
       if (autoEl && autoEl !== activeEl) autoEl.checked = !!_petGlobalDraft.autonomousEnabled;
       if (cdEl && cdEl !== activeEl) cdEl.value = String(_petGlobalDraft.cooldownSec);
       if (mtEl && mtEl !== activeEl) mtEl.value = String(_petGlobalDraft.maxTurns);
@@ -573,7 +677,7 @@ function renderGlobalHost(globalHost, snap) {
 
   // 活动空间模式切换
   var modeRow = document.createElement('div');
-  modeRow.className = 'pet-control-row';
+  modeRow.className = 'pet-control-row pet-stage-mode-row';
   var modeText = document.createElement('div');
   modeText.className = 'pet-control-text';
   var modeLbl = document.createElement('div');
@@ -585,33 +689,34 @@ function renderGlobalHost(globalHost, snap) {
   modeText.appendChild(modeLbl);
   modeText.appendChild(modeDesc);
 
-  var modeSel = document.createElement('select');
-  modeSel.id = 'pet-stage-mode-select';
-  modeSel.className = 'form-input';
-  modeSel.style.width = '220px';
-  [
-    { v: 'ground', l: trPet('petStageModeGround', 'Ground Patrol (ground)') },
-    { v: 'free2d', l: trPet('petStageModeFree2D', 'Full 2D Roaming (free2d)') }
-  ].forEach(function(opt) {
-    var o = document.createElement('option');
-    o.value = opt.v;
-    o.textContent = opt.l;
-    if (_petGlobalDraft.stageMode === opt.v) o.selected = true;
-    modeSel.appendChild(o);
-  });
-  modeSel.value = _petGlobalDraft.stageMode;
-  modeSel.addEventListener('change', async function() {
-    var nextMode = modeSel.value === 'free2d' ? 'free2d' : 'ground';
-    _petGlobalDraft.stageMode = nextMode;
-    try {
-      var res = await apiPatch('/pet/config', { stageMode: nextMode });
-      if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
-    } catch (e) {
-      toast(t('failed', [e.message]), 'error');
-    }
-  });
+  var modeCtrl = createPetSelectControl(
+    'pet-stage-mode-wrap',
+    'pet-stage-mode-select',
+    [
+      { value: 'ground', label: trPet('petStageModeGround', 'Ground Patrol (ground)') },
+      { value: 'free2d', label: trPet('petStageModeFree2D', 'Full 2D Roaming (free2d)') }
+    ],
+    _petGlobalDraft.stageMode,
+    async function(val, selEl) {
+      var prevMode = _petGlobalDraft.stageMode;
+      var nextMode = val === 'free2d' ? 'free2d' : 'ground';
+      _petGlobalDraft.stageMode = nextMode;
+      try {
+        var res = await apiPatch('/pet/config', { stageMode: nextMode });
+        if (typeof window.__petApplySnapshot === 'function') window.__petApplySnapshot(res);
+      } catch (e) {
+        _petGlobalDraft.stageMode = prevMode;
+        if (selEl) {
+          selEl.value = prevMode;
+          if (typeof syncCustomSelect === 'function') syncCustomSelect(selEl);
+        }
+        toast(t('failed', [e.message]), 'error');
+      }
+    },
+    'pet-stage-mode-host'
+  );
   modeRow.appendChild(modeText);
-  modeRow.appendChild(modeSel);
+  modeRow.appendChild(modeCtrl.el);
   bar.appendChild(modeRow);
 
   // 高自治社交互动设置行
@@ -720,7 +825,9 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
   var existingEditor = document.getElementById('pet-instance-editor');
   if (!forceRebuild && existingEditor && _petInstRenderedId === selected.id && instHost.children && instHost.children.length > 0) {
     updateInstanceStripBadges(snap);
+    syncAppearanceSelectOptions(snap);
     syncInstanceModelWarning();
+    syncPersonaGeneratorButton();
     return;
   }
 
@@ -790,6 +897,7 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
     chip.appendChild(meta);
     chip.addEventListener('click', function() {
       if (inst.id === _petSelectedInstanceId) return;
+      cancelPersonaGeneration();
       _petSelectedInstanceId = inst.id;
       _petInstDraft = normalizeInstDraft(inst);
       _petInstDirty = false;
@@ -876,20 +984,22 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
   appLbl.className = 'pet-adv-field-label';
   appLbl.htmlFor = 'pet-inst-petid';
   appLbl.textContent = trPet('petInstanceAppearance', 'Appearance');
-  var appSel = document.createElement('select');
-  appSel.id = 'pet-inst-petid';
-  appSel.className = 'form-input';
-  allAppearances(snap).forEach(function(item) {
-    var o = document.createElement('option');
-    o.value = item.id;
-    o.textContent = item.label;
-    if (d.petId === item.id) o.selected = true;
-    appSel.appendChild(o);
-  });
-  appSel.value = d.petId;
-  appSel.addEventListener('change', function() { d.petId = appSel.value; markDirty(); });
+  var appOptions = appearanceSelectOptions(snap);
+  var appCtrl = createPetSelectControl(
+    'pet-inst-petid-wrap',
+    'pet-inst-petid',
+    appOptions,
+    d.petId,
+    function(val) { d.petId = val; markDirty(); }
+  );
+  var appWrapNode = appCtrl.el.querySelector ? appCtrl.el.querySelector('#pet-inst-petid-wrap') : null;
+  if (appWrapNode && appWrapNode.dataset) {
+    appWrapNode.dataset.optionsSig = JSON.stringify(appOptions);
+  } else if (appCtrl.selectEl && appCtrl.selectEl.dataset) {
+    appCtrl.selectEl.dataset.optionsSig = JSON.stringify(appOptions);
+  }
   appGrp.appendChild(appLbl);
-  appGrp.appendChild(appSel);
+  appGrp.appendChild(appCtrl.el);
   formGrid.appendChild(appGrp);
 
   var sizeGrp = document.createElement('div');
@@ -920,25 +1030,20 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
   archLbl.className = 'pet-adv-field-label';
   archLbl.htmlFor = 'pet-inst-archetype';
   archLbl.textContent = trPet('petInstanceArchetype', 'Combat Archetype');
-  var archSel = document.createElement('select');
-  archSel.id = 'pet-inst-archetype';
-  archSel.className = 'form-input';
-  [
-    { v: '', l: trPet('petArchetypeFollow', 'Follow Appearance Default') },
-    { v: 'shoto', l: trPet('petArchetypeShoto', 'Balanced Shoto (shoto)') },
-    { v: 'rushdown', l: trPet('petArchetypeRushdown', 'Agile Rushdown (rushdown)') },
-    { v: 'heavy', l: trPet('petArchetypeHeavy', 'Heavy Bruiser (heavy)') }
-  ].forEach(function(opt) {
-    var o = document.createElement('option');
-    o.value = opt.v;
-    o.textContent = opt.l;
-    if (d.combatArchetype === opt.v) o.selected = true;
-    archSel.appendChild(o);
-  });
-  archSel.value = d.combatArchetype;
-  archSel.addEventListener('change', function() { d.combatArchetype = archSel.value; markDirty(); });
+  var archCtrl = createPetSelectControl(
+    'pet-inst-archetype-wrap',
+    'pet-inst-archetype',
+    [
+      { value: '', label: trPet('petArchetypeFollow', 'Follow Appearance Default') },
+      { value: 'shoto', label: trPet('petArchetypeShoto', 'Balanced Shoto (shoto)') },
+      { value: 'rushdown', label: trPet('petArchetypeRushdown', 'Agile Rushdown (rushdown)') },
+      { value: 'heavy', label: trPet('petArchetypeHeavy', 'Heavy Bruiser (heavy)') }
+    ],
+    d.combatArchetype,
+    function(val) { d.combatArchetype = val; markDirty(); }
+  );
   archGrp.appendChild(archLbl);
-  archGrp.appendChild(archSel);
+  archGrp.appendChild(archCtrl.el);
   formGrid.appendChild(archGrp);
   editor.appendChild(formGrid);
 
@@ -987,9 +1092,12 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
       models: _petModalModels,
       quickslots: _petModalQuickSlots,
       onSelect: function(selectedModel) {
+        cancelPersonaGeneration();
         d.model = selectedModel || '';
         modelDisplay.textContent = d.model ? d.model : trPet('petInstanceModelMissing', 'No model configured (required for chat & social)');
         markDirty();
+        syncInstanceModelWarning();
+        syncPersonaGeneratorButton();
       }
     });
   });
@@ -1008,14 +1116,28 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
   personaLbl.htmlFor = 'pet-inst-persona';
   personaLbl.style.marginBottom = '0';
   personaLbl.textContent = trPet('petInstancePersona', 'Persona Prompt');
+  var personaActions = document.createElement('div');
+  personaActions.className = 'pet-persona-actions';
   var loadPersonaBtn = document.createElement('button');
   loadPersonaBtn.type = 'button';
   loadPersonaBtn.id = 'pet-inst-load-persona-btn';
   loadPersonaBtn.className = 'btn btn-sm';
   loadPersonaBtn.textContent = trPet('petInstanceLoadDefaultPersona', 'Fill from Default Persona');
   loadPersonaBtn.addEventListener('click', function() { fillPersonaFromManifest(d); });
+  var genPersonaWrap = document.createElement('span');
+  genPersonaWrap.id = 'pet-inst-gen-persona-tip-wrap';
+  genPersonaWrap.className = 'pet-btn-tip-wrap';
+  var genPersonaBtn = document.createElement('button');
+  genPersonaBtn.type = 'button';
+  genPersonaBtn.id = 'pet-inst-gen-persona-btn';
+  genPersonaBtn.className = 'btn btn-sm';
+  genPersonaBtn.textContent = trPet('petInstanceGeneratePersona', 'Persona Generator');
+  genPersonaBtn.addEventListener('click', function() { generatePersonaFromPrompt(d); });
+  genPersonaWrap.appendChild(genPersonaBtn);
+  personaActions.appendChild(loadPersonaBtn);
+  personaActions.appendChild(genPersonaWrap);
   personaHead.appendChild(personaLbl);
-  personaHead.appendChild(loadPersonaBtn);
+  personaHead.appendChild(personaActions);
 
   var personaTa = document.createElement('textarea');
   personaTa.id = 'pet-inst-persona';
@@ -1030,10 +1152,21 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
   editor.appendChild(personaWrap);
 
   // 4 项性格滑块
+  var traitsHead = document.createElement('div');
+  traitsHead.className = 'pet-traits-head';
   var traitsTitle = document.createElement('div');
   traitsTitle.className = 'pet-adv-field-label';
+  traitsTitle.style.marginBottom = '0';
   traitsTitle.textContent = trPet('petInstanceTraits', 'Personality Traits (0..1)');
-  editor.appendChild(traitsTitle);
+  var traitsRandomBtn = document.createElement('button');
+  traitsRandomBtn.type = 'button';
+  traitsRandomBtn.id = 'pet-inst-traits-random-btn';
+  traitsRandomBtn.className = 'btn btn-sm';
+  traitsRandomBtn.textContent = trPet('petTraitsRandom', 'Random');
+  traitsRandomBtn.addEventListener('click', function() { randomizeInstanceTraits(d); });
+  traitsHead.appendChild(traitsTitle);
+  traitsHead.appendChild(traitsRandomBtn);
+  editor.appendChild(traitsHead);
 
   var traitsGrid = document.createElement('div');
   traitsGrid.className = 'pet-traits-grid';
@@ -1125,7 +1258,236 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
   sec.appendChild(memHost);
 
   instHost.appendChild(sec);
+  syncPersonaGeneratorButton();
   renderMemoryPanelOnly();
+}
+
+function syncPersonaGeneratorButton() {
+  var btn = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+    ? document.getElementById('pet-inst-gen-persona-btn')
+    : null;
+  if (!btn) return;
+  var tipWrap = (typeof document !== 'undefined' && typeof document.getElementById === 'function')
+    ? document.getElementById('pet-inst-gen-persona-tip-wrap')
+    : null;
+  var hasModel = !!(_petInstDraft && String(_petInstDraft.model || '').trim());
+  btn.disabled = !hasModel || _petPersonaGenBusy;
+  btn.textContent = _petPersonaGenBusy
+    ? trPet('petInstanceGenPersonaLoading', 'Generating...')
+    : trPet('petInstanceGeneratePersona', 'Persona Generator');
+  var tip = hasModel
+    ? trPet('petInstanceGenPersonaHint', 'Expand the Persona Prompt using the selected Instance Model')
+    : trPet('petInstanceGenPersonaNeedModel', 'Select an Instance Model first');
+  var tipTarget = tipWrap || btn;
+  if (typeof tipTarget.setAttribute === 'function') {
+    tipTarget.setAttribute('data-tooltip', tip);
+  }
+  if (tipWrap && tipWrap.classList && typeof tipWrap.classList.toggle === 'function') {
+    tipWrap.classList.toggle('is-disabled', !!btn.disabled);
+  }
+  if (tipWrap && typeof btn.removeAttribute === 'function') {
+    btn.removeAttribute('data-tooltip');
+  }
+  btn.title = '';
+}
+
+function randomizeInstanceTraits(draft) {
+  if (!draft || !draft.traits) return;
+  ['liveliness', 'aggression', 'sociability', 'caution'].forEach(function(k) {
+    var v = Math.floor(Math.random() * 21) / 20;
+    draft.traits[k] = v;
+    var el = document.getElementById('pet-inst-trait-' + k);
+    if (el) el.value = String(v);
+    var vEl = document.getElementById('pet-inst-trait-val-' + k);
+    if (vEl) vEl.textContent = v.toFixed(2);
+  });
+  _petInstDirty = true;
+}
+
+function extractPersonaReplyText(data) {
+  var choice = data && Array.isArray(data.choices) ? data.choices[0] : null;
+  if (!choice) return '';
+  var msg = choice.message || choice.delta || null;
+  var text = '';
+  if (msg && typeof msg.content === 'string') {
+    text = msg.content;
+  } else if (msg && Array.isArray(msg.content)) {
+    var parts = [];
+    for (var i = 0; i < msg.content.length; i++) {
+      var part = msg.content[i];
+      if (typeof part === 'string') parts.push(part);
+      else if (part && typeof part.text === 'string') parts.push(part.text);
+    }
+    text = parts.join('');
+  } else if (typeof choice.text === 'string') {
+    text = choice.text;
+  }
+  // 1) Strip paired <think>...</think> blocks
+  text = text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  // 2) Strip trailing unclosed <think>... (e.g. truncated at max_tokens)
+  text = text.replace(/<think\b[^>]*>[\s\S]*$/gi, '');
+  // 3) If upstream prefilled <think>, drop everything up to the last orphan </think>
+  var closeThinkRe = /<\/think>/gi;
+  var lastCloseEnd = -1;
+  var match;
+  while ((match = closeThinkRe.exec(text)) !== null) {
+    lastCloseEnd = match.index + match[0].length;
+  }
+  if (lastCloseEnd >= 0) {
+    text = text.slice(lastCloseEnd);
+  }
+  return text.trim();
+}
+
+async function generatePersonaFromPrompt(draft) {
+  if (!draft || _petPersonaGenBusy) return;
+  var model = String(draft.model || '').trim();
+  if (!model) {
+    toast(trPet('petInstanceGenPersonaNeedModel', 'Select an Instance Model first'), 'info');
+    return;
+  }
+  if (typeof fetch !== 'function') {
+    toast(t('failed', ['fetch unavailable']), 'error');
+    return;
+  }
+
+  var ta = document.getElementById('pet-inst-persona');
+  var origRaw = ta ? String(ta.value || '') : String(draft.personaPrompt || '');
+  var seedPrompt = origRaw.trim();
+
+  var appearanceLabel = draft.petId || '';
+  var snap = (typeof window !== 'undefined' && window.__petStateSnapshot) || null;
+  if (snap) {
+    var list = allAppearances(snap);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === draft.petId) {
+        appearanceLabel = list[i].label || draft.petId;
+        break;
+      }
+    }
+  }
+
+  var tr = draft.traits || {};
+  var profileLines = [];
+  if (String(draft.name || '').trim()) {
+    profileLines.push('- Nickname: ' + String(draft.name).trim());
+  }
+  if (appearanceLabel) {
+    profileLines.push('- Appearance: ' + appearanceLabel);
+  }
+  profileLines.push(
+    '- Personality Traits (0..1): liveliness=' + (typeof tr.liveliness === 'number' ? tr.liveliness.toFixed(2) : '0.60') +
+    ', aggression=' + (typeof tr.aggression === 'number' ? tr.aggression.toFixed(2) : '0.40') +
+    ', sociability=' + (typeof tr.sociability === 'number' ? tr.sociability.toFixed(2) : '0.70') +
+    ', caution=' + (typeof tr.caution === 'number' ? tr.caution.toFixed(2) : '0.50')
+  );
+
+  var uiLang = (typeof document !== 'undefined' && document.documentElement && typeof document.documentElement.getAttribute === 'function' && document.documentElement.getAttribute('data-lang') === 'cn')
+    ? 'Chinese'
+    : 'English';
+
+  var messages = [
+    {
+      role: 'system',
+      content: 'You are a character persona prompt writer for a desktop pet AI companion. ' +
+        'Write a vivid, concise, ready-to-use system prompt covering: identity & role, personality & temperament, speaking style & tone, quirky habits, and how it interacts with the user and other desktop pets. ' +
+        (seedPrompt
+          ? 'Expand and enrich the user\'s seed Persona Prompt while preserving its core intent, tone, and language. '
+          : 'Draft a starter Persona Prompt in ' + uiLang + ' based on the provided pet profile and personality traits. ') +
+        'Output ONLY the persona prompt text itself — no preamble, no explanation, no markdown code fences, and do not repeat the original seed verbatim.'
+    },
+    {
+      role: 'user',
+      content: 'Pet Profile:\n' + profileLines.join('\n') +
+        (seedPrompt
+          ? ('\n\nSeed Persona Prompt:\n' + seedPrompt)
+          : '\n\n(No existing Persona Prompt yet. Create a fitting starter persona.)')
+    }
+  ];
+
+  var mySeq = ++_petPersonaGenSeq;
+  var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+  var timedOut = false;
+  _petPersonaGenAbort = controller;
+  if (controller && typeof setTimeout === 'function') {
+    _petPersonaGenTimer = setTimeout(function() {
+      if (mySeq !== _petPersonaGenSeq) return;
+      timedOut = true;
+      try { controller.abort(); } catch (_) {}
+    }, PET_PERSONA_GEN_TIMEOUT_MS);
+  }
+  _petPersonaGenBusy = true;
+  if (ta) ta.readOnly = true;
+  syncPersonaGeneratorButton();
+
+  try {
+    var fetchOpts = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: model,
+        messages: messages,
+        stream: false,
+        max_tokens: 1024
+      })
+    };
+    if (controller) fetchOpts.signal = controller.signal;
+    var resp = await fetch('/v1/chat/completions', fetchOpts);
+    var data = null;
+    try { data = await resp.json(); } catch (_) { data = null; }
+    if (mySeq !== _petPersonaGenSeq || draft !== _petInstDraft) return;
+    if (!resp.ok) {
+      var errMsg = 'HTTP ' + resp.status;
+      if (data && data.error) {
+        if (typeof data.error === 'string' && data.error.trim()) {
+          errMsg = data.error.trim();
+        } else if (typeof data.error === 'object' && typeof data.error.message === 'string' && data.error.message.trim()) {
+          errMsg = data.error.message.trim();
+        }
+      }
+      toast(t('failed', [errMsg]), 'error');
+      return;
+    }
+    var generated = extractPersonaReplyText(data);
+    if (!generated) {
+      toast(t('failed', ['empty response']), 'error');
+      return;
+    }
+    var nextText = seedPrompt
+      ? (origRaw.replace(/\s+$/, '') + '\n\n' + generated)
+      : generated;
+    draft.personaPrompt = nextText;
+    var curTa = document.getElementById('pet-inst-persona');
+    if (curTa) {
+      curTa.value = nextText;
+      if (typeof curTa.scrollTop === 'number' && typeof curTa.scrollHeight === 'number') {
+        curTa.scrollTop = curTa.scrollHeight;
+      }
+    }
+    _petInstDirty = true;
+    toast(trPet('petInstancePersonaGenerated', 'Persona prompt expanded'), 'success');
+  } catch (e) {
+    if (mySeq !== _petPersonaGenSeq || draft !== _petInstDraft) return;
+    if (e && e.name === 'AbortError') {
+      if (timedOut) {
+        toast(t('failed', ['timeout']), 'error');
+      }
+      return;
+    }
+    toast(t('failed', [(e && e.message) || String(e)]), 'error');
+  } finally {
+    if (mySeq === _petPersonaGenSeq) {
+      if (_petPersonaGenTimer) {
+        try { clearTimeout(_petPersonaGenTimer); } catch (_) {}
+        _petPersonaGenTimer = null;
+      }
+      _petPersonaGenBusy = false;
+      _petPersonaGenAbort = null;
+      var endTa = document.getElementById('pet-inst-persona');
+      if (endTa) endTa.readOnly = false;
+      syncPersonaGeneratorButton();
+    }
+  }
 }
 
 function syncInstanceModelWarning() {
@@ -1290,8 +1652,10 @@ function renderMemoryPanelOnly() {
 
 async function fillPersonaFromManifest(draft) {
   if (!draft || !draft.petId) return;
+  cancelPersonaGeneration();
   try {
     var extras = await apiGet('/pet/manifest/' + encodeURIComponent(draft.petId));
+    if (draft !== _petInstDraft) return;
     if (!extras || extras.error) {
       toast(trPet('petInstancePersonaEmpty', 'No default persona defined on this appearance'), 'info');
       return;
@@ -1304,6 +1668,7 @@ async function fillPersonaFromManifest(draft) {
       toast(trPet('petInstancePersonaEmpty', 'No default persona defined on this appearance'), 'info');
       return;
     }
+    cancelPersonaGeneration();
     draft.personaPrompt = text;
     var ta = document.getElementById('pet-inst-persona');
     if (ta) ta.value = text;
@@ -1342,6 +1707,7 @@ async function addPetInstance(snap) {
       return;
     }
     if (res.instance && res.instance.id) {
+      cancelPersonaGeneration();
       _petSelectedInstanceId = res.instance.id;
       _petInstDraft = normalizeInstDraft(res.instance);
       _petInstDirty = false;
@@ -1361,6 +1727,7 @@ async function addPetInstance(snap) {
 async function saveSelectedPetInstance() {
   var d = _petInstDraft;
   if (!d || !d.id) return;
+  cancelPersonaGeneration();
   var payload = {
     name: String(d.name || '').trim(),
     petId: d.petId,
@@ -1414,6 +1781,7 @@ async function deletePetInstance(draft) {
       window.__petSocial.resetMemoryCache(draft.id);
     }
     if (res.state) {
+      cancelPersonaGeneration();
       var nextList = getInstancesList(res.state);
       _petSelectedInstanceId = nextList[0] ? nextList[0].id : 'default';
       _petInstDraft = nextList[0] ? normalizeInstDraft(nextList[0]) : null;

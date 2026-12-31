@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-30，pet-kit Phase 5 终审 PASS 收口）：** `web/static/pet-kit/`（v0.4.0）与 `PetBeatEmUp` 通过独立终审（`PASS`），§8 变更维护清单补全全部 6 个 pet-kit/desktop-pet 测试条目。过程叙述见 docs/changelog/assistant-architecture.md。
+> **最后核对（2026-12-31，Desktop Pet 设置弹窗审核整改收口）：** `settings_pet.js` / `style.css` 收口全部审核发现（Stage Mode / Appearance / Combat Archetype 自定义下拉 + 窄屏堆叠布局、均匀 21 档随机性格、Persona Generator 支持全形态 `<think>` 剥离/取消即时解锁/保存·切模型·填入默认人设中止在途请求/90s 超时/安全错误文案/`data-tooltip`）并补全分支单测。过程叙述见 docs/changelog/assistant-architecture.md。
 
 ## 1. 定位与设计原则
 
