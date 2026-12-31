@@ -13,15 +13,14 @@
 // Plugin contract:
 //   The entry script MUST synchronously call
 //     window.TRGames.register({ id, title, launch(host) })
-//   where id equals the manifest id. launch(host) starts the game inside
-//   host.container and MAY return either a Phaser.Game (auto-destroyed via
-//   .destroy(true)) or any handle with a .dispose() method.
+//   where id equals the manifest id. launch(host) starts the native Canvas 2D
+//   / host.petKit game inside host.container and returns { dispose() } (or a
+//   Promise resolving to that handle).
 //
 // host = {
 //   container: HTMLElement,   // empty stage element; mount the canvas here
 //   width:     number,        // stage CSS px at launch time
 //   height:    number,
-//   phaser:    window.Phaser, // guaranteed loaded unless manifest sets phaser:false
 //   petKit:    window.PetKit, // decoupled zero-dependency pet-kit kernel (or null)
 //   saveState(obj)  -> Promise,   // PUT /api/games/<id>/state (any JSON)
 //   loadState()     -> Promise<object|null>,  // null when nothing stored
@@ -47,11 +46,10 @@
 'use strict';
 
 // ---- audio leak mitigation ---------------------------------------------------
-// Games use WebAudio oscillator+gain directly (var Sfx inside IIFEs) so
-// Phaser.Game.destroy() alone leaves AudioContexts and setInterval BGMs
-// running. Track every AudioContext created after this host loads and
-// close them on stop. Also best-effort stop Phaser SoundManager + any
-// global Sfx namespaces (window.TD.Sfx, etc.).
+// Games may use WebAudio oscillator+gain directly (var Sfx inside IIFEs) so
+// handle.dispose() alone could leave AudioContexts or setInterval BGMs running.
+// Track every AudioContext created after this host loads and close them on
+// stop, plus best-effort stop any global Sfx namespaces (window.TD.Sfx, etc.).
 var dgAudioContexts = [];
 (function dgPatchAudio() {
   try {
@@ -72,21 +70,7 @@ var dgAudioContexts = [];
     }
   } catch (e) {}
 })();
-function dgKillAudio(handle) {
-  try {
-    var soundTarget = null;
-    if (handle && handle.sound && typeof handle.sound.stopAll === 'function') soundTarget = handle;
-    else if (handle && handle.game && handle.game.sound) soundTarget = handle.game;
-    else if (window.__trgame && window.__trgame.game && window.__trgame.game.sound) soundTarget = window.__trgame.game;
-    if (soundTarget && soundTarget.sound) {
-      try { soundTarget.sound.stopAll(); } catch (e0) {}
-      try {
-        var ctx = soundTarget.sound.context;
-        if (ctx && typeof ctx.close === 'function' && ctx.state !== 'closed') ctx.close();
-        else if (ctx && typeof ctx.suspend === 'function' && ctx.state === 'running') ctx.suspend();
-      } catch (e1) {}
-    }
-  } catch (e) {}
+function dgKillAudio() {
   try {
     var cands = [];
     if (window.TD && window.TD.Sfx) cands.push(window.TD.Sfx);
@@ -129,7 +113,6 @@ var dgRegistry = {};        // id -> {def:{id,title,launch}, src}
 var dgCurrent = null;       // {id, handle}
 var dgGames = [];           // last /api/games result
 var dgUi = null;            // per-render UI refs
-var dgPhaserPromise = null; // shared Phaser script-injection promise
 var dgLoadPromises = {};    // id -> in-flight entry injection promise
 
 var DG_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -190,16 +173,6 @@ function dgFetchList() {
   return p;
 }
 
-// Lazy-load vendored Phaser exactly once.
-function dgLoadPhaser() {
-  if (window.Phaser) return Promise.resolve();
-  if (dgPhaserPromise) return dgPhaserPromise;
-  dgPhaserPromise = dgInjectScript('/vendor/phaser/phaser.min.js').then(function () {
-    if (!window.Phaser) throw new Error('phaser.min.js loaded but window.Phaser is missing');
-  });
-  return dgPhaserPromise;
-}
-
 // Inject (or return the in-flight injection of) a game entry script. The
 // manifest mtime `v` busts the browser cache so disk edits apply on reload.
 function dgLoadGame(id, entry, v) {
@@ -234,7 +207,6 @@ function dgMakeHost(id, stageEl) {
     container: stageEl,
     width: stageEl.clientWidth || 800,
     height: stageEl.clientHeight || 450,
-    phaser: window.Phaser || null,
     petKit: window.PetKit || null,
     saveState: function (obj) {
       return fetch('/api/games/' + encodeURIComponent(id) + '/state', {
@@ -302,9 +274,7 @@ function dgLaunch(id) {
   }
   if (!meta) return Promise.reject(new Error('unknown game: ' + id));
   dgSetStatus(t('demoGamesLoading'));
-  var engineReady = (meta.phaser === false) ? Promise.resolve() : dgLoadPhaser();
-  return engineReady
-    .then(function () { return dgLoadGame(meta.id, meta.entry, meta.v); })
+  return dgLoadGame(meta.id, meta.entry, meta.v)
     .then(function (def) {
       dgStopGame();
       var stage = dgUi && dgUi.stage;
@@ -337,7 +307,7 @@ function dgStopGame() {
   var h = dgCurrent.handle;
   var stopId = dgCurrent.id;
   dgCurrent = null;
-  try { dgKillAudio(h); } catch (eA) {}
+  try { dgKillAudio(); } catch (eA) {}
   // Cancel any Sfx victory/defeat setTimeout chains (TD.Sfx.victory uses setTimeout for chords).
   // dgKillAudio already clears Sfx bgmTimers, here we also handle pending setTimeouts from
   // generic games that used window.setTimeout for audio chords — best effort via known IDs.
@@ -347,14 +317,9 @@ function dgStopGame() {
     // which will hit a closed/suspended context and stay silent.
   } catch (eB) {}
   try {
-    if (h && typeof h.destroy === 'function') h.destroy(true);       // Phaser.Game
-    else if (h && typeof h.dispose === 'function') h.dispose();      // custom handle
+    if (h && typeof h.dispose === 'function') h.dispose();
+    else if (h && typeof h.destroy === 'function') h.destroy(true);
   } catch (e) { /* disposal errors must not break page navigation */ }
-  // Also stop Phaser SoundManager on the just-destroyed game if it survived destroy().
-  try {
-    if (h && h.sound && typeof h.sound.stopAll === 'function') h.sound.stopAll();
-    if (h && h.sound && h.sound.context && typeof h.sound.context.close === 'function' && h.sound.context.state !== 'closed') h.sound.context.close();
-  } catch (e2) {}
   // Clear injected entry scripts for the stopped id so a fresh mount doesn't reuse stale global state.
   try { if (stopId && dgRegistry[stopId]) { /* keep def for reload but clear src so next launch re-injects */ } } catch (e3) {}
   if (dgUi && dgUi.stage) dgUi.stage.innerHTML = '';
@@ -590,7 +555,6 @@ window.__dgames = {
   launch: dgLaunch,
   stop: dgStopGame,
   idRe: DG_ID_RE,
-  loadPhaser: dgLoadPhaser,
   injectScript: dgInjectScript,
   // VM-test backdoor: inject a fake running game or games list.
   setCurrent: function (c) { dgCurrent = c; },

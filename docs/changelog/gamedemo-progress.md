@@ -1,3 +1,12 @@
+## 2026-12-31 — Fighter Lab Phase 1：移除 Phaser 与旧示例、改造 GameMaker/Map Editor、双 Demo 多图集补齐
+
+- 移除 `web/static/vendor/phaser/`、`web/games/Unit01~06/` 与根目录追踪的 `games/`（26 目录）；保留 `.gitignore` `/games/`，Go 运行时不自动删除用户本地磁盘目录。
+- `internal/api/games/register.go` 删除 `Phaser *bool` 与 `exampleUnitRe`，`SeedAutoDemosFromEmbedded` 直接委托 `SeedFromEmbedded`；同步 `router_demo.go`、`app.go` 注释及 `register_test.go`。
+- `web/static/demo-games.js` 移除 Phaser 懒加载、`host.phaser`、`meta.phaser === false` 与 Phaser `SoundManager` 分支，保留 WebAudio `AudioContext` 追踪与 `dispose()` 优先销毁契约。
+- `web/static/demo-designer.js` 将新建项目模板改为纯 Canvas 2D/`PetKit`（DPR 自适应、`rAF`、`WASD`/方向键、`{ getState, dispose }`），预览移除 `loadPhaser`，原「Example Unit」按钮与 `i18n.js` 词条改为「恢复内置示例 / Restore built-in demos」。
+- `web/static/utility/editor/tilemap_editor.js` 移除 Phaser 4 副标题与代码片段，保留全部 Tiled TMJ JSON 编辑与导出能力。
+- `web/static/pet-kit/pet-runtime.js` 新增零依赖 `resolveSheetFileName(profile, sheetKey)`；`web/games/PetFighter` 与 `web/games/PetBeatEmUp` 移除 `"phaser": false` 与 Phaser 注释，按 `sprite.sheets` 去重并行加载全部图集并在渲染时依据 `frame.sheet`/`fr.sheet` 切图（单张失败安全降级 `primary`）。
+
 ## 2026-12-31 — 启动自动补种非 `UnitNN` 内嵌 Demo 并修复 Games 下拉首载空白
 
 - `internal/api/games/register.go` 抽出 `SeedMissingGames` 并新增 `SeedAutoDemosFromEmbedded`：启动时自动将 `web/games/` 中非 `Unit01..Unit99` 的缺失内嵌 Demo（含 `PetFighter` 与 `PetBeatEmUp`）补种进已有/新建 `gamesDir`（不覆盖用户已修改目录）；`Unit01~06` 维持 Designer `Example Unit` 按需 `POST /api/games/seed`。

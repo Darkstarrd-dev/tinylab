@@ -1,10 +1,7 @@
-// tilemap_editor.js — TileMap Editor for the Editor page category.
-// Pure frontend canvas 2D editor. Data model is Tiled JSON compatible
-// (orthogonal, single tileset v1). Exports directly to Phaser:
-//   this.load.tilemapTiledJSON(key, url)
-//   const map = this.make.tilemap({key})
-//   const ts = map.addTilesetImage('tileset','tilesImg')
-//   map.createLayer('Ground', ts) etc.
+// tilemap_editor.js — TileMap Editor for the Demo page.
+// Pure frontend canvas 2D editor. Data model is Tiled JSON (TMJ) compatible
+// (orthogonal, single tileset v1), preserving layer order, spacing, margin,
+// and firstgid for use in any engine or custom Canvas 2D renderer.
 // Reference inspirations: Godot TileSet/TileMapLayer & Tiled TMJ.
 // No backend dependency beyond optional file pickers.
 (function(global){
@@ -469,7 +466,7 @@
     var top=document.createElement('div');
     top.style.cssText='display:flex;align-items:center;gap:8px;flex-wrap:wrap;';
     top.innerHTML=
-      '<div style="display:flex;align-items:center;gap:6px"><span style="font-weight:700">TileMap</span><span style="font-size:12px;color:var(--text-muted)">Tiled JSON → Phaser</span></div>'
+      '<div style="display:flex;align-items:center;gap:6px"><span style="font-weight:700">TileMap</span><span style="font-size:12px;color:var(--text-muted)">Tiled JSON (TMJ)</span></div>'
       +'<span style="flex:1"></span>'
       +'<label class="btn btn-ghost" style="padding:4px 10px;cursor:pointer"><input id="tm-tileset-file" type="file" accept="image/*" hidden> Upload Tileset</label>'
       +'<button id="tm-import" class="btn btn-ghost" style="padding:4px 10px">Import JSON</button>'
@@ -513,12 +510,11 @@
     palHint.style.cssText='font-size:11px;color:var(--text-muted);line-height:1.4';
     palHint.textContent='Tip: right-click canvas to pick tile. Ctrl+wheel to zoom.';
     left.appendChild(palHint);
-    // Phaser snippet helper
+    // Tiled TMJ export format note
     var snippet=document.createElement('div');
     snippet.style.cssText='margin-top:6px;padding:8px;border:1px dashed var(--glass-border);border-radius:var(--radius-md);background:rgba(255,255,255,0.04);font-size:11px;line-height:1.4';
-    snippet.innerHTML='<div style="font-weight:600;margin-bottom:4px">Phaser 4 snippet</div>'
-      +'<pre style="margin:0;white-space:pre-wrap;word-break:break-all;font-family:monospace;font-size:11px">preload(){ this.load.image(\'tiles\', \'tileset.png\'); this.load.tilemapTiledJSON(\'map\', \'map.json\'); }\ncreate(){ const map=this.make.tilemap({key:\'map\'}); const ts=map.addTilesetImage(\'tileset\',\'tiles\'); map.createLayer(\'Ground\',ts); }</pre>'
-      +'<div style="color:var(--text-muted);margin-top:4px">Exported JSON already matches Tiled format: spacing/margin/firstgid preserved. Put the tileset PNG next to the JSON.</div>';
+    snippet.innerHTML='<div style="font-weight:600;margin-bottom:4px">Tiled TMJ export</div>'
+      +'<div style="color:var(--text-muted)">Standard orthogonal Tiled JSON: layers are stored in draw order with width, height, tile dimensions, spacing, margin, and firstgid preserved. Keep the tileset image next to the exported JSON.</div>';
     left.appendChild(snippet);
     // center canvas
     var center=document.createElement('div');
@@ -532,7 +528,7 @@
     center.appendChild(canvasWrap);
     var hint=document.createElement('div');
     hint.style.cssText='font-size:11px;color:var(--text-muted);line-height:1.5';
-    hint.textContent='Layers are orthogonal grid. Exported JSON is Tiled-compatible: load via Phaser tilemapTiledJSON → make.tilemap → addTilesetImage → createLayer. Spacing/margin preserved.';
+    hint.textContent='Layers are orthogonal grid. Exported JSON is standard Tiled TMJ-compatible (layer order, spacing, margin, and firstgid preserved).';
     center.appendChild(hint);
     // right layers
     var right=document.createElement('div');

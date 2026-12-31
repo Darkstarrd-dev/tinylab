@@ -72,7 +72,6 @@ type gameManifest struct {
 	Title   string `json:"title"`
 	Version string `json:"version"`
 	Entry   string `json:"entry"`
-	Phaser  *bool  `json:"phaser,omitempty"`
 }
 
 // gameSummary is one entry in the GET /api/games listing.
@@ -81,7 +80,6 @@ type gameSummary struct {
 	Title   string `json:"title"`
 	Version string `json:"version"`
 	Entry   string `json:"entry"`
-	Phaser  *bool  `json:"phaser,omitempty"`
 	V       int64  `json:"v"` // entry file mtime in Unix milliseconds
 }
 
@@ -210,7 +208,6 @@ func (h *Handler) loadManifest(gameDir, id string) (gameSummary, bool) {
 		Title:   m.Title,
 		Version: m.Version,
 		Entry:   m.Entry,
-		Phaser:  m.Phaser,
 		V:       info.ModTime().UnixMilli(),
 	}, true
 }
@@ -333,20 +330,11 @@ func keysOf(m map[string]bool) []string {
 	return out
 }
 
-// exampleUnitRe matches the on-demand Phaser teaching units (Unit01~Unit99)
-// created by Game Designer's "Example Unit" button via POST /api/games/seed.
-var exampleUnitRe = regexp.MustCompile(`^Unit\d{2}$`)
-
-// SeedAutoDemosFromEmbedded copies embedded built-in demos (everything outside
-// the on-demand Unit01..Unit99 teaching examples) that are not already on disk
-// into gamesDir. Existing directories are never overwritten.
+// SeedAutoDemosFromEmbedded copies embedded built-in demos (PetFighter,
+// PetBeatEmUp) that are not already on disk into gamesDir. Existing
+// directories are never overwritten.
 func SeedAutoDemosFromEmbedded(gamesDir string, warnf func(string, ...any)) ([]string, error) {
-	if embeddedGames == nil {
-		return nil, nil
-	}
-	return SeedMissingGames(embeddedGames, gamesDir, func(name string) bool {
-		return !exampleUnitRe.MatchString(name)
-	}, warnf)
+	return SeedFromEmbedded(gamesDir, warnf)
 }
 
 // SeedGames copies every game directory from src (an embedded FS whose top

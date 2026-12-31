@@ -15,7 +15,7 @@
 | `config-registry-state-architecture.md` | 基础设施：三层归属边界、原子持久化、AES-GCM 加密、双锁模型、reload merge |
 |`jethub-architecture.md`|Free Hub（Jet Hub 移植）：账号池/凭据存储、registry 桥接（`APIType=jethub` 前缀 Provider + 三个可选增强接口注入）、Qoder WASM 加密推理桥、19 provider 协议族矩阵（含 R2 的 ZCode、R7 的 MiniMax 国际版/ModelScope/AutoClaw、R10 的 Codely）、备份双向兼容、登录浏览器/会话模式（§3.9：+新建账号 选浏览器×会话）、**provider/模型两级启用开关**（feat/freehub-adjust B+D：默认关闭 + 一次性 grandfather 迁移；SyncKeys 门控 = 禁用退出注册表 + 模型白名单 ∩ EnabledModels；`PUT /api/jethub/providers/{id}/enabled` + models PUT enabled 语义）、**claim 快照 + 统一 claim 分发入口**（feat/harness-claim-credit：accounts.json `claimSnapshots` 不进备份、`ClaimDailyForAccount` 21 家分发表、writeClaimOutcome 领后快照、harness 3 工具消费）|
 |`playground-architecture.md`|Playground 前后端：多模型测试、群聊、Director/Narrator|
-|`gamedemo-progress.md`|Demo 页游戏插件：磁盘插件契约（game.json/TRGames/host adapter）、`/api/games*`+`/games/*`+seed、热更新工作流、Phaser v4 注意事项、边界与代价|
+|`gamedemo-progress.md`|Demo 页游戏插件：磁盘插件契约（game.json/TRGames/host adapter）、`/api/games*`+`/games/*`+seed、热更新工作流、原生 Canvas 2D / `pet-kit` 多图集加载、边界与代价|
 |`jethub-upstream-sync.md`|Free Hub 上游同步（周期性流程文档）：判定原则（搬/不搬+三条硬判据）、每轮 SOP、不搬清单、待办 R1-*、轮次日志、当前 pin|
 |`harness-architecture.md`|Harness AI 管理端口（MCP Streamable HTTP + /api/harness REST）：单核 Service 双协议、独立鉴权（回环白名单+token+fail-closed）、FreeHub 只读守卫、pinnedKeyID 探活、媒体净化红线、TraceCache|
 |`assistant-architecture.md`|智能助手系统基座（基于 Harness API）：7 大可扩展插件接口、全量 81 工具/17 资源动态桥接、混合分层暴露、分级审批门控、进程内流式 Tool-Calling、原子落盘 `FileSessionStore`、Desktop Pet 高优先级对话 Modal|

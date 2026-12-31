@@ -1,5 +1,5 @@
 // ===================== PetBeatEmUp — 2.5D 清版横版闯关演示 =====================
-// 原生基于 TinyLab 解耦内核 host.petKit（无需 Phaser）驱动：
+// 原生基于 TinyLab 解耦内核 host.petKit 驱动：
 //   - 3 个锁屏波次区域（~3200px 卷轴）+ 多性格/外观 Pet 杂兵 + 双阶段 Boss 战
 //   - 复用 Runtime / ActorWorld(belt25d) / InputCore / CombatCore / AiBrain / Render2D
 //   - 支持键盘 P1 与多手柄热插拔、完整街机搓招 + 一键快捷必杀（E / 手柄 RB）
@@ -244,28 +244,104 @@
         return roster[0];
       }
 
+      function loadRosterAsset(item) {
+        if (!item) return Promise.resolve(null);
+        var url = item.url || '';
+        var isSvg = url && url.toLowerCase().indexOf('.svg') >= 0;
+        if (item.isSingleImage || isSvg) {
+          if (!url) return Promise.resolve(null);
+          return new Promise(function (resolve) {
+            var img = new Image();
+            img.onload = function () {
+              var entry = {
+                source: img,
+                width: img.naturalWidth || img.width || 128,
+                height: img.naturalHeight || img.height || 128
+              };
+              resolve({ isSingleImage: true, source: img, width: entry.width, height: entry.height, primary: entry, sheets: {} });
+            };
+            img.onerror = function () { resolve(null); };
+            img.src = url;
+          });
+        }
+
+        var spriteMeta = (item.manifest && item.manifest.sprite) || null;
+        var sheetsMeta = item.sheets || (spriteMeta && spriteMeta.sheets) || {};
+        var defaultSheet = (spriteMeta && spriteMeta.defaultSheet) || '';
+        var sheetKeys = Object.keys(sheetsMeta);
+        var primaryFile = item.fileName || (Runtime.resolveSheetFileName ? Runtime.resolveSheetFileName({ sheets: sheetsMeta, defaultSheet: defaultSheet }) : '') || url;
+        var pendingByFile = {};
+        var sheetFileMap = {};
+
+        function queueFile(fileName) {
+          if (!fileName || pendingByFile[fileName]) return;
+          pendingByFile[fileName] = assetLoader.load(item.petId, fileName).then(function (entry) {
+            return { source: entry.source, width: entry.width, height: entry.height };
+          }).catch(function () { return null; });
+        }
+
+        if (primaryFile) queueFile(primaryFile);
+        for (var i = 0; i < sheetKeys.length; i++) {
+          var sk = sheetKeys[i];
+          var sf = Runtime.resolveSheetFileName
+            ? Runtime.resolveSheetFileName({ sheets: sheetsMeta }, sk)
+            : String((sheetsMeta[sk] && (sheetsMeta[sk].fileName || sheetsMeta[sk].path)) || '');
+          if (sf) {
+            sheetFileMap[sk] = sf;
+            queueFile(sf);
+          }
+        }
+
+        var fileNames = Object.keys(pendingByFile);
+        if (fileNames.length === 0) return Promise.resolve(null);
+
+        return Promise.all(fileNames.map(function (fn) {
+          return pendingByFile[fn].then(function (entry) { return { fileName: fn, entry: entry }; });
+        })).then(function (results) {
+          var loadedByFile = {};
+          var firstLoaded = null;
+          for (var r = 0; r < results.length; r++) {
+            if (results[r].entry) {
+              loadedByFile[results[r].fileName] = results[r].entry;
+              if (!firstLoaded) firstLoaded = results[r].entry;
+            }
+          }
+          var primaryEntry = (primaryFile && loadedByFile[primaryFile]) || firstLoaded;
+          if (!primaryEntry) return null;
+          var loadedSheets = {};
+          for (var k = 0; k < sheetKeys.length; k++) {
+            var key = sheetKeys[k];
+            var mapped = sheetFileMap[key];
+            if (mapped && loadedByFile[mapped]) {
+              loadedSheets[key] = loadedByFile[mapped];
+            } else {
+              loadedSheets[key] = primaryEntry;
+            }
+          }
+          return {
+            isSingleImage: false,
+            source: primaryEntry.source,
+            width: primaryEntry.width,
+            height: primaryEntry.height,
+            primary: primaryEntry,
+            sheets: loadedSheets
+          };
+        });
+      }
+
       function ensureActorVisual(actorId, item, profile) {
         if (actorClocks.has(actorId)) return;
         var clock = Runtime.createSpriteClock(profile, { initialAnimation: 'fight-idle' });
         actorClocks.set(actorId, clock);
         actorMeta.set(actorId, { item: item, profile: profile });
-        if (!item || !item.url) return;
+        if (!item) return;
+
+        var hasSheets = item.sheets && Object.keys(item.sheets).length > 0;
+        if (!item.url && !item.fileName && !hasSheets) return;
 
         if (actorAssets.has(item.key)) return;
         actorAssets.set(item.key, null);
-        var url = item.url;
-        var isSvg = url.toLowerCase().indexOf('.svg') >= 0;
-        var p = isSvg
-          ? new Promise(function (resolve) {
-              var img = new Image();
-              img.onload = function () { resolve({ source: img, isSingleImage: true, width: img.naturalWidth || img.width || 128, height: img.naturalHeight || img.height || 128 }); };
-              img.onerror = function () { resolve(null); };
-              img.src = url;
-            })
-          : assetLoader.load(item.petId, item.fileName || url).then(function (entry) {
-              return { source: entry.source, isSingleImage: !!item.isSingleImage, width: entry.width, height: entry.height };
-            }).catch(function () { return null; });
-        p.then(function (loaded) {
+        loadRosterAsset(item).then(function (loaded) {
           if (!disposed && loaded) actorAssets.set(item.key, loaded);
         });
       }
@@ -632,8 +708,9 @@
           });
         } else if (clock) {
           var fr = clock.getCurrentFrame();
+          var sheetEntry = (asset.sheets && fr.sheet && asset.sheets[fr.sheet]) || asset.primary || asset;
           Render2D.drawPetFrame(drawCtx, {
-            image: asset.source,
+            image: sheetEntry.source,
             sx: fr.sx,
             sy: fr.sy,
             sw: fr.sw,
@@ -735,7 +812,10 @@
 
       function rosterSignature(list) {
         return (list || []).map(function (r) {
-          return r.key + ':' + r.archetype + ':' + (r.url || '');
+          var sh = r.sheets ? Object.keys(r.sheets).sort().map(function (k) {
+            return k + '=' + ((r.sheets[k] && (r.sheets[k].fileName || r.sheets[k].path)) || '');
+          }).join(',') : '';
+          return r.key + ':' + r.archetype + ':' + (r.url || '') + ':' + sh;
         }).join('|');
       }
 
@@ -790,11 +870,13 @@
             });
 
             customs.forEach(function (cp) {
-              var isSheet = !!(cp.sprite && cp.sprite.animations && Object.keys(cp.sprite.animations).length > 0);
+              var sheets = (cp.sprite && cp.sprite.sheets) || null;
+              var isSheet = !!(cp.sprite && ((cp.sprite.animations && Object.keys(cp.sprite.animations).length > 0) || (sheets && Object.keys(sheets).length > 0)));
               var entry = {
                 key: 'custom:' + cp.id,
                 petId: cp.id,
                 fileName: cp.fileName || '',
+                sheets: sheets,
                 label: (cp.label || cp.id) + ' (Custom)',
                 archetype: 'shoto',
                 url: typeof host.petAssetUrl === 'function' ? host.petAssetUrl(cp.id, cp.fileName) : '',

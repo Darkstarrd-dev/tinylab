@@ -1,5 +1,5 @@
 // ===================== PetFighter — 街机格斗演示插件 =====================
-// 原生基于 TinyLab 解耦内核 host.petKit（无需 Phaser）启动的 60Hz 确定性格斗 Demo：
+// 原生基于 TinyLab 解耦内核 host.petKit 启动的 60Hz 确定性格斗 Demo：
 //   - 支持 PvAI / PvP / AIvAI / Training 模式
 //   - 动态聚合内置 Pet、自定义 .codex-pet 与场上实例（零额外图片即可开打）
 //   - 支持 Keyboard P1/P2 与多手柄热插拔识别及按键重映射持久化
@@ -434,19 +434,86 @@
       function loadRosterAsset(item) {
         if (!item) return Promise.resolve(null);
         var url = item.url || '';
-        if (!url) return Promise.resolve(null);
-        var isSvg = url.toLowerCase().indexOf('.svg') >= 0;
-        var loaderPromise = isSvg
-          ? new Promise(function (resolve) {
-              var img = new Image();
-              img.onload = function () { resolve({ source: img, isSingleImage: true, width: img.naturalWidth || img.width || 128, height: img.naturalHeight || img.height || 128 }); };
-              img.onerror = function () { resolve(null); };
-              img.src = url;
-            })
-          : assetLoader.load(item.petId, item.fileName || url).then(function (entry) {
-              return { source: entry.source, isSingleImage: !!item.isSingleImage, width: entry.width, height: entry.height };
-            }).catch(function () { return null; });
-        return loaderPromise;
+        var isSvg = url && url.toLowerCase().indexOf('.svg') >= 0;
+        if (item.isSingleImage || isSvg) {
+          if (!url) return Promise.resolve(null);
+          return new Promise(function (resolve) {
+            var img = new Image();
+            img.onload = function () {
+              var entry = {
+                source: img,
+                width: img.naturalWidth || img.width || 128,
+                height: img.naturalHeight || img.height || 128
+              };
+              resolve({ isSingleImage: true, source: img, width: entry.width, height: entry.height, primary: entry, sheets: {} });
+            };
+            img.onerror = function () { resolve(null); };
+            img.src = url;
+          });
+        }
+
+        var spriteMeta = (item.manifest && item.manifest.sprite) || null;
+        var sheetsMeta = item.sheets || (spriteMeta && spriteMeta.sheets) || {};
+        var defaultSheet = (spriteMeta && spriteMeta.defaultSheet) || '';
+        var sheetKeys = Object.keys(sheetsMeta);
+        var primaryFile = item.fileName || (Runtime.resolveSheetFileName ? Runtime.resolveSheetFileName({ sheets: sheetsMeta, defaultSheet: defaultSheet }) : '') || url;
+        var pendingByFile = {};
+        var sheetFileMap = {};
+
+        function queueFile(fileName) {
+          if (!fileName || pendingByFile[fileName]) return;
+          pendingByFile[fileName] = assetLoader.load(item.petId, fileName).then(function (entry) {
+            return { source: entry.source, width: entry.width, height: entry.height };
+          }).catch(function () { return null; });
+        }
+
+        if (primaryFile) queueFile(primaryFile);
+        for (var i = 0; i < sheetKeys.length; i++) {
+          var sk = sheetKeys[i];
+          var sf = Runtime.resolveSheetFileName
+            ? Runtime.resolveSheetFileName({ sheets: sheetsMeta }, sk)
+            : String((sheetsMeta[sk] && (sheetsMeta[sk].fileName || sheetsMeta[sk].path)) || '');
+          if (sf) {
+            sheetFileMap[sk] = sf;
+            queueFile(sf);
+          }
+        }
+
+        var fileNames = Object.keys(pendingByFile);
+        if (fileNames.length === 0) return Promise.resolve(null);
+
+        return Promise.all(fileNames.map(function (fn) {
+          return pendingByFile[fn].then(function (entry) { return { fileName: fn, entry: entry }; });
+        })).then(function (results) {
+          var loadedByFile = {};
+          var firstLoaded = null;
+          for (var r = 0; r < results.length; r++) {
+            if (results[r].entry) {
+              loadedByFile[results[r].fileName] = results[r].entry;
+              if (!firstLoaded) firstLoaded = results[r].entry;
+            }
+          }
+          var primaryEntry = (primaryFile && loadedByFile[primaryFile]) || firstLoaded;
+          if (!primaryEntry) return null;
+          var loadedSheets = {};
+          for (var k = 0; k < sheetKeys.length; k++) {
+            var key = sheetKeys[k];
+            var mapped = sheetFileMap[key];
+            if (mapped && loadedByFile[mapped]) {
+              loadedSheets[key] = loadedByFile[mapped];
+            } else {
+              loadedSheets[key] = primaryEntry;
+            }
+          }
+          return {
+            isSingleImage: false,
+            source: primaryEntry.source,
+            width: primaryEntry.width,
+            height: primaryEntry.height,
+            primary: primaryEntry,
+            sheets: loadedSheets
+          };
+        });
       }
 
       function startMatch() {
@@ -921,9 +988,10 @@
             });
           } else {
             var frame = clock.getCurrentFrame();
+            var sheetEntry = (frame.sheet && asset.sheets && asset.sheets[frame.sheet]) || asset.primary || asset;
             var sheetScale = (fighter.archetype === 'heavy' ? 0.92 : 0.78) * pt.zoom;
             Render2D.drawPetFrame(ctx, {
-              image: asset.source,
+              image: sheetEntry.source,
               sx: frame.sx,
               sy: frame.sy,
               sw: frame.sw,
@@ -1090,11 +1158,13 @@
             });
 
             customs.forEach(function (cp) {
-              var isSheet = !!(cp.sprite && cp.sprite.animations && Object.keys(cp.sprite.animations).length > 0);
+              var sheets = (cp.sprite && cp.sprite.sheets) || null;
+              var isSheet = !!(cp.sprite && ((cp.sprite.animations && Object.keys(cp.sprite.animations).length > 0) || (sheets && Object.keys(sheets).length > 0)));
               var entry = {
                 key: 'custom:' + cp.id,
                 petId: cp.id,
                 fileName: cp.fileName || '',
+                sheets: sheets,
                 label: (cp.label || cp.id) + ' (Custom)',
                 archetype: 'shoto',
                 url: typeof host.petAssetUrl === 'function' ? host.petAssetUrl(cp.id, cp.fileName) : '',
@@ -1124,6 +1194,7 @@
                   key: 'inst:' + inst.id,
                   petId: inst.petId,
                   fileName: base.fileName || '',
+                  sheets: base.sheets || null,
                   label: (inst.name || base.label) + ' (场上)',
                   archetype: inst.combatArchetype || base.archetype,
                   url: base.url,

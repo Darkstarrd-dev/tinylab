@@ -5,11 +5,11 @@
 //   1. Registry contract: register validates id/launch, rejects duplicates.
 //   2. Host adapter: saveState/loadState wire shapes, 404 -> null, URL
 //      encoding, llmChat passthrough body.
-//   3. Stop semantics: Phaser.Game handles destroyed via .destroy(true),
-//      custom handles via .dispose(), testbed unpaused either way.
+//   3. Stop semantics: handles disposed via .dispose() (with .destroy(true)
+//      fallback), disposal errors swallowed, testbed unpaused either way.
 // Also guards the page wiring: script tags in both index variants, app.js
-// render/cleanup calls, i18n keys (en+zh), the :has() CSS layout gate, the
-// vendored Phaser bundle, and the __ademo.setPaused seam.
+// render/cleanup calls, i18n keys (en+zh), the :has() CSS layout gate,
+// removal of vendored Phaser, and the __ademo.setPaused seam.
 //
 // Run:  node web/demo-games.test.js
 'use strict';
@@ -67,12 +67,8 @@ check('style.css gates the two-panel demo layout behind :has(.dg-root)', () => {
   assert.ok(css.includes('.dg-stage-wrap'), 'style-demo.css missing .dg-stage-wrap rule');
 });
 
-check('vendored Phaser bundle + README + LICENSE exist', () => {
-  for (const f of ['phaser.min.js', 'README.md', 'LICENSE']) {
-    assert.ok(fs.existsSync(path.join(STATIC, 'vendor/phaser', f)), 'vendor/phaser/' + f + ' missing');
-  }
-  const js = fs.readFileSync(path.join(STATIC, 'vendor/phaser/phaser.min.js'), 'utf8');
-  assert.ok(js.length > 1000000, 'phaser.min.js suspiciously small');
+check('vendored Phaser directory is removed', () => {
+  assert.strictEqual(fs.existsSync(path.join(STATIC, 'vendor/phaser')), false, 'vendor/phaser must be removed');
 });
 
 check('assistant-demo.js exposes the setPaused/isPaused seam', () => {
@@ -95,8 +91,8 @@ vm.runInContext(src, ctx, { filename: 'demo-games.js' });
 const TR = ctx.window.TRGames;
 const dg = ctx.window.__dgames;
 
-check('__dgames exposes loadPhaser/injectScript for the game designer preview', () => {
-  assert.ok(typeof dg.loadPhaser === 'function', 'loadPhaser missing from __dgames seam');
+check('__dgames exposes injectScript and removes loadPhaser', () => {
+  assert.strictEqual(dg.loadPhaser, undefined, 'loadPhaser must be removed from __dgames seam');
   assert.ok(typeof dg.injectScript === 'function', 'injectScript missing from __dgames seam');
 });
 
@@ -124,13 +120,14 @@ console.log('host adapter:');
 async function hostTests() {
   const stage = { clientWidth: 960, clientHeight: 540 };
 
-  await pcheck('makeHost reports stage geometry and Phaser global', () => {
-    ctx.window.Phaser = { fake: true };
+  await pcheck('makeHost reports stage geometry without phaser property', () => {
+    ctx.window.PetKit = { VERSION: '0.4.0' };
     const host = dg.makeHost('alpha', stage);
     assert.strictEqual(host.container, stage);
     assert.strictEqual(host.width, 960);
     assert.strictEqual(host.height, 540);
-    assert.strictEqual(host.phaser, ctx.window.Phaser);
+    assert.strictEqual(host.phaser, undefined);
+    assert.strictEqual(host.petKit, ctx.window.PetKit);
   });
 
   await pcheck('saveState PUTs JSON to the per-game endpoint', async () => {
@@ -180,19 +177,20 @@ async function hostTests() {
     assert.strictEqual(fetches[1].opts.signal, fakeSignal);
   });
 
-  await pcheck('launch skips loadPhaser when manifest sets phaser:false, keeps loading by default', async () => {
-    let injected = [];
+  await pcheck('launch injects game entry directly without Phaser and calls dispose on stop', async () => {
+    const injected = [];
+    let disposed = false;
+    const pauses = [];
     const origDoc = ctx.document;
     const origT = ctx.t;
-    const origPhaser = ctx.window.Phaser;
     ctx.t = (k) => k;
-    ctx.window.Phaser = null;
+    ctx.window.__ademo = { setPaused: (v) => pauses.push(v) };
     ctx.document = {
       querySelector: () => null,
       head: {
         appendChild(s) {
           injected.push(s.src);
-          if (s.src.includes('phaser.min.js')) ctx.window.Phaser = { loaded: true };
+          TR.register({ id: 'native-demo', title: 'Native Demo', launch: () => ({ dispose() { disposed = true; } }) });
           s.onload();
         }
       },
@@ -201,32 +199,41 @@ async function hostTests() {
     const fakeStage = { clientWidth: 640, clientHeight: 360, innerHTML: '' };
     dg.setUi({ stage: fakeStage });
     try {
-      // phaser:false 跳过 phaser.min.js
-      TR.register({ id: 'no-phaser', title: 'No Phaser', launch: () => ({ dispose() {} }) });
-      dg.setGames([{ id: 'no-phaser', title: 'No Phaser', entry: 'main.js', phaser: false }]);
-      await dg.launch('no-phaser');
-      assert.strictEqual(injected.some((u) => u.includes('phaser.min.js')), false, 'phaser:false must skip loadPhaser');
+      dg.setGames([{ id: 'native-demo', title: 'Native Demo', entry: 'main.js', v: 42 }]);
+      await dg.launch('native-demo');
+      assert.strictEqual(injected.length, 1, 'expected exactly one injected script');
+      assert.strictEqual(injected[0], '/games/native-demo/main.js?v=42');
+      assert.strictEqual(injected.some((u) => u.includes('phaser.min.js')), false, 'must never inject phaser.min.js');
+      assert.deepStrictEqual(pauses, [true]);
       dg.stop();
-
-      // 缺省 phaser 仍加载 phaser.min.js
-      injected = [];
-      ctx.window.Phaser = null;
-      TR.register({ id: 'with-phaser', title: 'With Phaser', launch: () => ({ destroy() {} }) });
-      dg.setGames([{ id: 'with-phaser', title: 'With Phaser', entry: 'main.js' }]);
-      await dg.launch('with-phaser');
-      assert.strictEqual(injected.some((u) => u.includes('phaser.min.js')), true, 'default game must load Phaser');
-      dg.stop();
+      assert.strictEqual(disposed, true, 'dispose() must be called on stop');
+      assert.deepStrictEqual(pauses, [true, false]);
     } finally {
       ctx.document = origDoc;
       ctx.t = origT;
-      ctx.window.Phaser = origPhaser;
       dg.setUi(null);
     }
   });
 
   console.log('stop semantics:');
 
-  await pcheck('stop destroys Phaser.Game handles via .destroy(true) and unpauses testbed', () => {
+  await pcheck('stop prefers .dispose() and swallows disposal errors', () => {
+    let disposed = false;
+    let destroyed = false;
+    const pauses = [];
+    ctx.window.__ademo = { setPaused: (v) => pauses.push(v) };
+    dg.setCurrent({ id: 'beta', handle: { dispose: () => { disposed = true; }, destroy: () => { destroyed = true; } } });
+    TR.stop();
+    assert.strictEqual(disposed, true);
+    assert.strictEqual(destroyed, false);
+    assert.strictEqual(dg.current(), null);
+    assert.deepStrictEqual(pauses, [false]);
+    dg.setCurrent({ id: 'gamma', handle: { dispose: () => { throw new Error('boom'); } } });
+    dg.stop(); // must not throw
+    assert.strictEqual(dg.current(), null);
+  });
+
+  await pcheck('stop falls back to .destroy(true) for legacy handles', () => {
     let destroyed = null;
     const pauses = [];
     ctx.window.__ademo = { setPaused: (v) => pauses.push(v) };
@@ -237,14 +244,16 @@ async function hostTests() {
     assert.deepStrictEqual(pauses, [false]);
   });
 
-  await pcheck('stop falls back to .dispose() and swallows disposal errors', () => {
-    let disposed = false;
-    dg.setCurrent({ id: 'beta', handle: { dispose: () => { disposed = true; } } });
-    dg.stop();
-    assert.ok(disposed);
-    dg.setCurrent({ id: 'gamma', handle: { destroy: () => { throw new Error('boom'); } } });
-    dg.stop(); // must not throw
-    assert.strictEqual(dg.current(), null);
+  await pcheck('PetFighter and PetBeatEmUp switch multi-sheet sources via frame.sheet and drop Phaser', () => {
+    for (const dir of ['PetFighter', 'PetBeatEmUp']) {
+      const base = path.join(__dirname, 'games', dir);
+      const manifest = JSON.parse(fs.readFileSync(path.join(base, 'game.json'), 'utf8'));
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(manifest, 'phaser'), false, dir + '/game.json must not declare phaser');
+      const code = fs.readFileSync(path.join(base, 'main.js'), 'utf8');
+      assert.strictEqual(/phaser/i.test(code), false, dir + '/main.js must not mention Phaser');
+      assert.ok(code.includes('sheets'), dir + '/main.js must track multi-sheet metadata');
+      assert.ok(code.includes('frame.sheet') || code.includes('fr.sheet'), dir + '/main.js must resolve active sheet from current frame');
+    }
   });
 
   await pcheck('stop is a no-op when nothing runs', () => {

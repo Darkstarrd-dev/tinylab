@@ -2,6 +2,5 @@
   "id": "PetFighter",
   "title": "Pet Fighter — 街机格斗演示",
   "version": "1.0.0",
-  "entry": "main.js",
-  "phaser": false
+  "entry": "main.js"
 }

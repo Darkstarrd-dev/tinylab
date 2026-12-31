@@ -1,3 +1,19 @@
+## 2026-12-31 — Fighter Lab Phase 1：移除 Phaser 与旧示例 + 既有游戏收口 + 双 Demo 多图集补齐
+
+- **独立审核 `FAIL` 整改（P0-1 + P1-1/P1-2 + P2-1/P2-2）**：删除 `web/static/i18n.js` 既有重复键 `cn.petDefaultModel` 使 `node web/tools/i18n-lint.mjs` 归零；同步更新 `PROJECT_MAP.md` `router_demo.go` 行描述（启动自动补种 `PetFighter`/`PetBeatEmUp`、GameMaker 按钮「恢复内置示例」）；修复 `web/static/demo-designer.js` 自定义非 `main.js` 入口未保存时未置 `hasEntryOpen = true` 的预览缺陷；清理 `dgKillAudio`/`dgnKillPreviewAudio` 冗余参数；`PetFighter`/`PetBeatEmUp` 的 `loadRosterAsset` 在无 `fileName` 时透传 `sprite.defaultSheet` 至 `Runtime.resolveSheetFileName`。
+
+- 移除 `web/static/vendor/phaser/`（3 文件）、`web/games/Unit01~06/`（12 文件）与仓库根目录 git 追踪的 `games/`（26 目录、167 文件，保留 `.gitignore` `/games/`）。
+- 后端 `internal/api/games/register.go` 移除 `Phaser *bool` 字段与 `exampleUnitRe` 过滤，`SeedAutoDemosFromEmbedded` 直接委托 `SeedFromEmbedded`；同步更新 `internal/api/router_demo.go`、`internal/app/app.go` 注释与 `internal/api/games/register_test.go`（校验无 `Unit01~06` 且容忍旧磁盘 `game.json` 遗留 `"phaser"` 字段）。
+- 前端 `web/static/demo-games.js` 移除 `dgLoadPhaser`/`dgPhaserPromise`/`host.phaser`/`meta.phaser === false` 与 Phaser `SoundManager` 兼容，`dgStopGame` 优先调用 `dispose()`（保留 `destroy(true)` 兜底）；`web/static/demo-designer.js` 将新建模板切换为纯 Canvas 2D/`PetKit`、`dgnPreviewRun` 去除 `loadPhaser`、原「Example Unit」按钮与 `web/static/i18n.js` 词条改为「恢复内置示例 / Restore built-in demos」；`web/static/utility/editor/tilemap_editor.js` 与 `web/static/style-editor.css` 去除 Phaser 副标题与代码片段，保留完整 Tiled TMJ 导出功能。
+- 多图集补齐：`web/static/pet-kit/pet-runtime.js` 新增零依赖 `resolveSheetFileName(profile, sheetKey)`；`web/games/PetFighter/{game.json,main.js}` 与 `web/games/PetBeatEmUp/{game.json,main.js}` 移除 `"phaser": false` 与 Phaser 注释，按 `sprite.sheets` 去重并行加载全部图集并在渲染时按 `frame.sheet`/`fr.sheet` 动态切图（单张失败降级 `primary`）。同步更新 `AGENTS.md`、`PROJECT_MAP.md`、`docs/gamedemo-progress.md` 与 `docs/fighter-lab-plan/README.md`。
+
+## 2026-12-31 — 游戏系统去 Phaser 与格斗 Pet 包调试平台（`Fighter Lab`）分阶段规划套组落盘
+
+- 新增 `docs/fighter-lab-plan/` 完整 9 份规划与审核文档套组（本轮仅落盘规划文档与登记入口，未改动业务源码）：
+  - `docs/fighter-lab-plan/README.md`：三层架构边界、4 阶段依赖流水线、模块切分、Phase 1–4 进度追踪表、新对话实施/独立审核启动提示词模板及全局红线。
+  - `docs/fighter-lab-plan/phase-{1..4}-impl.md` 与 `phase-{1..4}-review.md`：覆盖去 Phaser 与既有游戏系统收口及双 Demo 多图集补齐（Phase 1）、零依赖 `pet-kit` v0.5.0 格斗调试与 Dummy 内核增强（Phase 2）、`Fighter Lab / 格斗调试台` 主工作台与纯前端内存 `.codex-pet`/`.zip`/文件夹解包体检（Phase 3）、画布直拖判定框与内存调参三粒度 JSON 导出及终审封板（Phase 4），每阶段均配套零信任独立审核 P0/P1/P2 门禁清单与裁决模板。
+- 在 `PROJECT_MAP.md` §19 与 §23 登记 `docs/fighter-lab-plan/` 入口并同步替换顶部“最后核对”行。
+
 - **独立终审 `PASS` 收口（1 P1 + 3 P2）**：(1) 补齐 §10.26 `internal/api/games/` 表格中的 `PetBeatEmUp` 与 `TestSeedEmbeddedPetBeatEmUp`；(2) 补全 `docs/assistant-architecture.md` §8 测试列表；(3) `web/games/PetBeatEmUp/main.js::hydrateFromHost` 为外部 `host` 调用增加 `Promise.resolve().then(...)` 同步抛错防护，且对比 `rosterSignature` 未变化时跳过二次 `startRun()`；(4) `web/static/pet-kit/combat-core.js` 将 2.5D 清版 `QUICK_SP`（`E`/手柄 `RB`）改为边沿触发（含顿帧队列透传与 KO 清理）防长按连发烧光气槽，并在 `web/pet-kit-brawler.test.js` 新增连续按住 110 帧仅触发 1 次断言。`docs/pet-kit-plan/README.md` Phase 5 更新为 `[x] 已完成` / `PASS`，全 5 阶段收官。
 
 ## 2026-12-30 — `pet-kit` Phase 5：2.5D 清版 `PetBeatEmUp`、共享管线重构与跨项目移植封板

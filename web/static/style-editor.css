@@ -742,7 +742,7 @@
   .gif-export-modal{min-width:0;width:calc(100vw - 32px)}
 }
 
-/* Game Designer — reuse TextEditor layout factory; preview is Phaser, not md/html. */
+/* Game Designer — reuse TextEditor layout factory; preview is Canvas 2D / PetKit, not md/html. */
 .dgn-root .ed-format-tools,
 .dgn-root .ed-toggles-group,
 .dgn-root #ed-toc,

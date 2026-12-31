@@ -1,6 +1,6 @@
-// demo-designer.js — Game Designer: games-scoped editor + Phaser preview.
+// demo-designer.js — Game Designer: games-scoped editor + Canvas 2D / PetKit preview.
 // Consumes: EditorLayout (editor_layout.js), edFileExt (editor-state.js),
-// __dgames.{idRe,registry,makeHost,loadPhaser,injectScript} (demo-games.js),
+// __dgames.{idRe,registry,makeHost,injectScript} (demo-games.js),
 // promptModal/confirmModal (app-modal.js), toast/t (api.js+i18n.js),
 // global EditorCommands + editor_shell showAiModal reference (for AI) when
 // available. The AI path reuses the existing Utility Editor helper that posts
@@ -216,61 +216,97 @@
     return fetch(path + (path.indexOf('?') >= 0 ? '&' : '?') + 'root=games', opts);
   }
 
-  // Template for a brand-new project (<id>/main.js).
+  // Template for a brand-new project (<id>/main.js) — pure Canvas 2D / PetKit.
   function mainTemplate(id) {
+    var safeId = id.replace(/'/g, "\\'");
     return [
-      "// " + id + " — minimal game plugin (classic script)",
-      "// Host injection: host.container / host.width / host.height / host.phaser / host.saveState / host.loadState",
+      "// " + id + " — minimal Canvas 2D / PetKit game plugin (classic script)",
+      "// Host injection: host.container / host.width / host.height / host.petKit / host.saveState / host.loadState",
       "(function () {",
       "  'use strict';",
       "  window.TRGames.register({",
-      "    id: '" + id.replace(/'/g, "\\'") + "',",
-      "    title: '" + id.replace(/'/g, "\\'") + "',",
+      "    id: '" + safeId + "',",
+      "    title: '" + safeId + "',",
       "    launch: function (host) {",
-      "      var Phaser = host.phaser;",
-      "      if (!Phaser) throw new Error('Phaser not loaded');",
       "      var container = host.container;",
-      "      var S = Phaser.Scene;",
-      "      var scene = new S('Main');",
-      "      scene.init = function () {};",
-      "      scene.preload = function () {",
-      "        // generateTexture — no external assets required",
-      "        var g = this.add.graphics();",
-      "        g.fillStyle(0x00d1ff, 1); g.fillRect(0, 0, 28, 28);",
-      "        g.generateTexture('box', 28, 28);",
-      "        g.destroy();",
-      "      };",
-      "      scene.create = function () {",
-      "        this.player = this.physics.add.sprite(this.scale.width / 2, this.scale.height / 2, 'box');",
-      "        this.player.setCollideWorldBounds(true);",
-      "        this.cursors = this.input.keyboard.createCursorKeys();",
-      "        this.wasd = this.input.keyboard.addKeys('W,A,S,D');",
-      "        this._getState = function () {",
-      "          return { id: '" + id.replace(/'/g, "\\'") + "', running: true };",
-      "        };",
-      "        window.__trgame = { game: this.game, getState: this._getState.bind(this) };",
-      "      };",
-      "      scene.update = function () {",
-      "        if (!this.player) return;",
-      "        var vx = 0, vy = 0, speed = 220;",
-      "        if (this.cursors.left.isDown || this.wasd.A.isDown) vx -= speed;",
-      "        if (this.cursors.right.isDown || this.wasd.D.isDown) vx += speed;",
-      "        if (this.cursors.up.isDown || this.wasd.W.isDown) vy -= speed;",
-      "        if (this.cursors.down.isDown || this.wasd.S.isDown) vy += speed;",
-      "        this.player.setVelocity(vx, vy);",
-      "      };",
-      "      var game = new Phaser.Game({",
-      "        type: Phaser.AUTO,",
-      "        parent: container,",
-      "        width: host.width || 800,",
-      "        height: host.height || 450,",
-      "        backgroundColor: '#0f172a',",
-      "        physics: { default: 'arcade', arcade: { gravity: { y: 0 } } },",
-      "        scene: [scene]",
-      "      });",
-      "      return game;",
+      "      if (!container) throw new Error('missing host.container');",
+      "      container.innerHTML = '';",
+      "      var canvas = document.createElement('canvas');",
+      "      canvas.style.display = 'block';",
+      "      canvas.style.width = '100%';",
+      "      canvas.style.height = '100%';",
+      "      container.appendChild(canvas);",
+      "      var ctx = canvas.getContext('2d');",
+      "      var w = host.width || 800;",
+      "      var h = host.height || 450;",
+      "      var player = { x: w / 2, y: h / 2, size: 28, speed: 220 };",
+      "      var keys = Object.create(null);",
+      "      var disposed = false;",
+      "      var rafId = 0;",
+      "      var lastTs = 0;",
+      "",
+      "      function syncSize() {",
+      "        var rect = container.getBoundingClientRect ? container.getBoundingClientRect() : null;",
+      "        w = Math.max(160, Math.round((rect && rect.width) || host.width || 800));",
+      "        h = Math.max(120, Math.round((rect && rect.height) || host.height || 450));",
+      "        var dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));",
+      "        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {",
+      "          canvas.width = Math.round(w * dpr);",
+      "          canvas.height = Math.round(h * dpr);",
+      "        }",
+      "        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);",
+      "      }",
+      "",
+      "      function onKeyDown(e) { keys[e.code] = true; }",
+      "      function onKeyUp(e) { delete keys[e.code]; }",
+      "      window.addEventListener('keydown', onKeyDown);",
+      "      window.addEventListener('keyup', onKeyUp);",
+      "",
+      "      function frame(ts) {",
+      "        if (disposed) return;",
+      "        if (!lastTs) lastTs = ts;",
+      "        var dt = Math.min(0.05, Math.max(0, (ts - lastTs) / 1000));",
+      "        lastTs = ts;",
+      "        syncSize();",
+      "        var vx = 0, vy = 0;",
+      "        if (keys.ArrowLeft || keys.KeyA) vx -= 1;",
+      "        if (keys.ArrowRight || keys.KeyD) vx += 1;",
+      "        if (keys.ArrowUp || keys.KeyW) vy -= 1;",
+      "        if (keys.ArrowDown || keys.KeyS) vy += 1;",
+      "        var half = player.size / 2;",
+      "        player.x = Math.max(half, Math.min(w - half, player.x + vx * player.speed * dt));",
+      "        player.y = Math.max(half, Math.min(h - half, player.y + vy * player.speed * dt));",
+      "        ctx.fillStyle = '#0f172a';",
+      "        ctx.fillRect(0, 0, w, h);",
+      "        ctx.fillStyle = '#00d1ff';",
+      "        ctx.fillRect(player.x - half, player.y - half, player.size, player.size);",
+      "        ctx.fillStyle = '#94a3b8';",
+      "        ctx.font = '12px system-ui, sans-serif';",
+      "        ctx.fillText('WASD / Arrow keys to move', 14, 22);",
+      "        rafId = window.requestAnimationFrame(frame);",
+      "      }",
+      "",
+      "      function getState() {",
+      "        return { id: '" + safeId + "', running: !disposed, x: Math.round(player.x), y: Math.round(player.y) };",
+      "      }",
+      "",
+      "      function dispose() {",
+      "        if (disposed) return;",
+      "        disposed = true;",
+      "        if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }",
+      "        window.removeEventListener('keydown', onKeyDown);",
+      "        window.removeEventListener('keyup', onKeyUp);",
+      "        container.innerHTML = '';",
+      "        if (window.__trgame === handle) window.__trgame = null;",
+      "      }",
+      "",
+      "      var handle = { getState: getState, dispose: dispose };",
+      "      window.__trgame = handle;",
+      "      syncSize();",
+      "      rafId = window.requestAnimationFrame(frame);",
+      "      return handle;",
       "    }",
-      "  };",
+      "  });",
       "})();",
       ""
     ].join('\n');
@@ -327,11 +363,9 @@
     dgnStatus('');
   }
 
-  // Example bundle — on-demand creation of staged demo projects.
-  // 旧版「前端内嵌 5 个 Unit 的 main 字符串并逐文件 POST /api/editor/save」
-  // 已替换为按需调用 POST /api/games/seed（内嵌 Unit01~06 由后端 embed 提供，
-  // 已存在的不覆盖）；POST /api/editor/save 仍服务于编辑器自身的 dgnSave/
-  // 新建文件路径。按钮在 navLeft 的 collapse explorer 同列。
+  // Built-in demo restore — calls POST /api/games/seed (embedded PetFighter /
+  // PetBeatEmUp, never overwrites existing dirs). Button lives next to collapse
+  // explorer in navLeft.
   function isInputFocusGlobally() {
     var tag = document.activeElement ? document.activeElement.tagName : '';
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
@@ -827,19 +861,15 @@
     });
   }
 
-  // Phaser preview.
+  // Canvas 2D / PetKit preview.
   function currentProjectId() {
     if (dgn.current && dgn.current.fileId) return dgn.current.fileId.split('/')[0];
     if (dgn.selectedId) return dgn.selectedId.split('/')[0];
     return null;
   }
 
-  function dgnKillPreviewAudio(handle) {
-    try { if (typeof dgKillAudio === 'function') dgKillAudio(handle); } catch (e0) {}
-    try {
-      if (handle && handle.sound && typeof handle.sound.stopAll === 'function') handle.sound.stopAll();
-      if (handle && handle.sound && handle.sound.context && typeof handle.sound.context.close === 'function' && handle.sound.context.state !== 'closed') handle.sound.context.close();
-    } catch (e1) {}
+  function dgnKillPreviewAudio() {
+    try { if (typeof dgKillAudio === 'function') dgKillAudio(); } catch (e0) {}
     try {
       var cands2 = [];
       if (window.TD && window.TD.Sfx) cands2.push(window.TD.Sfx);
@@ -857,10 +887,10 @@
     if (!dgn.preview) return;
     var h = dgn.preview.handle;
     dgn.preview = null;
-    try { dgnKillPreviewAudio(h); } catch (eA) {}
+    try { dgnKillPreviewAudio(); } catch (eA) {}
     try {
-      if (h && typeof h.destroy === 'function') h.destroy(true);
-      else if (h && typeof h.dispose === 'function') h.dispose();
+      if (h && typeof h.dispose === 'function') h.dispose();
+      else if (h && typeof h.destroy === 'function') h.destroy(true);
     } catch (e) {}
     var st = stageEl();
     if (st) st.innerHTML = '';
@@ -871,16 +901,15 @@
     var id = currentProjectId();
     if (!id) { dgnStatus(tstr('designerSelectProject', 'Select a project first')); toastInfo(tstr('designerSelectProject', 'Select a project first')); return Promise.resolve(); }
     var seam = global.__dgames;
-    if (!seam || typeof seam.loadPhaser !== 'function' || typeof seam.injectScript !== 'function' || typeof seam.makeHost !== 'function') {
+    if (!seam || typeof seam.injectScript !== 'function' || typeof seam.makeHost !== 'function') {
       dgnStatus(tstr('designerPreviewError', 'Game host not available'));
       dgnConsolePush('error', [tstr('designerPreviewError', 'Preview error') + ': Game host not available']);
       return Promise.resolve();
     }
     var ta = inputEl();
     var currentTextById = dgn.current ? dgn.originalById : null;
-    // Resolve manifest entry, phaser flag, and source — prefer in-memory textarea values.
+    // Resolve manifest entry and source — prefer in-memory textarea values.
     var entryName = 'main.js';
-    var usePhaser = true;
     var entrySrcPromise;
     // Try to resolve entry: if game.json open, parse it; else fetch it from disk.
     var gameJsonId = id + '/game.json';
@@ -889,33 +918,29 @@
       try {
         var parsed = JSON.parse(ta.value);
         if (parsed && typeof parsed.entry === 'string' && parsed.entry) manifestEntry = parsed.entry;
-        if (parsed && parsed.phaser === false) usePhaser = false;
       } catch (ignored) {}
     }
     if (manifestEntry) entryName = manifestEntry;
     var entryId = id + '/' + entryName;
     var hasEntryOpen = dgn.current && dgn.current.fileId === entryId;
     if (hasEntryOpen && ta) {
-      // 当编辑器打开的是入口脚本时仍探测一次磁盘 game.json 以获知 phaser: false
-      entrySrcPromise = fetch('/games/' + encodeURIComponent(id) + '/game.json', { cache: 'no-store' })
-        .then(function (r) {
-          if (r.ok) return r.json().then(function (j) { if (j && j.phaser === false) usePhaser = false; }).catch(function () {});
-        }, function () {})
-        .then(function () { return ta.value; });
+      entrySrcPromise = Promise.resolve(ta.value);
     } else if (!manifestEntry) {
-      // Fetch manifest from disk to learn entry & phaser flag, then fetch entry file.
+      // Fetch manifest from disk to learn entry, then fetch entry file.
       entrySrcPromise = fetch('/games/' + encodeURIComponent(id) + '/game.json', { cache: 'no-store' })
         .then(function (r) {
           if (r.ok) return r.json().then(function (j) {
             entryName = (j && j.entry) || 'main.js';
             entryId = id + '/' + entryName;
-            if (j && j.phaser === false) usePhaser = false;
             return null;
           }).catch(function () { return null; });
           return null;
         })
         .then(function () {
-          if (dgn.current && dgn.current.fileId === entryId && ta) return ta.value;
+          if (dgn.current && dgn.current.fileId === entryId && ta) {
+            hasEntryOpen = true;
+            return ta.value;
+          }
           return fetch('/games/' + encodeURIComponent(id) + '/' + entryName.split('/').map(encodeURIComponent).join('/'), { cache: 'no-store' })
             .then(function (r) { if (!r.ok) throw new Error('entry fetch -> ' + r.status); return r.text(); });
         });
@@ -929,8 +954,7 @@
     return entrySrcPromise
       .then(function (src) {
         if (!src || !String(src).trim()) { var ee = new Error('entry is empty'); dgnConsolePush('error', [ee.message]); throw ee; }
-        var loadEngine = usePhaser ? seam.loadPhaser() : Promise.resolve();
-        return loadEngine.then(function () { return src; });
+        return src;
       })
       .then(function (src) {
         // Delete prior registry entry (reload semantics — mirrors dg-reload flow).
@@ -1111,7 +1135,7 @@
       try { global.EditorLayout.updateExplorerToggleIcon(dgn.layoutRoot, true); } catch (e0) {}
     }
 
-    // Transform preview surface into Phaser stage.
+    // Transform preview surface into Canvas 2D / PetKit stage.
     var preview = previewHost();
     if (preview) {
       preview.innerHTML = '<div class="dgn-preview-toolbar" role="tablist" aria-label="' + escapeHtml(tstr('designerPreview', 'Preview') + ' / ' + tstr('designerConsole', 'Console')) + '"><div class="dgn-preview-tabs"><button type="button" class="dgn-tab is-active" data-tab="preview" role="tab" aria-selected="true">' + escapeHtml(tstr('designerPreview', 'Preview')) + '</button><button type="button" class="dgn-tab" data-tab="console" role="tab" aria-selected="false">' + escapeHtml(tstr('designerConsole', 'Console')) + '</button></div><button type="button" class="dgn-console-clear btn btn-ghost">' + escapeHtml(tstr('designerConsoleClear', 'Clear')) + '</button></div><div class="dgn-stage"></div><div class="dgn-console" role="log" aria-live="polite"></div><div class="dgn-status"></div><button type="button" class="dgn-preview-fs" aria-label="' + escapeHtml(tstr('demoEnterFullscreen', 'Enter fullscreen')) + '" data-tooltip="' + escapeHtml(tstr('demoEnterFullscreen', 'Enter fullscreen')) + '">' + DGN_SVG.fullscreen + '</button><button type="button" class="dgn-preview-focus" data-tooltip="' + escapeHtml(tstr('designerPreviewFocus', 'Focus preview')) + '" aria-label="' + escapeHtml(tstr('designerPreviewFocus', 'Focus preview')) + '">⛶</button>';
@@ -1177,8 +1201,8 @@
       expActions.appendChild(deleteBtn);
     }
 
-    // Example Unit — 与 collapse explorer 同列（navLeft 的 toggle-explorer 旁）。
-    // 按需通过 POST /api/games/seed 将内嵌的 Unit01~06 复制到磁盘 games 目录；
+    // Restore built-in demos — 与 collapse explorer 同列（navLeft 的 toggle-explorer 旁）。
+    // 按需通过 POST /api/games/seed 恢复缺失的内置示例（PetFighter / PetBeatEmUp），
     // 已存在的不覆盖，用户可在 Explorer 自行删除以腾出下拉菜单。
     (function addExampleUnitButton() {
       var navLeft = dgn.layoutRoot.querySelector('.ed-navigation-left');
@@ -1188,7 +1212,7 @@
       var btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'ed-button ed-button-icon-only dgn-example-unit';
-      var tip = tstr('designerExampleUnits', 'Example units');
+      var tip = tstr('designerExampleUnits', 'Restore built-in demos');
       btn.setAttribute('aria-label', tip);
       btn.setAttribute('data-tooltip', tip);
       // 与现有按钮一致的图标容器结构，便于样式统一
@@ -1201,7 +1225,7 @@
         if (btn.disabled) return;
         btn.disabled = true;
         var prevTip = btn.getAttribute('data-tooltip') || '';
-        dgnStatus(tstr('designerExampleSeeding', 'Seeding examples…'));
+        dgnStatus(tstr('designerExampleSeeding', 'Restoring built-in demos…'));
         fetch('/api/games/seed', { method: 'POST' })
           .then(function (r) {
             if (!r.ok) throw new Error('seed -> ' + r.status);
@@ -1212,12 +1236,13 @@
             var skipped = (data && data.skipped) || [];
             var msg;
             if (seeded.length === 0 && skipped.length > 0) {
-              msg = tstr('designerExampleExists', 'Examples already exist');
+              msg = tstr('designerExampleExists', 'Built-in demos already exist');
             } else if (seeded.length > 0) {
               var n = seeded.length;
-              msg = tstr('designerExampleSeeded', 'Created ' + n + ' example units');
+              msg = tstr('designerExampleSeeded', 'Restored ' + n + ' built-in demo(s)');
               // 用占位替换，避免 i18n 未更新时显示 {0}
               if (msg.indexOf('{0}') >= 0) msg = msg.replace('{0}', String(n));
+              msg += ' (' + seeded.join(', ') + ')';
             } else {
               msg = tstr('designerSaved', 'Done');
             }

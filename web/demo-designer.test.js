@@ -69,9 +69,9 @@ check('app-router.js: leaving demo cleans up GameDesigner', () => {
   assert.ok(src.includes('typeof cleanupGameDesigner ===') && src.includes('cleanupGameDesigner()'), 'missing cleanupGameDesigner fallback on leave');
 });
 
-check('demo-games.js: __dgames seam has loadPhaser and injectScript for designer', () => {
+check('demo-games.js: __dgames seam has injectScript and no loadPhaser', () => {
   const src = fs.readFileSync(path.join(STATIC, 'demo-games.js'), 'utf8');
-  assert.ok(src.includes('loadPhaser: dgLoadPhaser'), 'missing loadPhaser in __dgames seam');
+  assert.strictEqual(src.includes('loadPhaser'), false, 'loadPhaser must be removed from demo-games.js');
   assert.ok(src.includes('injectScript: dgInjectScript'), 'missing injectScript in __dgames seam');
 });
 
@@ -100,14 +100,17 @@ check('demo-designer.js: new project writes game.json matching plugin contract (
   assert.ok(src.includes('/main.js'), 'template must create <id>/main.js');
   assert.ok(src.includes('TRGames.register'), 'main.js template must call TRGames.register');
   assert.ok(src.includes('launch: function (host)'), 'main.js template must provide launch(host)');
-  assert.ok(src.includes('Phaser.Game'), 'main.js template must construct Phaser.Game');
+  assert.strictEqual(src.includes('Phaser.Game'), false, 'main.js template must not construct Phaser.Game');
+  assert.ok(src.includes('canvas'), 'main.js template must create a canvas');
+  assert.ok(src.includes('requestAnimationFrame'), 'main.js template must animate via requestAnimationFrame');
+  assert.ok(src.includes('dispose'), 'main.js template must return dispose()');
   assert.ok(src.includes('window.__trgame'), 'template should expose __trgame seam');
 });
 
-check('demo-designer.js: preview flow uses blob injection + TRGames.register and host adapter', () => {
+check('demo-designer.js: preview flow uses blob injection + TRGames.register and host adapter without loadPhaser', () => {
   const src = fs.readFileSync(path.join(STATIC, 'demo-designer.js'), 'utf8');
   assert.ok(src.includes('URL.createObjectURL'), 'preview must use blob injection');
-  assert.ok(src.includes('loadPhaser'), 'preview must call loadPhaser');
+  assert.strictEqual(src.includes('loadPhaser'), false, 'preview must not reference loadPhaser');
   assert.ok(src.includes('injectScript'), 'preview must call injectScript');
   assert.ok(src.includes('makeHost'), 'preview must call makeHost');
   assert.ok(src.includes('delete') && src.includes('registry'), 'preview must evict registry before re-inject');

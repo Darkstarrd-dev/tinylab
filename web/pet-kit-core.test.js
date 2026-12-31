@@ -240,4 +240,23 @@ check('keyMagenta strips pure magenta and leaves non-magenta pixels intact', () 
   assert.strictEqual(px[5], 180);
 });
 
+check('resolveSheetFileName resolves explicit, default, fallback, and empty sheet maps', () => {
+  const { resolveSheetFileName } = PetKit.Runtime;
+  const profile = {
+    defaultSheet: 'main',
+    sheets: {
+      main: { fileName: 'sheet-0-main.png' },
+      combat: { fileName: 'sheet-1-combat.png' },
+      legacy: { path: 'legacy-path.png' }
+    }
+  };
+  assert.strictEqual(resolveSheetFileName(profile, 'combat'), 'sheet-1-combat.png');
+  assert.strictEqual(resolveSheetFileName(profile, 'legacy'), 'legacy-path.png');
+  assert.strictEqual(resolveSheetFileName(profile, ''), 'sheet-0-main.png');
+  assert.strictEqual(resolveSheetFileName({ sprite: profile }, 'combat'), 'sheet-1-combat.png');
+  assert.strictEqual(resolveSheetFileName({ sheets: { only: { fileName: 'only.png' } } }, 'missing'), 'only.png');
+  assert.strictEqual(resolveSheetFileName({}, 'combat'), '');
+  assert.strictEqual(resolveSheetFileName(null, 'combat'), '');
+});
+
 console.log(`All ${passed} pet-kit core checks passed.`);

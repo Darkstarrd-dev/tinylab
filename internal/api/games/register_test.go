@@ -3,6 +3,7 @@ package games
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -346,36 +347,19 @@ func TestSeedGames_SkipsExisting(t *testing.T) {
 	}
 }
 
-func TestListGames_PhaserFlagPassthrough(t *testing.T) {
-	gamesRoot := filepath.Join(t.TempDir(), "games")
-	r, _ := setupGameRouter(t, gamesRoot)
-	writeGame(t, gamesRoot, "native",
-		`{"id":"native","title":"Native","version":"1.0.0","entry":"main.js","phaser":false}`, "main.js")
-	writeGame(t, gamesRoot, "legacy",
-		`{"id":"legacy","title":"Legacy","version":"1.0.0","entry":"main.js"}`, "main.js")
-
-	games := getGames(t, r)
-	if len(games) != 2 {
-		t.Fatalf("expected 2 games, got %d", len(games))
-	}
-	byID := map[string]map[string]any{}
-	for _, g := range games {
-		byID[g["id"].(string)] = g
-	}
-	if ph, ok := byID["native"]["phaser"].(bool); !ok || ph {
-		t.Fatalf("expected native.phaser == false, got %#v", byID["native"]["phaser"])
-	}
-	if _, exists := byID["legacy"]["phaser"]; exists {
-		t.Fatalf("expected legacy.phaser omitted when unset, got %#v", byID["legacy"]["phaser"])
-	}
-}
-
 func TestSeedEmbeddedPetFighter(t *testing.T) {
 	gamesDir := filepath.Join(t.TempDir(), "games")
 	if err := os.MkdirAll(gamesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// 使用真实内嵌的 web.Games 验证 PetFighter 完整随包播种且 manifest 有效
+	// Ensure legacy Unit01~06 teaching demos are removed from embedded web.Games.
+	for i := 1; i <= 6; i++ {
+		p := fmt.Sprintf("games/Unit%02d/game.json", i)
+		if _, err := web.Games.ReadFile(p); err == nil {
+			t.Fatalf("removed teaching demo still embedded: %s", p)
+		}
+	}
+	// Verify embedded web.Games seeds PetFighter cleanly with a valid manifest.
 	sub, err := os.ReadDir(filepath.Join("..", "..", "..", "web", "games", "PetFighter"))
 	if err != nil || len(sub) == 0 {
 		t.Fatalf("expected web/games/PetFighter files on disk: %v", err)
@@ -388,7 +372,7 @@ func TestSeedEmbeddedPetFighter(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		t.Fatalf("invalid embedded PetFighter game.json: %v", err)
 	}
-	if m.ID != "PetFighter" || m.Entry != "main.js" || m.Phaser == nil || *m.Phaser {
+	if m.ID != "PetFighter" || m.Entry != "main.js" {
 		t.Fatalf("unexpected PetFighter manifest: %+v", m)
 	}
 	if _, err := web.Games.ReadFile("games/PetFighter/main.js"); err != nil {
@@ -407,8 +391,8 @@ func TestSeedEmbeddedPetFighter(t *testing.T) {
 	for _, g := range list {
 		if g["id"] == "PetFighter" {
 			found = true
-			if ph, ok := g["phaser"].(bool); !ok || ph {
-				t.Fatalf("expected listed PetFighter phaser=false, got %#v", g["phaser"])
+			if _, exists := g["phaser"]; exists {
+				t.Fatalf("expected phaser field omitted from game summary, got %#v", g["phaser"])
 			}
 		}
 	}
@@ -430,7 +414,7 @@ func TestSeedEmbeddedPetBeatEmUp(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &m); err != nil {
 		t.Fatalf("invalid embedded PetBeatEmUp game.json: %v", err)
 	}
-	if m.ID != "PetBeatEmUp" || m.Entry != "main.js" || m.Phaser == nil || *m.Phaser {
+	if m.ID != "PetBeatEmUp" || m.Entry != "main.js" {
 		t.Fatalf("unexpected PetBeatEmUp manifest: %+v", m)
 	}
 	if _, err := web.Games.ReadFile("games/PetBeatEmUp/main.js"); err != nil {
@@ -445,8 +429,8 @@ func TestSeedEmbeddedPetBeatEmUp(t *testing.T) {
 	for _, g := range list {
 		if g["id"] == "PetBeatEmUp" {
 			found = true
-			if ph, ok := g["phaser"].(bool); !ok || ph {
-				t.Fatalf("expected listed PetBeatEmUp phaser=false, got %#v", g["phaser"])
+			if _, exists := g["phaser"]; exists {
+				t.Fatalf("expected phaser field omitted from game summary, got %#v", g["phaser"])
 			}
 		}
 	}
@@ -457,13 +441,11 @@ func TestSeedEmbeddedPetBeatEmUp(t *testing.T) {
 
 func TestSeedAutoDemosFromEmbedded_ExistingDir(t *testing.T) {
 	src := fstest.MapFS{
-		"Unit01/game.json":      &fstest.MapFile{Data: []byte(`{"id":"Unit01","title":"Unit 01","version":"1","entry":"main.js"}`)},
-		"Unit01/main.js":        &fstest.MapFile{Data: []byte("// unit01")},
-		"PetFighter/game.json":  &fstest.MapFile{Data: []byte(`{"id":"PetFighter","title":"Pet Fighter","version":"1","entry":"main.js","phaser":false}`)},
+		"PetFighter/game.json":  &fstest.MapFile{Data: []byte(`{"id":"PetFighter","title":"Pet Fighter","version":"1","entry":"main.js"}`)},
 		"PetFighter/main.js":    &fstest.MapFile{Data: []byte("// fresh fighter")},
-		"PetBeatEmUp/game.json": &fstest.MapFile{Data: []byte(`{"id":"PetBeatEmUp","title":"Pet BeatEmUp","version":"1","entry":"main.js","phaser":false}`)},
+		"PetBeatEmUp/game.json": &fstest.MapFile{Data: []byte(`{"id":"PetBeatEmUp","title":"Pet BeatEmUp","version":"1","entry":"main.js"}`)},
 		"PetBeatEmUp/main.js":   &fstest.MapFile{Data: []byte("// fresh brawler")},
-		"legacy/game.json":      &fstest.MapFile{Data: []byte(`{"id":"legacy","title":"Legacy","version":"1","entry":"main.js"}`)},
+		"legacy/game.json":      &fstest.MapFile{Data: []byte(`{"id":"legacy","title":"Legacy","version":"1","entry":"main.js","phaser":false}`)},
 		"legacy/main.js":        &fstest.MapFile{Data: []byte("// fresh legacy")},
 	}
 	prev := embeddedGames
@@ -471,12 +453,15 @@ func TestSeedAutoDemosFromEmbedded_ExistingDir(t *testing.T) {
 	t.Cleanup(func() { SetEmbeddedGames(prev) })
 
 	// Simulate an old execution directory containing a user-modified legacy game
-	// and missing the newly added built-in pet demos.
+	// and missing the built-in pet demos.
 	gamesDir := filepath.Join(t.TempDir(), "games")
 	if err := os.MkdirAll(filepath.Join(gamesDir, "legacy"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(gamesDir, "legacy", "main.js"), []byte("// user legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gamesDir, "legacy", "game.json"), []byte(`{"id":"legacy","title":"Legacy","version":"1","entry":"main.js","phaser":false}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -491,9 +476,6 @@ func TestSeedAutoDemosFromEmbedded_ExistingDir(t *testing.T) {
 	if !gotSet["PetFighter"] || !gotSet["PetBeatEmUp"] {
 		t.Fatalf("expected PetFighter and PetBeatEmUp auto-seeded, got %v", seeded)
 	}
-	if gotSet["Unit01"] {
-		t.Fatalf("Unit01 must remain on-demand only, got seeded %v", seeded)
-	}
 	if gotSet["legacy"] {
 		t.Fatalf("existing legacy dir must be skipped, got seeded %v", seeded)
 	}
@@ -504,7 +486,10 @@ func TestSeedAutoDemosFromEmbedded_ExistingDir(t *testing.T) {
 	if string(legacyBytes) != "// user legacy" {
 		t.Fatalf("existing legacy game overwritten: %q", legacyBytes)
 	}
-	if _, err := os.Stat(filepath.Join(gamesDir, "Unit01")); !os.IsNotExist(err) {
-		t.Fatalf("Unit01 should not be created by auto-seed")
+	// Verify listing tolerates legacy game.json files carrying a removed "phaser" key.
+	r, _ := setupGameRouter(t, gamesDir)
+	list := getGames(t, r)
+	if len(list) != 3 {
+		t.Fatalf("expected 3 listed games, got %d: %v", len(list), list)
 	}
 }

@@ -764,6 +764,20 @@
     return keys.length > 0 ? keys[0] : 'idle';
   }
 
+  function resolveSheetFileName(profile, sheetKey) {
+    if (!profile || typeof profile !== 'object') return '';
+    var sheets = profile.sheets || (profile.sprite && profile.sprite.sheets) || {};
+    var key = sheetKey || profile.defaultSheet || (profile.sprite && profile.sprite.defaultSheet) || '';
+    if (key && sheets[key]) {
+      return String(sheets[key].fileName || sheets[key].path || '');
+    }
+    var keys = Object.keys(sheets);
+    if (keys.length > 0 && sheets[keys[0]]) {
+      return String(sheets[keys[0]].fileName || sheets[keys[0]].path || '');
+    }
+    return '';
+  }
+
   function getAnimationSpec(profile, animName) {
     var sprite = (profile && profile.sprite) || {};
     var anims = (profile && profile.animations) || sprite.animations || {};
@@ -1106,6 +1120,7 @@
     applyCodexDefaults: applyCodexDefaults,
     resolveCharacterProfile: resolveCharacterProfile,
     resolveAnimationNameWithFallback: resolveAnimationNameWithFallback,
+    resolveSheetFileName: resolveSheetFileName,
     getAnimationSpec: getAnimationSpec,
     createSpriteClock: createSpriteClock,
     createAssetLoader: createAssetLoader

@@ -431,10 +431,10 @@ func (a *App) buildComponents() error {
 	a.apiRouter.SetHarness(a.harnessService)
 	a.apiRouter.SetHarnessApplyFn(a.applyHarnessConfig)
 	a.apiRouter.SetLocalEnginesApplyFn(a.applyLocalEnginesConfig)
-	// Wire the embedded games FS and auto-seed missing built-in demos (everything
-	// outside Unit01..Unit99, e.g. PetFighter / PetBeatEmUp) so old execution
-	// directories automatically surface newly added demos. Existing directories
-	// are never overwritten; Unit01~06 stay on demand via POST /api/games/seed.
+	// Wire the embedded games FS and auto-seed missing built-in demos
+	// (PetFighter / PetBeatEmUp) so old execution directories automatically
+	// surface newly added demos. Existing directories are never overwritten,
+	// and deleted built-in demos can be restored via POST /api/games/seed.
 	if sub, err := fs.Sub(web.Games, "games"); err == nil {
 		games.SetEmbeddedGames(sub)
 		gamesDir := config.ResolveGamesDir(cfg.GamesDir, a.configDir)
