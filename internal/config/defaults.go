@@ -193,6 +193,18 @@ func normalizeCombatArchetype(raw string) string {
 	}
 }
 
+// normalizeBuiltinPetID 将空值或已退役的旧内置 ID（builtin-tinylab / builtin-neko）
+// 静默迁移到当前默认内置宠 ID（DefaultBuiltinID）。
+func normalizeBuiltinPetID(raw string) string {
+	pid := strings.TrimSpace(raw)
+	switch pid {
+	case "", "builtin-tinylab", "builtin-neko":
+		return DefaultBuiltinID
+	default:
+		return pid
+	}
+}
+
 // FinalizePetConfig normalizes PetConfig fields, smoothly migrates legacy
 // single-pet settings into Instances[0], guarantees exactly one primary
 // instance, and mirrors the primary instance back to top-level PetID/Model/Size.
@@ -233,10 +245,7 @@ func FinalizePetConfig(p *PetConfig) {
 	}
 
 	p.Size = clampPetSize(p.Size)
-	p.PetID = strings.TrimSpace(p.PetID)
-	if p.PetID == "" {
-		p.PetID = DefaultBuiltinID
-	}
+	p.PetID = normalizeBuiltinPetID(p.PetID)
 	p.Model = strings.TrimSpace(p.Model)
 
 	if len(p.Instances) == 0 {
@@ -262,10 +271,7 @@ func FinalizePetConfig(p *PetConfig) {
 		for i := range p.Instances {
 			inst := &p.Instances[i]
 			inst.ID = sanitizePetInstanceID(inst.ID, usedIDs, i)
-			inst.PetID = strings.TrimSpace(inst.PetID)
-			if inst.PetID == "" {
-				inst.PetID = DefaultBuiltinID
-			}
+			inst.PetID = normalizeBuiltinPetID(inst.PetID)
 			inst.Name = capPetInstanceName(inst.Name)
 			if inst.Enabled == nil {
 				en := true
@@ -337,11 +343,7 @@ func SyncPrimaryPetInstance(p *PetConfig, setPetID, setModel, setSize bool) {
 		}
 	}
 	if setPetID {
-		pid := strings.TrimSpace(p.PetID)
-		if pid == "" {
-			pid = DefaultBuiltinID
-		}
-		p.Instances[primaryIdx].PetID = pid
+		p.Instances[primaryIdx].PetID = normalizeBuiltinPetID(p.PetID)
 	}
 	if setModel {
 		p.Instances[primaryIdx].Model = strings.TrimSpace(p.Model)

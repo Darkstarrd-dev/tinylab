@@ -354,6 +354,13 @@ func (a *App) buildComponents() error {
 
 	// Desktop pet visual companion service: owns live Assistant state
 	// reduction, {configDir}/pets/ asset & memory store, and SSE fanout.
+	if sub, err := fs.Sub(web.Static, "static/pet/builtin/neko-ojousama"); err == nil {
+		if setErr := pet.SetBuiltinBundleFS(sub); setErr != nil {
+			a.logger.Warn("builtin pet bundle unavailable: %v", setErr)
+		}
+	} else {
+		a.logger.Warn("embedded builtin pet unavailable: %v", err)
+	}
 	petsDir := config.ResolvePetsDir("", a.configDir)
 	a.petService = pet.NewService(petsDir, cfg.Pet, a.logger)
 

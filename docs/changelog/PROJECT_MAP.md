@@ -1,3 +1,23 @@
+## 2026-12-31 — Phase 3（M3）独立复审 `PASS` 闭环并放行 Phase 4
+
+- 独立复审确认裁决 `PASS`（0 P0）：同步更新 `docs/pet-demo-2d-plan/README.md` Phase 3 为 `[x] 已完成 | PASS`，替换 `PROJECT_MAP.md` 顶部“最后核对”摘要为 Phase 3 闭环态，正式放行 Phase 4（Assistant Demo 7+1 全形态升级）。
+
+## 2026-12-31 — Phase 3（M3）独立审核整改（P0-5a / P0-5b 与 P2-1）
+
+- 跨原型派生异色变体（`PetFighter`、`PetBeatEmUp`、`demo-fighter-lab-pack.js`）时剥离基座 `stats`/`skills`/`combat.aiStyle`（含 `rawManifest`），确保 `Noir (rushdown)` / `Crimson (heavy)` 解析出干净 13 招技能及对应属性与 AI 风格。
+- `PetFighter` 新增 `pickInitialP2Choice`，默认单实例场景自动区分 P1（`Neko Ojousama`）与 P2（`Noir Ojousama`）。
+- `demo-fighter-lab.js` 镜像 P2 Dummy 无滤镜时渲染阶段叠加轻量微冷色滤镜（P2-1）；确认 `pet-overlay.js:1174-1175` 已通过 `__petChatOnConfigUpdate` 在写入 `__petStateSnapshot` 后触发 `PetChat.onPetConfigUpdate`（P2-2 链路已连通）。
+
+## 2026-12-31 — Phase 3（M3）内置默认 Pet 替换为 Neko Ojousama v3 + Export `.codex-pet` + Guide 按钮 + 全站适配
+
+- 删除旧静态默认宠 `web/static/pet/builtin-tinylab.svg` 与 `web/static/pet/builtin-neko.svg`，更新 `internal/feature/feature.go` 登记 `pet/builtin/neko-ojousama/` 全部 5 个内嵌资产。
+- `internal/config/{types,defaults}.go`：`DefaultBuiltinID` 切至 `"builtin-neko-ojousama"`，新增 `normalizeBuiltinPetID` 自动将顶层与 `instances[].petId` 中的旧 ID（`builtin-tinylab`/`builtin-neko`）静默迁移至默认 ID。
+- 新增 `internal/pet/builtin.go`（`internal/app/app.go` 启动期注入 `web.Static` 子 FS，复用 `store.go` 共享的 `assignStagedSheetNames`/`filterManifestExtras`/`writeCleanZipEntry`），`BuiltinPets()` 仅返回 `builtin-neko-ojousama`（完整 4 图集元数据），`BuiltinManifestExtras` 直接读取并白名单过滤内嵌 `pet.json`，`ReadBuiltinAsset` 白名单只读拒穿越；`store.go` 新增 `ExportPetZIP`（多图集平铺文件还原原始相对路径，栅格单图自动生成最小 `pet.json`，SVG 单图安全拒绝）。
+- `internal/api/pet/{register,handler}.go`：`/api/pet/assets/{id}/{fileName}` 支持 `builtin-neko-ojousama`；新增鉴权路由 `GET /api/pet/export/{id}` 与 `POST /api/pet/open-guide`（硬编码 `PetCreationGuideURL` 白名单，调用 `fsutil.OpenInBrowser` 并支持测试注入 mock opener）。
+- `web/static/pet/pet-engine.js`、`pet-overlay.js`、`pet-chat.js`、`settings/settings_pet.js`、`i18n.js`、`style.css`：全面切换默认 ID，新增 `getSpriteThumbStyle` 单帧首格裁剪缩略图/头像与内嵌 WebP 零重编码快路径；Settings 弹窗新增 `Export .codex-pet`（Blob 下载与 URL 回收）与 `Show Pet Creation Guide`（后端打开 + `window.open` 降级）按钮及双语文案。
+- `web/static/assistant-demo.js` 最小兼容内置多图集 bundle（未提前实施 Phase 4 的 7+1 形态引擎）；`web/static/demo-fighter-lab-pack.js`、`demo-fighter-lab.js`、`web/games/{PetFighter,PetBeatEmUp}/main.js` 移除全部旧 SVG 硬编码并支持 `Neko Ojousama` / `Noir Ojousama`（`rushdown`）/ `Crimson Ojousama`（`heavy`）同素材异色镜像变体。
+- 全量更新并扩充 Go/JS 单测（含旧 ID 迁移、内置资产读取拒穿越、三类导出→再导入回环、`open-guide` 防开放重定向、前端按钮接线测试），全变体 `go build`、`-race` 与全部 JS 测试 / `i18n-lint` 绿灯。
+
 ## 2026-12-31 — Phase 2（M2）`Neko Ojousama v3` 四图集资产完结、独立审核 `PASS` 与 P1/P2 收口
 
 - 完成剩余 48 条动作轨（含 `aim-right`/`crouch-walk` 重绘与 `stg-vert-idle`/`left`/`right` 强浮空重制），经 Gemini Desktop 委派生图 + CLI 逐张零信任审核、投影空白谷重切修复 5 处串格、缩放后洋红微像素清理，全部达成 `badRgb=0` / `clipped=0` / `resMag=0`。

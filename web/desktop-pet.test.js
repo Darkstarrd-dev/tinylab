@@ -424,7 +424,7 @@ check('prefers-reduced-motion is ignored by default for L1/L2/L3 and honored whe
   assert.strictEqual(h.getMqCalls(), 0, 'default renderer does not subscribe to matchMedia');
 
   // L1
-  r.update({ resolved: { url: '/pet/builtin-tinylab.svg', sprite: null, detected: null }, size: 120 });
+  r.update({ resolved: { url: '/api/pet/assets/single-1/avatar.png', sprite: null, detected: null }, size: 120 });
   assert.ok(h.hostEl.style.animation.includes('pet-bob') && h.hostEl.style.animation.includes('running'), 'L1 pet-bob running');
 
   // L2
@@ -446,7 +446,7 @@ check('prefers-reduced-motion is ignored by default for L1/L2/L3 and honored whe
   const r2 = h2.Pet.createPetRenderer(h2.hostEl, { respectReducedMotion: true });
   assert.strictEqual(h2.getMqCalls(), 1, 'opt-in renderer queries matchMedia');
 
-  r2.update({ resolved: { url: '/pet/builtin-tinylab.svg', sprite: null, detected: null }, size: 120 });
+  r2.update({ resolved: { url: '/api/pet/assets/single-1/avatar.png', sprite: null, detected: null }, size: 120 });
   assert.ok(h2.hostEl.style.animation.includes('paused'), 'L1 paused when respectReducedMotion=true');
 
   r2.update({ resolved: makeSpriteResolved(), size: 120, baseAnimation: 'idle' });
@@ -861,7 +861,14 @@ check('settings_pet modal dynamically lists selected pet animations, previews th
 
   const multiSnap = {
     baseAnimation: 'idle',
-    builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
+    builtinPets: [{
+      id: 'builtin-neko-ojousama',
+      label: 'Neko Ojousama',
+      url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+      mimeType: 'image/webp',
+      kind: 'bundle',
+      fileName: 'spritesheet.webp'
+    }],
     config: {
       enabled: true,
       visible: true,
@@ -920,9 +927,9 @@ check('settings_pet modal dynamically lists selected pet animations, previews th
   assert.strictEqual(postedActions[0].url, '/pet/action');
   assert.strictEqual(postedActions[0].body.action, 'happy');
 
-  // Switch to builtin pet -> destroys previous renderer and shows no-animation state
+  // Switch to builtin pet (without sprite metadata in mock) -> destroys previous renderer and shows no-animation state
   const builtinSnap = Object.assign({}, multiSnap, {
-    config: Object.assign({}, multiSnap.config, { petId: 'builtin-tinylab' })
+    config: Object.assign({}, multiSnap.config, { petId: 'builtin-neko-ojousama' })
   });
   sandbox.renderPetModalBody(builtinSnap);
   assert.ok(rendererDestroys >= 1, 'previous preview renderer destroyed on re-render');
@@ -1101,8 +1108,15 @@ check('settings_pet copy skill button copies via navigator.clipboard, falls back
 
     sandbox.renderPetModalBody({
       baseAnimation: 'idle',
-      builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
-      config: { enabled: true, visible: true, size: 180, petId: 'builtin-tinylab', customPets: [] }
+      builtinPets: [{
+        id: 'builtin-neko-ojousama',
+        label: 'Neko Ojousama',
+        url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+        mimeType: 'image/webp',
+        kind: 'bundle',
+        fileName: 'spritesheet.webp'
+      }],
+      config: { enabled: true, visible: true, size: 180, petId: 'builtin-neko-ojousama', customPets: [] }
     });
     return {
       sandbox,
@@ -1159,6 +1173,143 @@ check('settings_pet copy skill button copies via navigator.clipboard, falls back
   h4.nodesById.get('pet-copy-skill-btn').click();
   await new Promise((r) => setImmediate(r));
   assert.deepStrictEqual(h4.toasts[h4.toasts.length - 1], { msg: 'petCopyAuthoringSkillFailed', level: 'error' });
+});
+
+check('Export .codex-pet and Show Pet Creation Guide buttons wire to backend endpoints with Blob revoke & window.open fallback', async () => {
+  const nodesById = new Map();
+  const toasts = [];
+  const fetchCalls = [];
+  const apiPostCalls = [];
+  const windowOpenCalls = [];
+  const revokedUrls = [];
+  const clickedDownloads = [];
+  let postImpl = async () => ({ ok: true, url: 'https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/' });
+
+  function makeEl(tag) {
+    let idVal = '';
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      className: '',
+      textContent: '',
+      style: {},
+      dataset: {},
+      children: [],
+      parentNode: null,
+      disabled: false,
+      href: '',
+      download: '',
+      get id() { return idVal; },
+      set id(v) { idVal = String(v || ''); if (idVal) nodesById.set(idVal, el); },
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      appendChild(ch) { if (ch) { ch.parentNode = el; el.children.push(ch); } return ch; },
+      removeChild(ch) { el.children = el.children.filter((x) => x !== ch); if (ch) ch.parentNode = null; return ch; },
+      setAttribute() {},
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+      click() {
+        if (el.tagName === 'A' && el.download) clickedDownloads.push({ href: el.href, download: el.download });
+        (listeners.get('click') || []).forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} }));
+      },
+      querySelector() { return null; }
+    };
+    return el;
+  }
+
+  const docBody = makeEl('body');
+  const modalBody = makeEl('div');
+  modalBody.id = 'pet-modal-body';
+  const origSetTimeout = setTimeout;
+
+  const sandbox = {
+    console,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Promise,
+    Date,
+    RegExp,
+    encodeURIComponent,
+    parseInt,
+    isFinite,
+    setTimeout(fn, ms) {
+      if (ms === 1000) { fn(); return 0; }
+      return origSetTimeout(fn, ms);
+    },
+    clearTimeout,
+    URL: {
+      createObjectURL() { return 'blob:pet-export-1'; },
+      revokeObjectURL(u) { revokedUrls.push(u); }
+    },
+    fetch(url, opts) {
+      fetchCalls.push({ url, opts });
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-disposition' ? 'attachment; filename="neko-ojousama.codex-pet"' : '') },
+        blob: () => Promise.resolve({ size: 128 })
+      });
+    },
+    document: {
+      body: docBody,
+      getElementById: (id) => nodesById.get(id) || null,
+      createElement: makeEl,
+      createTextNode: (txt) => ({ textContent: txt })
+    },
+    window: null,
+    globalThis: null,
+    t: (k, args) => (args ? k + ':' + args.join(',') : k),
+    toast: (msg, level) => toasts.push({ msg, level }),
+    apiGet: () => Promise.resolve({}),
+    apiPost: (url, body) => { apiPostCalls.push({ url, body }); return postImpl(url, body); },
+    apiPatch: () => Promise.resolve({}),
+    apiDelete: () => Promise.resolve({}),
+    open(url, target, feats) { windowOpenCalls.push({ url, target, feats }); }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'static/settings/settings_pet.js'), 'utf8'), sandbox, { filename: 'settings_pet.js' });
+
+  sandbox.renderPetModalBody({
+    baseAnimation: 'idle',
+    builtinPets: [{
+      id: 'builtin-neko-ojousama',
+      label: 'Neko Ojousama',
+      url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+      mimeType: 'image/webp',
+      kind: 'bundle',
+      fileName: 'spritesheet.webp'
+    }],
+    config: { enabled: true, visible: true, size: 180, petId: 'builtin-neko-ojousama', customPets: [] }
+  });
+
+  const exportBtn = nodesById.get('pet-export-btn');
+  const guideBtn = nodesById.get('pet-open-guide-btn');
+  assert.ok(exportBtn, 'pet-export-btn rendered');
+  assert.ok(guideBtn, 'pet-open-guide-btn rendered');
+
+  exportBtn.click();
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(fetchCalls.length, 1);
+  assert.strictEqual(fetchCalls[0].url, '/api/pet/export/builtin-neko-ojousama');
+  assert.deepStrictEqual(clickedDownloads, [{ href: 'blob:pet-export-1', download: 'neko-ojousama.codex-pet' }]);
+  assert.deepStrictEqual(revokedUrls, ['blob:pet-export-1'], 'export Blob URL revoked');
+
+  guideBtn.click();
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(plain(apiPostCalls[0]), { url: '/pet/open-guide', body: {} });
+  assert.strictEqual(windowOpenCalls.length, 0, 'does not call window.open when backend succeeds');
+
+  postImpl = async () => Promise.reject(new Error('offline'));
+  guideBtn.click();
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(windowOpenCalls.length, 1, 'falls back to window.open when backend fails');
+  assert.strictEqual(windowOpenCalls[0].url, 'https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/');
 });
 
 check('pet-overlay mounts multi-pet physics stage, routes double-click to PetChat.toggleForPet(id), renders bubbles via textContent, and pauses rAF when hidden', () => {
@@ -1310,8 +1461,7 @@ check('pet-overlay mounts multi-pet physics stage, routes double-click to PetCha
   sandbox.__petApplySnapshot({
     baseAnimation: 'idle',
     builtinPets: [
-      { id: 'builtin-tinylab', label: 'Bot', url: '/pet/builtin-tinylab.svg' },
-      { id: 'builtin-neko', label: 'Neko', url: '/pet/builtin-neko.svg' }
+      { id: 'builtin-neko-ojousama', label: 'Neko Ojousama', url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' }
     ],
     config: {
       enabled: true,
@@ -1319,8 +1469,8 @@ check('pet-overlay mounts multi-pet physics stage, routes double-click to PetCha
       stageMode: 'ground',
       social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
       instances: [
-        { id: 'inst-1', petId: 'builtin-tinylab', name: 'Alpha', enabled: true, isPrimary: true, size: 120, position: { x: 400, y: 600 } },
-        { id: 'inst-2', petId: 'builtin-neko', name: 'Beta', enabled: true, isPrimary: false, size: 120, position: { x: 410, y: 600 } }
+        { id: 'inst-1', petId: 'builtin-neko-ojousama', name: 'Alpha', enabled: true, isPrimary: true, size: 120, position: { x: 400, y: 600 } },
+        { id: 'inst-2', petId: 'builtin-neko-ojousama', name: 'Beta', enabled: true, isPrimary: false, size: 120, position: { x: 410, y: 600 } }
       ],
       customPets: []
     },

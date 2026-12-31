@@ -43,7 +43,10 @@ pet:
 		t.Fatalf("expected deprecated pet fields stripped from disk, got:\n%s", text)
 	}
 
-	// 验证平滑无损迁移至 Instances[0]
+	// 验证平滑无损迁移至 Instances[0]，且废弃内置 ID builtin-neko 自动迁移为 DefaultBuiltinID
+	if DefaultBuiltinID != "builtin-neko-ojousama" {
+		t.Fatalf("expected DefaultBuiltinID=builtin-neko-ojousama, got %q", DefaultBuiltinID)
+	}
 	if cfg.Pet.StageMode != PetStageModeGround {
 		t.Fatalf("expected default stageMode=ground, got %q", cfg.Pet.StageMode)
 	}
@@ -60,11 +63,49 @@ pet:
 	if primary.ID != DefaultPetInstanceID || !primary.IsPrimary || !primary.IsHarnessEnabled() {
 		t.Fatalf("unexpected migrated primary flags: %+v", primary)
 	}
-	if primary.PetID != "builtin-neko" || primary.Model != "alpha/gpt-4o-mini" || primary.Size != 240 {
-		t.Fatalf("legacy single-pet fields lost during migration: %+v", primary)
+	if primary.PetID != DefaultBuiltinID || primary.Model != "alpha/gpt-4o-mini" || primary.Size != 240 {
+		t.Fatalf("legacy single-pet fields lost/unmigrated during migration: %+v", primary)
 	}
-	if cfg.Pet.PetID != "builtin-neko" || cfg.Pet.Model != "alpha/gpt-4o-mini" || cfg.Pet.Size != 240 {
+	if cfg.Pet.PetID != DefaultBuiltinID || cfg.Pet.Model != "alpha/gpt-4o-mini" || cfg.Pet.Size != 240 {
 		t.Fatalf("top-level mirror fields mismatch: %+v", cfg.Pet)
+	}
+}
+
+func TestPetConfigLegacyBuiltinIDMigration(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+
+	legacyYAML := []byte(`port: 20128
+pet:
+  enabled: true
+  petId: builtin-tinylab
+  instances:
+    - id: default
+      petId: builtin-tinylab
+      isPrimary: true
+    - id: second
+      petId: builtin-neko
+    - id: custom-keep
+      petId: 11111111-2222-3333-4444-555555555555
+`)
+	if err := os.WriteFile(path, legacyYAML, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if cfg.Pet.PetID != DefaultBuiltinID {
+		t.Fatalf("expected top-level petId migrated to %q, got %q", DefaultBuiltinID, cfg.Pet.PetID)
+	}
+	if cfg.Pet.Instances[0].PetID != DefaultBuiltinID {
+		t.Fatalf("expected builtin-tinylab migrated to %q, got %q", DefaultBuiltinID, cfg.Pet.Instances[0].PetID)
+	}
+	if cfg.Pet.Instances[1].PetID != DefaultBuiltinID {
+		t.Fatalf("expected builtin-neko migrated to %q, got %q", DefaultBuiltinID, cfg.Pet.Instances[1].PetID)
+	}
+	if cfg.Pet.Instances[2].PetID != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("custom UUID petId must not be altered, got %q", cfg.Pet.Instances[2].PetID)
 	}
 }
 
@@ -141,8 +182,8 @@ func TestFinalizePetConfigClampingAndPrimaryMirror(t *testing.T) {
 		t.Fatalf("unexpected default harnessEnabled flags: %v, %v, %v",
 			p.Instances[0].IsHarnessEnabled(), p.Instances[1].IsHarnessEnabled(), p.Instances[2].IsHarnessEnabled())
 	}
-	// 顶层兼容字段镜像主实例
-	if p.PetID != "builtin-neko" || p.Model != "beta/model" || p.Size != PetSizeMin {
+	// 顶层兼容字段镜像主实例（废弃内置 ID 已迁移至 DefaultBuiltinID）
+	if p.PetID != DefaultBuiltinID || p.Model != "beta/model" || p.Size != PetSizeMin {
 		t.Fatalf("top-level mirror mismatch: %+v", p)
 	}
 
@@ -158,7 +199,7 @@ func TestFinalizePetConfigClampingAndPrimaryMirror(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reload failed: %v", err)
 	}
-	if len(reloaded.Pet.Instances) != 3 || reloaded.Pet.Instances[1].ID != "second" || reloaded.Pet.PetID != "builtin-neko" {
+	if len(reloaded.Pet.Instances) != 3 || reloaded.Pet.Instances[1].ID != "second" || reloaded.Pet.PetID != DefaultBuiltinID {
 		t.Fatalf("round-trip mismatch: %+v", reloaded.Pet)
 	}
 }

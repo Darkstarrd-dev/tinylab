@@ -498,8 +498,8 @@ func (s *Store) ImportBundleFromZIP(zipData []byte, archiveName string) (config.
 	return s.stageBundle(manifest, manifestRaw, plan, fallbackName)
 }
 
-func (s *Store) stageBundle(manifest *PetManifest, manifestRaw []byte, plan resolvedSheetPlan, fallbackLabel string) (config.CustomPet, error) {
-	// Assign safe flat staged filenames (primary sheet always uses "spritesheet<ext>").
+func assignStagedSheetNames(plan *resolvedSheetPlan) (*loadedSheetAsset, error) {
+	// 分配安全的平铺落盘文件名（主图集始终使用 "spritesheet<ext>"），供导入落盘、内置加载与导出映射复用。
 	var primary *loadedSheetAsset
 	stagedByRel := make(map[string]string, len(plan.Sheets))
 	extraIdx := 1
@@ -520,7 +520,7 @@ func (s *Store) stageBundle(manifest *PetManifest, manifestRaw []byte, plan reso
 		stagedByRel[normRel] = primary.StagedName
 	}
 	if primary == nil {
-		return config.CustomPet{}, fmt.Errorf("bundle has no spritesheets")
+		return nil, fmt.Errorf("bundle has no spritesheets")
 	}
 	for i := range plan.Sheets {
 		sh := &plan.Sheets[i]
@@ -535,6 +535,14 @@ func (s *Store) stageBundle(manifest *PetManifest, manifestRaw []byte, plan reso
 		sh.StagedName = sanitizeSheetFileSlug(sh.Key, extraIdx) + sh.Ext
 		extraIdx++
 		stagedByRel[normRel] = sh.StagedName
+	}
+	return primary, nil
+}
+
+func (s *Store) stageBundle(manifest *PetManifest, manifestRaw []byte, plan resolvedSheetPlan, fallbackLabel string) (config.CustomPet, error) {
+	primary, err := assignStagedSheetNames(&plan)
+	if err != nil {
+		return config.CustomPet{}, err
 	}
 
 	sprite, err := buildBundleSprite(manifest, plan)
@@ -678,6 +686,21 @@ var manifestExtraAllowlist = []string{
 	"rpg",
 }
 
+func filterManifestExtras(raw []byte) (map[string]any, error) {
+	cleaned := bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
+	var parsed map[string]any
+	if err := json.Unmarshal(cleaned, &parsed); err != nil {
+		return nil, fmt.Errorf("invalid pet.json: %w", err)
+	}
+	out := make(map[string]any)
+	for _, key := range manifestExtraAllowlist {
+		if v, exists := parsed[key]; exists && v != nil {
+			out[key] = v
+		}
+	}
+	return out, nil
+}
+
 // ReadManifestExtras reads pet.json for a custom bundle and extracts only the
 // allowlisted v3 extension sections. Non-bundle pets return an empty map.
 func (s *Store) ReadManifestExtras(pet config.CustomPet) (map[string]any, error) {
@@ -719,18 +742,206 @@ func (s *Store) ReadManifestExtras(pet config.CustomPet) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
-	cleaned := bytes.TrimPrefix(raw, []byte{0xef, 0xbb, 0xbf})
-	var parsed map[string]any
-	if err := json.Unmarshal(cleaned, &parsed); err != nil {
-		return nil, fmt.Errorf("invalid pet.json: %w", err)
+	return filterManifestExtras(raw)
+}
+
+func sanitizeExportFileName(label, fallbackID string) string {
+	s := safeKeyRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(label)), "-")
+	s = strings.Trim(s, "-_")
+	if len(s) > 48 {
+		s = strings.Trim(s[:48], "-_")
 	}
-	out := make(map[string]any)
-	for _, key := range manifestExtraAllowlist {
-		if v, exists := parsed[key]; exists && v != nil {
-			out[key] = v
+	if s == "" {
+		fb := safeKeyRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(fallbackID)), "-")
+		fb = strings.Trim(fb, "-_")
+		if len(fb) > 16 {
+			fb = fb[:16]
+		}
+		if fb == "" {
+			s = "pet"
+		} else {
+			s = "pet-" + fb
 		}
 	}
-	return out, nil
+	return s + ".codex-pet"
+}
+
+func writeCleanZipEntry(zw *zip.Writer, relPath string, data []byte) error {
+	cleanPath, ok := cleanRelativeZipPath(relPath)
+	if !ok {
+		return fmt.Errorf("%w: unsafe export entry %q", ErrBadPath, relPath)
+	}
+	hdr := &zip.FileHeader{
+		Name:   cleanPath,
+		Method: zip.Deflate,
+	}
+	hdr.SetMode(0o644)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		return fmt.Errorf("create zip entry %q: %w", cleanPath, err)
+	}
+	if _, err := w.Write(data); err != nil {
+		return fmt.Errorf("write zip entry %q: %w", cleanPath, err)
+	}
+	return nil
+}
+
+// ExportPetZIP 将自定义多图集 bundle 或单张静态图打包为可重新导入的标准 .codex-pet ZIP 归档。
+// 多图集 bundle 会将磁盘平铺文件还原回 pet.json 声明的原始相对路径，保证导出->再导入零错误闭环。
+func (s *Store) ExportPetZIP(pet config.CustomPet) ([]byte, string, error) {
+	if !IsValidUUID(pet.ID) {
+		return nil, "", ErrBadUUID
+	}
+	exportName := sanitizeExportFileName(pet.Label, pet.ID)
+
+	if pet.Kind != "bundle" {
+		ext, _, ok := ClassifyImageExt(pet.FileName)
+		if !ok || ext == ".svg" {
+			return nil, "", fmt.Errorf("%w: svg single-image cannot be exported as a .codex-pet bundle", ErrBadPath)
+		}
+		absPath, _, err := s.ResolveAssetPath(pet, pet.FileName)
+		if err != nil {
+			return nil, "", err
+		}
+		imgData, err := readFileLimited(absPath, MaxImageBytes)
+		if err != nil {
+			return nil, "", err
+		}
+		safeRel, ok := cleanRelativeZipPath(pet.FileName)
+		if !ok {
+			return nil, "", ErrBadPath
+		}
+		minimal := map[string]any{
+			"schemaVersion":   3,
+			"id":              pet.ID,
+			"displayName":     CapPetLabel(pet.Label, "Custom Pet"),
+			"spritesheetPath": safeRel,
+		}
+		manifestRaw, err := json.MarshalIndent(minimal, "", "  ")
+		if err != nil {
+			return nil, "", fmt.Errorf("encode export manifest: %w", err)
+		}
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		if err := writeCleanZipEntry(zw, "pet.json", manifestRaw); err != nil {
+			_ = zw.Close()
+			return nil, "", err
+		}
+		if err := writeCleanZipEntry(zw, safeRel, imgData); err != nil {
+			_ = zw.Close()
+			return nil, "", err
+		}
+		if err := zw.Close(); err != nil {
+			return nil, "", fmt.Errorf("finalize export zip: %w", err)
+		}
+		return buf.Bytes(), exportName, nil
+	}
+
+	manifestPath := filepath.Join(s.root, pet.ID, "pet.json")
+	info, err := os.Lstat(manifestPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, "", ErrNotFound
+		}
+		return nil, "", err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, "", ErrSymlink
+	}
+	if !info.Mode().IsRegular() {
+		return nil, "", ErrNotFound
+	}
+	if info.Size() > MaxManifestBytes {
+		return nil, "", ErrTooLarge
+	}
+	canonRoot, err := filepath.EvalSymlinks(s.root)
+	if err != nil {
+		return nil, "", ErrNotFound
+	}
+	canonManifest, err := filepath.EvalSymlinks(manifestPath)
+	if err != nil {
+		return nil, "", ErrNotFound
+	}
+	if !isStrictlyInside(canonManifest, canonRoot) {
+		return nil, "", ErrBadPath
+	}
+	manifestRaw, err := readFileLimited(canonManifest, MaxManifestBytes)
+	if err != nil {
+		return nil, "", err
+	}
+	manifest, err := parseAndValidateManifest(manifestRaw)
+	if err != nil {
+		return nil, "", err
+	}
+	plan, err := buildSheetPlan(manifest)
+	if err != nil {
+		return nil, "", err
+	}
+	// 优先按扩展名复用 assignStagedSheetNames 推算确定性落盘名；若磁盘元数据记录了显式 FileName 则优先使用。
+	for i := range plan.Sheets {
+		sh := &plan.Sheets[i]
+		if ext, _, ok := ClassifyImageExt(sh.RelPath); ok {
+			sh.Ext = ext
+		}
+	}
+	if _, err := assignStagedSheetNames(&plan); err != nil {
+		return nil, "", err
+	}
+	for i := range plan.Sheets {
+		sh := &plan.Sheets[i]
+		if pet.Sprite != nil && pet.Sprite.Sheets != nil {
+			if meta, ok := pet.Sprite.Sheets[sh.Key]; ok && meta.FileName != "" {
+				sh.StagedName = meta.FileName
+				continue
+			}
+		}
+		if (!plan.MultiSheet || sh.IsPrimary) && pet.FileName != "" {
+			sh.StagedName = pet.FileName
+		}
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if err := writeCleanZipEntry(zw, "pet.json", manifestRaw); err != nil {
+		_ = zw.Close()
+		return nil, "", err
+	}
+	seenRel := map[string]bool{"pet.json": true}
+	var totalBytes int64
+	for _, sh := range plan.Sheets {
+		cleanRel, ok := cleanRelativeZipPath(sh.RelPath)
+		if !ok {
+			_ = zw.Close()
+			return nil, "", fmt.Errorf("%w: invalid sheet path %q", ErrBadPath, sh.RelPath)
+		}
+		if seenRel[cleanRel] {
+			continue
+		}
+		absPath, _, err := s.ResolveAssetPath(pet, sh.StagedName)
+		if err != nil {
+			_ = zw.Close()
+			return nil, "", err
+		}
+		data, err := readFileLimited(absPath, MaxImageBytes)
+		if err != nil {
+			_ = zw.Close()
+			return nil, "", err
+		}
+		totalBytes += int64(len(data))
+		if totalBytes > MaxBundleTotalBytes {
+			_ = zw.Close()
+			return nil, "", fmt.Errorf("%w: bundle exceeds %d MiB", ErrTooLarge, MaxBundleTotalBytes/(1024*1024))
+		}
+		if err := writeCleanZipEntry(zw, cleanRel, data); err != nil {
+			_ = zw.Close()
+			return nil, "", err
+		}
+		seenRel[cleanRel] = true
+	}
+	if err := zw.Close(); err != nil {
+		return nil, "", fmt.Errorf("finalize export zip: %w", err)
+	}
+	return buf.Bytes(), exportName, nil
 }
 
 // DeletePetFiles removes the stored file or bundle directory for a CustomPet.

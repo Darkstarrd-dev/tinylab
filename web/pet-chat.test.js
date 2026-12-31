@@ -2124,8 +2124,8 @@ test('multi-window PetChat isolates concurrent streams, drafts, IDs, z-index (<9
   const h = createMultiWindowHarness({
     model: 'm/a',
     instances: [
-      { id: 'default', petId: 'builtin-tinylab', name: 'MainBot', isPrimary: true, harnessEnabled: true, webSearchEnabled: false, model: 'm/a' },
-      { id: 'cat-2', petId: 'builtin-neko', name: 'Mochi', isPrimary: false, harnessEnabled: false, webSearchEnabled: true, model: 'm/b' },
+      { id: 'default', petId: 'builtin-neko-ojousama', name: 'MainBot', isPrimary: true, harnessEnabled: true, webSearchEnabled: false, model: 'm/a' },
+      { id: 'cat-2', petId: 'builtin-neko-ojousama', name: 'Mochi', isPrimary: false, harnessEnabled: false, webSearchEnabled: true, model: 'm/b' },
     ],
   });
   const { chat, keydownListeners, fetchCalls, getCalls } = h;
@@ -2198,8 +2198,8 @@ test('multi-window PetChat disables Advanced/YOLO for non-harness pets and patch
   const h = createMultiWindowHarness({
     model: 'm/a',
     instances: [
-      { id: 'default', petId: 'builtin-tinylab', name: 'MainBot', isPrimary: true, harnessEnabled: true, webSearchEnabled: false, model: 'm/a' },
-      { id: 'cat-2', petId: 'builtin-neko', name: 'Mochi', isPrimary: false, harnessEnabled: false, webSearchEnabled: true, model: 'm/b' },
+      { id: 'default', petId: 'builtin-neko-ojousama', name: 'MainBot', isPrimary: true, harnessEnabled: true, webSearchEnabled: false, model: 'm/a' },
+      { id: 'cat-2', petId: 'builtin-neko-ojousama', name: 'Mochi', isPrimary: false, harnessEnabled: false, webSearchEnabled: true, model: 'm/b' },
     ],
   });
   const { chat, patchCalls, getPickerOpts } = h;

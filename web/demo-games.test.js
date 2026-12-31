@@ -256,6 +256,254 @@ async function hostTests() {
     }
   });
 
+  await pcheck('PetFighter & PetBeatEmUp default single-instance roster yields distinct P1/P2 and clean 13-skill rushdown/heavy variants', async () => {
+    const PetKit = require(path.join(__dirname, 'static/pet-kit'));
+    const realManifest = JSON.parse(fs.readFileSync(path.join(__dirname, 'static/pet/builtin/neko-ojousama/pet.json'), 'utf8'));
+    const extras = {
+      schemaVersion: realManifest.schemaVersion,
+      description: realManifest.description,
+      locomotion: realManifest.locomotion,
+      persona: realManifest.persona,
+      stats: realManifest.stats,
+      combat: realManifest.combat,
+      skills: realManifest.skills,
+      rpg: realManifest.rpg
+    };
+    const spriteMeta = {
+      frameWidth: 192, frameHeight: 208, columns: 8, rows: 9, sheetWidth: 1536, sheetHeight: 1872, fps: 8,
+      defaultAnimation: 'idle', defaultSheet: 'base',
+      sheets: {
+        base: { fileName: 'spritesheet.webp', frameWidth: 192, frameHeight: 208, columns: 8, rows: 9, sheetWidth: 1536, sheetHeight: 1872, fps: 8 },
+        combat: { fileName: 'sheet-1-combat.webp', frameWidth: 256, frameHeight: 256, columns: 8, rows: 32, sheetWidth: 2048, sheetHeight: 8192, fps: 12 }
+      },
+      animations: realManifest.animations
+    };
+    const defaultPetSnap = {
+      builtinPets: [{
+        id: 'builtin-neko-ojousama',
+        label: 'Neko Ojousama',
+        url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+        mimeType: 'image/webp',
+        kind: 'bundle',
+        fileName: 'spritesheet.webp',
+        sprite: spriteMeta
+      }],
+      config: {
+        petId: 'builtin-neko-ojousama',
+        customPets: [],
+        instances: [{ id: 'default', petId: 'builtin-neko-ojousama', name: 'Neko Ojousama', isPrimary: true, enabled: true }]
+      }
+    };
+
+    function makeGameDomHarness() {
+      const registered = [];
+      const mockCtx = {
+        save() {}, restore() {}, clearRect() {}, fillRect() {}, strokeRect() {}, beginPath() {},
+        moveTo() {}, lineTo() {}, arc() {}, ellipse() {}, fill() {}, stroke() {}, closePath() {},
+        fillText() {}, measureText() { return { width: 20 }; }, translate() {}, scale() {}, rotate() {},
+        setTransform() {}, setLineDash() {}, drawImage() {},
+        createLinearGradient() { return { addColorStop() {} }; },
+        createRadialGradient() { return { addColorStop() {} }; },
+        filter: 'none'
+      };
+      function makeEl(tag) {
+        const listeners = new Map();
+        const el = {
+          tagName: String(tag || 'div').toUpperCase(),
+          className: '',
+          textContent: '',
+          value: '',
+          type: '',
+          style: {},
+          dataset: {},
+          children: [],
+          options: [],
+          width: 960,
+          height: 540,
+          clientWidth: 960,
+          clientHeight: 540,
+          parentNode: null,
+          get innerHTML() { return ''; },
+          set innerHTML(v) { if (v === '') { el.children = []; el.options = []; } },
+          appendChild(c) {
+            if (c) {
+              c.parentNode = el;
+              el.children.push(c);
+              if (el.tagName === 'SELECT' && c.tagName === 'OPTION') el.options.push(c);
+            }
+            return c;
+          },
+          removeChild(c) { el.children = el.children.filter((x) => x !== c); return c; },
+          setAttribute() {},
+          addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, []);
+            listeners.get(type).push(fn);
+          },
+          removeEventListener(type, fn) {
+            if (!listeners.has(type)) return;
+            listeners.set(type, listeners.get(type).filter((x) => x !== fn));
+          },
+          dispatchEvent(type) {
+            (listeners.get(type) || []).forEach((fn) => fn({ target: el }));
+          },
+          getContext() { return mockCtx; },
+          getBoundingClientRect() { return { left: 0, top: 0, width: 960, height: 540 }; },
+          querySelector() { return null; },
+          querySelectorAll() { return []; },
+          classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }
+        };
+        return el;
+      }
+      const win = {
+        console,
+        Math,
+        JSON,
+        Object,
+        Array,
+        String,
+        Number,
+        Boolean,
+        Date,
+        Map,
+        Set,
+        Promise,
+        RegExp,
+        Error,
+        parseInt,
+        parseFloat,
+        isFinite,
+        isNaN,
+        encodeURIComponent,
+        setTimeout,
+        clearTimeout,
+        requestAnimationFrame() { return 1; },
+        cancelAnimationFrame() {},
+        addEventListener() {},
+        removeEventListener() {},
+        devicePixelRatio: 1,
+        navigator: { getGamepads: () => [] },
+        Image: function MockImage() {
+          this.onload = null;
+          this.onerror = null;
+          this.naturalWidth = 128;
+          this.naturalHeight = 128;
+          Object.defineProperty(this, 'src', { set() {} });
+        },
+        TRGames: { register(def) { registered.push(def); } },
+        document: {
+          createElement: makeEl,
+          createTextNode(t) { return { textContent: t }; },
+          body: makeEl('body'),
+          addEventListener() {},
+          removeEventListener() {}
+        }
+      };
+      win.window = win;
+      win.globalThis = win;
+      win.document = win.document;
+      return { win, makeEl, registered };
+    }
+
+    const archRush = PetKit.Runtime.DEFAULT_ARCHETYPES.rushdown;
+    const archHeavy = PetKit.Runtime.DEFAULT_ARCHETYPES.heavy;
+
+    // 1) PetFighter: default single-instance must pick distinct P1 (shoto) vs P2 (noir rushdown) & clean 13-skill variants
+    const pfH = makeGameDomHarness();
+    const pfCtx = vm.createContext(pfH.win);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'games/PetFighter/main.js'), 'utf8'), pfCtx, { filename: 'PetFighter/main.js' });
+    const pfContainer = pfH.makeEl('div');
+    const pfHandle = pfH.registered[0].launch({
+      container: pfContainer,
+      petKit: PetKit,
+      loadState: async () => null,
+      saveState: async () => {},
+      getPetState: async () => defaultPetSnap,
+      getPetManifest: async (id) => (id === 'builtin-neko-ojousama' ? extras : null),
+      petAssetUrl: (id, fn) => '/api/pet/assets/' + encodeURIComponent(id) + '/' + encodeURIComponent(fn)
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const pfState = pfHandle.getState();
+    assert.strictEqual(pfState.p1.archetype, 'shoto', 'PetFighter P1 defaults to shoto Neko Ojousama');
+    assert.strictEqual(pfState.p2.archetype, 'rushdown', 'PetFighter P2 must auto-pick visually distinct rushdown Noir Ojousama');
+    assert.notStrictEqual(pfState.p1.name, pfState.p2.name, 'PetFighter P1 and P2 display names must differ');
+
+    const pfSelects = [];
+    (function collect(node) {
+      if (!node) return;
+      if (node.tagName === 'SELECT') pfSelects.push(node);
+      (node.children || []).forEach(collect);
+    })(pfContainer);
+    const p1Sel = pfSelects.find((s) => (s.options || []).some((o) => o.value === 'builtin-neko-ojousama:noir'));
+    assert.ok(p1Sel, 'PetFighter toolbar select must expose noir variant');
+    const p2Sel = pfSelects.find((s) => s !== p1Sel && (s.options || []).some((o) => o.value === 'builtin-neko-ojousama:crimson'));
+    assert.ok(p2Sel, 'PetFighter P2 select must expose crimson variant');
+    assert.strictEqual(p1Sel.value, 'builtin-neko-ojousama', 'P1 select value is base shoto');
+    assert.strictEqual(p2Sel.value, 'builtin-neko-ojousama:noir', 'P2 select value is noir rushdown (not inst:default)');
+    assert.strictEqual(pfHandle.match.getFighters().p2.maxHp, archRush.stats.maxHp, 'PetFighter Noir P2 must use rushdown maxHp');
+    assert.strictEqual(pfHandle.match.getFighters().p2.profile.skills.length, 13, 'PetFighter Noir P2 must have exactly 13 skills');
+    assert.ok(!pfHandle.match.getFighters().p2.profile.skills.some((s) => s.id.startsWith('shoto-')), 'PetFighter Noir P2 must not inherit shoto-* skills');
+    assert.strictEqual(pfHandle.match.getFighters().p2.profile.stats.walkSpeed, archRush.stats.walkSpeed, 'PetFighter Noir P2 must use rushdown walkSpeed');
+    assert.strictEqual(pfHandle.match.getFighters().p2.profile.combat.aiStyle.preferRange, archRush.combat.aiStyle.preferRange, 'PetFighter Noir P2 must use rushdown aiStyle');
+
+    // Switch P2 to crimson (heavy) and verify clean heavy profile at runtime
+    p2Sel.value = 'builtin-neko-ojousama:crimson';
+    p2Sel.dispatchEvent('change');
+    const pfP2Heavy = pfHandle.match.getFighters().p2;
+    assert.strictEqual(pfP2Heavy.archetype, 'heavy');
+    assert.strictEqual(pfP2Heavy.maxHp, archHeavy.stats.maxHp, 'PetFighter Crimson P2 must use heavy maxHp');
+    assert.strictEqual(pfP2Heavy.profile.skills.length, 13, 'PetFighter Crimson P2 must have exactly 13 skills');
+    assert.ok(!pfP2Heavy.profile.skills.some((s) => s.id.startsWith('shoto-')), 'PetFighter Crimson P2 must not inherit shoto-* skills');
+    assert.strictEqual(pfP2Heavy.profile.stats.walkSpeed, archHeavy.stats.walkSpeed);
+    assert.strictEqual(pfP2Heavy.profile.combat.aiStyle.preferRange, archHeavy.combat.aiStyle.preferRange);
+    pfHandle.dispose();
+
+    // 2) PetBeatEmUp: switch hero to noir/crimson variants and verify clean 13-skill profiles at runtime
+    const beuH = makeGameDomHarness();
+    const beuCtx = vm.createContext(beuH.win);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, 'games/PetBeatEmUp/main.js'), 'utf8'), beuCtx, { filename: 'PetBeatEmUp/main.js' });
+    const beuContainer = beuH.makeEl('div');
+    const beuHandle = beuH.registered[0].launch({
+      container: beuContainer,
+      petKit: PetKit,
+      loadState: async () => null,
+      saveState: async () => {},
+      getPetState: async () => defaultPetSnap,
+      getPetManifest: async (id) => (id === 'builtin-neko-ojousama' ? extras : null),
+      petAssetUrl: (id, fn) => '/api/pet/assets/' + encodeURIComponent(id) + '/' + encodeURIComponent(fn)
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const beuSelects = [];
+    (function collect(node) {
+      if (!node) return;
+      if (node.tagName === 'SELECT') beuSelects.push(node);
+      (node.children || []).forEach(collect);
+    })(beuContainer);
+    const heroSel = beuSelects.find((s) => (s.options || []).some((o) => o.value === 'builtin-neko-ojousama:noir'));
+    assert.ok(heroSel, 'PetBeatEmUp hero select must expose noir variant');
+    assert.ok(heroSel.options.some((o) => o.value === 'builtin-neko-ojousama:crimson'), 'PetBeatEmUp hero select must expose crimson variant');
+
+    heroSel.value = 'builtin-neko-ojousama:noir';
+    heroSel.dispatchEvent('change');
+    const beuNoirHero = beuHandle.session.getActorById('player');
+    assert.strictEqual(beuNoirHero.archetype, 'rushdown');
+    assert.strictEqual(beuNoirHero.maxHp, Math.max(1000, archRush.stats.maxHp), 'PetBeatEmUp Noir hero keeps >=1000 floor over rushdown maxHp');
+    assert.strictEqual(beuNoirHero.profile.skills.length, 13, 'PetBeatEmUp Noir hero must have exactly 13 skills');
+    assert.ok(!beuNoirHero.profile.skills.some((s) => s.id.startsWith('shoto-')), 'PetBeatEmUp Noir hero must not inherit shoto-* skills');
+    assert.strictEqual(beuNoirHero.profile.stats.walkSpeed, archRush.stats.walkSpeed);
+    assert.strictEqual(beuNoirHero.profile.combat.aiStyle.preferRange, archRush.combat.aiStyle.preferRange);
+
+    heroSel.value = 'builtin-neko-ojousama:crimson';
+    heroSel.dispatchEvent('change');
+    const beuHeavyHero = beuHandle.session.getActorById('player');
+    assert.strictEqual(beuHeavyHero.archetype, 'heavy');
+    assert.strictEqual(beuHeavyHero.maxHp, Math.max(1000, archHeavy.stats.maxHp), 'PetBeatEmUp Crimson hero must use heavy maxHp');
+    assert.strictEqual(beuHeavyHero.profile.skills.length, 13, 'PetBeatEmUp Crimson hero must have exactly 13 skills');
+    assert.ok(!beuHeavyHero.profile.skills.some((s) => s.id.startsWith('shoto-')), 'PetBeatEmUp Crimson hero must not inherit shoto-* skills');
+    assert.strictEqual(beuHeavyHero.profile.stats.walkSpeed, archHeavy.stats.walkSpeed);
+    assert.strictEqual(beuHeavyHero.profile.combat.aiStyle.preferRange, archHeavy.combat.aiStyle.preferRange);
+    beuHandle.dispose();
+  });
+
   await pcheck('stop is a no-op when nothing runs', () => {
     dg.stop();
     assert.strictEqual(dg.current(), null);

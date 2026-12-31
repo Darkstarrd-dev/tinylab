@@ -601,37 +601,7 @@ func clonePetConfig(in config.PetConfig) config.PetConfig {
 		for i, cp := range in.CustomPets {
 			cpCopy := cp
 			if cp.Sprite != nil {
-				sp := *cp.Sprite
-				if len(cp.Sprite.Sheets) > 0 {
-					sp.Sheets = make(map[string]config.CustomPetSheet, len(cp.Sprite.Sheets))
-					for k, sh := range cp.Sprite.Sheets {
-						sp.Sheets[k] = sh
-					}
-				}
-				if len(cp.Sprite.Animations) > 0 {
-					sp.Animations = make(map[string]config.SpriteAnimation, len(cp.Sprite.Animations))
-					for k, anim := range cp.Sprite.Animations {
-						ac := anim
-						if len(anim.FrameDurationsMs) > 0 {
-							ac.FrameDurationsMs = append([]float64(nil), anim.FrameDurationsMs...)
-						}
-						if anim.Loop != nil {
-							lv := *anim.Loop
-							ac.Loop = &lv
-						}
-						if len(anim.Tags) > 0 {
-							ac.Tags = append([]string(nil), anim.Tags...)
-						}
-						sp.Animations[k] = ac
-					}
-				}
-				if len(cp.Sprite.Triggers) > 0 {
-					sp.Triggers = make(map[string][]string, len(cp.Sprite.Triggers))
-					for k, targets := range cp.Sprite.Triggers {
-						sp.Triggers[k] = append([]string(nil), targets...)
-					}
-				}
-				cpCopy.Sprite = &sp
+				cpCopy.Sprite = cloneCustomPetSprite(cp.Sprite)
 			}
 			out.CustomPets[i] = cpCopy
 		}

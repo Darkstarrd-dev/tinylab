@@ -478,19 +478,80 @@
     }
   }
 
-  function resolvePetAvatarUrl(petId, cfg) {
-    var pid = String(petId || '').trim() || 'builtin-tinylab';
-    if (pid === 'builtin-neko') return '/pet/builtin-neko.svg';
-    if (pid === 'builtin-tinylab') return '/pet/builtin-tinylab.svg';
+  var DEFAULT_BUILTIN_PET_ID = 'builtin-neko-ojousama';
+  var DEFAULT_BUILTIN_AVATAR_URL = '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp';
+  var TRANSPARENT_PIXEL_URI = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+  function buildPetSheetUrls(pet) {
+    var sp = pet && pet.sprite;
+    if (!sp || !sp.sheets || typeof sp.sheets !== 'object') return null;
+    var out = {};
+    Object.keys(sp.sheets).forEach(function (sk) {
+      var sh = sp.sheets[sk];
+      if (sh && sh.fileName) {
+        out[sk] = '/api/pet/assets/' + encodeURIComponent(pet.id) + '/' + encodeURIComponent(sh.fileName);
+      }
+    });
+    return out;
+  }
+
+  function findPetEntryById(petId, cfg) {
+    var pid = String(petId || '').trim() || DEFAULT_BUILTIN_PET_ID;
     if (cfg && Array.isArray(cfg.customPets)) {
       for (var i = 0; i < cfg.customPets.length; i++) {
         var cp = cfg.customPets[i];
-        if (cp && cp.id === pid && cp.fileName) {
-          return '/api/pet/assets/' + encodeURIComponent(cp.id) + '/' + encodeURIComponent(cp.fileName);
-        }
+        if (cp && cp.id === pid) return cp;
       }
     }
-    return '/pet/builtin-tinylab.svg';
+    var snap = (root && root.__petStateSnapshot) || null;
+    var builtins = (snap && Array.isArray(snap.builtinPets)) ? snap.builtinPets : [];
+    for (var j = 0; j < builtins.length; j++) {
+      if (builtins[j] && builtins[j].id === pid) return builtins[j];
+    }
+    return builtins[0] || null;
+  }
+
+  function resolvePetAvatarUrl(petId, cfg) {
+    var entry = findPetEntryById(petId, cfg);
+    if (!entry) return DEFAULT_BUILTIN_AVATAR_URL;
+    if (entry.url) return entry.url;
+    if (entry.id && entry.fileName) {
+      return '/api/pet/assets/' + encodeURIComponent(entry.id) + '/' + encodeURIComponent(entry.fileName);
+    }
+    return DEFAULT_BUILTIN_AVATAR_URL;
+  }
+
+  function resolvePetAvatarThumb(petId, cfg) {
+    var entry = findPetEntryById(petId, cfg);
+    var Pet = root && root.TinyLabPet;
+    if (!entry || !entry.sprite || !Pet || typeof Pet.getSpriteThumbStyle !== 'function') return null;
+    var url = resolvePetAvatarUrl(entry.id, cfg);
+    return Pet.getSpriteThumbStyle({
+      url: url,
+      sprite: entry.sprite,
+      sheetUrls: buildPetSheetUrls(entry)
+    }, 22);
+  }
+
+  function applyAvatarElement(avatarEl, avatarUrl, avatarThumb) {
+    if (!avatarEl) return;
+    if (avatarThumb && avatarThumb.url) {
+      avatarEl.setAttribute('src', TRANSPARENT_PIXEL_URI);
+      if (avatarEl.style) {
+        avatarEl.style.backgroundImage = 'url(' + JSON.stringify(avatarThumb.url) + ')';
+        avatarEl.style.backgroundSize = avatarThumb.bgWidth + 'px ' + avatarThumb.bgHeight + 'px';
+        avatarEl.style.backgroundPosition = avatarThumb.bgX + 'px ' + avatarThumb.bgY + 'px';
+        avatarEl.style.backgroundRepeat = 'no-repeat';
+        avatarEl.style.imageRendering = 'pixelated';
+      }
+      return;
+    }
+    avatarEl.setAttribute('src', avatarUrl || DEFAULT_BUILTIN_AVATAR_URL);
+    if (avatarEl.style) {
+      avatarEl.style.backgroundImage = '';
+      avatarEl.style.backgroundSize = '';
+      avatarEl.style.backgroundPosition = '';
+    }
   }
 
   function resolveInstanceMeta(petInstanceId, cfgOverride) {
@@ -500,14 +561,16 @@
       for (var i = 0; i < cfg.instances.length; i++) {
         var inst = cfg.instances[i];
         if (!inst || inst.id !== id) continue;
-        var petId = String(inst.petId || 'builtin-tinylab').trim();
+        var petId = String(inst.petId || DEFAULT_BUILTIN_PET_ID).trim();
+        var petEntry = findPetEntryById(petId, cfg);
         var harnessEnabled = (typeof inst.harnessEnabled === 'boolean') ? inst.harnessEnabled : !!inst.isPrimary;
         var model = String(inst.model || (inst.isPrimary ? cfg.model : '') || '').trim();
         return {
           id: id,
-          name: String(inst.name || '').trim() || (inst.isPrimary ? 'TinyLab Bot' : id),
+          name: String(inst.name || '').trim() || (inst.isPrimary ? ((petEntry && petEntry.label) || 'Neko Ojousama') : id),
           petId: petId,
           avatarUrl: resolvePetAvatarUrl(petId, cfg),
+          avatarThumb: resolvePetAvatarThumb(petId, cfg),
           model: model,
           webSearchEnabled: !!inst.webSearchEnabled,
           harnessEnabled: harnessEnabled,
@@ -518,8 +581,9 @@
       return {
         id: id,
         name: id,
-        petId: 'builtin-tinylab',
-        avatarUrl: '/pet/builtin-tinylab.svg',
+        petId: DEFAULT_BUILTIN_PET_ID,
+        avatarUrl: resolvePetAvatarUrl(DEFAULT_BUILTIN_PET_ID, cfg),
+        avatarThumb: resolvePetAvatarThumb(DEFAULT_BUILTIN_PET_ID, cfg),
         model: '',
         webSearchEnabled: false,
         harnessEnabled: false,
@@ -527,12 +591,14 @@
       };
     }
     if (id === DEFAULT_PET_ID) {
-      var legacyPetId = (cfg && cfg.petId) ? String(cfg.petId).trim() : 'builtin-tinylab';
+      var legacyPetId = (cfg && cfg.petId) ? String(cfg.petId).trim() : DEFAULT_BUILTIN_PET_ID;
+      var legacyEntry = findPetEntryById(legacyPetId, cfg);
       return {
         id: DEFAULT_PET_ID,
-        name: 'TinyLab Bot',
+        name: (legacyEntry && legacyEntry.label) || 'Neko Ojousama',
         petId: legacyPetId,
         avatarUrl: resolvePetAvatarUrl(legacyPetId, cfg),
+        avatarThumb: resolvePetAvatarThumb(legacyPetId, cfg),
         model: cfg && typeof cfg.model === 'string' ? cfg.model.trim() : '',
         webSearchEnabled: false,
         harnessEnabled: true,
@@ -542,8 +608,9 @@
     return {
       id: id,
       name: id,
-      petId: 'builtin-tinylab',
-      avatarUrl: '/pet/builtin-tinylab.svg',
+      petId: DEFAULT_BUILTIN_PET_ID,
+      avatarUrl: resolvePetAvatarUrl(DEFAULT_BUILTIN_PET_ID, cfg),
+      avatarThumb: resolvePetAvatarThumb(DEFAULT_BUILTIN_PET_ID, cfg),
       model: '',
       webSearchEnabled: false,
       harnessEnabled: false,
@@ -1037,6 +1104,7 @@
       instanceName: meta.name,
       petId: meta.petId,
       avatarUrl: meta.avatarUrl,
+      avatarThumb: meta.avatarThumb || null,
       webSearchEnabled: meta.webSearchEnabled,
       harnessEnabled: meta.harnessEnabled,
       open: false,
@@ -1154,6 +1222,7 @@
     this.state.instanceName = meta.name;
     this.state.petId = meta.petId;
     this.state.avatarUrl = meta.avatarUrl;
+    this.state.avatarThumb = meta.avatarThumb || null;
     this.state.configuredModel = meta.model;
     this.state.webSearchEnabled = meta.webSearchEnabled;
     this.state.harnessEnabled = meta.harnessEnabled;
@@ -1793,7 +1862,7 @@
   PetChatWindow.prototype.updateHeaderUI = function () {
     if (!this.rootEl) return;
     var avatar = this.ref('pet-avatar');
-    if (avatar) avatar.setAttribute('src', this.state.avatarUrl || '/pet/builtin-tinylab.svg');
+    if (avatar) applyAvatarElement(avatar, this.state.avatarUrl, this.state.avatarThumb);
     var petName = this.ref('pet-name');
     if (petName) petName.textContent = this.state.instanceName || this.petInstanceId;
 

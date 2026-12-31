@@ -249,9 +249,9 @@ function createHarness(opts) {
 const MODAL_SRC = fs.readFileSync(path.join(__dirname, 'static/settings/settings_modal.js'), 'utf8');
 
 const sampleSnap = {
-  config: { enabled: true, visible: true, size: 180, petId: 'builtin-tinylab', customPets: [] },
+  config: { enabled: true, visible: true, size: 180, petId: 'builtin-neko-ojousama', customPets: [] },
   baseAnimation: 'idle',
-  builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' }]
+  builtinPets: [{ id: 'builtin-neko-ojousama', label: 'Neko Ojousama', url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' }]
 };
 
 (async () => {
@@ -385,17 +385,16 @@ const sampleSnap = {
         stageMode: 'ground',
         social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
         size: 180,
-        petId: 'builtin-tinylab',
+        petId: 'builtin-neko-ojousama',
         customPets: [],
         instances: [
-          { id: 'default', petId: 'builtin-tinylab', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: 'm1', personaPrompt: 'Initial', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true },
-          { id: 'inst-2', petId: 'builtin-neko', name: 'Beta', enabled: true, isPrimary: false, size: 160, model: 'm2', personaPrompt: 'Shy', traits: { liveliness: 0.8, aggression: 0.3, sociability: 0.9, caution: 0.4 }, webSearchEnabled: true, harnessEnabled: false }
+          { id: 'default', petId: 'builtin-neko-ojousama', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: 'm1', personaPrompt: 'Initial', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true },
+          { id: 'inst-2', petId: 'builtin-neko-ojousama', name: 'Beta', enabled: true, isPrimary: false, size: 160, model: 'm2', personaPrompt: 'Shy', traits: { liveliness: 0.8, aggression: 0.3, sociability: 0.9, caution: 0.4 }, webSearchEnabled: true, harnessEnabled: false }
         ]
       },
       baseAnimation: 'idle',
       builtinPets: [
-        { id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' },
-        { id: 'builtin-neko', label: 'Neko', url: '/pet/builtin-neko.svg' }
+        { id: 'builtin-neko-ojousama', label: 'Neko Ojousama', url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' }
       ]
     };
     const h = createHarness({ initialSnap: multiSnap });
@@ -455,16 +454,16 @@ const sampleSnap = {
         stageMode: 'ground',
         social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
         size: 180,
-        petId: 'builtin-tinylab',
+        petId: 'builtin-neko-ojousama',
         customPets: [],
         instances: [
-          { id: 'default', petId: 'builtin-tinylab', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: '', personaPrompt: '', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true, combatArchetype: '' }
+          { id: 'default', petId: 'builtin-neko-ojousama', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: '', personaPrompt: '', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true, combatArchetype: '' }
         ]
       },
       baseAnimation: 'idle',
       builtinPets: [
-        { id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' },
-        { id: 'builtin-neko', label: 'Neko', url: '/pet/builtin-neko.svg' }
+        { id: 'builtin-neko-ojousama', label: 'Neko Ojousama', url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' },
+        { id: 'builtin-alt', label: 'Alt Companion', url: '/api/pet/assets/builtin-alt/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' }
       ]
     };
     const h = createHarness({ initialSnap: baseSnap, withCustomSelect: true });
@@ -528,11 +527,11 @@ const sampleSnap = {
     });
     h.sandbox.renderPetModalBody(orphanSnap);
     assert.strictEqual(h.sandbox._rebuildSelectCalls.length, 1, 'removed custom pet triggers rebuild');
-    assert.strictEqual(h.sandbox._rebuildSelectCalls[0].currentVal, 'builtin-tinylab', 'falls back to first available appearance');
-    assert.strictEqual(appSel.value, 'builtin-tinylab', 'hidden select synced to fallback appearance');
+    assert.strictEqual(h.sandbox._rebuildSelectCalls[0].currentVal, 'builtin-neko-ojousama', 'falls back to first available appearance');
+    assert.strictEqual(appSel.value, 'builtin-neko-ojousama', 'hidden select synced to fallback appearance');
 
     // Switching appearance & archetype via hidden select change persists on Save Instance Settings
-    appSel.value = 'builtin-neko';
+    appSel.value = 'builtin-alt';
     appSel.dispatchEvent(new h.sandbox.Event('change'));
     const archSel = h.documentStub.getElementById('pet-inst-archetype');
     archSel.value = 'rushdown';
@@ -542,7 +541,7 @@ const sampleSnap = {
     await h.sandbox.saveSelectedPetInstance();
     assert.strictEqual(h.apiCalls.length, 1);
     assert.strictEqual(h.apiCalls[0].url, '/pet/instances/default');
-    assert.strictEqual(h.apiCalls[0].body.petId, 'builtin-neko');
+    assert.strictEqual(h.apiCalls[0].body.petId, 'builtin-alt');
     assert.strictEqual(h.apiCalls[0].body.combatArchetype, 'rushdown');
   });
 
@@ -551,13 +550,13 @@ const sampleSnap = {
       config: {
         enabled: true, visible: true, stageMode: 'ground',
         social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
-        size: 180, petId: 'builtin-tinylab', customPets: [],
+        size: 180, petId: 'builtin-neko-ojousama', customPets: [],
         instances: [
-          { id: 'default', petId: 'builtin-tinylab', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: 'm1', personaPrompt: '', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true }
+          { id: 'default', petId: 'builtin-neko-ojousama', name: 'Alpha', enabled: true, isPrimary: true, size: 180, model: 'm1', personaPrompt: '', traits: { liveliness: 0.6, aggression: 0.4, sociability: 0.7, caution: 0.5 }, webSearchEnabled: false, harnessEnabled: true }
         ]
       },
       baseAnimation: 'idle',
-      builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' }]
+      builtinPets: [{ id: 'builtin-neko-ojousama', label: 'Neko Ojousama', url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' }]
     };
     const samples = [0, 0.999999, 0.5, 0.24];
     let sampleIdx = 0;
@@ -594,16 +593,15 @@ const sampleSnap = {
       config: {
         enabled: true, visible: true, stageMode: 'ground',
         social: { autonomousEnabled: false, cooldownSec: 120, maxTurns: 3, memoryCompactAt: 12 },
-        size: 180, petId: 'builtin-tinylab', customPets: [],
+        size: 180, petId: 'builtin-neko-ojousama', customPets: [],
         instances: [
-          { id: 'default', petId: 'builtin-tinylab', name: 'Pip', enabled: true, isPrimary: true, size: 180, model: '', personaPrompt: 'Cheerful coding buddy', traits: { liveliness: 0.8, aggression: 0.1, sociability: 0.9, caution: 0.3 }, webSearchEnabled: false, harnessEnabled: true },
-          { id: 'inst-2', petId: 'builtin-neko', name: 'Mimi', enabled: true, isPrimary: false, size: 160, model: 'm2', personaPrompt: 'Quiet', traits: { liveliness: 0.3, aggression: 0.2, sociability: 0.4, caution: 0.8 }, webSearchEnabled: false, harnessEnabled: false }
+          { id: 'default', petId: 'builtin-neko-ojousama', name: 'Pip', enabled: true, isPrimary: true, size: 180, model: '', personaPrompt: 'Cheerful coding buddy', traits: { liveliness: 0.8, aggression: 0.1, sociability: 0.9, caution: 0.3 }, webSearchEnabled: false, harnessEnabled: true },
+          { id: 'inst-2', petId: 'builtin-neko-ojousama', name: 'Mimi', enabled: true, isPrimary: false, size: 160, model: 'm2', personaPrompt: 'Quiet', traits: { liveliness: 0.3, aggression: 0.2, sociability: 0.4, caution: 0.8 }, webSearchEnabled: false, harnessEnabled: false }
         ]
       },
       baseAnimation: 'idle',
       builtinPets: [
-        { id: 'builtin-tinylab', label: 'TinyLab', url: '/pet/builtin-tinylab.svg' },
-        { id: 'builtin-neko', label: 'Neko', url: '/pet/builtin-neko.svg' }
+        { id: 'builtin-neko-ojousama', label: 'Neko Ojousama', url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp', mimeType: 'image/webp', kind: 'bundle', fileName: 'spritesheet.webp' }
       ]
     };
     const h = createHarness({

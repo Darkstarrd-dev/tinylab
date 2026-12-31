@@ -13,7 +13,7 @@ func TestService_PerInstanceRuntimeIsolationAndPrimaryMirror(t *testing.T) {
 		Enabled: true,
 		Instances: []config.PetInstanceConfig{
 			{ID: config.DefaultPetInstanceID, PetID: config.DefaultBuiltinID, Name: "Main", Enabled: &en, IsPrimary: true},
-			{ID: "pet-neko-2", PetID: "builtin-neko", Name: "Neko", Enabled: &en, IsPrimary: false},
+			{ID: "pet-neko-2", PetID: config.DefaultBuiltinID, Name: "Neko", Enabled: &en, IsPrimary: false},
 		},
 	}
 	svc := NewService(t.TempDir(), cfg, nil)

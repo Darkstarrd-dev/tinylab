@@ -128,6 +128,9 @@
     posPatchTimers.set(id, timer);
   }
 
+  var DEFAULT_BUILTIN_ID = 'builtin-neko-ojousama';
+  var DEFAULT_BUILTIN_URL = '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp';
+
   function getActiveInstances(snap) {
     if (!snap || !snap.config) return [];
     var cfg = snap.config;
@@ -135,7 +138,7 @@
     if (list.length === 0) {
       return [{
         id: 'default',
-        petId: cfg.petId || 'builtin-tinylab',
+        petId: cfg.petId || DEFAULT_BUILTIN_ID,
         name: '',
         enabled: true,
         isPrimary: true,
@@ -176,10 +179,10 @@
   function resolvePetModelForInstance(snap, inst) {
     var Pet = window.TinyLabPet;
     if (!Pet || typeof Pet.resolvePetModel !== 'function') {
-      return { id: inst.petId || 'builtin-tinylab', label: 'Pet', url: '/pet/builtin-tinylab.svg', mimeType: 'image/svg+xml', kind: 'builtin', sprite: null, sheetUrls: null };
+      return { id: inst.petId || DEFAULT_BUILTIN_ID, label: 'Neko Ojousama', url: DEFAULT_BUILTIN_URL, mimeType: 'image/webp', kind: 'bundle', isBuiltin: true, sprite: null, sheetUrls: null };
     }
     var fakeSnap = {
-      config: Object.assign({}, (snap && snap.config) || {}, { petId: inst.petId || 'builtin-tinylab' }),
+      config: Object.assign({}, (snap && snap.config) || {}, { petId: inst.petId || DEFAULT_BUILTIN_ID }),
       builtinPets: snap && snap.builtinPets
     };
     return Pet.resolvePetModel(fakeSnap);

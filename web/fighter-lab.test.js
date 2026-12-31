@@ -522,7 +522,7 @@ await check('7. P0-2 / P1-2 / P1-3 / P2-1 / P2-3: capture Escape, single-image Q
   assert.strictEqual(sb.__flab.getSession().remapModal, null);
   assert.strictEqual(shutdownCalled, 0, 'Remap modal Escape must NOT trigger shutdownServer bubble handler');
 
-  // P1-2: Pack QA on builtin-tinylab (isSingleImage) reports 0 errors and no SHEET_FILE_MISSING
+  // P1-2: Pack QA on default builtin (Neko Ojousama) reports 0 errors and no SHEET_FILE_MISSING
   const qaBtn = findAttr(container, 'data-flab-tab', 'qa');
   const qaPane = findAttr(container, 'data-flab-pane', 'qa');
   qaBtn.click();
@@ -742,7 +742,7 @@ await check('8. Phase 4 integration: Tune & Export tab, canvas pointer drag hot-
   assert.ok(p1Sel);
   const origP1 = sess.p1Key;
   confirmResponse = false;
-  p1Sel.value = 'builtin-neko';
+  p1Sel.value = 'builtin-neko-ojousama:noir';
   p1Sel.emit('change');
   await new Promise((r) => setTimeout(r, 10));
   assert.strictEqual(confirmCalls, 1, 'Dirty switch must prompt confirmModal');
@@ -769,11 +769,11 @@ await check('8. Phase 4 integration: Tune & Export tab, canvas pointer drag hot-
 
   // Confirm discard switch resets edits and switches P1
   confirmResponse = true;
-  p1Sel.value = 'builtin-neko';
+  p1Sel.value = 'builtin-neko-ojousama:noir';
   p1Sel.emit('change');
   await new Promise((r) => setTimeout(r, 10));
   assert.strictEqual(confirmCalls, 2);
-  assert.strictEqual(sess.p1Key, 'builtin-neko');
+  assert.strictEqual(sess.p1Key, 'builtin-neko-ojousama:noir');
   assert.strictEqual(sess.editSession.getDirtySummary().hasChanges, false);
 
   // Cleanup removes canvas pointer listeners
@@ -995,7 +995,7 @@ await check('9. Phase 4 review fixes: live box reads, Dummy/Refresh edit preserv
   // P0-2a: Switching Dummy P2 preserves P1 editSession without prompting confirmModal; switching back to __mirror__ re-mirrors
   const savedP1Hb = Object.assign({}, sess.p1Profile.skills.find((s) => s.id === skId).hit.hitbox);
   findAttr(container, 'data-flab-tab', 'dummy').click();
-  sess.refs.dummyCharSel.value = 'builtin-neko';
+  sess.refs.dummyCharSel.value = 'builtin-neko-ojousama:noir';
   sess.refs.dummyCharSel.emit('change');
   assert.strictEqual(confirmCalls, 0, 'Switching Dummy P2 must not prompt discard confirmModal');
   assert.strictEqual(sess.editSession.getDirtySummary().hasChanges, true, 'Switching Dummy P2 must preserve P1 dirty edits');

@@ -72,75 +72,27 @@ func ReduceBaseAnimation(in StateInput) BaseAnimation {
 	return AnimIdle
 }
 
-// BuiltinPet describes an embedded default pet asset served from web/static/pet/.
+// BuiltinPet describes an embedded default pet asset served from web/static/pet/builtin/.
 type BuiltinPet struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	URL      string `json:"url"`
-	MimeType string `json:"mimeType"`
+	ID        string                  `json:"id"`
+	Label     string                  `json:"label"`
+	URL       string                  `json:"url"`
+	MimeType  string                  `json:"mimeType"`
+	Kind      string                  `json:"kind,omitempty"`
+	FileName  string                  `json:"fileName,omitempty"`
+	Sprite    *config.CustomPetSprite `json:"sprite,omitempty"`
+	SpriteFPS float64                 `json:"spriteFps,omitempty"`
 }
 
 // BuiltinPets returns the list of built-in default pets bundled with TinyLab.
 func BuiltinPets() []BuiltinPet {
-	return []BuiltinPet{
-		{
-			ID:       config.DefaultBuiltinID,
-			Label:    "TinyLab Bot",
-			URL:      "/pet/builtin-tinylab.svg",
-			MimeType: "image/svg+xml",
-		},
-		{
-			ID:       "builtin-neko",
-			Label:    "Pixel Neko",
-			URL:      "/pet/builtin-neko.svg",
-			MimeType: "image/svg+xml",
-		},
-	}
+	return builtinPetsSnapshot()
 }
 
 // BuiltinManifestExtras returns default v3 extension metadata summaries for
 // TinyLab's built-in pet assets.
 func BuiltinManifestExtras(id string) (map[string]any, bool) {
-	switch id {
-	case config.DefaultBuiltinID:
-		return map[string]any{
-			"schemaVersion": 3,
-			"description":   "TinyLab built-in balanced shoto companion.",
-			"persona": map[string]any{
-				"defaultName": "TinyLab Bot",
-				"traits": map[string]any{
-					"liveliness":  0.65,
-					"aggression":  0.45,
-					"sociability": 0.75,
-					"caution":     0.55,
-				},
-			},
-			"combat": map[string]any{
-				"archetype":    "shoto",
-				"buttonLayout": "4btn",
-			},
-		}, true
-	case "builtin-neko":
-		return map[string]any{
-			"schemaVersion": 3,
-			"description":   "TinyLab built-in agile rushdown feline companion.",
-			"persona": map[string]any{
-				"defaultName": "Pixel Neko",
-				"traits": map[string]any{
-					"liveliness":  0.85,
-					"aggression":  0.60,
-					"sociability": 0.80,
-					"caution":     0.40,
-				},
-			},
-			"combat": map[string]any{
-				"archetype":    "rushdown",
-				"buttonLayout": "4btn",
-			},
-		}, true
-	default:
-		return nil, false
-	}
+	return builtinManifestExtras(id)
 }
 
 // InstanceRuntimeState captures the live animation state and counters for a

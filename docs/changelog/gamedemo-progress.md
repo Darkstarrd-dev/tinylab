@@ -1,3 +1,16 @@
+## 2026-12-31 — Phase 3 独立审核整改（P0-5a / P0-5b 与 P2-1）
+
+- **P0-5a 修复**：在 `web/games/PetFighter/main.js`、`web/games/PetBeatEmUp/main.js` 与 `web/static/demo-fighter-lab-pack.js` 的 `makePaletteVariant` / `makePaletteVariantEntry` 中新增 `stripBaseArchetypeDefaults`，跨原型派生 `Noir (rushdown)` / `Crimson (heavy)` 时自动剥离基座 `stats`、`skills` 与 `combat.aiStyle`（同步剥离 Fighter Lab 的 `rawManifest`），保留 `sprite`/`animations`/`triggers`/`pushbox`/`hurtbox*`/`locomotion`/`persona`，彻底消除双原型技能堆叠（26 招→干净 13 招）与属性/AI 风格失效。
+- **P0-5b 修复**：在 `web/games/PetFighter/main.js` 新增 `pickInitialP2Choice`，默认单实例开局时优先选择与 P1 外观不同（`petId` 或 `paletteFilter`）且原型不同的条目（自动选中 `Noir Ojousama (Rushdown)`，不再与 `inst:default` 撞车为原色双打）。
+- **P2-1 优化**：`web/static/demo-fighter-lab.js` 绘制镜像 P2 Dummy 且原资产无滤镜时临时叠加微冷色滤镜，方便调试重叠帧判定框时区分 P1/P2。
+- 在 `web/fighter-lab-pack.test.js`（新增用例 12）与 `web/demo-games.test.js` 补齐使用真实 `neko-ojousama/pet.json` 驱动的端到端回归断言。
+
+## 2026-12-31 — Phase 3 默认内置宠升级与多角色异色镜像变体适配
+
+- `web/static/demo-fighter-lab-pack.js`、`web/static/demo-fighter-lab.js`、`web/games/PetFighter/main.js`、`web/games/PetBeatEmUp/main.js` 彻底移除旧 `builtin-tinylab`/`builtin-neko`/`.svg` 引用，默认加载内嵌 4 图集 `builtin-neko-ojousama`（保留完整 `sprite.sheets` 与 `manifest` 技能表）。
+- 仅存在默认内置宠时自动派生同素材异色镜像变体（`Noir Ojousama` `rushdown` + `Crimson Ojousama` `heavy`，通过 Canvas `ctx.filter` 安全着色与独立状态恢复区分 P1/P2 及敌兵，保证三原型完整可玩）。
+- 同步更新 `web/fighter-lab-pack.test.js`、`web/fighter-lab.test.js` 与 `web/demo-games.test.js` 验证绿灯。
+
 ## 2026-12-31 — Fighter Lab Phase 4：画布直拖判定框、内存调参导出与快捷键体系封板
 
 - **独立终审复审 `PASS` 收口（0 P0 / 0 P1）**：Phase 1–4 全部通过独立终审 `PASS`，同步 `docs/fighter-lab-plan/README.md` Phase 4 为 `PASS` 并移除 `PROJECT_MAP.md` §23 占位条目。

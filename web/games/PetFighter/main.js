@@ -78,46 +78,89 @@
     return motionPart ? (motionPart + ' + ' + btns) : btns;
   }
 
-  function buildFallbackRoster() {
-    return [
-      {
-        key: 'builtin-tinylab',
-        petId: 'builtin-tinylab',
-        label: 'TinyLab Bot (Shoto)',
-        archetype: 'shoto',
-        url: '/pet/builtin-tinylab.svg',
-        isSingleImage: true,
-        model: '',
-        manifest: { id: 'builtin-tinylab', displayName: 'TinyLab Bot', combat: { archetype: 'shoto' } },
-        overrides: {}
-      },
-      {
-        key: 'builtin-neko',
-        petId: 'builtin-neko',
-        label: 'Pixel Neko (Rushdown)',
-        archetype: 'rushdown',
-        url: '/pet/builtin-neko.svg',
-        isSingleImage: true,
-        model: '',
-        manifest: { id: 'builtin-neko', displayName: 'Pixel Neko', combat: { archetype: 'rushdown' } },
-        overrides: {}
-      },
-      {
-        key: 'builtin-heavy',
-        petId: 'builtin-tinylab',
-        label: 'Iron Guardian (Heavy)',
-        archetype: 'heavy',
-        url: '/pet/builtin-tinylab.svg',
-        isSingleImage: true,
-        model: '',
-        manifest: {
-          id: 'builtin-heavy',
-          displayName: 'Iron Guardian',
-          persona: { defaultName: 'Iron Guardian' },
-          combat: { archetype: 'heavy' }
-        },
-        overrides: { combatArchetype: 'heavy' }
+  var DEFAULT_BUILTIN_ID = 'builtin-neko-ojousama';
+  var DEFAULT_BUILTIN_FILE = 'spritesheet.webp';
+  var DEFAULT_BUILTIN_URL = '/api/pet/assets/' + DEFAULT_BUILTIN_ID + '/' + DEFAULT_BUILTIN_FILE;
+
+  function cloneManifestSafe(m) {
+    try { return JSON.parse(JSON.stringify(m || {})); } catch (_) { return {}; }
+  }
+
+  function stripBaseArchetypeDefaults(targetManifest, baseArch, targetArch) {
+    if (!targetManifest || typeof targetManifest !== 'object') return;
+    if (targetArch && targetArch !== baseArch) {
+      // 跨原型派生时剥离基座 stats / skills / combat.aiStyle，让 resolveCharacterProfile 干净采用目标原型默认表。
+      delete targetManifest.stats;
+      delete targetManifest.skills;
+      if (targetManifest.combat && typeof targetManifest.combat === 'object') {
+        delete targetManifest.combat.aiStyle;
       }
+    }
+  }
+
+  function makePaletteVariant(baseEntry, variantId, label, archetype, paletteFilter) {
+    var baseArch = (baseEntry.manifest && baseEntry.manifest.combat && baseEntry.manifest.combat.archetype) || baseEntry.archetype || '';
+    var manifest = cloneManifestSafe(baseEntry.manifest || {});
+    manifest.id = baseEntry.petId || DEFAULT_BUILTIN_ID;
+    manifest.displayName = label;
+    manifest.persona = Object.assign({}, manifest.persona || {}, { defaultName: label });
+    manifest.combat = Object.assign({}, manifest.combat || {}, { archetype: archetype });
+    stripBaseArchetypeDefaults(manifest, baseArch, archetype);
+    return {
+      key: (baseEntry.key || DEFAULT_BUILTIN_ID) + ':' + variantId,
+      petId: baseEntry.petId || DEFAULT_BUILTIN_ID,
+      fileName: baseEntry.fileName || '',
+      sheets: baseEntry.sheets || null,
+      label: label,
+      archetype: archetype,
+      paletteFilter: paletteFilter,
+      url: baseEntry.url || DEFAULT_BUILTIN_URL,
+      isSingleImage: !!baseEntry.isSingleImage,
+      model: '',
+      manifest: manifest,
+      overrides: { combatArchetype: archetype }
+    };
+  }
+
+  function pickInitialP2Choice(list, p1Item) {
+    if (!Array.isArray(list) || list.length === 0) return '';
+    if (!p1Item || list.length < 2) return list[0].key;
+    var p1Key = p1Item.key;
+    var p1Pet = p1Item.petId || '';
+    var p1Filter = p1Item.paletteFilter || '';
+    var p1Arch = p1Item.archetype || '';
+    var candidates = list.filter(function (x) { return x && x.key !== p1Key; });
+    if (candidates.length === 0) return p1Key;
+    var isVisuallyDistinct = function (x) {
+      return (x.petId || '') !== p1Pet || (x.paletteFilter || '') !== p1Filter;
+    };
+    var chosen =
+      candidates.find(function (x) { return isVisuallyDistinct(x) && (x.archetype || '') !== p1Arch; }) ||
+      candidates.find(isVisuallyDistinct) ||
+      candidates.find(function (x) { return (x.archetype || '') !== p1Arch; }) ||
+      candidates[0];
+    return chosen.key;
+  }
+
+  function buildFallbackRoster() {
+    var base = {
+      key: DEFAULT_BUILTIN_ID,
+      petId: DEFAULT_BUILTIN_ID,
+      fileName: DEFAULT_BUILTIN_FILE,
+      sheets: null,
+      label: 'Neko Ojousama (Shoto)',
+      archetype: 'shoto',
+      paletteFilter: '',
+      url: DEFAULT_BUILTIN_URL,
+      isSingleImage: true,
+      model: '',
+      manifest: { id: DEFAULT_BUILTIN_ID, displayName: 'Neko Ojousama', combat: { archetype: 'shoto' } },
+      overrides: {}
+    };
+    return [
+      base,
+      makePaletteVariant(base, 'noir', 'Noir Ojousama (Rushdown)', 'rushdown', 'hue-rotate(195deg) saturate(0.85) brightness(0.92)'),
+      makePaletteVariant(base, 'crimson', 'Crimson Ojousama (Heavy)', 'heavy', 'hue-rotate(-32deg) saturate(1.35) brightness(0.90) contrast(1.06)')
     ];
   }
 
@@ -433,6 +476,7 @@
 
       function loadRosterAsset(item) {
         if (!item) return Promise.resolve(null);
+        var paletteFilter = item.paletteFilter || '';
         var url = item.url || '';
         var isSvg = url && url.toLowerCase().indexOf('.svg') >= 0;
         if (item.isSingleImage || isSvg) {
@@ -445,7 +489,7 @@
                 width: img.naturalWidth || img.width || 128,
                 height: img.naturalHeight || img.height || 128
               };
-              resolve({ isSingleImage: true, source: img, width: entry.width, height: entry.height, primary: entry, sheets: {} });
+              resolve({ isSingleImage: true, source: img, width: entry.width, height: entry.height, primary: entry, sheets: {}, paletteFilter: paletteFilter });
             };
             img.onerror = function () { resolve(null); };
             img.src = url;
@@ -511,7 +555,8 @@
             width: primaryEntry.width,
             height: primaryEntry.height,
             primary: primaryEntry,
-            sheets: loadedSheets
+            sheets: loadedSheets,
+            paletteFilter: paletteFilter
           };
         });
       }
@@ -966,6 +1011,21 @@
         return { w: w, h: h, dpr: dpr };
       }
 
+      function drawWithPaletteFilter(targetCtx, filterStr, fn) {
+        if (!filterStr || !('filter' in targetCtx)) {
+          return fn();
+        }
+        var prevFilter = targetCtx.filter;
+        targetCtx.save();
+        targetCtx.filter = filterStr;
+        try {
+          return fn();
+        } finally {
+          targetCtx.filter = prevFilter;
+          targetCtx.restore();
+        }
+      }
+
       function renderFighter(fighter, clock, asset, pt, groundY) {
         Render2D.drawGroundShadow(ctx, pt.x, groundY, 44 * pt.zoom, fighter.y * pt.zoom, { maxHeight: 320 * pt.zoom });
         if (asset && asset.source) {
@@ -976,32 +1036,36 @@
             var drawW = drawH * Math.max(0.5, Math.min(1.6, aspect));
             var squashY = fighter.state === 'crouch' ? 0.72 : (fighter.state === 'attack' && fighter.movePhase === 'active' ? 1.06 : 1.0);
             var squashX = fighter.state === 'crouch' ? 1.18 : (fighter.state === 'attack' && fighter.movePhase === 'active' ? 1.12 : 1.0);
-            Render2D.drawPetFrame(ctx, asset.source, {
-              x: pt.x,
-              y: pt.y,
-              width: drawW,
-              height: drawH,
-              facing: fighter.facing,
-              squashX: squashX,
-              squashY: squashY,
-              flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+            drawWithPaletteFilter(ctx, asset.paletteFilter, function () {
+              Render2D.drawPetFrame(ctx, asset.source, {
+                x: pt.x,
+                y: pt.y,
+                width: drawW,
+                height: drawH,
+                facing: fighter.facing,
+                squashX: squashX,
+                squashY: squashY,
+                flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+              });
             });
           } else {
             var frame = clock.getCurrentFrame();
             var sheetEntry = (frame.sheet && asset.sheets && asset.sheets[frame.sheet]) || asset.primary || asset;
             var sheetScale = (fighter.archetype === 'heavy' ? 0.92 : 0.78) * pt.zoom;
-            Render2D.drawPetFrame(ctx, {
-              image: sheetEntry.source,
-              sx: frame.sx,
-              sy: frame.sy,
-              sw: frame.sw,
-              sh: frame.sh
-            }, {
-              x: pt.x,
-              y: pt.y,
-              scale: sheetScale,
-              facing: fighter.facing,
-              flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+            drawWithPaletteFilter(ctx, asset.paletteFilter, function () {
+              Render2D.drawPetFrame(ctx, {
+                image: sheetEntry.source,
+                sx: frame.sx,
+                sy: frame.sy,
+                sw: frame.sw,
+                sh: frame.sh
+              }, {
+                x: pt.x,
+                y: pt.y,
+                scale: sheetScale,
+                facing: fighter.facing,
+                flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+              });
             });
           }
         } else {
@@ -1135,15 +1199,20 @@
             var manifestPromises = [];
 
             builtins.forEach(function (bp) {
+              var bpSheets = (bp.sprite && bp.sprite.sheets) || null;
+              var bpIsSheet = !!(bp.sprite && ((bp.sprite.animations && Object.keys(bp.sprite.animations).length > 0) || (bpSheets && Object.keys(bpSheets).length > 0)));
               var entry = {
                 key: bp.id,
                 petId: bp.id,
+                fileName: bp.fileName || '',
+                sheets: bpSheets,
                 label: bp.label || bp.id,
-                archetype: bp.id === 'builtin-neko' ? 'rushdown' : 'shoto',
-                url: bp.url || '',
-                isSingleImage: true,
+                archetype: 'shoto',
+                paletteFilter: '',
+                url: bp.url || (bp.fileName && typeof host.petAssetUrl === 'function' ? host.petAssetUrl(bp.id, bp.fileName) : DEFAULT_BUILTIN_URL),
+                isSingleImage: !bpIsSheet,
                 model: '',
-                manifest: { id: bp.id, displayName: bp.label || bp.id, combat: { archetype: bp.id === 'builtin-neko' ? 'rushdown' : 'shoto' } },
+                manifest: { id: bp.id, displayName: bp.label || bp.id, sprite: bp.sprite || null, combat: { archetype: 'shoto' } },
                 overrides: {}
               };
               nextRoster.push(entry);
@@ -1211,14 +1280,17 @@
                 });
               });
 
-              var hasHeavy = nextRoster.some(function (r) { return r.archetype === 'heavy'; });
-              if (!hasHeavy) {
-                nextRoster.push(buildFallbackRoster()[2]);
+              var primaryBase = nextRoster[0] || buildFallbackRoster()[0];
+              if (!nextRoster.some(function (r) { return r.archetype === 'rushdown'; })) {
+                nextRoster.push(makePaletteVariant(primaryBase, 'noir', 'Noir Ojousama (Rushdown)', 'rushdown', 'hue-rotate(195deg) saturate(0.85) brightness(0.92)'));
+              }
+              if (!nextRoster.some(function (r) { return r.archetype === 'heavy'; })) {
+                nextRoster.push(makePaletteVariant(primaryBase, 'crimson', 'Crimson Ojousama (Heavy)', 'heavy', 'hue-rotate(-32deg) saturate(1.35) brightness(0.90) contrast(1.06)'));
               }
               if (nextRoster.length >= 2) {
                 roster = nextRoster;
                 p1Choice = roster[0].key;
-                p2Choice = roster[1].key;
+                p2Choice = pickInitialP2Choice(roster, roster[0]);
               }
               buildToolbar();
               startMatch();

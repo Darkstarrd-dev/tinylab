@@ -443,19 +443,38 @@ check('SM: left-variant states are flagged so the renderer skips mirroring', () 
 
 console.log('assistant demo Desktop Pet asset extraction:');
 
-check('extractPetSprites: supports builtin SVG (backend url field), single-image, and multi-sheet .codex-pet bundle', () => {
+check('extractPetSprites: supports builtin bundle (backend url/sprite fields), single-image, and multi-sheet .codex-pet bundle', () => {
   // Contract check: internal/pet/types.go serializes BuiltinPet.URL as json:"url".
   const petTypesGo = fs.readFileSync(path.join(__dirname, '../internal/pet/types.go'), 'utf8');
   assert.ok(/URL\s+string\s+`json:"url"`/.test(petTypesGo), 'internal/pet/types.go must serialize BuiltinPet.URL as json:"url"');
 
   const builtinSnap = {
-    config: { petId: 'builtin-tinylab', customPets: [] },
-    builtinPets: [{ id: 'builtin-tinylab', url: '/pet/builtin-tinylab.svg' }]
+    config: { petId: 'builtin-neko-ojousama', customPets: [] },
+    builtinPets: [{
+      id: 'builtin-neko-ojousama',
+      url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+      mimeType: 'image/webp',
+      kind: 'bundle',
+      fileName: 'spritesheet.webp',
+      sprite: {
+        frameWidth: 192, frameHeight: 208, columns: 8, rows: 9, sheetWidth: 1536, sheetHeight: 1872, fps: 8,
+        defaultAnimation: 'idle', defaultSheet: 'base',
+        sheets: {
+          base: { fileName: 'spritesheet.webp', columns: 8, rows: 9, fps: 8 },
+          locomotion: { fileName: 'sheet-2-locomotion.webp', columns: 8, rows: 16, fps: 8 }
+        },
+        animations: {
+          idle: { sheet: 'base', row: 0, col: 0, frames: 6 },
+          crouch: { sheet: 'locomotion', row: 0, col: 0, frames: 4 }
+        }
+      }
+    }]
   };
   const bOut = demo.extractPetSprites(builtinSnap);
-  assert.strictEqual(bOut.length, 1);
+  assert.strictEqual(bOut.length, 2);
   assert.strictEqual(bOut[0].name, 'idle');
-  assert.strictEqual(bOut[0].src, '/pet/builtin-tinylab.svg');
+  assert.strictEqual(bOut[0].src, '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp');
+  assert.strictEqual(bOut[1].src, '/api/pet/assets/builtin-neko-ojousama/sheet-2-locomotion.webp');
 
   const imgSnap = {
     config: {

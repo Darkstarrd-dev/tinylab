@@ -979,6 +979,16 @@ function ademoExtractPetSprites(snap) {
   for (var i = 0; i < customs.length; i++) {
     if (customs[i] && customs[i].id === activeId) { pet = customs[i]; break; }
   }
+  if (!pet) {
+    var matchedBuiltin = null;
+    for (var bi = 0; bi < builtins.length; bi++) {
+      if (builtins[bi] && builtins[bi].id === activeId) { matchedBuiltin = builtins[bi]; break; }
+    }
+    if (!matchedBuiltin && builtins.length > 0) matchedBuiltin = builtins[0];
+    if (matchedBuiltin && matchedBuiltin.kind === 'bundle' && matchedBuiltin.sprite) {
+      pet = matchedBuiltin;
+    }
+  }
 
   if (pet) {
     var assetUrl = function (fileName) {

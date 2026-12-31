@@ -540,7 +540,7 @@ const (
 	PetSizeMin              = 60
 	PetSizeMax              = 360
 	PetSizeDefault          = 180
-	DefaultBuiltinID        = "builtin-tinylab"
+	DefaultBuiltinID        = "builtin-neko-ojousama"
 	PetStageModeGround      = "ground" // 默认：底部地平线巡逻防遮挡
 	PetStageModeFree2D      = "free2d" // 全视口 2D 自由漫游
 	DefaultPetInstanceID    = "default"

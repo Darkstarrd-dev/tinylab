@@ -326,7 +326,18 @@ async function test(name, fn) {
       fetchJson: async (url) => {
         if (url === '/api/pet/state') {
           return {
-            builtinPets: [{ id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg' }],
+            builtinPets: [{
+              id: 'builtin-neko-ojousama',
+              label: 'Neko Ojousama',
+              url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+              mimeType: 'image/webp',
+              kind: 'bundle',
+              fileName: 'spritesheet.webp',
+              sprite: {
+                frameWidth: 192, frameHeight: 208, sheetWidth: 1536, sheetHeight: 1872,
+                sheets: { base: { fileName: 'spritesheet.webp', frameWidth: 192, frameHeight: 208, sheetWidth: 1536, sheetHeight: 1872 } }
+              }
+            }],
             config: {
               customPets: [{
                 id: 'c1',
@@ -344,6 +355,9 @@ async function test(name, fn) {
         if (url === '/api/pet/manifest/c1') {
           return { schemaVersion: 3, combat: { archetype: 'shoto' } };
         }
+        if (url === '/api/pet/manifest/builtin-neko-ojousama') {
+          return { schemaVersion: 3, combat: { archetype: 'shoto' } };
+        }
         return null;
       }
     });
@@ -352,7 +366,7 @@ async function test(name, fn) {
     assert.ok(cat.custom[0].sheets.combat && cat.custom[0].sheets.combat.fileName === 'combat.webp');
     assert.strictEqual(cat.instances.length, 1);
     assert.strictEqual(cat.instances[0].archetype, 'rushdown');
-    assert.ok(cat.builtins.some((b) => b.archetype === 'heavy'), 'Should include heavy archetype fallback');
+    assert.ok(cat.builtins.some((b) => b.archetype === 'heavy' && b.paletteFilter), 'Should include heavy palette variant fallback');
     assert.strictEqual(cat.all[0].key, 'temp:1', 'Temp packs must appear first');
   });
 
@@ -440,6 +454,91 @@ async function test(name, fn) {
       { name: 'c.webp', data: 'x', method: 0, fakeUncompSize: 16 }
     ]);
     await assert.rejects(() => pack.parseZipBuffer(zipBigTotal), (err) => err && err.code === 'TOTAL_TOO_LARGE');
+  });
+
+  await test('12. P0-5a: palette variants strip base shoto stats/skills/aiStyle and resolve clean 13-skill rushdown/heavy profiles', async () => {
+    const fsNode = require('fs');
+    const pathNode = require('path');
+    const realManifest = JSON.parse(fsNode.readFileSync(pathNode.join(__dirname, 'static/pet/builtin/neko-ojousama/pet.json'), 'utf8'));
+    const extras = {
+      schemaVersion: realManifest.schemaVersion,
+      description: realManifest.description,
+      locomotion: realManifest.locomotion,
+      persona: realManifest.persona,
+      stats: realManifest.stats,
+      combat: realManifest.combat,
+      skills: realManifest.skills,
+      rpg: realManifest.rpg
+    };
+    const spriteMeta = {
+      frameWidth: 192, frameHeight: 208, columns: 8, rows: 9, sheetWidth: 1536, sheetHeight: 1872, fps: 8,
+      defaultAnimation: 'idle', defaultSheet: 'base',
+      sheets: {
+        base: { fileName: 'spritesheet.webp', frameWidth: 192, frameHeight: 208, columns: 8, rows: 9, sheetWidth: 1536, sheetHeight: 1872, fps: 8 },
+        combat: { fileName: 'sheet-1-combat.webp', frameWidth: 256, frameHeight: 256, columns: 8, rows: 32, sheetWidth: 2048, sheetHeight: 8192, fps: 12 }
+      },
+      animations: realManifest.animations
+    };
+    const cat = await pack.loadHostPetCatalog({
+      fetchJson: async (url) => {
+        if (url === '/api/pet/state') {
+          return {
+            builtinPets: [{
+              id: 'builtin-neko-ojousama',
+              label: 'Neko Ojousama',
+              url: '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp',
+              mimeType: 'image/webp',
+              kind: 'bundle',
+              fileName: 'spritesheet.webp',
+              sprite: spriteMeta
+            }],
+            config: {
+              customPets: [],
+              instances: [{ id: 'default', petId: 'builtin-neko-ojousama', isPrimary: true }]
+            }
+          };
+        }
+        if (url === '/api/pet/manifest/builtin-neko-ojousama') return extras;
+        return null;
+      }
+    });
+
+    const baseEntry = cat.builtins.find((b) => b.key === 'builtin-neko-ojousama');
+    const noirEntry = cat.builtins.find((b) => b.archetype === 'rushdown');
+    const crimsonEntry = cat.builtins.find((b) => b.archetype === 'heavy');
+    assert.ok(baseEntry && noirEntry && crimsonEntry, 'base shoto + noir rushdown + crimson heavy must exist');
+
+    const archRush = PetKit.Runtime.DEFAULT_ARCHETYPES.rushdown;
+    const archHeavy = PetKit.Runtime.DEFAULT_ARCHETYPES.heavy;
+
+    const noirProf = PetKit.Runtime.resolveCharacterProfile(noirEntry.manifest, noirEntry.overrides);
+    assert.strictEqual(noirProf.combat.archetype, 'rushdown');
+    assert.strictEqual(noirProf.skills.length, 13, 'rushdown variant must have exactly 13 skills');
+    assert.ok(!noirProf.skills.some((s) => s.id.startsWith('shoto-')), 'rushdown variant must not inherit shoto-* skills');
+    assert.strictEqual(noirProf.stats.maxHp, archRush.stats.maxHp);
+    assert.strictEqual(noirProf.stats.walkSpeed, archRush.stats.walkSpeed);
+    assert.strictEqual(noirProf.combat.aiStyle.preferRange, archRush.combat.aiStyle.preferRange);
+    assert.strictEqual(noirProf.combat.aiStyle.projectileSkillId, archRush.combat.aiStyle.projectileSkillId);
+    assert.ok(noirProf.locomotion && noirProf.locomotion.defaultMode === 'platformer', 'locomotion preserved');
+    assert.ok(noirProf.sprite && noirProf.sprite.sheets && noirProf.sprite.sheets.combat, 'combat sheet preserved');
+
+    const crimsonProf = PetKit.Runtime.resolveCharacterProfile(crimsonEntry.manifest, crimsonEntry.overrides);
+    assert.strictEqual(crimsonProf.combat.archetype, 'heavy');
+    assert.strictEqual(crimsonProf.skills.length, 13, 'heavy variant must have exactly 13 skills');
+    assert.ok(!crimsonProf.skills.some((s) => s.id.startsWith('shoto-')), 'heavy variant must not inherit shoto-* skills');
+    assert.strictEqual(crimsonProf.stats.maxHp, archHeavy.stats.maxHp);
+    assert.strictEqual(crimsonProf.stats.walkSpeed, archHeavy.stats.walkSpeed);
+    assert.strictEqual(crimsonProf.combat.aiStyle.preferRange, archHeavy.combat.aiStyle.preferRange);
+    assert.strictEqual(crimsonProf.combat.aiStyle.projectileSkillId, archHeavy.combat.aiStyle.projectileSkillId);
+    assert.ok(crimsonProf.locomotion && crimsonProf.locomotion.defaultMode === 'platformer', 'locomotion preserved');
+
+    // rawManifest 也必须同步剥离，防止 Fighter Lab Tune & Export 编辑器看到冲突基座字段
+    assert.strictEqual(noirEntry.rawManifest.stats, undefined);
+    assert.strictEqual(noirEntry.rawManifest.skills, undefined);
+    assert.strictEqual(noirEntry.rawManifest.combat.aiStyle, undefined);
+    assert.strictEqual(crimsonEntry.rawManifest.stats, undefined);
+    assert.strictEqual(crimsonEntry.rawManifest.skills, undefined);
+    assert.strictEqual(crimsonEntry.rawManifest.combat.aiStyle, undefined);
   });
 
   console.log(`\nALL ${passed} fighter-lab-pack tests PASSED`);

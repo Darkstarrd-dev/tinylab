@@ -370,7 +370,7 @@
       timeSec: 0,
       catalog: { temp: [], custom: [], instances: [], builtins: [], all: [] },
       tempPacks: [],
-      p1Key: 'builtin-tinylab',
+      p1Key: 'builtin-neko-ojousama',
       p2Key: '__mirror__', // '__mirror__' or entry.key
       p1Profile: null,
       p2Profile: null,
@@ -491,6 +491,7 @@
       if (entry.isTemp) {
         return Promise.resolve(entry.asset || null);
       }
+      var paletteFilter = entry.paletteFilter || '';
       var url = entry.url || '';
       var isSvg = url && url.toLowerCase().indexOf('.svg') >= 0;
       if (entry.isSingleImage || isSvg) {
@@ -500,7 +501,7 @@
           var img = new Image();
           img.onload = function () {
             var single = { source: img, width: img.naturalWidth || img.width || 128, height: img.naturalHeight || img.height || 128 };
-            resolve({ isSingleImage: true, source: img, width: single.width, height: single.height, primary: single, sheets: {} });
+            resolve({ isSingleImage: true, source: img, width: single.width, height: single.height, primary: single, sheets: {}, paletteFilter: paletteFilter });
           };
           img.onerror = function () { resolve(null); };
           img.src = url;
@@ -561,7 +562,8 @@
           width: primary.width,
           height: primary.height,
           primary: primary,
-          sheets: mappedSheets
+          sheets: mappedSheets,
+          paletteFilter: paletteFilter
         };
       });
     }
@@ -1122,20 +1124,37 @@
       return { w: w, h: h, dpr: dpr };
     }
 
+    function drawWithPaletteFilter(ctx, filterStr, fn) {
+      if (!filterStr || !('filter' in ctx)) {
+        return fn();
+      }
+      var prevFilter = ctx.filter;
+      ctx.save();
+      ctx.filter = filterStr;
+      try {
+        return fn();
+      } finally {
+        ctx.filter = prevFilter;
+        ctx.restore();
+      }
+    }
+
     function renderFighterSprite(ctx, fighter, clock, asset, pt, groundY) {
       Render2D.drawGroundShadow(ctx, pt.x, groundY, 44 * pt.zoom, fighter.y * pt.zoom, { maxHeight: 320 * pt.zoom });
       if (asset && asset.source) {
         if (asset.isSingleImage) {
           var baseScale = (fighter.archetype === 'heavy' ? 1.08 : (fighter.archetype === 'rushdown' ? 0.90 : 0.98)) * pt.zoom;
           var drawH = 148 * baseScale;
-          var aspect = asset.height > 0 ? asset.width / asset.height : 1;
+          var aspect = (asset.height > 0 ? asset.width / asset.height : 1);
           var drawW = drawH * Math.max(0.5, Math.min(1.6, aspect));
           var squashY = fighter.state === 'crouch' ? 0.72 : (fighter.state === 'attack' && fighter.movePhase === 'active' ? 1.06 : 1.0);
           var squashX = fighter.state === 'crouch' ? 1.18 : (fighter.state === 'attack' && fighter.movePhase === 'active' ? 1.12 : 1.0);
-          Render2D.drawPetFrame(ctx, asset.source, {
-            x: pt.x, y: pt.y, width: drawW, height: drawH,
-            facing: fighter.facing, squashX: squashX, squashY: squashY,
-            flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+          drawWithPaletteFilter(ctx, asset.paletteFilter, function () {
+            Render2D.drawPetFrame(ctx, asset.source, {
+              x: pt.x, y: pt.y, width: drawW, height: drawH,
+              facing: fighter.facing, squashX: squashX, squashY: squashY,
+              flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+            });
           });
           return { x: pt.x - (drawW * squashX) / 2, y: pt.y - drawH * squashY, w: drawW * squashX, h: drawH * squashY };
         }
@@ -1144,13 +1163,15 @@
         var sheetScale = (fighter.archetype === 'heavy' ? 0.92 : 0.78) * pt.zoom;
         var dw = frame.sw * sheetScale;
         var dh = frame.sh * sheetScale;
-        Render2D.drawPetFrame(ctx, {
-          image: sheetEntry.source,
-          sx: frame.sx, sy: frame.sy, sw: frame.sw, sh: frame.sh
-        }, {
-          x: pt.x, y: pt.y, scale: sheetScale,
-          facing: fighter.facing,
-          flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+        drawWithPaletteFilter(ctx, asset.paletteFilter, function () {
+          Render2D.drawPetFrame(ctx, {
+            image: sheetEntry.source,
+            sx: frame.sx, sy: frame.sy, sw: frame.sw, sh: frame.sh
+          }, {
+            x: pt.x, y: pt.y, scale: sheetScale,
+            facing: fighter.facing,
+            flashAlpha: fighter.flashFrames > 0 ? 0.75 : 0
+          });
         });
         return { x: pt.x - dw / 2, y: pt.y - dh, w: dw, h: dh };
       }
@@ -1173,8 +1194,10 @@
           var drawH = Math.min(260, sz.h * 0.56);
           var aspect = asset.height > 0 ? asset.width / asset.height : 1;
           var drawW = drawH * Math.max(0.5, Math.min(1.6, aspect));
-          Render2D.drawPetFrame(ctx, asset.source, {
-            x: cx, y: groundY, width: drawW, height: drawH, facing: s.previewFacing
+          drawWithPaletteFilter(ctx, asset.paletteFilter, function () {
+            Render2D.drawPetFrame(ctx, asset.source, {
+              x: cx, y: groundY, width: drawW, height: drawH, facing: s.previewFacing
+            });
           });
           spriteRect = { x: cx - drawW / 2, y: groundY - drawH, w: drawW, h: drawH };
         } else {
@@ -1182,11 +1205,13 @@
           var scale = Math.min(1.45, Math.max(0.75, (sz.h * 0.58) / Math.max(1, fr.sh)));
           var dw = fr.sw * scale;
           var dh = fr.sh * scale;
-          Render2D.drawPetFrame(ctx, {
-            image: sheetEntry.source,
-            sx: fr.sx, sy: fr.sy, sw: fr.sw, sh: fr.sh
-          }, {
-            x: cx, y: groundY, scale: scale, facing: s.previewFacing
+          drawWithPaletteFilter(ctx, asset.paletteFilter, function () {
+            Render2D.drawPetFrame(ctx, {
+              image: sheetEntry.source,
+              sx: fr.sx, sy: fr.sy, sw: fr.sw, sh: fr.sh
+            }, {
+              x: cx, y: groundY, scale: scale, facing: s.previewFacing
+            });
           });
           spriteRect = { x: cx - dw / 2, y: groundY - dh, w: dw, h: dh };
         }
@@ -1272,7 +1297,10 @@
         var spriteRects = {};
         spriteRects.p1 = renderFighterSprite(ctx, st.p1, s.p1Clock, s.p1Asset, toScreen(st.p1.x, st.p1.y), groundY);
         if (st.p2.enabled !== false) {
-          spriteRects.p2 = renderFighterSprite(ctx, st.p2, s.p2Clock, s.p2Asset, toScreen(st.p2.x, st.p2.y), groundY);
+          var p2DrawAsset = (s.p2Key === '__mirror__' && s.p2Asset && !s.p2Asset.paletteFilter)
+            ? Object.assign({}, s.p2Asset, { paletteFilter: 'hue-rotate(190deg) saturate(0.90) brightness(0.96)' })
+            : s.p2Asset;
+          spriteRects.p2 = renderFighterSprite(ctx, st.p2, s.p2Clock, p2DrawAsset, toScreen(st.p2.x, st.p2.y), groundY);
         }
         s.fx.drawProjectiles(ctx, st.projectiles, toScreen);
         s.fx.drawWorld(ctx, toScreen);
@@ -1502,7 +1530,7 @@
       if (selectKey && cat.all.some(function (x) { return x.key === selectKey; })) {
         s.p1Key = selectKey;
       } else if (!cat.all.some(function (x) { return x.key === s.p1Key; })) {
-        s.p1Key = (cat.all[0] && cat.all[0].key) || 'builtin-tinylab';
+        s.p1Key = (cat.all[0] && cat.all[0].key) || 'builtin-neko-ojousama';
       }
       renderPetSelectors();
       var keepSession = !!opts.preserveEditSession && s.p1Key === prevP1Key && !!s.editSession;

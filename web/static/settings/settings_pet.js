@@ -180,6 +180,10 @@ function openPetConfirmDialog(message) {
   });
 }
 
+var DEFAULT_BUILTIN_PET_ID = 'builtin-neko-ojousama';
+var DEFAULT_BUILTIN_PET_URL = '/api/pet/assets/builtin-neko-ojousama/spritesheet.webp';
+var PET_CREATION_GUIDE_URL = 'https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/';
+
 function getInstancesList(snap) {
   var cfg = (snap && snap.config) || {};
   if (Array.isArray(cfg.instances) && cfg.instances.length > 0) {
@@ -187,7 +191,7 @@ function getInstancesList(snap) {
   }
   return [{
     id: 'default',
-    petId: cfg.petId || 'builtin-tinylab',
+    petId: cfg.petId || DEFAULT_BUILTIN_PET_ID,
     name: '',
     enabled: true,
     isPrimary: true,
@@ -214,24 +218,83 @@ function allAppearances(snap) {
   var builtins = (snap && snap.builtinPets) || [];
   var customs = (snap && snap.config && snap.config.customPets) || [];
   builtins.forEach(function(b) {
-    out.push({ id: b.id, label: b.label || b.id, thumbUrl: b.url });
+    var sheetUrls = null;
+    if (b.sprite && b.sprite.sheets && typeof b.sprite.sheets === 'object') {
+      sheetUrls = {};
+      Object.keys(b.sprite.sheets).forEach(function(k) {
+        var sh = b.sprite.sheets[k];
+        if (sh && sh.fileName) {
+          sheetUrls[k] = '/api/pet/assets/' + encodeURIComponent(b.id) + '/' + encodeURIComponent(sh.fileName);
+        }
+      });
+    }
+    out.push({
+      id: b.id,
+      label: b.label || b.id,
+      thumbUrl: b.url || (b.fileName ? ('/api/pet/assets/' + encodeURIComponent(b.id) + '/' + encodeURIComponent(b.fileName)) : DEFAULT_BUILTIN_PET_URL),
+      sprite: b.sprite || null,
+      sheetUrls: sheetUrls
+    });
   });
   customs.forEach(function(cp) {
+    var sheetUrls = null;
+    if (cp.sprite && cp.sprite.sheets && typeof cp.sprite.sheets === 'object') {
+      sheetUrls = {};
+      Object.keys(cp.sprite.sheets).forEach(function(k) {
+        var sh = cp.sprite.sheets[k];
+        if (sh && sh.fileName) {
+          sheetUrls[k] = '/api/pet/assets/' + encodeURIComponent(cp.id) + '/' + encodeURIComponent(sh.fileName);
+        }
+      });
+    }
     out.push({
       id: cp.id,
       label: cp.label || cp.id,
-      thumbUrl: '/api/pet/assets/' + encodeURIComponent(cp.id) + '/' + encodeURIComponent(cp.fileName)
+      thumbUrl: '/api/pet/assets/' + encodeURIComponent(cp.id) + '/' + encodeURIComponent(cp.fileName),
+      sprite: cp.sprite || null,
+      sheetUrls: sheetUrls
     });
   });
   return out;
 }
 
-function appearanceThumbFor(snap, petId) {
+function appearanceById(snap, petId) {
   var list = allAppearances(snap);
   for (var i = 0; i < list.length; i++) {
-    if (list[i].id === petId) return list[i].thumbUrl;
+    if (list[i].id === petId) return list[i];
   }
-  return '/pet/builtin-tinylab.svg';
+  return list[0] || { id: DEFAULT_BUILTIN_PET_ID, label: 'Neko Ojousama', thumbUrl: DEFAULT_BUILTIN_PET_URL, sprite: null, sheetUrls: null };
+}
+
+function appearanceThumbFor(snap, petId) {
+  return appearanceById(snap, petId).thumbUrl || DEFAULT_BUILTIN_PET_URL;
+}
+
+function buildAppearanceThumbEl(item, size, extraClass, altText) {
+  var Pet = (typeof window !== 'undefined' && window.TinyLabPet) ? window.TinyLabPet : null;
+  var thumbStyle = (Pet && typeof Pet.getSpriteThumbStyle === 'function' && item && item.sprite)
+    ? Pet.getSpriteThumbStyle({ url: item.thumbUrl, sprite: item.sprite, sheetUrls: item.sheetUrls }, size)
+    : null;
+  if (thumbStyle) {
+    var div = document.createElement('div');
+    div.className = (extraClass ? extraClass + ' ' : '') + 'pet-thumb-sprite';
+    div.style.width = thumbStyle.width + 'px';
+    div.style.height = thumbStyle.height + 'px';
+    div.style.backgroundImage = 'url(' + JSON.stringify(thumbStyle.url) + ')';
+    div.style.backgroundSize = thumbStyle.bgWidth + 'px ' + thumbStyle.bgHeight + 'px';
+    div.style.backgroundPosition = thumbStyle.bgX + 'px ' + thumbStyle.bgY + 'px';
+    if (typeof div.setAttribute === 'function') {
+      div.setAttribute('role', 'img');
+      div.setAttribute('aria-label', altText || (item && item.label) || '');
+    }
+    return div;
+  }
+  var img = document.createElement('img');
+  if (extraClass) img.className = extraClass;
+  img.src = (item && item.thumbUrl) || DEFAULT_BUILTIN_PET_URL;
+  img.alt = altText !== undefined ? altText : ((item && item.label) || '');
+  img.draggable = false;
+  return img;
 }
 
 function normalizeGlobalDraft(cfg) {
@@ -263,7 +326,7 @@ function normalizeInstDraft(inst) {
   }
   return {
     id: inst.id || 'default',
-    petId: inst.petId || 'builtin-tinylab',
+    petId: inst.petId || DEFAULT_BUILTIN_PET_ID,
     name: typeof inst.name === 'string' ? inst.name : '',
     enabled: inst.enabled !== false,
     isPrimary: !!inst.isPrimary,
@@ -865,11 +928,7 @@ function renderInstancesHost(instHost, snap, forceRebuild) {
     chip.className = 'pet-instance-chip' + (inst.id === selected.id ? ' active' : '') + (inst.enabled === false ? ' is-disabled' : '');
     chip.dataset.instanceId = inst.id;
 
-    var img = document.createElement('img');
-    img.className = 'pet-instance-chip-avatar';
-    img.src = appearanceThumbFor(snap, inst.petId);
-    img.alt = '';
-    img.draggable = false;
+    var img = buildAppearanceThumbEl(appearanceById(snap, inst.petId), 32, 'pet-instance-chip-avatar', '');
 
     var meta = document.createElement('div');
     meta.className = 'pet-instance-chip-meta';
@@ -1692,7 +1751,7 @@ async function fillPersonaFromManifest(draft) {
 
 async function addPetInstance(snap) {
   var list = getInstancesList(snap);
-  var defaultAppearance = (snap && snap.builtinPets && snap.builtinPets[1] && snap.builtinPets[1].id) || 'builtin-tinylab';
+  var defaultAppearance = (snap && snap.builtinPets && snap.builtinPets[0] && snap.builtinPets[0].id) || DEFAULT_BUILTIN_PET_ID;
   var payload = {
     petId: defaultAppearance,
     name: 'Pet ' + (list.length + 1),
@@ -1854,7 +1913,7 @@ function renderPetModalBody(snap) {
   var cfg = snap.config || {};
   var enabled = !!cfg.enabled;
   var size = cfg.size || 180;
-  var activeId = cfg.petId || 'builtin-tinylab';
+  var activeId = cfg.petId || DEFAULT_BUILTIN_PET_ID;
   var baseAnim = snap.baseAnimation || 'idle';
   var builtins = snap.builtinPets || [];
   var customs = cfg.customPets || [];
@@ -1937,11 +1996,7 @@ function renderPetModalBody(snap) {
 
     var thumb = document.createElement('div');
     thumb.className = 'pet-card-thumb';
-    var img = document.createElement('img');
-    img.src = item.thumbUrl;
-    img.alt = item.label;
-    img.draggable = false;
-    thumb.appendChild(img);
+    thumb.appendChild(buildAppearanceThumbEl(item, 60, '', item.label));
 
     var info = document.createElement('div');
     info.className = 'pet-card-info';
@@ -1999,21 +2054,26 @@ function renderPetModalBody(snap) {
   }
 
   builtins.forEach(function(b) {
+    var bInfo = appearanceById(snap, b.id);
     grid.appendChild(makePetCard({
       id: b.id,
       label: b.label,
-      thumbUrl: b.url,
-      badge: t('petKindBuiltin'),
+      thumbUrl: bInfo.thumbUrl,
+      sprite: bInfo.sprite,
+      sheetUrls: bInfo.sheetUrls,
+      badge: b.kind === 'bundle' ? (t('petKindBuiltin') + ' · .codex-pet') : t('petKindBuiltin'),
       removable: false
     }));
   });
 
   customs.forEach(function(cp) {
-    var thumbUrl = '/api/pet/assets/' + encodeURIComponent(cp.id) + '/' + encodeURIComponent(cp.fileName);
+    var cpInfo = appearanceById(snap, cp.id);
     grid.appendChild(makePetCard({
       id: cp.id,
       label: cp.label || 'Custom Pet',
-      thumbUrl: thumbUrl,
+      thumbUrl: cpInfo.thumbUrl,
+      sprite: cpInfo.sprite,
+      sheetUrls: cpInfo.sheetUrls,
       badge: cp.kind === 'bundle' ? '.codex-pet' : t('petKindImage'),
       removable: true
     }));
@@ -2067,6 +2127,16 @@ function renderPetModalBody(snap) {
   btnDir.textContent = t('petImportBundleFolder');
   btnDir.addEventListener('click', importPetBundleViaBrowse);
 
+  var btnExport = document.createElement('button');
+  btnExport.type = 'button';
+  btnExport.className = 'btn btn-sm';
+  btnExport.id = 'pet-export-btn';
+  btnExport.textContent = trPet('petExportBundle', 'Export .codex-pet');
+  btnExport.title = trPet('petExportBundleHint', 'Export the selected pet as a reusable .codex-pet bundle archive.');
+  btnExport.addEventListener('click', function() {
+    exportSelectedPetBundle(activeId, btnExport).catch(function() {});
+  });
+
   var btnCopySkill = document.createElement('button');
   btnCopySkill.type = 'button';
   btnCopySkill.className = 'btn btn-sm pet-copy-skill-btn';
@@ -2077,12 +2147,24 @@ function renderPetModalBody(snap) {
     copyPetAuthoringSkill().catch(function() {});
   });
 
+  var btnGuide = document.createElement('button');
+  btnGuide.type = 'button';
+  btnGuide.className = 'btn btn-sm';
+  btnGuide.id = 'pet-open-guide-btn';
+  btnGuide.textContent = trPet('petShowGuide', 'Show Pet Creation Guide');
+  btnGuide.title = trPet('petShowGuideHint', 'Open the interactive pet creation guide in your default browser.');
+  btnGuide.addEventListener('click', function() {
+    openPetCreationGuide(btnGuide).catch(function() {});
+  });
+
   importBar.appendChild(imgInput);
   importBar.appendChild(zipInput);
   importBar.appendChild(btnImg);
   importBar.appendChild(btnZip);
   importBar.appendChild(btnDir);
+  importBar.appendChild(btnExport);
   importBar.appendChild(btnCopySkill);
+  importBar.appendChild(btnGuide);
   body.appendChild(importBar);
 
   var hint = document.createElement('div');
@@ -2726,5 +2808,102 @@ async function copyPetAuthoringSkill() {
   } catch (_) {
     toast(t('petCopyAuthoringSkillFailed'), 'error');
     return false;
+  }
+}
+
+function parseExportFilename(disposition, fallbackId) {
+  var fallback = String(fallbackId || 'pet').replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'pet';
+  if (typeof disposition === 'string' && disposition) {
+    var m = disposition.match(/filename="([^"]+)"/i) || disposition.match(/filename=([^;\s]+)/i);
+    if (m && m[1]) {
+      var raw = m[1].trim().replace(/^["']|["']$/g, '').split(/[\\/]/).pop();
+      if (raw && raw.length <= 128) return raw;
+    }
+  }
+  return fallback + '.codex-pet';
+}
+
+async function exportSelectedPetBundle(petId, triggerBtn) {
+  var targetId = String(petId || '').trim() || DEFAULT_BUILTIN_PET_ID;
+  if (triggerBtn) triggerBtn.disabled = true;
+  try {
+    var resp = await fetch('/api/pet/export/' + encodeURIComponent(targetId), {
+      method: 'GET',
+      credentials: 'same-origin'
+    });
+    if (!resp.ok) {
+      var errMsg = 'HTTP ' + resp.status;
+      try {
+        var errJson = await resp.json();
+        if (errJson && errJson.error) errMsg = errJson.error;
+      } catch (_) {}
+      toast(trPet('petExportBundleFailed', 'Export failed: {0}', [errMsg]), 'error');
+      return false;
+    }
+    var disp = (resp.headers && typeof resp.headers.get === 'function') ? resp.headers.get('Content-Disposition') : '';
+    var fileName = parseExportFilename(disp, targetId);
+    var blob = await resp.blob();
+    var objUrl = (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function')
+      ? URL.createObjectURL(blob)
+      : '';
+    if (!objUrl) {
+      toast(trPet('petExportBundleFailed', 'Export failed: {0}', ['Blob URL unavailable']), 'error');
+      return false;
+    }
+    var a = document.createElement('a');
+    a.href = objUrl;
+    a.download = fileName;
+    if (a.style) a.style.display = 'none';
+    if (document.body && typeof document.body.appendChild === 'function') {
+      document.body.appendChild(a);
+    }
+    if (typeof a.click === 'function') a.click();
+    if (a.parentNode && typeof a.parentNode.removeChild === 'function') {
+      try { a.parentNode.removeChild(a); } catch (_) {}
+    } else if (document.body && typeof document.body.removeChild === 'function') {
+      try { document.body.removeChild(a); } catch (_) {}
+    }
+    setTimeout(function() {
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(objUrl); } catch (_) {}
+      }
+    }, 1000);
+    toast(trPet('petExportBundleSuccess', 'Exported {0}', [fileName]), 'success');
+    return true;
+  } catch (e) {
+    toast(trPet('petExportBundleFailed', 'Export failed: {0}', [(e && e.message) || String(e)]), 'error');
+    return false;
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+async function openPetCreationGuide(triggerBtn) {
+  if (triggerBtn) triggerBtn.disabled = true;
+  var fallbackUrl = PET_CREATION_GUIDE_URL;
+  try {
+    var res = await apiPost('/pet/open-guide', {});
+    if (res && res.url) fallbackUrl = res.url;
+    if (res && res.ok) {
+      toast(trPet('petShowGuideOpened', 'Opened Pet Creation Guide in browser'), 'success');
+      return true;
+    }
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(fallbackUrl, '_blank', 'noopener');
+      toast(trPet('petShowGuideOpened', 'Opened Pet Creation Guide in browser'), 'info');
+      return true;
+    }
+    toast(trPet('petShowGuideFailed', 'Could not open guide automatically: {0}', [(res && res.error) || fallbackUrl]), 'error');
+    return false;
+  } catch (e) {
+    if (typeof window !== 'undefined' && typeof window.open === 'function') {
+      window.open(fallbackUrl, '_blank', 'noopener');
+      toast(trPet('petShowGuideOpened', 'Opened Pet Creation Guide in browser'), 'info');
+      return true;
+    }
+    toast(trPet('petShowGuideFailed', 'Could not open guide automatically: {0}', [(e && e.message) || fallbackUrl]), 'error');
+    return false;
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
   }
 }

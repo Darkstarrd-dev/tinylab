@@ -2436,6 +2436,11 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px soli
   object-fit:contain;
   image-rendering:pixelated;
 }
+.pet-thumb-sprite{
+  background-repeat:no-repeat;
+  image-rendering:pixelated;
+  flex-shrink:0;
+}
 .pet-card-info{
   width:100%;
   text-align:center;

@@ -16,6 +16,9 @@
   var PET_SIZE_MIN = 60;
   var PET_SIZE_MAX = 360;
   var PET_SIZE_DEFAULT = 180;
+  var DEFAULT_BUILTIN_ID = 'builtin-neko-ojousama';
+  var DEFAULT_BUILTIN_FILE = 'spritesheet.webp';
+  var DEFAULT_BUILTIN_URL = '/api/pet/assets/' + DEFAULT_BUILTIN_ID + '/' + DEFAULT_BUILTIN_FILE;
   var PET_DRAG_THRESHOLD_PX = 4;
   var MAX_FRAME_DURATION_MS = 60000;
   var ALPHA_EMPTY = 16;
@@ -576,36 +579,74 @@
     }
   }
 
-  function buildPetAssetUrl(customPet, _token, fileName) {
-    var targetFile = fileName || customPet.fileName;
-    return '/api/pet/assets/' + encodeURIComponent(customPet.id) + '/' + encodeURIComponent(targetFile);
+  function buildPetAssetUrl(petOrCustom, _token, fileName) {
+    var targetFile = fileName || petOrCustom.fileName;
+    return '/api/pet/assets/' + encodeURIComponent(petOrCustom.id) + '/' + encodeURIComponent(targetFile);
+  }
+
+  function buildSheetUrls(petOrCustom, sprite) {
+    if (!sprite || !sprite.sheets || typeof sprite.sheets !== 'object') return null;
+    var sheetUrls = {};
+    var sheetKeys = Object.keys(sprite.sheets);
+    for (var sIdx = 0; sIdx < sheetKeys.length; sIdx++) {
+      var sk = sheetKeys[sIdx];
+      var sh = sprite.sheets[sk];
+      if (sh && sh.fileName) {
+        sheetUrls[sk] = buildPetAssetUrl(petOrCustom, null, sh.fileName);
+      }
+    }
+    return sheetUrls;
+  }
+
+  // 计算精灵表默认动作首帧的 CSS background 裁剪样式，供画廊缩略图与对话窗头像直接复用。
+  function getSpriteThumbStyle(model, targetSize) {
+    if (!model || !model.sprite) return null;
+    var sp = model.sprite;
+    var size = Math.max(12, targetSize || 64);
+    var animName = (sp.defaultAnimation && sp.animations && sp.animations[sp.defaultAnimation])
+      ? sp.defaultAnimation
+      : (sp.animations && sp.animations.idle ? 'idle' : '');
+    if (!animName && sp.animations) {
+      var keys = Object.keys(sp.animations);
+      if (keys.length > 0) animName = keys[0];
+    }
+    var anim = (animName && sp.animations && sp.animations[animName]) || null;
+    var sheetKey = (anim && anim.sheet) || sp.defaultSheet || '';
+    var sh = (sp.sheets && sheetKey && sp.sheets[sheetKey]) ? sp.sheets[sheetKey] : null;
+    var fw = (sh && sh.frameWidth) || sp.frameWidth || 0;
+    var fh = (sh && sh.frameHeight) || sp.frameHeight || 0;
+    var sw = (sh && sh.sheetWidth) || sp.sheetWidth || fw;
+    var shH = (sh && sh.sheetHeight) || sp.sheetHeight || fh;
+    if (fw <= 0 || fh <= 0 || sw <= 0 || shH <= 0) return null;
+    var url = (sheetKey && model.sheetUrls && model.sheetUrls[sheetKey]) || model.url || '';
+    if (!url) return null;
+    var row = (anim && anim.row) || 0;
+    var col = (anim && anim.col) || 0;
+    var scale = Math.min(size / fw, size / fh);
+    return {
+      url: url,
+      width: Math.max(1, Math.round(fw * scale)),
+      height: Math.max(1, Math.round(fh * scale)),
+      bgWidth: Math.max(1, Math.round(sw * scale)),
+      bgHeight: Math.max(1, Math.round(shH * scale)),
+      bgX: -Math.round(col * fw * scale),
+      bgY: -Math.round(row * fh * scale)
+    };
   }
 
   function resolvePetModel(snapshot) {
     var cfg = (snapshot && snapshot.config) || {};
-    var petId = cfg.petId || 'builtin-tinylab';
+    var petId = cfg.petId || DEFAULT_BUILTIN_ID;
     var customs = cfg.customPets || [];
     for (var i = 0; i < customs.length; i++) {
       if (customs[i].id === petId) {
         var cp = customs[i];
         var sprite = cp.sprite ? applyCodexSpriteTimingDefaults(cp.sprite) : null;
-        var sheetUrls = null;
-        if (sprite && sprite.sheets && typeof sprite.sheets === 'object') {
-          sheetUrls = {};
-          var sheetKeys = Object.keys(sprite.sheets);
-          for (var sIdx = 0; sIdx < sheetKeys.length; sIdx++) {
-            var sk = sheetKeys[sIdx];
-            var sh = sprite.sheets[sk];
-            if (sh && sh.fileName) {
-              sheetUrls[sk] = buildPetAssetUrl(cp, null, sh.fileName);
-            }
-          }
-        }
         return {
           id: cp.id,
           label: cp.label || 'Custom Pet',
           url: buildPetAssetUrl(cp),
-          sheetUrls: sheetUrls,
+          sheetUrls: buildSheetUrls(cp, sprite),
           mimeType: cp.mimeType || 'image/png',
           kind: cp.kind || 'image',
           sprite: sprite,
@@ -613,34 +654,36 @@
         };
       }
     }
-    var builtins = (snapshot && snapshot.builtinPets) || [
-      { id: 'builtin-tinylab', label: 'TinyLab Bot', url: '/pet/builtin-tinylab.svg', mimeType: 'image/svg+xml' },
-      { id: 'builtin-neko', label: 'Pixel Neko', url: '/pet/builtin-neko.svg', mimeType: 'image/svg+xml' }
-    ];
+    var builtins = (snapshot && Array.isArray(snapshot.builtinPets) && snapshot.builtinPets.length > 0)
+      ? snapshot.builtinPets
+      : [{
+          id: DEFAULT_BUILTIN_ID,
+          label: 'Neko Ojousama',
+          url: DEFAULT_BUILTIN_URL,
+          mimeType: 'image/webp',
+          kind: 'bundle',
+          fileName: DEFAULT_BUILTIN_FILE
+        }];
+    var matched = builtins[0];
     for (var j = 0; j < builtins.length; j++) {
-      if (builtins[j].id === petId) {
-        return {
-          id: builtins[j].id,
-          label: builtins[j].label,
-          url: builtins[j].url,
-          sheetUrls: null,
-          mimeType: builtins[j].mimeType || 'image/svg+xml',
-          kind: 'builtin',
-          sprite: null,
-          spriteFps: 8
-        };
+      if (builtins[j] && builtins[j].id === petId) {
+        matched = builtins[j];
+        break;
       }
     }
-    var def = builtins[0];
+    var bSprite = matched.sprite ? applyCodexSpriteTimingDefaults(matched.sprite) : null;
+    var bSheetUrls = bSprite ? buildSheetUrls(matched, bSprite) : null;
+    var bUrl = matched.url || (matched.fileName ? buildPetAssetUrl(matched, null, matched.fileName) : DEFAULT_BUILTIN_URL);
     return {
-      id: def.id,
-      label: def.label,
-      url: def.url,
-      sheetUrls: null,
-      mimeType: def.mimeType || 'image/svg+xml',
-      kind: 'builtin',
-      sprite: null,
-      spriteFps: 8
+      id: matched.id,
+      label: matched.label || 'Neko Ojousama',
+      url: bUrl,
+      sheetUrls: bSheetUrls,
+      mimeType: matched.mimeType || 'image/webp',
+      kind: matched.kind || (bSprite ? 'bundle' : 'builtin'),
+      isBuiltin: true,
+      sprite: bSprite,
+      spriteFps: matched.spriteFps || 8
     };
   }
 
@@ -675,6 +718,10 @@
   async function resolveRenderablePet(model) {
     if (!model || model.kind !== 'bundle' || model.mimeType === 'image/svg+xml') {
       return { url: model.url, sheetUrls: model.sheetUrls || null, sprite: model.sprite || null, detected: null };
+    }
+    // 内嵌默认 WebP 多图集已严格清零 RGB 残影且无品红底，直接透传避免 4 张大图重编码为 PNG 造成主线程卡顿与内存暴涨。
+    if (model.isBuiltin && model.mimeType === 'image/webp' && model.sprite) {
+      return { url: model.url, sheetUrls: model.sheetUrls || null, sprite: model.sprite, detected: null };
     }
     if (model.sprite && model.sheetUrls && typeof model.sheetUrls === 'object') {
       var keys = Object.keys(model.sheetUrls);
@@ -1304,6 +1351,7 @@
   }
 
   root.TinyLabPet = {
+    DEFAULT_BUILTIN_ID: DEFAULT_BUILTIN_ID,
     PET_SIZE_MIN: PET_SIZE_MIN,
     PET_SIZE_MAX: PET_SIZE_MAX,
     PET_SIZE_DEFAULT: PET_SIZE_DEFAULT,
@@ -1324,6 +1372,7 @@
     keyMagenta: keyMagenta,
     detectFramesFromImageData: detectFramesFromImageData,
     buildPetAssetUrl: buildPetAssetUrl,
+    getSpriteThumbStyle: getSpriteThumbStyle,
     resolvePetModel: resolvePetModel,
     resolveRenderablePet: resolveRenderablePet,
     revokePetAssetCache: revokePetAssetCache,

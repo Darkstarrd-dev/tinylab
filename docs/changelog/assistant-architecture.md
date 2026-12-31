@@ -1,3 +1,9 @@
+## 2026-12-31 — Phase 3 内置默认宠升级为 `builtin-neko-ojousama` 与导出/指南端点
+
+- 移除旧默认 `builtin-tinylab.svg` / `builtin-neko.svg`；`internal/config/{types,defaults}.go` 升级 `DefaultBuiltinID` 至 `builtin-neko-ojousama` 并增加废弃 ID 静默迁移。
+- 新增 `internal/pet/builtin.go`（`SetBuiltinBundleFS` / `ReadBuiltinAsset` / `ExportBuiltinZIP`）与 `internal/pet/store.go::ExportPetZIP`；`internal/api/pet/` 扩展内置资产服务、新增 `GET /api/pet/export/{id}` 与 `POST /api/pet/open-guide`（硬编码 URL 白名单 + 可注入测试桩）。
+- `pet-engine.js` 新增 `getSpriteThumbStyle` 单帧首格裁剪与内嵌 WebP 免重编码直传；`pet-overlay.js`/`pet-chat.js`/`settings_pet.js` 全面切换至 `builtin-neko-ojousama`，Settings 弹窗增加 `Export .codex-pet` 与 `Show Pet Creation Guide` 按钮及中英双语 i18n；`assistant-demo.js` 最小适配内置多图集 bundle 加载。
+
 ## 2026-12-31 — Phase 1 `.codex-pet` v3 `locomotion` 协议与 Skill v3.1 升级
 
 - `internal/pet/store.go::manifestExtraAllowlist` 放行 `"locomotion"` 顶层只读透传键，并补充 `internal/pet/pet_test.go` 透传与拦截双重断言。

@@ -3,6 +3,7 @@
 package pet
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -16,8 +17,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tinylab/tinylab/internal/api/apibase"
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/fsutil"
 	domainpet "github.com/tinylab/tinylab/internal/pet"
 )
+
+// PetCreationGuideURL 是硬编码的宠物制作指南白名单 URL（绝不接受客户端传入任意 URL）。
+const PetCreationGuideURL = "https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/"
 
 const (
 	maxUploadBodyBytes = domainpet.MaxBundleTotalBytes + 2*1024*1024 // 128 MiB bundle payload + multipart overhead
@@ -27,13 +32,19 @@ const (
 
 // Handler serves /api/pet/* REST, SSE, manifest, memory, and asset routes.
 type Handler struct {
-	d   *apibase.Deps
-	svc *domainpet.Service
+	d           *apibase.Deps
+	svc         *domainpet.Service
+	openGuideFn func(string) error
 }
 
 // NewHandler constructs a Handler for the desktop pet API.
 func NewHandler(d *apibase.Deps, svc *domainpet.Service) *Handler {
 	return &Handler{d: d, svc: svc}
+}
+
+// SetURLOpener 允许测试注入 URL 打开桩函数，避免单元测试实际拉起系统浏览器。
+func (h *Handler) SetURLOpener(fn func(string) error) {
+	h.openGuideFn = fn
 }
 
 func (h *Handler) requireService(w http.ResponseWriter) (*domainpet.Service, bool) {
@@ -148,6 +159,22 @@ func (h *Handler) serveAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	fileName := chi.URLParam(r, "fileName")
+	if id == config.DefaultBuiltinID {
+		data, mimeType, err := domainpet.ReadBuiltinAsset(fileName)
+		if err != nil {
+			if errors.Is(err, domainpet.ErrNotFound) {
+				apibase.WriteAPIError(w, http.StatusNotFound, "asset not found")
+				return
+			}
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", mimeType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		http.ServeContent(w, r, fileName, time.Time{}, bytes.NewReader(data))
+		return
+	}
 	if !domainpet.IsValidUUID(id) {
 		apibase.WriteAPIError(w, http.StatusBadRequest, "invalid pet id")
 		return
@@ -185,6 +212,73 @@ func (h *Handler) serveAsset(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", svgSandboxCSP)
 	}
 	http.ServeContent(w, r, fileName, info.ModTime(), f)
+}
+
+// exportPet 处理 GET /api/pet/export/{id}，支持导出内置默认宠、自定义多图集 bundle 及自定义栅格单图。
+func (h *Handler) exportPet(w http.ResponseWriter, r *http.Request) {
+	svc, ok := h.requireService(w)
+	if !ok {
+		return
+	}
+	id := chi.URLParam(r, "id")
+	var (
+		zipBytes   []byte
+		exportName string
+		err        error
+	)
+	if id == config.DefaultBuiltinID {
+		zipBytes, exportName, err = domainpet.ExportBuiltinZIP()
+	} else {
+		if !domainpet.IsValidUUID(id) {
+			apibase.WriteAPIError(w, http.StatusBadRequest, "invalid pet id")
+			return
+		}
+		customPet, found := svc.FindCustomPet(id)
+		if !found {
+			apibase.WriteAPIError(w, http.StatusNotFound, "pet not found")
+			return
+		}
+		zipBytes, exportName, err = svc.Store().ExportPetZIP(customPet)
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, domainpet.ErrNotFound):
+			apibase.WriteAPIError(w, http.StatusNotFound, "pet asset not found")
+		case errors.Is(err, domainpet.ErrTooLarge):
+			apibase.WriteAPIError(w, http.StatusRequestEntityTooLarge, err.Error())
+		case errors.Is(err, domainpet.ErrBadUUID), errors.Is(err, domainpet.ErrBadPath), errors.Is(err, domainpet.ErrSymlink):
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		default:
+			apibase.WriteAPIError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, exportName))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(zipBytes)
+}
+
+// openGuide 处理 POST /api/pet/open-guide，仅允许打开硬编码白名单 URL，完全忽略客户端输入。
+func (h *Handler) openGuide(w http.ResponseWriter, _ *http.Request) {
+	opener := h.openGuideFn
+	if opener == nil {
+		opener = fsutil.OpenInBrowser
+	}
+	if err := opener(PetCreationGuideURL); err != nil {
+		apibase.WriteJSON(w, http.StatusInternalServerError, map[string]any{
+			"ok":    false,
+			"url":   PetCreationGuideURL,
+			"error": "failed to open guide URL",
+		})
+		return
+	}
+	apibase.WriteJSON(w, http.StatusOK, map[string]any{
+		"ok":  true,
+		"url": PetCreationGuideURL,
+	})
 }
 
 // getManifest handles GET /api/pet/manifest/{id} and exposes only allowlisted
