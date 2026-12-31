@@ -932,6 +932,7 @@ check('settings_pet modal dynamically lists selected pet animations, previews th
 check('pet-authoring-skill module exports complete SKILL.md for Node and browser with protocol & limits', () => {
   const skillMod = require(path.join(__dirname, 'static/pet/pet-authoring-skill.js'));
   assert.ok(skillMod && typeof skillMod.getSkillMarkdown === 'function', 'Node CommonJS export provides getSkillMarkdown');
+  assert.strictEqual(skillMod.SKILL_VERSION, '3.1.0', 'SKILL_VERSION upgraded to 3.1.0');
   const md = skillMod.getSkillMarkdown();
   assert.strictEqual(md, skillMod.SKILL_MARKDOWN, 'getSkillMarkdown matches SKILL_MARKDOWN');
   assert.ok(md.startsWith('---\nname: tinylab-hatch-pet\n'), 'starts with SKILL.md YAML frontmatter');
@@ -954,8 +955,12 @@ check('pet-authoring-skill module exports complete SKILL.md for Node and browser
     assert.ok(skillIdx > 0 && settingsIdx > skillIdx, htmlFile + ' loads pet-authoring-skill.js before settings_pet.js');
   }
 
-  // Verify canonical 9 Codex states, pet-safe styles, extended protocol fields, and validation limits
+  // Verify canonical 9 Codex states, pet-safe styles, extended protocol fields, locomotion v3.1, and validation limits
   const requiredTokens = [
+    'v3.1.0', 'sheets.locomotion', 'sheets/locomotion.webp', '"locomotion"',
+    'supportedModes', 'defaultMode', 'facingPolicies', 'symmetricMirror', 'projectileStyle',
+    'crouch-walk', 'aim-right', 'aim-diag-up', 'stg-side-idle', 'stg-vert-idle', 'walk-up-right',
+    'Export `.codex-pet`', 'Show Pet Creation Guide', 'Contact Sheet',
     'idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review',
     '192×208', 'spritesheet.webp', '[1680, 660, 660, 840, 840, 1920]',
     'auto', 'pixel', 'plush', 'clay', 'sticker', 'flat-vector', '3d-toy', 'painterly', 'brand-inspired',

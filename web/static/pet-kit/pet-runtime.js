@@ -51,6 +51,29 @@
     doze:           ['sleep', 'idle'],
     'walk-up':      ['running-left', 'running-right', 'idle'],
     'walk-down':    ['running-right', 'running-left', 'idle'],
+    'walk-up-right':   ['walk-up', 'running-right', 'idle'],
+    'walk-down-right': ['walk-down', 'running-right', 'idle'],
+    'walk-up-left':    ['walk-up', 'running-left', 'idle'],
+    'walk-down-left':  ['walk-down', 'running-left', 'idle'],
+    'atk-up':          ['atk-hp', 'waving', 'idle'],
+    'atk-down':        ['atk-hp', 'waving', 'idle'],
+    'crouch-walk':     ['crouch', 'running-right', 'idle'],
+    'aim-right':       ['atk-hp', 'waving', 'idle'],
+    'aim-up':          ['aim-right', 'jumping', 'waving', 'idle'],
+    'aim-diag-up':     ['aim-up', 'aim-right', 'waving', 'idle'],
+    'aim-diag-down':   ['aim-right', 'crouch', 'waving', 'idle'],
+    'crouch-shoot':    ['crouch', 'aim-right', 'idle'],
+    'stg-side-idle':   ['jumping', 'fight-idle', 'idle'],
+    'stg-side-up':     ['stg-side-idle', 'jumping', 'idle'],
+    'stg-side-down':   ['stg-side-idle', 'crouch', 'idle'],
+    'stg-vert-idle':   ['walk-up', 'jumping', 'idle'],
+    'stg-vert-left':   ['stg-vert-idle', 'walk-up', 'idle'],
+    'stg-vert-right':  ['stg-vert-idle', 'walk-up', 'idle'],
+    'idle-up':         ['walk-up', 'idle'],
+    'idle-down':       ['idle'],
+    'idle-right':      ['fight-idle', 'idle'],
+    climb:             ['walk-up', 'jumping', 'idle'],
+    swim:              ['stg-side-idle', 'running-right', 'idle'],
     'fight-idle':   ['idle'],
     crouch:         ['fight-idle', 'idle'],
     'walk-forward': ['running-right', 'idle'],
@@ -621,6 +644,84 @@
     };
   }
 
+  function isSafeObjectKey(key) {
+    return typeof key === 'string' && key.length > 0 && key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
+  }
+
+  function sanitizeTrimmedString(raw, maxLen) {
+    if (typeof raw !== 'string') return '';
+    var s = raw.trim();
+    if (!s) return '';
+    return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+  }
+
+  function sanitizeStringList(raw, maxItems, maxLen) {
+    if (!Array.isArray(raw)) return [];
+    var out = [];
+    var seen = Object.create(null);
+    for (var i = 0; i < raw.length && out.length < maxItems; i++) {
+      var item = sanitizeTrimmedString(raw[i], maxLen);
+      if (!item || !isSafeObjectKey(item) || seen[item]) continue;
+      seen[item] = true;
+      out.push(item);
+    }
+    return out;
+  }
+
+  // 将 manifest.locomotion 深度清洗为稳定结构，缺失或非对象时返回 null，
+  // 严格过滤危险键以防原型污染。
+  function normalizeLocomotion(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    var supportedModes = sanitizeStringList(raw.supportedModes, 32, 64);
+    var defaultMode = sanitizeTrimmedString(raw.defaultMode, 64);
+    if (!isSafeObjectKey(defaultMode)) defaultMode = '';
+    if (!defaultMode && supportedModes.length > 0) defaultMode = supportedModes[0];
+
+    var facingPolicies = {};
+    if (raw.facingPolicies && typeof raw.facingPolicies === 'object' && !Array.isArray(raw.facingPolicies)) {
+      var fpKeys = Object.keys(raw.facingPolicies);
+      for (var i = 0; i < fpKeys.length; i++) {
+        var k = sanitizeTrimmedString(fpKeys[i], 64);
+        if (!isSafeObjectKey(k)) continue;
+        var val = sanitizeTrimmedString(raw.facingPolicies[fpKeys[i]], 64);
+        if (!val) continue;
+        facingPolicies[k] = val;
+      }
+    }
+
+    var rawMirror = raw.symmetricMirror && typeof raw.symmetricMirror === 'object' && !Array.isArray(raw.symmetricMirror)
+      ? raw.symmetricMirror
+      : null;
+    var symmetricMirror = {
+      horizontalMirrorRightToLeft: rawMirror && typeof rawMirror.horizontalMirrorRightToLeft === 'boolean'
+        ? rawMirror.horizontalMirrorRightToLeft
+        : true,
+      leftNativeAnimations: rawMirror ? sanitizeStringList(rawMirror.leftNativeAnimations, 64, 64) : []
+    };
+
+    var projectileStyle = null;
+    if (raw.projectileStyle && typeof raw.projectileStyle === 'object' && !Array.isArray(raw.projectileStyle)) {
+      var color = sanitizeTrimmedString(raw.projectileStyle.color, 64);
+      var accentColor = sanitizeTrimmedString(raw.projectileStyle.accentColor, 64);
+      var shape = sanitizeTrimmedString(raw.projectileStyle.shape, 64);
+      if (color || accentColor || shape) {
+        projectileStyle = {
+          color: color,
+          accentColor: accentColor,
+          shape: shape
+        };
+      }
+    }
+
+    return {
+      supportedModes: supportedModes,
+      defaultMode: defaultMode,
+      facingPolicies: facingPolicies,
+      symmetricMirror: symmetricMirror,
+      projectileStyle: projectileStyle
+    };
+  }
+
   /**
    * Merges a .codex-pet v1/v2/v3 manifest (or sprite metadata), instance overrides,
    * and one of the 3 built-in archetypes into a normalized CharacterProfile.
@@ -720,6 +821,7 @@
       id: String(overrides.id || manifest.id || 'pet'),
       displayName: String(overrides.name || manifest.displayName || persona.defaultName),
       description: String(manifest.description || ''),
+      locomotion: normalizeLocomotion(manifest.locomotion),
       sprite: sprite,
       defaultAnimation: sprite.defaultAnimation || 'idle',
       animations: sprite.animations || {},

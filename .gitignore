@@ -99,3 +99,7 @@ tools/editor-v2/node_modules/
 
 # Unrelated local runtime/tool directory
 /Microsoft/
+
+# Python bytecode cache
+__pycache__/
+*.pyc

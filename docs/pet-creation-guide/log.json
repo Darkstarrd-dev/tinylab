@@ -1,0 +1,541 @@
+{
+  "project": "Neko Ojousama v3",
+  "basePetId": "neko-ojousama",
+  "schemaVersion": 3,
+  "generatedAt": "2026-12-31",
+  "styleAnchor": {
+    "sourcePet": "assets/00-original/spritesheet.webp",
+    "frameSize": [
+      192,
+      208
+    ],
+    "standingAvgHeight": 185.4,
+    "standingAvgBottomPad": 8.1,
+    "visualIdentityNotes": "约 2 头身 Q 版极简平涂赛璐璐风；暖炭灰黑长直发与尖猫耳；双侧奶油白绒球+淡珊瑚粉双层蝴蝶结发饰；竖椭圆纯深黑豆豆眼；深炭灰蓝黑哥特洛丽塔洋装+雾霾蓝双层领结+白色波浪蕾丝；奶油白中长袜+黑色玛丽珍搭带鞋；细长猫尾。"
+  },
+  "pipelineFixLog": [
+    {
+      "id": "fix-01-hole-score",
+      "stage": "phase-1-qa",
+      "issue": "首次 Contact Sheet 肉眼与像素扫描发现 walk-up/crouch/stg-vert-idle 裙摆蕾丝死角残留少量高纯度洋红抗锯齿像素（magenta_score 0.30~0.64，因原 hole_score=0.72 偏宽松）。",
+      "verification": "扫描原版 idle-0.png 全图 magenta_score >= 0.01 像素数为 0，证实粉白蝴蝶结与洋红背景色距极大、不会误伤。",
+      "resolution": "在 build_sheet.py 将默认 hole_score 与 edge_feather 从 0.72/0.48 收紧为 0.30/0.30，并在 contact-sheet QA 报告新增 totalResidualMagenta 指标；重跑后 4 条样本全部实现 residualMagentaPixels=0、totalBadTransparentRgb=0、totalClippedBorder=0。"
+    },
+    {
+      "id": "fix-02-webp-lossless-and-qa-hygiene",
+      "stage": "phase-1-review-fixes",
+      "issue": "Phase 1 独立审核指出 assemble-sheet 导出有损 WebP（quality=90）会在 alpha==0 像素重新引入非零 RGB（crouch.png 实测 exact=False 为 11,716 颗、exact=True 为 9,314 颗）；另存在 --edge-feather <= 0.12 除零边界、contact-sheet 漏计空白槽位非零 RGB 及 Windows 反斜杠路径差异。",
+      "verification": "使用临时目录复测 assemble-sheet 默认无损精确 WebP 导出回读 decodedBadTransparentRgb=0，并验证 --edge-feather 0.10 不抛异常及 contact-sheet 输出全 POSIX 路径。",
+      "resolution": "assemble-sheet 默认改用 lossless=True, exact=True, method=6（保留 --lossy 显式开关并带风险告警与写盘回读校验）；despill 增加 max(0.01, edge_feather - 0.12) 下界保护；build_contact_sheet 对所有槽位累加 total_bad_rgb；统一 .as_posix() 输出路径；清理 __pycache__ 并在 .gitignore 补齐 __pycache__/ 与 *.pyc。"
+    }
+  ],
+  "steps": [
+    {
+      "stepId": "step-01-turnaround-ref",
+      "phase": 1,
+      "title": "四视角与蕾丝阳伞道具基准参考表",
+      "purpose": "以原版 Tier 1 spritesheet.webp 提取的正面/右侧面/跳跃帧为唯一锚点，生成正面、严格右侧面(+X)、纯背面与手持蕾丝阳伞姿态基准表，锁定 Phase 1–2 全量动作的头身比、发饰、洋装与道具一致性。",
+      "tool": "image-generator",
+      "aspectRatio": "16:9",
+      "prompt": "A clean 2D game character turnaround and prop reference sheet of the exact chibi cat-girl character shown in the reference images, preserving 100% of her character identity, ~2-head-tall chibi proportions, face, outfit, colors, and clean minimalist flat-shaded cel anime sprite art style with soft dark brownish-charcoal linework and zero green fringe.\n\nBackground: SOLID FLAT PURE WHITE (#FFFFFF) everywhere. NO shadows, NO floor ovals, NO ground contact shadows, NO drop shadows, NO text, NO labels, NO numbers, NO watermarks, NO grid lines, NO borders, NO dividing lines.\n\nLayout: Exactly 4 equally spaced full-body chibi poses arranged side-by-side horizontally along a single invisible flat horizontal baseline, all at the exact same character scale and height:\n\n1. Far left — FRONT VIEW: Standing straight facing directly forward, matching the first reference pose exactly. Gentle idle pose with arms relaxed slightly outward and open tiny hands. Oversized rounded chibi head, solid dark vertical oval pill eyes (no iris, no highlights), soft pale pink oval cheek blushes, no mouth (calm neutral expression). Long straight dark charcoal-brown hair with bangs and flat warm-taupe highlight shapes across the bangs, pointed dark charcoal-brown cat ears with muted dusty-taupe inner ears, and on both sides just below the ears a fluffy cream-white pom-pom puff ball over a dusty coral-pink ribbon bow with hanging tails. Dark slate-charcoal-navy gothic Lolita long-sleeve dress with slate-blue ruffled collar, slate-blue neck bow with a small oval brooch, slate-grey sleeves with crisp white ruffled cuffs, dark charcoal split overskirt forming an inverted-V opening edged with white scalloped lace, slate-grey underskirt with a thin pale horizontal stripe, black ruffle tier, and white lace bottom hem. Cream-white socks, black rounded Mary Jane strap shoes, and dark charcoal cat tail curving out to the right behind her.\n\n2. Center-left — RIGHT SIDE PROFILE VIEW: Standing straight in clean strict 90-degree side profile facing strictly RIGHT (+X). Clear cute chibi side profile showing rounded cheek/tiny nose silhouette, one visible solid dark vertical oval eye and pale pink cheek blush, side view of the pointed cat ear, fluffy cream-white puff ball and dusty coral-pink ribbon bow on the side of her head, long dark charcoal-brown hair flowing straight down the back with slightly flared ends, side profile of the slate-blue neck bow, sleeve with white ruffled cuff, layered dark gothic Lolita skirt with white scalloped lace trim and white ruffled hem, cream-white sock, black Mary Jane shoe, and slender dark cat tail curving outward to the left.\n\n3. Center-right — PURE BACK VIEW: Standing straight facing strictly AWAY from the viewer (180-degree back view). Full back view of the pointed dark charcoal-brown cat ears and long straight dark charcoal-brown hair draping down past her waist with slightly flipped flared ends and a subtle flat highlight band across the back of the head. Both cream-white pom-pom puff balls and dusty coral-pink ribbon bows clearly visible on the left and right sides of her head from behind. Back view of the dark slate-navy gothic Lolita dress showing a neat dark waist sash/bow at the back waist, full dark flared skirt with crisp white ruffled bottom hem, cream-white socks, black Mary Jane shoes, and slender curved dark charcoal cat tail curving smoothly out from the lower back.\n\n4. Far right — PROP & MAGIC POSE: 3/4 view facing RIGHT (+X), standing cheerfully in an adorable pose holding an elegant closed/half-open dark slate-navy gothic Lolita lace parasol/umbrella (resting upright/tilted slightly in her hand) featuring a dusty coral-pink ribbon bow accent near the ferrule/shaft and crisp scalloped white lace trim along the dark navy canopy edge. Hovering cleanly in the air just off to the upper-right of the parasol is a small, crisp, flat-shaded cel-art crimson-pink rose blossom motif icon with clean dark outlines and NO soft glow or fuzzy halo. Her expression is cute and cheerful with solid dark vertical oval eyes and pale pink cheek blushes.\n\nStrictly flat-shaded cel anime sprite style, uniform crisp vector-clean edges, zero realistic textures, zero painterly noise, zero gradients.",
+      "references": [
+        "assets/00-original/ref-frames/ref-composite-white.png",
+        "assets/00-original/ref-frames/idle-0.png",
+        "assets/00-original/ref-frames/running-right-0.png"
+      ],
+      "spec": {
+        "layout": "4-view horizontal sheet",
+        "bgKey": "#FFFFFF (visual ref only)",
+        "outputSize": "1344x756"
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "imageName": "turnaround-ref-raw",
+          "rawImage": "assets/01-ref/turnaround-ref-raw.png",
+          "processedImage": "assets/01-ref/turnaround-ref-raw.png",
+          "status": "accepted",
+          "qaNotes": "首轮即通过：正面/右侧面/纯背面/手持蕾丝阳伞与绯红玫瑰图标四视角齐备，比例、猫耳、白绒球珊瑚粉蝴蝶结、竖椭圆黑豆豆眼、深蓝黑洛丽塔洋装与猫尾均与原版高度一致，无阴影、网格或文字。"
+        }
+      ]
+    },
+    {
+      "stepId": "step-02-crouch",
+      "phase": 1,
+      "title": "样本轨 1：crouch（横版平台下蹲，4 帧）",
+      "purpose": "验证横版 Platformer/Run&Gun 低重心下蹲姿态（严格朝右 +X，底边 10px 对齐）及洋红背景抠图效果。",
+      "tool": "image-generator",
+      "aspectRatio": "16:9",
+      "prompt": "A 2D platformer game sprite animation sheet of \"Neko Ojousama\" from the reference images, matching 100% of her character design, 2-head-tall chibi proportions, linework, colors, and clean flat-shaded cel anime sprite style with crisp soft dark brownish-charcoal outlines.\n\nBACKGROUND & GRID LAYOUT:\n- Pure flat solid magenta #FF00FF (exact RGB 255,0,255) filling the entire 16:9 canvas uniformly.\n- Zero gradients, zero noise, zero shadows, zero floor patches, zero grid lines, zero frame boxes, zero numbers, zero text, zero watermarks.\n- Exactly 4 sprites evenly centered in the 4 quadrants of an invisible 2 columns × 2 rows grid:\n  * Top-left quadrant: Frame 1\n  * Top-right quadrant: Frame 2\n  * Bottom-left quadrant: Frame 3\n  * Bottom-right quadrant: Frame 4\n- Balanced, generous empty #FF00FF magenta margins around all 4 borders and wide equal empty magenta gaps separating the 4 sprites. Zero touching or overlapping.\n\nSTRICT RIGHT PROFILE (+X) CONSISTENCY (matching Pose #2 right profile of turnaround-ref-raw.png):\n- All 4 frames are in STRICT 90-degree RIGHT SIDE PROFILE facing strictly RIGHT (+X), exactly like Pose #2 (the second character from the left) in turnaround-ref-raw.png!\n- Only ONE solid dark vertical oval button eye is visible on the side of the face looking right (NOT a 3/4 view showing two eyes), with one small pale pink oval blush below the eye, and the far cat ear barely peeking behind the front cat ear.\n- Dark charcoal-brown long straight hair with flat bangs and softly flipped ends; pointed dark cat ears with dusty-grey-pink inner ears; cream-white fluffy pom-pom puff ball and dusty coral-pink double ribbon bow with trailing ribbon tails at the ear base.\n- Dark slate-navy gothic Lolita dress with slate-blue ruffled collar and collar bow, dark slate-grey puffed long sleeves with white ruffled lace cuffs, dark back waist bow, dark apron panel with white ruffled lace, dark slate-navy pleated skirt with grey horizontal stripe and white ruffled lace hem draping low over her bent knees (NOT showing bare thighs).\n- Cream-white knee socks and black Mary Jane shoes planted flat on an invisible horizontal ground line.\n- Slender curved dark cat tail extending behind to the left.\n- NO parasol, NO magenta rim highlights or color spill on the character, NO drop shadows, NO dust, NO motion blur, NO speed lines.\n\nANIMATION POSE SPEC — `crouch` (4-frame looping low defensive crouch):\n- Top-left (Frame 1): Starting crouch — knees bent deeply beneath the skirt, torso leaning slightly forward, dark slate-navy skirt billowing low close to her feet, hands gently gathered forward near her knees, facing strictly right (+X), calm single vertical dark oval eye looking right.\n- Top-right (Frame 2): Full low crouch — lowest center of gravity, tucked compact height (visibly lower, ~70-75% of standing height), knees bent deeply behind the low draped skirt, long dark hair resting softly around her shoulders and back, cat tail curled low to the left.\n- Bottom-left (Frame 3): Low crouch gentle inhale/bob — exact same tucked stance and shoe positions on the ground line as Frame 2, upper torso and head dipped slightly lower (subtle breathing compression), cat ears and pink ribbon tails shifting softly downward.\n- Bottom-right (Frame 4): Low crouch gentle exhale — slightly relaxed and rising subtly back up toward Frame 1 posture so all 4 frames form a smooth looping crouch breathing cycle.",
+      "references": [
+        "assets/01-ref/turnaround-ref-raw.png",
+        "assets/00-original/ref-frames/ref-composite-white.png"
+      ],
+      "spec": {
+        "cellSize": "192x208",
+        "frames": 4,
+        "gridLayout": "2x2",
+        "bgKey": "#FF00FF",
+        "anchor": "bottom (10px pad)"
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "imageName": "neko-ojousama-crouch-sheet",
+          "rawImage": "assets/02-phase1-sample/rejected/neko_ojousama_crouch_sheet_1798724009830.png",
+          "prompt": "A 2D game sprite animation sheet of the exact chibi anime catgirl character from the reference images (\"Neko Ojousama\"), matching 100% of her character design, 2-head-tall chibi proportions, linework, colors, and flat-shaded cel anime sprite style with crisp soft dark brownish-charcoal outlines.\n\nBACKGROUND & LAYOUT:\n- Pure flat solid magenta #FF00FF (RGB 255,0,255) background filling the entire 16:9 canvas uniformly.\n- Zero gradients, zero noise, zero floor shadows, zero oval ground patches, zero grid lines, zero borders, zero frame boxes, zero numbers, zero text, zero watermarks.\n- Exactly 4 character sprites arranged in a clean invisible 2 columns by 2 rows grid:\n  1. Top-left: Frame 1\n  2. Top-right: Frame 2\n  3. Bottom-left: Frame 3\n  4. Bottom-right: Frame 4\n- Generous empty solid #FF00FF magenta margin around all sides of the canvas and wide empty magenta space separating all 4 sprites. Zero overlapping or touching between sprites or borders.\n\nSTRICT CHARACTER CONSISTENCY (matching Pose #2 right profile in turnaround-ref-raw.png):\n- All 4 frames face strictly RIGHT (+X) in clean side-profile view.\n- Dark charcoal-brown long straight hair with flat bangs (subtle soft highlight arc) and softly flipped ends.\n- Pointed dark charcoal-brown cat ears with muted dusty-grey-pink inner ears; cream-white fluffy pom-pom puff ball and dusty coral-pink double ribbon bow with ribbon tails at the ear base.\n- Iconic simple solid dark vertical oval button eye (NO iris, NO white highlights/sparkles), small pale pink oval blush on cheek.\n- Dark slate-navy gothic Lolita dress with slate-blue ruffled collar, slate-blue collar bow with tiny brooch, dark slate-grey puffed long sleeves with white ruffled lace cuffs, dark back waist bow, dark apron panel with white ruffled lace trim, dark slate-navy pleated skirt with grey horizontal stripe and white ruffled lace hem.\n- Cream-white knee-high socks and black Mary Jane shoes with strap.\n- Slender curved dark charcoal-brown cat tail extending behind her to the left.\n- NO parasol, NO magenta color spill or magenta rim highlights on the character, NO drop shadows, NO dust, NO motion blur, NO speed lines.\n\nANIMATION POSES — 4-frame looping low defensive crouch (`crouch`), all facing strictly RIGHT (+X):\n- Top-left (Frame 1): Starting crouch — knees bent deeply, torso leaning slightly forward, dark slate-navy skirt billowing low close to her feet, hands gently gathered near her knees, facing strictly right, calm vertical dark oval eye looking right.\n- Top-right (Frame 2): Full low crouch — lowest center of gravity, tucked compact height (about 70-75% of standing height), knees tucked behind skirt, long dark hair resting softly around shoulders and back, cat tail curled low to the left.\n- Bottom-left (Frame 3): Low crouch gentle inhale/bob — same exact tucked stance and foot positions on the ground line, upper torso and head dipped very slightly downward for subtle breathing motion, cat ears and pink ribbon tails shifting softly.\n- Bottom-right (Frame 4): Low crouch gentle exhale — slightly relaxed and rising subtly back toward Frame 1 posture so the 4 frames form a seamless looping crouch breathing cycle.",
+          "status": "rejected",
+          "qaNotes": "角色风格与服装准确，但第 1 次生成偏向 3/4 视角（露出双眼），不符合基准表 #2 严格右侧面单眼轮廓规范；重生成收紧为严格 90° 右侧面。"
+        },
+        {
+          "attempt": 2,
+          "imageName": "neko-ojousama-crouch-sheet-v2",
+          "rawImage": "assets/02-phase1-sample/raw/crouch-raw.png",
+          "processedImage": "assets/02-phase1-sample/rows/crouch.png",
+          "compareImage": "assets/02-phase1-sample/compare/crouch-compare.png",
+          "prompt": "A 2D platformer game sprite animation sheet of \"Neko Ojousama\" from the reference images, matching 100% of her character design, 2-head-tall chibi proportions, linework, colors, and clean flat-shaded cel anime sprite style with crisp soft dark brownish-charcoal outlines.\n\nBACKGROUND & GRID LAYOUT:\n- Pure flat solid magenta #FF00FF (exact RGB 255,0,255) filling the entire 16:9 canvas uniformly.\n- Zero gradients, zero noise, zero shadows, zero floor patches, zero grid lines, zero frame boxes, zero numbers, zero text, zero watermarks.\n- Exactly 4 sprites evenly centered in the 4 quadrants of an invisible 2 columns × 2 rows grid:\n  * Top-left quadrant: Frame 1\n  * Top-right quadrant: Frame 2\n  * Bottom-left quadrant: Frame 3\n  * Bottom-right quadrant: Frame 4\n- Balanced, generous empty #FF00FF magenta margins around all 4 borders and wide equal empty magenta gaps separating the 4 sprites. Zero touching or overlapping.\n\nSTRICT RIGHT PROFILE (+X) CONSISTENCY (matching Pose #2 right profile of turnaround-ref-raw.png):\n- All 4 frames are in STRICT 90-degree RIGHT SIDE PROFILE facing strictly RIGHT (+X), exactly like Pose #2 (the second character from the left) in turnaround-ref-raw.png!\n- Only ONE solid dark vertical oval button eye is visible on the side of the face looking right (NOT a 3/4 view showing two eyes), with one small pale pink oval blush below the eye, and the far cat ear barely peeking behind the front cat ear.\n- Dark charcoal-brown long straight hair with flat bangs and softly flipped ends; pointed dark cat ears with dusty-grey-pink inner ears; cream-white fluffy pom-pom puff ball and dusty coral-pink double ribbon bow with trailing ribbon tails at the ear base.\n- Dark slate-navy gothic Lolita dress with slate-blue ruffled collar and collar bow, dark slate-grey puffed long sleeves with white ruffled lace cuffs, dark back waist bow, dark apron panel with white ruffled lace, dark slate-navy pleated skirt with grey horizontal stripe and white ruffled lace hem draping low over her bent knees (NOT showing bare thighs).\n- Cream-white knee socks and black Mary Jane shoes planted flat on an invisible horizontal ground line.\n- Slender curved dark cat tail extending behind to the left.\n- NO parasol, NO magenta rim highlights or color spill on the character, NO drop shadows, NO dust, NO motion blur, NO speed lines.\n\nANIMATION POSE SPEC — `crouch` (4-frame looping low defensive crouch):\n- Top-left (Frame 1): Starting crouch — knees bent deeply beneath the skirt, torso leaning slightly forward, dark slate-navy skirt billowing low close to her feet, hands gently gathered forward near her knees, facing strictly right (+X), calm single vertical dark oval eye looking right.\n- Top-right (Frame 2): Full low crouch — lowest center of gravity, tucked compact height (visibly lower, ~70-75% of standing height), knees bent deeply behind the low draped skirt, long dark hair resting softly around her shoulders and back, cat tail curled low to the left.\n- Bottom-left (Frame 3): Low crouch gentle inhale/bob — exact same tucked stance and shoe positions on the ground line as Frame 2, upper torso and head dipped slightly lower (subtle breathing compression), cat ears and pink ribbon tails shifting softly downward.\n- Bottom-right (Frame 4): Low crouch gentle exhale — slightly relaxed and rising subtly back up toward Frame 1 posture so all 4 frames form a smooth looping crouch breathing cycle.",
+          "status": "accepted",
+          "qaNotes": "严格右侧面单眼轮廓、4 帧起蹲-深蹲呼吸-回升平滑（高度 170→158→147→168px，底边留白恒 10px）；收紧 hole_score=0.30 后双腿间缝隙与边缘 0 洋红残留、0 透明 RGB 残影、0 触边。",
+          "qaMetrics": {
+            "name": "crouch",
+            "frames": 4,
+            "cells": [
+              {
+                "col": 0,
+                "nonEmptyPixels": 11495,
+                "bbox": [
+                  40,
+                  28,
+                  152,
+                  198
+                ],
+                "height": 170,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 1,
+                "nonEmptyPixels": 11032,
+                "bbox": [
+                  38,
+                  40,
+                  153,
+                  198
+                ],
+                "height": 158,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 2,
+                "nonEmptyPixels": 10965,
+                "bbox": [
+                  37,
+                  51,
+                  154,
+                  198
+                ],
+                "height": 147,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 3,
+                "nonEmptyPixels": 11454,
+                "bbox": [
+                  39,
+                  29,
+                  152,
+                  198
+                ],
+                "height": 169,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stepId": "step-03-walk-up",
+      "phase": 1,
+      "title": "样本轨 2：walk-up（ARPG 纯背影向上行走，6 帧）",
+      "purpose": "验证俯视 8 向 ARPG 的纯背影视角一致性、6 帧迈步节奏、猫尾摆动及高密度长发/裙摆蕾丝抠图质量。",
+      "tool": "image-generator",
+      "aspectRatio": "16:9",
+      "prompt": "A crisp 2D game sprite animation sheet on a 100% pure flat solid magenta (#FF00FF, RGB 255,0,255) background filling the entire canvas uniformly. Zero gradient, zero noise, zero drop shadows, zero ground ovals, zero grid lines, zero frame boxes, zero numbers, zero text, zero watermarks.\n\nLayout: Exactly 6 chibi character sprites arranged cleanly in an invisible 3 columns × 2 rows grid (Row 1: Frames 1, 2, 3 left-to-right; Row 2: Frames 4, 5, 6 left-to-right). Generous empty #FF00FF magenta margin around every sprite and wide empty magenta space separating all 6 poses—no touching or overlapping between frames or with image borders.\n\nCharacter Design & Style: Match 100% the exact \"Neko Ojousama\" character from Pose #3 (the pure back view) of the turnaround reference image, rendered in clean flat-shaded cel anime sprite style with crisp dark brownish-charcoal outlines:\n- STRICT PURE BACK VIEW in ALL 6 frames (walking directly UP / away from the camera — ZERO face, ZERO eyes, ZERO cheeks visible!).\n- Full back of large chibi head with two dark charcoal-brown cat ears pointing upward, glossy upper-crown highlight on long dark charcoal-brown hair, and both fluffy cream-white puff balls & dusty coral-pink ribbon bows peeking out symmetrically on the left and right sides of her head.\n- Long dark charcoal-brown hair flowing down the back, dark back waist bow on the dark slate-navy gothic Lolita dress, dark pleated skirt with thin slate-grey stripe and crisp white ruffled lace hem, slate-grey sleeves with white ruffled cuffs, cream-white knee socks, black Mary Jane shoes, and a CURVED DARK CHARCOAL-BROWN CAT TAIL clearly visible extending from beneath the back waist bow in EVERY SINGLE ONE of the 6 frames.\n- NO parasol, NO rose, NO dust puffs, NO motion lines. Same exact chibi head size, hair length, dress details, and proportions across all 6 frames.\n\nDistinct 6-Frame Alternating Walk-Up Cycle (clear, readable leg/shoe/skirt/arm/tail animation from frame to frame):\n- Frame 1 (row 1 col 1): Left leg stepped forward away from camera — left shoe raised clearly higher with dark oval shoe sole visible, right leg straight and grounded lower behind; subtle left cuff/hand swinging back; hair tips and curved cat tail swaying clearly to the RIGHT.\n- Frame 2 (row 1 col 2): Passing pose — left leg straight bearing weight with subtle upward body bounce (head & skirt slightly higher), right foot passing forward close to left leg; skirt and hair centered; curved cat tail swinging clearly to the LEFT.\n- Frame 3 (row 1 col 3): Left leg pushing off behind (left heel lifted slightly showing dark sole), right foot beginning to lift slightly ahead; subtle forward lean away from viewer; curved cat tail clearly visible curving gently LEFT.\n- Frame 4 (row 2 col 1): Right leg stepped forward away from camera (exact mirror of Frame 1) — right shoe raised clearly higher with dark oval shoe sole visible, left leg straight and grounded lower behind; subtle right cuff/hand swinging back; hair tips and curved cat tail swaying clearly to the LEFT.\n- Frame 5 (row 2 col 2): Passing pose (exact mirror of Frame 2) — right leg straight bearing weight with subtle upward body bounce (head & skirt slightly higher), left foot passing forward close to right leg; skirt and hair centered; curved cat tail swinging clearly to the RIGHT.\n- Frame 6 (row 2 col 3): Right leg pushing off behind (right heel lifted slightly showing dark sole), left foot lifting slightly ahead to loop smoothly into Frame 1; curved cat tail clearly visible curving gently RIGHT.",
+      "references": [
+        "assets/01-ref/turnaround-ref-raw.png",
+        "assets/00-original/ref-frames/ref-composite-white.png"
+      ],
+      "spec": {
+        "cellSize": "192x208",
+        "frames": 6,
+        "gridLayout": "3x2",
+        "bgKey": "#FF00FF",
+        "anchor": "bottom (10px pad)",
+        "frameOrder": [
+          0,
+          4,
+          5,
+          1,
+          2,
+          3
+        ]
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "imageName": "walk-up-sheet",
+          "rawImage": "assets/02-phase1-sample/rejected/walk_up_sheet_1798724009107.png",
+          "prompt": "A 2D game sprite animation sheet on a completely flat, uniform, solid pure magenta (#FF00FF, RGB 255,0,255) background with zero gradients, zero shadows, zero ground ovals, zero grid lines, zero borders, zero numbers, and zero text.\n\nLayout: Exactly 6 chibi character sprites arranged in an invisible, cleanly spaced 3 columns × 2 rows grid (Row 1: Frames 1, 2, 3 from left to right; Row 2: Frames 4, 5, 6 from left to right). Every sprite is centered cleanly inside its grid cell with generous empty #FF00FF magenta margins around every character and wide empty magenta space separating all 6 poses—no touching or overlapping between frames or edges.\n\nCharacter Identity & Style: Match the exact chibi \"Neko Ojousama\" character design, proportions, linework, and color palette from Pose #3 (the pure back view) of the turnaround reference image, in clean flat-shaded cel anime sprite style with crisp dark brownish-charcoal outlines:\n- STRICT PURE BACK VIEW in ALL 6 frames: walking directly UP / away from the viewer. ZERO face, ZERO eyes, ZERO cheeks visible in any frame.\n- Full back of large chibi head covered in long dark charcoal-brown hair with glossy upper-crown highlight, two dark charcoal-brown cat ears pointing upward, and both fluffy cream-white puff balls & dusty coral-pink ribbon bows peeking out symmetrically on the left and right sides of the head.\n- Long dark charcoal-brown hair flowing down the back, revealing the dark back waist ribbon bow on the dark slate-navy gothic Lolita dress, dark pleated skirt with a thin slate-grey stripe and crisp white ruffled lace hem, slate-grey sleeves with tiny white ruffled cuffs and small hands swinging gently at the sides, cream-white knee socks, black Mary Jane shoes, and a curved dark charcoal-brown cat tail extending from the center back.\n- NO parasol, NO rose, NO drop shadows, NO dust puffs, NO motion lines.\n\nAnimation — 6-frame top-down ARPG pure back-view walk-up cycle (identical chibi head size, hair length, dress details, and standing height across all 6 frames):\n- Row 1, Column 1 (Frame 1): Left foot stepped forward away from camera (left shoe lifted slightly showing dark sole), right foot grounded behind, hair tips and cat tail swaying gently to the right.\n- Row 1, Column 2 (Frame 2): Passing pose with left leg bearing weight, subtle upward bounce, skirt and hair centered, cat tail curving slightly to the left.\n- Row 1, Column 3 (Frame 3): Left leg push-off, right foot beginning to lift slightly behind, subtle forward lean away from camera.\n- Row 2, Column 1 (Frame 4): Right foot stepped forward away from camera (right shoe lifted slightly showing dark sole), left foot grounded behind, hair tips and cat tail swaying gently to the left.\n- Row 2, Column 2 (Frame 5): Passing pose with right leg bearing weight, subtle upward bounce, skirt and hair centered, cat tail curving slightly to the right.\n- Row 2, Column 3 (Frame 6): Right leg push-off, left foot lifting slightly behind to loop smoothly back into Frame 1.",
+          "status": "rejected",
+          "qaNotes": "第 3 帧（右上）与第 4 帧（左下）遗漏猫尾，且多帧腿部抬脚幅度不足、动作偏静止。"
+        },
+        {
+          "attempt": 2,
+          "imageName": "walk-up-sheet-v2",
+          "rawImage": "assets/02-phase1-sample/rejected/walk_up_sheet_v2_1798724035147.png",
+          "prompt": "Edit and refine the 6-frame pure back-view \"walk-up\" sprite sheet from the first image while strictly matching the character design from Pose #3 (pure back view) of the second turnaround reference image.\n\nCRITICAL FIXES REQUIRED:\n1. EVERY SINGLE ONE OF THE 6 FRAMES MUST CLEARLY HAVE THE CURVED DARK CHARCOAL-BROWN CAT TAIL visible extending from beneath the back waist bow! Fix Frame 3 (row 1 col 3) and Frame 4 (row 2 col 1) where the cat tail was missing — all 6 sprites must have the cat tail clearly drawn.\n2. Make the 6-frame walk cycle leg stride, raised shoe soles, subtle arm/sleeve swings at the sides, skirt motion, hair sway, and tail swing distinctly animated so each frame clearly advances the walk:\n- Frame 1 (row 1 col 1): Left foot stepped forward (away from camera, left knee bent with left black Mary Jane shoe raised clearly higher showing its dark sole), right leg straight and grounded behind, subtle sleeve/hand visible swinging gently, hair tips and cat tail curving clearly to the right.\n- Frame 2 (row 1 col 2): Passing pose — left leg straight bearing weight with a slight upward body bounce, right foot passing close beside left ankle, skirt & hair centered, cat tail curving clearly to the left.\n- Frame 3 (row 1 col 3): Left leg pushing off behind (left heel lifted slightly showing dark sole), right foot beginning to lift slightly forward, subtle forward lean away from viewer, cat tail clearly visible curving gently left.\n- Frame 4 (row 2 col 1): Right foot stepped forward (away from camera, right knee bent with right black Mary Jane shoe raised clearly higher showing its dark sole), left leg straight and grounded behind, subtle sleeve/hand visible swinging gently, hair tips and cat tail clearly visible curving to the left.\n- Frame 5 (row 2 col 2): Passing pose — right leg straight bearing weight with a slight upward body bounce, left foot passing close beside right ankle, skirt & hair centered, cat tail curving clearly to the right.\n- Frame 6 (row 2 col 3): Right leg pushing off behind (right heel lifted slightly showing dark sole), left foot lifting slightly forward to loop smoothly into Frame 1, cat tail clearly visible curving gently right.\n\nPRESERVE STRICTLY:\n- Background: PURE FLAT SOLID MAGENTA #FF00FF (RGB 255,0,255) filling the entire canvas uniformly, zero gradient, zero shadow, zero ground ovals, zero grid lines, zero text, zero numbers.\n- Layout: Clean 3 columns × 2 rows grid with generous #FF00FF margins and wide gaps separating all 6 sprites.\n- Character: STRICT PURE BACK VIEW in all 6 frames (zero face, zero eyes, zero cheeks). Same exact chibi height, head size, cat ears, cream puff balls & coral-pink ribbon bows on both sides of head, long dark charcoal-brown hair, back waist bow, slate-navy gothic Lolita dress with crisp white ruffled lace hem, cream-white knee socks, and black Mary Jane shoes. Clean flat-shaded cel anime sprite style with crisp dark brownish-charcoal outlines.",
+          "status": "rejected",
+          "qaNotes": "基于第 1 稿局部修复后猫尾已补齐，但步态交替（抬左/抬右鞋底）仍不够分明，改为不喂废稿仅以基准图重生成。"
+        },
+        {
+          "attempt": 3,
+          "imageName": "walk-up-sheet-v3",
+          "rawImage": "assets/02-phase1-sample/raw/walk-up-raw.png",
+          "processedImage": "assets/02-phase1-sample/rows/walk-up.png",
+          "compareImage": "assets/02-phase1-sample/compare/walk-up-compare.png",
+          "prompt": "A crisp 2D game sprite animation sheet on a 100% pure flat solid magenta (#FF00FF, RGB 255,0,255) background filling the entire canvas uniformly. Zero gradient, zero noise, zero drop shadows, zero ground ovals, zero grid lines, zero frame boxes, zero numbers, zero text, zero watermarks.\n\nLayout: Exactly 6 chibi character sprites arranged cleanly in an invisible 3 columns × 2 rows grid (Row 1: Frames 1, 2, 3 left-to-right; Row 2: Frames 4, 5, 6 left-to-right). Generous empty #FF00FF magenta margin around every sprite and wide empty magenta space separating all 6 poses—no touching or overlapping between frames or with image borders.\n\nCharacter Design & Style: Match 100% the exact \"Neko Ojousama\" character from Pose #3 (the pure back view) of the turnaround reference image, rendered in clean flat-shaded cel anime sprite style with crisp dark brownish-charcoal outlines:\n- STRICT PURE BACK VIEW in ALL 6 frames (walking directly UP / away from the camera — ZERO face, ZERO eyes, ZERO cheeks visible!).\n- Full back of large chibi head with two dark charcoal-brown cat ears pointing upward, glossy upper-crown highlight on long dark charcoal-brown hair, and both fluffy cream-white puff balls & dusty coral-pink ribbon bows peeking out symmetrically on the left and right sides of her head.\n- Long dark charcoal-brown hair flowing down the back, dark back waist bow on the dark slate-navy gothic Lolita dress, dark pleated skirt with thin slate-grey stripe and crisp white ruffled lace hem, slate-grey sleeves with white ruffled cuffs, cream-white knee socks, black Mary Jane shoes, and a CURVED DARK CHARCOAL-BROWN CAT TAIL clearly visible extending from beneath the back waist bow in EVERY SINGLE ONE of the 6 frames.\n- NO parasol, NO rose, NO dust puffs, NO motion lines. Same exact chibi head size, hair length, dress details, and proportions across all 6 frames.\n\nDistinct 6-Frame Alternating Walk-Up Cycle (clear, readable leg/shoe/skirt/arm/tail animation from frame to frame):\n- Frame 1 (row 1 col 1): Left leg stepped forward away from camera — left shoe raised clearly higher with dark oval shoe sole visible, right leg straight and grounded lower behind; subtle left cuff/hand swinging back; hair tips and curved cat tail swaying clearly to the RIGHT.\n- Frame 2 (row 1 col 2): Passing pose — left leg straight bearing weight with subtle upward body bounce (head & skirt slightly higher), right foot passing forward close to left leg; skirt and hair centered; curved cat tail swinging clearly to the LEFT.\n- Frame 3 (row 1 col 3): Left leg pushing off behind (left heel lifted slightly showing dark sole), right foot beginning to lift slightly ahead; subtle forward lean away from viewer; curved cat tail clearly visible curving gently LEFT.\n- Frame 4 (row 2 col 1): Right leg stepped forward away from camera (exact mirror of Frame 1) — right shoe raised clearly higher with dark oval shoe sole visible, left leg straight and grounded lower behind; subtle right cuff/hand swinging back; hair tips and curved cat tail swaying clearly to the LEFT.\n- Frame 5 (row 2 col 2): Passing pose (exact mirror of Frame 2) — right leg straight bearing weight with subtle upward body bounce (head & skirt slightly higher), left foot passing forward close to right leg; skirt and hair centered; curved cat tail swinging clearly to the RIGHT.\n- Frame 6 (row 2 col 3): Right leg pushing off behind (right heel lifted slightly showing dark sole), left foot lifting slightly ahead to loop smoothly into Frame 1; curved cat tail clearly visible curving gently RIGHT.",
+          "status": "accepted",
+          "qaNotes": "6 帧全部保留纯背影与清晰猫尾，鞋底抬起与尾摆明显；打包时重排帧序 [0,4,5,1,2,3] 使迈步与摆尾更加连贯；身高稳定 183–185px（匹配原版 185.4px），底边留白恒 10px；收紧 hole_score=0.30 后清除了裙摆死角 12 颗抗锯齿洋红像素（最终 0 残留、0 RGB 残影、0 触边）。",
+          "qaMetrics": {
+            "name": "walk-up",
+            "frames": 6,
+            "cells": [
+              {
+                "col": 0,
+                "nonEmptyPixels": 15403,
+                "bbox": [
+                  30,
+                  13,
+                  161,
+                  198
+                ],
+                "height": 185,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 1,
+                "nonEmptyPixels": 15080,
+                "bbox": [
+                  32,
+                  15,
+                  160,
+                  198
+                ],
+                "height": 183,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 2,
+                "nonEmptyPixels": 15209,
+                "bbox": [
+                  31,
+                  15,
+                  160,
+                  198
+                ],
+                "height": 183,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 3,
+                "nonEmptyPixels": 15163,
+                "bbox": [
+                  32,
+                  14,
+                  159,
+                  198
+                ],
+                "height": 184,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 4,
+                "nonEmptyPixels": 15302,
+                "bbox": [
+                  31,
+                  14,
+                  161,
+                  198
+                ],
+                "height": 184,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 5,
+                "nonEmptyPixels": 15278,
+                "bbox": [
+                  31,
+                  14,
+                  161,
+                  198
+                ],
+                "height": 184,
+                "bottomPad": 10,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stepId": "step-04-stg-side-idle",
+      "phase": 1,
+      "title": "样本轨 3：stg-side-idle（横版 STG 撑蕾丝阳伞浮空朝右，4 帧）",
+      "purpose": "验证撑开哥特蕾丝阳伞在 192×208 格子中的比例、纯平洋红抠图完整性以及无子弹/无光晕的洁净浮空帧规范。",
+      "tool": "image-generator",
+      "aspectRatio": "16:9",
+      "prompt": "2D chibi anime game sprite animation sheet of the exact character \"Neko Ojousama\" from the reference images, arranged in a clean invisible 2x2 grid (2 columns, 2 rows, 4 frames total) on a PURE FLAT SOLID MAGENTA (#FF00FF, RGB 255, 0, 255) background.\n\nEXACT BACKGROUND & LAYOUT:\n- Entire background is completely flat, uniform, solid bright magenta (#FF00FF) with ZERO gradients, ZERO shadows, ZERO floor ovals, ZERO grid lines, ZERO boxes, ZERO frame numbers, ZERO text, ZERO sparkles, ZERO floating roses, ZERO wind lines, ZERO effects.\n- 4 separate full-body sprites in a balanced 2x2 grid:\n  - Top-Left: Frame 1\n  - Top-Right: Frame 2\n  - Bottom-Left: Frame 3\n  - Bottom-Right: Frame 4\n- Keep generous empty solid #FF00FF magenta space around every sprite (including the open parasol and flowing hair) and wide clear magenta gaps between all 4 sprites and image edges so nothing touches or overlaps.\n- All 4 frames must have the exact same character scale (~2-head-tall chibi proportions) and consistent clean soft dark brownish-charcoal outlines with flat-shaded cel anime coloring matching the reference sheets 100%.\n\nEXACT CHARACTER DESIGN (match reference Pose #2 right profile and Pose #4 parasol strictly):\n- Chibi cat-girl facing strictly RIGHT (side profile facing right, like Pose #2 of turnaround-ref-raw.png).\n- Solid dark vertical oval eye (no iris or pupil highlight), small pale pink oval blush on cheek, smooth cute side profile, no mouth.\n- Dark charcoal-brown cat ears and long dark charcoal-brown hair with bangs.\n- Cream-white fluffy puff ball and dusty coral-pink two-tailed ribbon ornament behind her ear.\n- Dark slate-navy and slate-grey gothic Lolita dress with slate-blue collar bow + tiny center brooch, puffy sleeves with white ruffled cuffs, white lace scalloped overskirt trim, white lace bottom skirt hem, and dark back waist bow.\n- Smooth curved dark charcoal-brown cat tail, cream-white knee socks, and black Mary Jane strap shoes.\n- Holding the exact open dark slate-navy gothic Lolita parasol from Pose #4 of turnaround-ref-raw.png: 6-panel ribbed canopy, white scalloped lace edge trim, small top finial, dark curved J-handle, and a dusty coral-pink bow tied near the handle.\n- The open parasol is tilted back and held casually above and slightly behind her head/shoulder so her face, vertical oval eye, cat ears, and ear puff/ribbon remain 100% visible and unobstructed.\n- DO NOT include the floating pink rose from Pose #4.\n\nANIMATION FRAMES (4-frame horizontal shoot-em-up airborne hovering idle loop, facing strictly RIGHT):\n- In all 4 frames, she is gracefully floating/gliding mid-air facing right, with both legs gently tucked and angled slightly backward toward the left (clearly airborne, toes/shoes pointed slightly back and down), and her long hair, skirt ruffles, ribbon tails, and cat tail streaming gently backward toward the left in the breeze:\n  - Frame 1 (Top-Left): Neutral graceful mid-air hover facing right, parasol held steady above/behind shoulder, long hair streaming left in a gentle S-wave, legs softly bent back.\n  - Frame 2 (Top-Right): Slightly higher hover bob (1-2 pixels higher), hair tips and coral-pink ribbon tails rippling slightly upward, skirt lace ruffles lifted lightly, cat tail curving slightly higher.\n  - Frame 3 (Bottom-Left): Gentle downward dip in the hover cycle, hair streaming slightly straighter back to the left, cat tail arching softly downward then curling up at the tip, legs trailing smoothly.\n  - Frame 4 (Bottom-Right): Smooth upward transitional hover lift returning toward Frame 1, hair and skirt ruffles settling gracefully, parasol angled steadily.",
+      "references": [
+        "assets/01-ref/turnaround-ref-raw.png",
+        "assets/00-original/ref-frames/ref-composite-white.png"
+      ],
+      "spec": {
+        "cellSize": "192x208",
+        "frames": 4,
+        "gridLayout": "2x2",
+        "bgKey": "#FF00FF",
+        "anchor": "center (floating)"
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "imageName": "stg-side-idle",
+          "rawImage": "assets/02-phase1-sample/raw/stg-side-idle-raw.png",
+          "processedImage": "assets/02-phase1-sample/rows/stg-side-idle.png",
+          "compareImage": "assets/02-phase1-sample/compare/stg-side-idle-compare.png",
+          "prompt": "2D chibi anime game sprite animation sheet of the exact character \"Neko Ojousama\" from the reference images, arranged in a clean invisible 2x2 grid (2 columns, 2 rows, 4 frames total) on a PURE FLAT SOLID MAGENTA (#FF00FF, RGB 255, 0, 255) background.\n\nEXACT BACKGROUND & LAYOUT:\n- Entire background is completely flat, uniform, solid bright magenta (#FF00FF) with ZERO gradients, ZERO shadows, ZERO floor ovals, ZERO grid lines, ZERO boxes, ZERO frame numbers, ZERO text, ZERO sparkles, ZERO floating roses, ZERO wind lines, ZERO effects.\n- 4 separate full-body sprites in a balanced 2x2 grid:\n  - Top-Left: Frame 1\n  - Top-Right: Frame 2\n  - Bottom-Left: Frame 3\n  - Bottom-Right: Frame 4\n- Keep generous empty solid #FF00FF magenta space around every sprite (including the open parasol and flowing hair) and wide clear magenta gaps between all 4 sprites and image edges so nothing touches or overlaps.\n- All 4 frames must have the exact same character scale (~2-head-tall chibi proportions) and consistent clean soft dark brownish-charcoal outlines with flat-shaded cel anime coloring matching the reference sheets 100%.\n\nEXACT CHARACTER DESIGN (match reference Pose #2 right profile and Pose #4 parasol strictly):\n- Chibi cat-girl facing strictly RIGHT (side profile facing right, like Pose #2 of turnaround-ref-raw.png).\n- Solid dark vertical oval eye (no iris or pupil highlight), small pale pink oval blush on cheek, smooth cute side profile, no mouth.\n- Dark charcoal-brown cat ears and long dark charcoal-brown hair with bangs.\n- Cream-white fluffy puff ball and dusty coral-pink two-tailed ribbon ornament behind her ear.\n- Dark slate-navy and slate-grey gothic Lolita dress with slate-blue collar bow + tiny center brooch, puffy sleeves with white ruffled cuffs, white lace scalloped overskirt trim, white lace bottom skirt hem, and dark back waist bow.\n- Smooth curved dark charcoal-brown cat tail, cream-white knee socks, and black Mary Jane strap shoes.\n- Holding the exact open dark slate-navy gothic Lolita parasol from Pose #4 of turnaround-ref-raw.png: 6-panel ribbed canopy, white scalloped lace edge trim, small top finial, dark curved J-handle, and a dusty coral-pink bow tied near the handle.\n- The open parasol is tilted back and held casually above and slightly behind her head/shoulder so her face, vertical oval eye, cat ears, and ear puff/ribbon remain 100% visible and unobstructed.\n- DO NOT include the floating pink rose from Pose #4.\n\nANIMATION FRAMES (4-frame horizontal shoot-em-up airborne hovering idle loop, facing strictly RIGHT):\n- In all 4 frames, she is gracefully floating/gliding mid-air facing right, with both legs gently tucked and angled slightly backward toward the left (clearly airborne, toes/shoes pointed slightly back and down), and her long hair, skirt ruffles, ribbon tails, and cat tail streaming gently backward toward the left in the breeze:\n  - Frame 1 (Top-Left): Neutral graceful mid-air hover facing right, parasol held steady above/behind shoulder, long hair streaming left in a gentle S-wave, legs softly bent back.\n  - Frame 2 (Top-Right): Slightly higher hover bob (1-2 pixels higher), hair tips and coral-pink ribbon tails rippling slightly upward, skirt lace ruffles lifted lightly, cat tail curving slightly higher.\n  - Frame 3 (Bottom-Left): Gentle downward dip in the hover cycle, hair streaming slightly straighter back to the left, cat tail arching softly downward then curling up at the tip, legs trailing smoothly.\n  - Frame 4 (Bottom-Right): Smooth upward transitional hover lift returning toward Frame 1, hair and skirt ruffles settling gracefully, parasol angled steadily.",
+          "status": "accepted",
+          "qaNotes": "首轮即通过：严格朝右浮空姿态与蕾丝阳伞比例完美，未遮挡面部与猫耳，零子弹/零光晕/零风线；高度 180–186px 居中悬浮、四边留白充足（底边距 11–14px）、0 洋红残留、0 RGB 残影、0 触边。",
+          "qaMetrics": {
+            "name": "stg-side-idle",
+            "frames": 4,
+            "cells": [
+              {
+                "col": 0,
+                "nonEmptyPixels": 13776,
+                "bbox": [
+                  38,
+                  11,
+                  154,
+                  197
+                ],
+                "height": 186,
+                "bottomPad": 11,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 1,
+                "nonEmptyPixels": 13952,
+                "bbox": [
+                  37,
+                  14,
+                  154,
+                  194
+                ],
+                "height": 180,
+                "bottomPad": 14,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 2,
+                "nonEmptyPixels": 13801,
+                "bbox": [
+                  38,
+                  11,
+                  154,
+                  196
+                ],
+                "height": 185,
+                "bottomPad": 12,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 3,
+                "nonEmptyPixels": 13705,
+                "bbox": [
+                  38,
+                  13,
+                  154,
+                  195
+                ],
+                "height": 182,
+                "bottomPad": 13,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "stepId": "step-05-stg-vert-idle",
+      "phase": 1,
+      "title": "样本轨 4：stg-vert-idle（竖版 STG 纯背影向上浮空，4 帧）",
+      "purpose": "验证竖版 STG 朝上飞行时的背影轮廓辨识度（不遮挡头部与双耳），收拢阳伞侧持效果与浮空尾摆循环。",
+      "tool": "image-generator",
+      "aspectRatio": "16:9",
+      "prompt": "Create a clean 2D game sprite animation sheet on a 16:9 landscape canvas for the chibi anime catgirl character \"Neko Ojousama\" matching the exact character design, proportions, linework, and cel-shaded colors in the reference images (specifically using pose #3 PURE BACK VIEW from turnaround-ref-raw.png).\n\nBACKGROUND & GRID LAYOUT:\n- Background: PURE FLAT SOLID MAGENTA (#FF00FF, exact RGB 255,0,255) filling the entire canvas uniformly. No gradients, no shading, no floor shadows, no oval patches, no grid lines, no frame borders, no boxes, no numbers, no text, no watermarks.\n- Layout: EXACTLY 4 sprites arranged in a clean, evenly spaced invisible 2 columns x 2 rows grid:\n  * Top-left: Frame 1\n  * Top-right: Frame 2\n  * Bottom-left: Frame 3\n  * Bottom-right: Frame 4\n- Leave generous empty solid #FF00FF magenta margins around all edges and wide empty #FF00FF magenta gaps between all 4 sprites so they never touch or overlap.\n\nSTRICT CHARACTER & PURE BACK VIEW DESIGN (all 4 frames):\n- Chibi ~2-head-tall proportions, matching the exact head-to-body ratio, dark brownish-charcoal outlines, and flat cel-shaded anime style of the reference sheet.\n- STRICT PURE BACK VIEW flying straight UPWARD (away from the camera) in every single frame: ZERO face, ZERO eyes, ZERO nose, ZERO cheeks, ZERO side-profile visible! Only the back of her head, back of her cat ears, and back of her dress are seen.\n- Head & hair: Pointed dark charcoal-brown cat ears on top of the head; cream-white fluffy puff balls with dusty coral-pink double ribbon bows visible symmetrically on both the left and right sides of the head; long dark charcoal-brown hair covering the back of the head and streaming downward with a subtle cel-shaded crown highlight.\n- Outfit (back view): Dark slate-navy and charcoal gothic Lolita dress with a dark bow on the back waist, crisp white ruffled lace skirt hem, and dark sleeves with white ruffled cuffs. Cream-white socks and black Mary Jane shoes on both legs. Slender curved dark charcoal-brown cat tail emerging from beneath the back waist bow.\n- Prop: In her right hand (on the right side of her body in back view), she holds a sleek CLOSED/FURLED dark slate-navy gothic lace parasol (with a small dusty coral-pink bow near the handle) angled neatly outward to the right side so it stays completely clear of her head, cat ears, hair, and dress silhouette.\n\nANIMATION LOOP — `stg-vert-idle` (4-frame airborne upward hover/flight loop):\n- In all 4 frames, she is floating airborne facing away and flying upward, with both legs gracefully trailing slightly backward/downward together with a gentle airy toe-point (socks and Mary Jane shoes clearly visible below the fluttering skirt).\n- Her long hair, skirt ruffles, pink ribbon tails, and cat tail billow gently downward in the upward slipstream:\n  * Frame 1 (top-left): Graceful steady upward hover, long hair streaming smoothly downward, cat tail curved subtly to the left.\n  * Frame 2 (top-right): Hair tips and ruffled skirt hem billowing slightly wider outward, cat tail undulating gently to center-right.\n  * Frame 3 (bottom-left): Slight upward hover bob (fractionally higher), hair and ribbon tails rippling softly narrower, cat tail curving gently to the right.\n  * Frame 4 (bottom-right): Smooth recovery transition billowing back toward Frame 1, cat tail curving gently back toward center-left.\n- Consistent character scale and height across all 4 frames.\n\nSTRICT NEGATIVE CONSTRAINTS:\n- NO roses, NO bullets, NO projectiles, NO magic circles, NO sparkles, NO halos, NO wind lines, NO speed streaks, NO drop shadows, NO floor ovals, NO grid lines, NO boxes, NO text.",
+      "references": [
+        "assets/01-ref/turnaround-ref-raw.png",
+        "assets/00-original/ref-frames/ref-composite-white.png"
+      ],
+      "spec": {
+        "cellSize": "192x208",
+        "frames": 4,
+        "gridLayout": "2x2",
+        "bgKey": "#FF00FF",
+        "anchor": "center (floating)"
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "imageName": "stg_vert_idle_sheet",
+          "rawImage": "assets/02-phase1-sample/raw/stg-vert-idle-raw.png",
+          "processedImage": "assets/02-phase1-sample/rows/stg-vert-idle.png",
+          "compareImage": "assets/02-phase1-sample/compare/stg-vert-idle-compare.png",
+          "prompt": "Create a clean 2D game sprite animation sheet on a 16:9 landscape canvas for the chibi anime catgirl character \"Neko Ojousama\" matching the exact character design, proportions, linework, and cel-shaded colors in the reference images (specifically using pose #3 PURE BACK VIEW from turnaround-ref-raw.png).\n\nBACKGROUND & GRID LAYOUT:\n- Background: PURE FLAT SOLID MAGENTA (#FF00FF, exact RGB 255,0,255) filling the entire canvas uniformly. No gradients, no shading, no floor shadows, no oval patches, no grid lines, no frame borders, no boxes, no numbers, no text, no watermarks.\n- Layout: EXACTLY 4 sprites arranged in a clean, evenly spaced invisible 2 columns x 2 rows grid:\n  * Top-left: Frame 1\n  * Top-right: Frame 2\n  * Bottom-left: Frame 3\n  * Bottom-right: Frame 4\n- Leave generous empty solid #FF00FF magenta margins around all edges and wide empty #FF00FF magenta gaps between all 4 sprites so they never touch or overlap.\n\nSTRICT CHARACTER & PURE BACK VIEW DESIGN (all 4 frames):\n- Chibi ~2-head-tall proportions, matching the exact head-to-body ratio, dark brownish-charcoal outlines, and flat cel-shaded anime style of the reference sheet.\n- STRICT PURE BACK VIEW flying straight UPWARD (away from the camera) in every single frame: ZERO face, ZERO eyes, ZERO nose, ZERO cheeks, ZERO side-profile visible! Only the back of her head, back of her cat ears, and back of her dress are seen.\n- Head & hair: Pointed dark charcoal-brown cat ears on top of the head; cream-white fluffy puff balls with dusty coral-pink double ribbon bows visible symmetrically on both the left and right sides of the head; long dark charcoal-brown hair covering the back of the head and streaming downward with a subtle cel-shaded crown highlight.\n- Outfit (back view): Dark slate-navy and charcoal gothic Lolita dress with a dark bow on the back waist, crisp white ruffled lace skirt hem, and dark sleeves with white ruffled cuffs. Cream-white socks and black Mary Jane shoes on both legs. Slender curved dark charcoal-brown cat tail emerging from beneath the back waist bow.\n- Prop: In her right hand (on the right side of her body in back view), she holds a sleek CLOSED/FURLED dark slate-navy gothic lace parasol (with a small dusty coral-pink bow near the handle) angled neatly outward to the right side so it stays completely clear of her head, cat ears, hair, and dress silhouette.\n\nANIMATION LOOP — `stg-vert-idle` (4-frame airborne upward hover/flight loop):\n- In all 4 frames, she is floating airborne facing away and flying upward, with both legs gracefully trailing slightly backward/downward together with a gentle airy toe-point (socks and Mary Jane shoes clearly visible below the fluttering skirt).\n- Her long hair, skirt ruffles, pink ribbon tails, and cat tail billow gently downward in the upward slipstream:\n  * Frame 1 (top-left): Graceful steady upward hover, long hair streaming smoothly downward, cat tail curved subtly to the left.\n  * Frame 2 (top-right): Hair tips and ruffled skirt hem billowing slightly wider outward, cat tail undulating gently to center-right.\n  * Frame 3 (bottom-left): Slight upward hover bob (fractionally higher), hair and ribbon tails rippling softly narrower, cat tail curving gently to the right.\n  * Frame 4 (bottom-right): Smooth recovery transition billowing back toward Frame 1, cat tail curving gently back toward center-left.\n- Consistent character scale and height across all 4 frames.\n\nSTRICT NEGATIVE CONSTRAINTS:\n- NO roses, NO bullets, NO projectiles, NO magic circles, NO sparkles, NO halos, NO wind lines, NO speed streaks, NO drop shadows, NO floor ovals, NO grid lines, NO boxes, NO text.",
+          "status": "accepted",
+          "qaNotes": "纯背影清晰露出双耳/白绒球粉蝴蝶结/腰后蝴蝶结/猫尾与右侧收拢蕾丝阳伞（不遮挡轮廓），4 帧尾巴左右摆动与抬脚清楚；综合对比 v2/v3 后选定本稿（注：头发与裙摆飘动幅度偏克制、右上与左下略接近，待视觉检查点确认或 Phase 2 按需加强）。高度 182–184px 居中悬浮、0 洋红残留、0 RGB 残影、0 触边。",
+          "qaMetrics": {
+            "name": "stg-vert-idle",
+            "frames": 4,
+            "cells": [
+              {
+                "col": 0,
+                "nonEmptyPixels": 16538,
+                "bbox": [
+                  17,
+                  13,
+                  175,
+                  195
+                ],
+                "height": 182,
+                "bottomPad": 13,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 1,
+                "nonEmptyPixels": 16872,
+                "bbox": [
+                  15,
+                  12,
+                  176,
+                  196
+                ],
+                "height": 184,
+                "bottomPad": 12,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 2,
+                "nonEmptyPixels": 16756,
+                "bbox": [
+                  17,
+                  12,
+                  175,
+                  196
+                ],
+                "height": 184,
+                "bottomPad": 12,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              },
+              {
+                "col": 3,
+                "nonEmptyPixels": 16368,
+                "bbox": [
+                  17,
+                  13,
+                  175,
+                  195
+                ],
+                "height": 182,
+                "bottomPad": 13,
+                "clippedBorder": false,
+                "badTransparentRgb": 0,
+                "residualMagentaPixels": 0
+              }
+            ]
+          }
+        },
+        {
+          "attempt": 2,
+          "imageName": "stg_vert_idle_sheet_v2",
+          "rawImage": "assets/02-phase1-sample/rejected/stg_vert_idle_sheet_v2_1798724050740.png",
+          "prompt": "Refine this 4-frame 2D game sprite animation sheet for \"Neko Ojousama\" (`stg-vert-idle`) on a PURE FLAT SOLID MAGENTA (#FF00FF, exact RGB 255,0,255) 16:9 canvas, keeping the exact character identity, linework, colors, pure back view, and sleek closed parasol held to the right side from the reference images, while upgrading the airborne floating pose, slipstream cloth/hair motion, and 2x2 grid margins:\n\nLAYOUT & BACKGROUND:\n- PURE FLAT SOLID MAGENTA (#FF00FF) filling the entire canvas uniformly. Zero gradients, zero shadows, zero grid lines, zero boxes, zero text, zero numbers.\n- EXACTLY 4 sprites centered cleanly in an invisible 2 columns x 2 rows grid (Frame 1 top-left, Frame 2 top-right, Frame 3 bottom-left, Frame 4 bottom-right).\n- Ensure generous, balanced empty #FF00FF margins on all four outer edges (especially enough space above the cat ears in the top row) and wide empty #FF00FF gaps separating all 4 frames.\n\nSTRICT PURE BACK VIEW & AIRBORNE FLOATING POSE (all 4 frames):\n- Keep the exact chibi ~2-head-tall proportions, dark charcoal-brown pointed cat ears, symmetric cream-white puff balls & dusty coral-pink double ribbon bows on both sides of the head, dark slate-navy gothic Lolita dress with back waist bow and crisp white ruffled hem, cream-white socks, black Mary Jane shoes, slender curved cat tail, and the closed dark gothic lace parasol with small pink bow held neatly outward to her right side clear of her body.\n- STRICT PURE BACK VIEW: ZERO face, ZERO eyes, ZERO cheeks visible.\n- Upgrade the legs in ALL 4 frames from flat standing/walking to an AIRBORNE FLOATING POSE flying straight upward: both legs float gracefully together, slightly angled downward/backward with soft airy pointed toes (both cream-white socks and black Mary Jane shoes clearly visible below the fluttering skirt).\n- Animate the upward-flight slipstream smoothly across the 4 frames:\n  * Frame 1 (top-left): Steady upward hover; long hair streams smoothly downward, skirt ruffles gently flared, cat tail curved subtly left.\n  * Frame 2 (top-right): Slipstream swell; hair tips, pink ribbon tails, and white ruffled skirt hem billow noticeably wider outward, cat tail undulates gently to center-right.\n  * Frame 3 (bottom-left): Slight upward hover bob (character positioned slightly higher); hair ends and skirt ruffles ripple softly narrower/tucked inward, cat tail curves gently to the right.\n  * Frame 4 (bottom-right): Smooth recovery transition billowing back toward Frame 1; hair and skirt relax mid-width, cat tail curves gently back toward center-left.\n\nSTRICT NEGATIVE CONSTRAINTS:\n- Same exact scale across all 4 frames. NO roses, NO bullets, NO sparkles, NO speed lines, NO wind streaks, NO shadows, NO floor patches, NO boxes, NO text.",
+          "status": "rejected",
+          "qaNotes": "将第 1 稿作为参考图编辑尝试增强双脚并拢浮空感与发丝气流飘动，但生成器过度照抄原版布局，未达成明显改进。"
+        },
+        {
+          "attempt": 3,
+          "imageName": "stg_vert_idle_sheet_v3",
+          "rawImage": "assets/02-phase1-sample/rejected/stg_vert_idle_sheet_v3_1798724070571.png",
+          "prompt": "Create a clean 2D game sprite animation sheet on a 16:9 landscape canvas for the chibi anime catgirl character \"Neko Ojousama\" (`stg-vert-idle`: vertical shoot-em-up airborne upward flight float loop), strictly matching her exact design, ~2-head-tall proportions, cel-shaded colors, and dark brownish-charcoal outlines from the reference images (using pose #3 PURE BACK VIEW from turnaround-ref-raw.png).\n\nBACKGROUND & 2x2 GRID LAYOUT:\n- Background: PURE FLAT SOLID MAGENTA (#FF00FF, exact RGB 255,0,255) filling the entire canvas uniformly. Zero gradients, zero noise, zero shadows, zero floor ovals, zero grid lines, zero frame boxes, zero numbers, zero text.\n- Layout: EXACTLY 4 sprites arranged in a balanced invisible 2 columns x 2 rows grid:\n  * Top-left = Frame 1\n  * Top-right = Frame 2\n  * Bottom-left = Frame 3\n  * Bottom-right = Frame 4\n- Leave generous, balanced empty #FF00FF magenta margins around all outer edges (plenty of space above the cat ears and below the shoes) and wide empty #FF00FF gaps separating all 4 sprites.\n\nSTRICT PURE BACK VIEW CHARACTER DESIGN (all 4 frames):\n- STRICT PURE BACK VIEW flying straight UPWARD (away from viewer): ZERO face, ZERO eyes, ZERO cheeks visible.\n- Head: Pointed dark charcoal-brown cat ears on top; cream-white fluffy puff balls and dusty coral-pink double ribbon bows visible symmetrically on both left and right sides of the head; long dark charcoal-brown hair with a soft cel-shaded crown highlight streaming downward.\n- Outfit: Dark slate-navy & charcoal gothic Lolita dress with a dark back waist bow, crisp white ruffled lace skirt hem, and dark sleeves with white ruffled cuffs. Cream-white socks and black Mary Jane shoes. Slender dark charcoal-brown cat tail emerging from under the back waist bow.\n- Prop: In her right hand (on the right side of the sprite), she holds a sleek CLOSED/FURLED dark gothic lace parasol (with a small dusty coral-pink bow near the handle) angled neatly outward to the right side, completely clear of her head, cat ears, hair, and dress.\n\nAIRBORNE UPWARD-FLIGHT LOOP ANIMATION (4 distinct frames):\n- Unlike a standing pose, in ALL 4 frames she is FLOATING AIRBORNE flying upward: both legs float together slightly angled back/down with a delicate airy toe-point (shoes tilted slightly downward, showing soles/heels lightly suspended in mid-air below the socks and fluttering skirt).\n- Her long dark hair, pink ribbon tails, ruffled skirt hem, and cat tail billow gently downward in the upward slipstream:\n  * Frame 1 (top-left): Graceful steady upward hover; hair streaming smoothly downward, skirt gently flared, cat tail curved subtly left.\n  * Frame 2 (top-right): Slipstream swell; lower hair locks, pink ribbon tails, and white ruffled skirt hem billowing noticeably wider outward, cat tail undulating gently to center-right.\n  * Frame 3 (bottom-left): Slight upward hover bob (body slightly higher in its cell); hair ends and skirt ruffles rippling softly narrower inward, cat tail curving gently right.\n  * Frame 4 (bottom-right): Smooth recovery transition billowing back toward Frame 1; hair & skirt mid-width, cat tail curving gently back toward center-left.\n- Consistent character scale across all 4 frames.\n\nSTRICT NEGATIVE CONSTRAINTS:\n- NO roses, NO bullets, NO projectiles, NO magic circles, NO sparkles, NO wind streaks, NO speed lines, NO shadows, NO boxes, NO text.",
+          "status": "rejected",
+          "qaNotes": "移除废稿引用重生成探索更强浮空姿态，但综合线条一致性和猫尾/阳伞可读性仍不如第 1 稿稳定，最终采纳第 1 稿。"
+        }
+      ]
+    }
+  ],
+  "contactSheet": {
+    "phase": 1,
+    "path": "assets/02-phase1-sample/contact-sheet-phase1.png",
+    "reportPath": "assets/02-phase1-sample/contact-sheet-phase1-report.json",
+    "totalBadTransparentRgb": 0,
+    "totalClippedBorder": 0,
+    "totalResidualMagenta": 0
+  }
+}

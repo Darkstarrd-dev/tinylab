@@ -669,6 +669,7 @@ func (s *Store) ResolveAssetPath(pet config.CustomPet, reqFileName string) (stri
 var manifestExtraAllowlist = []string{
 	"schemaVersion",
 	"description",
+	"locomotion",
 	"persona",
 	"stats",
 	"combat",

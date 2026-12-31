@@ -1,3 +1,27 @@
+## 2026-12-31 — Phase 1（M1）独立审核 `PASS` 与 P1/P2 收口
+
+- 独立审核裁决：`PASS`（0 P0，2 P1，3 P2），`docs/pet-demo-2d-plan/README.md` 更新 Phase 1 为 `[x] 已完成 | PASS`（保留人工目视确认 `stg-vert-idle` 飘动幅度与 90° 纯侧面风格的留意点）。
+- `docs/pet-creation-guide/scripts/build_sheet.py`：`assemble-sheet` 默认导出无损精确透明 WebP（`lossless=True, exact=True, method=6`）并增加写盘回读 `decodedBadTransparentRgb` 校验与显式 `--lossy` 开关；`chroma_key_image` 增加 `max(0.01, edge_feather - 0.12)` 除零保护；`build_contact_sheet` 对全部槽位（含空白槽位）累计 `total_bad_rgb`；全子命令输出路径统一 `.as_posix()`。
+- 删除 `docs/pet-creation-guide/scripts/__pycache__/` 并在 `.gitignore` 补齐 `__pycache__/` 与 `*.pyc`；更新 `docs/pet-creation-guide/log.json`（追加 `fix-02-webp-lossless-and-qa-hygiene`）与重新生成 `contact-sheet-phase1-report.json`。
+
+## 2026-12-31 — 完成 Phase 1（M1）`.codex-pet` v3 `locomotion` 协议升级 + Neko Ojousama 视觉检查点
+
+- `internal/pet/store.go`：`manifestExtraAllowlist` 新增 `"locomotion"` 顶层只读透传键；`internal/pet/pet_test.go` 补充 `locomotion` 子字段透传与未知键过滤回归断言。
+- `web/static/pet-kit/pet-runtime.js`：`ANIMATION_FALLBACK_CHAINS` 补齐 2D 全形态连字符回退链（`crouch-walk`/`aim-*`/`walk-up-right` 等/`atk-up`·`down`/`stg-side-*`/`stg-vert-*`/可选预留 `idle-*`·`climb`·`swim`）；新增 `normalizeLocomotion`（过滤原型污染键、去重裁剪字符串数组、类型安全）并在 `resolveCharacterProfile` 输出 `locomotion`；`web/pet-kit-core.test.js` 补齐回归与全表无环路/单跳基础态可达性守卫。
+- `web/static/pet/pet-authoring-skill.js` 升级至 `3.1.0`（4 图集分工、2D 全形态连字符动画表、`locomotion` 示例与说明、四视角参考图锁定、洪泛去洋红/零 RGB 残影/脚底基线对齐、Contact Sheet 验收与 `Export .codex-pet` / `Show Pet Creation Guide` 说明），同步更新 `web/desktop-pet.test.js`。
+- 新增 `docs/pet-creation-guide/scripts/build_sheet.py`（`extract-ref`/`chroma-key`/`split-strip`/`pack-row`/`assemble-sheet`/`contact-sheet`）：QA 实测收紧 `hole_score`/`edge_feather` 至 `0.30` 根除裙摆死角抗锯齿洋红像素（原版 `idle-0.png` `magenta_score>=0.01` 为 0 颗）。
+- 留档原版 `Neko Ojousama` 至 `docs/pet-creation-guide/assets/00-original/`，经 `image-generator` 生成四视角+蕾丝阳伞基准参考图与首批 4 条 `locomotion` 代表样本（`crouch`/`walk-up`/`stg-side-idle`/`stg-vert-idle`），归档全部真实淘汰稿，生成 `contact-sheet-phase1.png`（0 RGB 残影 / 0 触边 / 0 洋红残留）与未截断全量 `docs/pet-creation-guide/log.json`。
+
+## 2026-12-31 — 新增 `docs/pet-demo-2d-plan/` 2D 全形态 Demo 扩充与 Neko Ojousama v3 升级规划套组
+
+- 新建 11 份分阶段实施与零信任独立审核规划文档（`docs/pet-demo-2d-plan/{README,phase-1-impl,phase-1-review,phase-2-impl,phase-2-review,phase-3-impl,phase-3-review,phase-4-impl,phase-4-review,phase-5-impl,phase-5-review}.md`），完整定义：
+  - Phase 1（`.codex-pet` v3 `locomotion` 协议与后端白名单升级、`pet-runtime.js` 全形态回退链、`pet-authoring-skill.js` v3.1、Python 抠图/拼表工具及 Neko Ojousama 四视角基准参考图与首批样本视觉检查点）；
+  - Phase 2（`Neko Ojousama v3` 4 图集全形态资产完结、Contact Sheet QA、WebP 合理压缩 ≤ 4.5 MiB 与标准 `.codex-pet` 打包）；
+  - Phase 3（移除旧 `builtin-tinylab.svg` / `builtin-neko.svg`、默认 Built-in 切换为 `builtin-neko-ojousama` + 旧配置自动迁移、新增 `GET /api/pet/export/{id}` 与 `POST /api/pet/open-guide`、Settings 按钮与全站/多角色游戏异色镜像变体适配）；
+  - Phase 4（`Assistant Demo` 扩充至 7+1 全形态：`Platformer` 补下蹲 / `Run & Gun` / `Beat 'Em Up` / `Side STG` / `ARPG` / `Vert STG` / `Survivor` / `Isometric Tactic` + `locomotion` 消费、双向别名、自动镜像与玫瑰弹幕）；
+  - Phase 5（基于真实 `log.json` 构建零外链离线交互式制作记录页 `docs/pet-creation-guide/` + `.github/workflows/pages.yml` 自动发布至 GitHub Pages + 全仓终审封板）。
+- 同步登记于 `PROJECT_MAP.md` §19 与 §23 规划占位区。
+
 ## 2026-12-31 — Fighter Lab Phase 4：画布直拖判定框、内存调参导出与快捷键体系封板
 
 - **独立终审复审 `PASS` 收口（0 P0 / 0 P1）**：`docs/fighter-lab-plan/README.md` Phase 4 更新为 `[x] 已完成 | PASS`，`PROJECT_MAP.md` §19 标记已完成并移除 §23 占位条目归入正文。

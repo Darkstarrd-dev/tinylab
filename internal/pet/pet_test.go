@@ -345,6 +345,13 @@ func TestReadManifestExtrasAllowlistAndGuards(t *testing.T) {
 		"spritesheetPath": "sheet.png",
 		"frame": {"width": 32, "height": 32},
 		"animations": {"idle": {"row": 0, "frames": 2}},
+		"locomotion": {
+			"supportedModes": ["platformer", "run-and-gun", "side-stg", "arpg-8dir"],
+			"defaultMode": "platformer",
+			"facingPolicies": {"side-stg": "lock-right", "arpg-8dir": "8dir"},
+			"symmetricMirror": {"horizontalMirrorRightToLeft": true, "leftNativeAnimations": ["running-left"]},
+			"projectileStyle": {"color": "#f43f5e", "accentColor": "#fda4af", "shape": "rose-orb"}
+		},
 		"persona": {"defaultName": "炎拳狐", "traits": {"liveliness": 0.7}},
 		"stats": {"maxHp": 1050},
 		"combat": {"archetype": "shoto"},
@@ -362,9 +369,21 @@ func TestReadManifestExtrasAllowlistAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadManifestExtras failed: %v", err)
 	}
-	for _, want := range []string{"schemaVersion", "description", "persona", "stats", "combat", "skills", "puzzle", "rpg"} {
+	for _, want := range []string{"schemaVersion", "description", "locomotion", "persona", "stats", "combat", "skills", "puzzle", "rpg"} {
 		if _, ok := extras[want]; !ok {
 			t.Fatalf("missing allowlisted key %q in extras: %v", want, extras)
+		}
+	}
+	locMap, ok := extras["locomotion"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected locomotion object, got %T: %v", extras["locomotion"], extras["locomotion"])
+	}
+	if locMap["defaultMode"] != "platformer" {
+		t.Fatalf("unexpected locomotion.defaultMode: %v", locMap["defaultMode"])
+	}
+	for _, sub := range []string{"supportedModes", "facingPolicies", "symmetricMirror", "projectileStyle"} {
+		if _, exists := locMap[sub]; !exists {
+			t.Fatalf("missing locomotion.%s in extras: %v", sub, locMap)
 		}
 	}
 	for _, forbidden := range []string{"secretHostPath", "rawDebug", "spritesheetPath", "animations"} {

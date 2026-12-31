@@ -1,3 +1,9 @@
+## 2026-12-31 — Phase 1 `.codex-pet` v3 `locomotion` 协议与 Skill v3.1 升级
+
+- `internal/pet/store.go::manifestExtraAllowlist` 放行 `"locomotion"` 顶层只读透传键，并补充 `internal/pet/pet_test.go` 透传与拦截双重断言。
+- `web/static/pet-kit/pet-runtime.js` 新增 `normalizeLocomotion`（原型污染防护、去重裁剪、类型安全）与全套 2D 形态连字符回退链；`web/pet-kit-core.test.js` 新增解析与无环路/单跳可达性断言，`pet-kit-portable.test.js` 保持零耦合通过。
+- `web/static/pet/pet-authoring-skill.js` 升级至 `3.1.0`（同步 `web/desktop-pet.test.js`）。
+
 ## 2026-12-31 — Desktop Pet 设置弹窗下拉样式、随机性格与人设生成（含审核整改）
 
 - `web/static/settings/settings_pet.js` 新增 `createPetSelectControl` 封装，将 Stage Mode（`#pet-stage-mode-select`）、Appearance（`#pet-inst-petid`）、Combat Archetype（`#pet-inst-archetype`）迁移至项目自定义 `renderCustomSelectHtml`（保留测试降级原生 `<select>`），并补齐干净 SSE 更新下的 `syncCustomSelect`、外观列表变化时的 `rebuildCustomSelectOptions`（含异常快照下回退至首项并同步 `_petInstDraft.petId`）以及失败回滚。

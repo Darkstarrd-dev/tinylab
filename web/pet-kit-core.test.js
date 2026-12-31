@@ -61,6 +61,125 @@ check('resolveCharacterProfile merges v1/v2/v3 manifests with 3 built-in archety
   assert.deepStrictEqual(v3.rpg, { role: 'assassin' });
 });
 
+check('resolveCharacterProfile normalizes locomotion safely and guards against prototype pollution', () => {
+  const { Runtime } = PetKit;
+
+  // 缺失或非法类型时安全返回 null
+  assert.strictEqual(Runtime.resolveCharacterProfile({ id: 'no-loc' }).locomotion, null);
+  assert.strictEqual(Runtime.resolveCharacterProfile({ id: 'arr-loc', locomotion: ['bad'] }).locomotion, null);
+  assert.strictEqual(Runtime.resolveCharacterProfile({ id: 'str-loc', locomotion: 'platformer' }).locomotion, null);
+
+  // 正常输入 + 去重裁剪 + 原型污染键过滤
+  const rawLoc = JSON.parse(`{
+    "supportedModes": [" platformer ", "side-stg", "platformer", "", 123, "__proto__", "arpg-8dir"],
+    "defaultMode": "  side-stg ",
+    "facingPolicies": {
+      "side-stg": " lock-right ",
+      "arpg-8dir": "8dir",
+      "bad": 42,
+      "__proto__": "evil",
+      "constructor": "evil",
+      "prototype": "evil"
+    },
+    "symmetricMirror": {
+      "horizontalMirrorRightToLeft": false,
+      "leftNativeAnimations": [" running-left ", "running-left", "", 99, "constructor"]
+    },
+    "projectileStyle": {
+      "color": " #f43f5e ",
+      "accentColor": "#fda4af",
+      "shape": "rose-orb"
+    }
+  }`);
+  const profile = Runtime.resolveCharacterProfile({ id: 'neko-v3', locomotion: rawLoc });
+  assert.deepStrictEqual(profile.locomotion, {
+    supportedModes: ['platformer', 'side-stg', 'arpg-8dir'],
+    defaultMode: 'side-stg',
+    facingPolicies: { 'side-stg': 'lock-right', 'arpg-8dir': '8dir' },
+    symmetricMirror: {
+      horizontalMirrorRightToLeft: false,
+      leftNativeAnimations: ['running-left']
+    },
+    projectileStyle: {
+      color: '#f43f5e',
+      accentColor: '#fda4af',
+      shape: 'rose-orb'
+    }
+  });
+  assert.strictEqual(({}).polluted, undefined);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(profile.locomotion.facingPolicies, 'constructor'), false);
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(profile.locomotion.facingPolicies, 'prototype'), false);
+
+  // defaultMode 缺失时回退 supportedModes 首项；symmetricMirror 缺失时给安全默认值
+  const minimal = Runtime.resolveCharacterProfile({
+    id: 'min-loc',
+    locomotion: { supportedModes: ['arpg-8dir', 'iso-tactic'], projectileStyle: {} }
+  });
+  assert.strictEqual(minimal.locomotion.defaultMode, 'arpg-8dir');
+  assert.deepStrictEqual(minimal.locomotion.symmetricMirror, {
+    horizontalMirrorRightToLeft: true,
+    leftNativeAnimations: []
+  });
+  assert.strictEqual(minimal.locomotion.projectileStyle, null);
+});
+
+check('ANIMATION_FALLBACK_CHAINS covers 2D locomotion tracks, stays acyclic, and resolves fallback flags', () => {
+  const { Runtime } = PetKit;
+  const chains = Runtime.ANIMATION_FALLBACK_CHAINS;
+  const baseAnims = Runtime.CODEX_DEFAULT_ANIMATIONS;
+  const expectedNewTracks = [
+    'crouch-walk', 'aim-right', 'aim-up', 'aim-diag-up', 'aim-diag-down', 'crouch-shoot',
+    'walk-up-right', 'walk-down-right', 'walk-up-left', 'walk-down-left', 'atk-up', 'atk-down',
+    'stg-side-idle', 'stg-side-up', 'stg-side-down',
+    'stg-vert-idle', 'stg-vert-left', 'stg-vert-right',
+    'idle-up', 'idle-down', 'idle-right', 'climb', 'swim'
+  ];
+
+  const baseOnly = Runtime.resolveCharacterProfile({ id: 'base-only-2d' });
+  for (const track of expectedNewTracks) {
+    assert.ok(Array.isArray(chains[track]) && chains[track].length > 0, `missing fallback chain for ${track}`);
+    const spec = Runtime.getAnimationSpec(baseOnly, track);
+    assert.strictEqual(spec.isFallback, true, `expected ${track} to fall back on base-only sheet`);
+    assert.ok(Object.prototype.hasOwnProperty.call(baseAnims, spec.name), `${track} resolved to non-base anim ${spec.name}`);
+  }
+
+  // 直接声明新动作时 isFallback 必须为 false
+  const withLocomotion = Runtime.resolveCharacterProfile({
+    schemaVersion: 3,
+    frame: { width: 192, height: 208 },
+    animations: {
+      idle: { row: 0, frames: 4 },
+      crouch: { row: 0, frames: 2 },
+      'crouch-walk': { row: 0, frames: 4 },
+      'stg-side-idle': { row: 0, frames: 4 },
+      'stg-vert-idle': { row: 0, frames: 4 },
+      'walk-up-right': { row: 0, frames: 4 }
+    }
+  });
+  for (const direct of ['crouch', 'crouch-walk', 'stg-side-idle', 'stg-vert-idle', 'walk-up-right']) {
+    const spec = Runtime.getAnimationSpec(withLocomotion, direct);
+    assert.strictEqual(spec.name, direct);
+    assert.strictEqual(spec.isFallback, false, `expected direct hit for ${direct}`);
+  }
+
+  // 全表无环路且每条链都能直接命中至少一个基础态
+  for (const key of Object.keys(chains)) {
+    const visiting = new Set();
+    const visit = (node) => {
+      if (Object.prototype.hasOwnProperty.call(baseAnims, node)) return true;
+      assert.strictEqual(visiting.has(node), false, `cycle detected in fallback chain at ${node}`);
+      const next = chains[node];
+      assert.ok(Array.isArray(next) && next.length > 0, `dead end fallback node ${node}`);
+      visiting.add(node);
+      const reachable = next.every((target) => visit(target));
+      visiting.delete(node);
+      return reachable;
+    };
+    assert.strictEqual(visit(key), true, `fallback chain ${key} does not converge to base animations`);
+    assert.ok(chains[key].some((t) => Object.prototype.hasOwnProperty.call(baseAnims, t)), `${key} must have a single-hop base fallback`);
+  }
+});
+
 check('SpriteClock handles uneven durations, col offsets, loop:false->next, pause, replay, and seek', () => {
   const { Runtime } = PetKit;
   const ends = [];

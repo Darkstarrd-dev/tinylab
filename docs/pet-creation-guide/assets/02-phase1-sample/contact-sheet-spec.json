@@ -1,0 +1,34 @@
+{
+  "frameWidth": 192,
+  "frameHeight": 208,
+  "columns": 8,
+  "padBottom": 10,
+  "padSide": 10,
+  "scale": 1.0,
+  "rows": [
+    {
+      "name": "crouch",
+      "path": "rows/crouch.png",
+      "frames": 4,
+      "note": "Platformer +X bottom"
+    },
+    {
+      "name": "walk-up",
+      "path": "rows/walk-up.png",
+      "frames": 6,
+      "note": "ARPG back bottom"
+    },
+    {
+      "name": "stg-side-idle",
+      "path": "rows/stg-side-idle.png",
+      "frames": 4,
+      "note": "Side STG +X float"
+    },
+    {
+      "name": "stg-vert-idle",
+      "path": "rows/stg-vert-idle.png",
+      "frames": 4,
+      "note": "Vert STG up float"
+    }
+  ]
+}

@@ -1,0 +1,88 @@
+{
+  "sheetSize": [
+    1536,
+    1872
+  ],
+  "frameSize": [
+    192,
+    208
+  ],
+  "cols": 8,
+  "rows": 9,
+  "rowStats": {
+    "idle": {
+      "frames": 6,
+      "avgWidth": 131.5,
+      "avgHeight": 183.5,
+      "minHeight": 174,
+      "maxHeight": 194,
+      "avgBottomPad": 7.0
+    },
+    "running-right": {
+      "frames": 8,
+      "avgWidth": 130.4,
+      "avgHeight": 177.5,
+      "minHeight": 163,
+      "maxHeight": 185,
+      "avgBottomPad": 10.4
+    },
+    "running-left": {
+      "frames": 8,
+      "avgWidth": 130.4,
+      "avgHeight": 177.5,
+      "minHeight": 163,
+      "maxHeight": 185,
+      "avgBottomPad": 10.4
+    },
+    "waving": {
+      "frames": 4,
+      "avgWidth": 132.5,
+      "avgHeight": 193.8,
+      "minHeight": 192,
+      "maxHeight": 196,
+      "avgBottomPad": 6.0
+    },
+    "jumping": {
+      "frames": 5,
+      "avgWidth": 125.8,
+      "avgHeight": 164.4,
+      "minHeight": 159,
+      "maxHeight": 174,
+      "avgBottomPad": 18.2
+    },
+    "failed": {
+      "frames": 8,
+      "avgWidth": 133.8,
+      "avgHeight": 163.8,
+      "minHeight": 148,
+      "maxHeight": 192,
+      "avgBottomPad": 10.2
+    },
+    "waiting": {
+      "frames": 6,
+      "avgWidth": 132.3,
+      "avgHeight": 190.8,
+      "minHeight": 188,
+      "maxHeight": 194,
+      "avgBottomPad": 7.0
+    },
+    "running": {
+      "frames": 6,
+      "avgWidth": 140.7,
+      "avgHeight": 191.0,
+      "minHeight": 183,
+      "maxHeight": 194,
+      "avgBottomPad": 7.0
+    },
+    "review": {
+      "frames": 6,
+      "avgWidth": 129.0,
+      "avgHeight": 191.7,
+      "minHeight": 189,
+      "maxHeight": 194,
+      "avgBottomPad": 7.0
+    }
+  },
+  "standingAvgHeight": 185.4,
+  "standingAvgBottomPad": 8.1
+}
