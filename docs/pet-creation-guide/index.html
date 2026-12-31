@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Neko Ojousama v3 · TinyLab 2D 全形态制作全记录</title>
+  <meta name="description" content="从 Tier 1 单图集到 4 图集 62 动画 7+1 全形态 .codex-pet v3 角色包的完整生图、抠图、QA、压缩与交互预览实录。" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23f43f5e'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23fda4af'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%23fff1f2'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./guide.css" />
+</head>
+<body>
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top" aria-label="返回顶部">
+        <span class="brand-rose" aria-hidden="true"></span>
+        <span class="brand-text">
+          <strong>Neko Ojousama v3</strong>
+          <small>TinyLab Pet Creation Guide</small>
+        </span>
+      </a>
+      <nav class="section-nav" aria-label="章节导航">
+        <a href="#sec-1">01 原始剖析</a>
+        <a href="#sec-2">02 协议与蓝图</a>
+        <a href="#sec-3">03 生图全实录</a>
+        <a href="#sec-4">04 抠图与 QA</a>
+        <a href="#sec-5">05 pet.json</a>
+        <a href="#sec-6">06 互动预览</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="btn btn-sm btn-primary" href="./assets/dist/neko-ojousama-v3.codex-pet" download="neko-ojousama-v3.codex-pet">下载 .codex-pet</a>
+        <button type="button" class="btn btn-sm btn-ghost" id="theme-toggle" title="切换深色/浅色主题" aria-label="切换深色/浅色主题">浅色</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top" class="page-main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="hero-content">
+        <div class="eyebrow">
+          <span class="pill pill-rose">schemaVersion 3</span>
+          <span class="pill pill-slate">100% 真实过程数据</span>
+          <span class="pill pill-emerald">离线零依赖</span>
+        </div>
+        <h1>Neko Ojousama v3<br /><span class="gradient-text">2D 全形态角色包制作全实录</span></h1>
+        <p class="hero-lead">
+          完整记录如何从一张 Tier 1 经典 <code>8×9</code> 桌宠精灵表出发，历经四视角基准锁定、55 轮真实生图与 17 次退回重绘、确定性色键去紫边与 256 色无损 WebP 量化，最终封装为支持 <strong>7+1 全形态 2D Demo</strong>、社交对话与宽格格斗的 <code>3.36 MiB</code> 四图集 <code>.codex-pet</code> 成品包。
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#sec-6">体验互动预览器</a>
+          <a class="btn btn-secondary" href="#sec-3">浏览 55 步生图实录</a>
+          <a class="btn btn-ghost" href="./assets/dist/neko-ojousama-v3.codex-pet" download="neko-ojousama-v3.codex-pet">下载成品包 (3.36 MiB)</a>
+        </div>
+        <div class="kpi-grid" id="hero-kpis"></div>
+      </div>
+      <div class="hero-visual">
+        <div class="hero-card">
+          <div class="hero-sprite-stage checker-bg">
+            <img src="./assets/00-original/ref-frames/idle-0.png" alt="Neko Ojousama 正面站姿参考帧" class="hero-avatar" />
+            <img src="./assets/00-original/ref-frames/running-right-0.png" alt="Neko Ojousama 奔跑参考帧" class="hero-avatar-sub hero-avatar-left" />
+            <img src="./assets/00-original/ref-frames/jumping-2.png" alt="Neko Ojousama 跳跃参考帧" class="hero-avatar-sub hero-avatar-right" />
+          </div>
+          <div class="hero-card-meta">
+            <div>
+              <strong id="hero-pet-name">Neko Ojousama</strong>
+              <span id="hero-anchor-note">哥特大小姐 · 蕾丝阳伞 · 绯红玫瑰魔法</span>
+            </div>
+            <span class="pill pill-rose">4 Sheets</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 第 1 段：原始素材剖析 -->
+    <section id="sec-1" class="guide-section">
+      <div class="section-head">
+        <span class="section-num">01</span>
+        <div>
+          <h2>原始素材剖析（Tier 1 起点）</h2>
+          <p>检视旧版单表 <code>Neko Ojousama</code> 的最小清单、帧尺寸基线与 2D 全形态缺口。</p>
+        </div>
+      </div>
+      <div id="sec-1-body"></div>
+    </section>
+
+    <!-- 第 2 段：协议扩展与 4 图集设计蓝图 -->
+    <section id="sec-2" class="guide-section">
+      <div class="section-head">
+        <span class="section-num">02</span>
+        <div>
+          <h2>协议扩展与 4 图集设计蓝图</h2>
+          <p>详解 <code>.codex-pet</code> v3 新增的 <code>locomotion</code> 顶层节、4 图集分工、7+1 形态朝向锁定与水平镜像复用策略。</p>
+        </div>
+      </div>
+      <div id="sec-2-body"></div>
+    </section>
+
+    <!-- 第 3 段：逐轮生图与编辑全实录 -->
+    <section id="sec-3" class="guide-section">
+      <div class="section-head">
+        <span class="section-num">03</span>
+        <div>
+          <h2>逐轮生图与编辑全实录</h2>
+          <p>全部 55 步、72 次真实尝试与 17 次退回重绘完整存档：含一字不漏的 Prompt、规格参数、同布局原稿↔抠图对比滑块与 QA 缺陷记录。</p>
+        </div>
+      </div>
+      <div id="sec-3-body"></div>
+    </section>
+
+    <!-- 第 4 段：切片对齐、Contact Sheet QA 与体积压缩 -->
+    <section id="sec-4" class="guide-section">
+      <div class="section-head">
+        <span class="section-num">04</span>
+        <div>
+          <h2>切片对齐、Contact Sheet QA 与体积压缩</h2>
+          <p>公开 <code>scripts/build_sheet.py</code> 核心确定性流水线原理、全部 4 张棋盘格 QA 表、6 条真实工程修复日志与 WebP 压缩前后实测体积对比。</p>
+        </div>
+      </div>
+      <div id="sec-4-body"></div>
+    </section>
+
+    <!-- 第 5 段：pet.json 完整定义与 v1 -> v3 字段详解 -->
+    <section id="sec-5" class="guide-section">
+      <div class="section-head">
+        <span class="section-num">05</span>
+        <div>
+          <h2><code>pet.json</code> 完整定义与 v1 → v3 字段逐段详解</h2>
+          <p>对比 6 行最小 Tier 1 清单与 17 顶层节 v3 完整定义，支持按节切换阅读、一键复制以及直接下载成品包。</p>
+        </div>
+      </div>
+      <div id="sec-5-body"></div>
+    </section>
+
+    <!-- 第 6 段：内置交互式 Canvas 2D 全形态预览器 -->
+    <section id="sec-6" class="guide-section">
+      <div class="section-head">
+        <span class="section-num">06</span>
+        <div>
+          <h2>内置交互式 Canvas 2D 全形态预览器</h2>
+          <p>纯原生 Canvas 2D 直接加载同目录 4 张成品 WebP 图集（零 <code>getImageData</code>，双击 <code>file://</code> 离线可用），可逐帧体检 62 条动作或试玩 6 大代表形态。</p>
+        </div>
+      </div>
+      <div id="sec-6-body"></div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p>
+        TinyLab · <strong>Neko Ojousama v3</strong> 交互式制作记录指南（纯原生 HTML / CSS / JS · 零外部 CDN · 支持 <code>file://</code> 离线双击打开）
+      </p>
+      <p class="footer-links">
+        <a href="https://github.com/darkstarrd-dev/tinylab" target="_blank" rel="noopener noreferrer">TinyLab GitHub 仓库</a>
+        <span aria-hidden="true">·</span>
+        <a href="./log.json">原始 log.json</a>
+        <span aria-hidden="true">·</span>
+        <a href="./assets/dist/neko-ojousama-v3.codex-pet" download="neko-ojousama-v3.codex-pet">下载成品包</a>
+      </p>
+    </div>
+  </footer>
+
+  <!-- 灯箱模态框 -->
+  <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="图片放大预览">
+    <div class="lightbox-backdrop" data-close-lightbox="1"></div>
+    <div class="lightbox-panel">
+      <div class="lightbox-bar">
+        <div class="lightbox-title" id="lightbox-title">预览</div>
+        <div class="lightbox-bar-actions">
+          <button type="button" class="btn btn-sm btn-ghost" id="lightbox-checker-toggle">切换棋盘格</button>
+          <a class="btn btn-sm btn-ghost" id="lightbox-open-raw" href="#" target="_blank" rel="noopener noreferrer">打开原图</a>
+          <button type="button" class="btn btn-sm btn-secondary" data-close-lightbox="1">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="lightbox-stage checker-bg" id="lightbox-stage">
+        <img id="lightbox-img" alt="放大预览图片" />
+      </div>
+      <div class="lightbox-caption" id="lightbox-caption"></div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <!-- 同步挂载离线数据（零 fetch，双击 file:// 零 CORS 报错） -->
+  <script src="./data.js"></script>
+  <script src="./guide.js"></script>
+</body>
+</html>

@@ -1,0 +1,124 @@
+name: Deploy Pet Creation Guide to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "docs/pet-creation-guide/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Assemble GitHub Pages site
+        # 发布根目录下精确映射至 https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/
+        run: |
+          rm -rf _site
+          mkdir -p _site/pet-creation-guide
+          python3 - <<'PY'
+          import json, os, shutil
+          from pathlib import Path
+
+          src = Path("docs/pet-creation-guide")
+          dst = Path("_site/pet-creation-guide")
+
+          # 复制网页入口与离线数据文件
+          for fn in ("index.html", "guide.css", "guide.js", "data.js", "log.json"):
+              shutil.copy2(src / fn, dst / fn)
+
+          # 复制确定性脚本（跳过 __pycache__ 与字节码）
+          shutil.copytree(
+              src / "scripts",
+              dst / "scripts",
+              ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+          )
+
+          # 收集 data.js 与 log.json 实际引用的 assets/* 文件 + final/dist 全量成品
+          needed = set()
+          def collect(obj):
+              if isinstance(obj, dict):
+                  for v in obj.values():
+                      collect(v)
+              elif isinstance(obj, list):
+                  for v in obj:
+                      collect(v)
+              elif isinstance(obj, str) and obj.startswith("assets/"):
+                  if os.path.splitext(obj)[1].lower() in (".png", ".jpg", ".jpeg", ".webp", ".json", ".codex-pet"):
+                      needed.add(obj)
+
+          data_txt = (src / "data.js").read_text(encoding="utf-8")
+          prefix = "window.PET_GUIDE_DATA = "
+          json_str = data_txt[data_txt.index(prefix) + len(prefix):].strip().rstrip(";")
+          collect(json.loads(json_str))
+          collect(json.loads((src / "log.json").read_text(encoding="utf-8")))
+
+          for sub in ("assets/final", "assets/dist"):
+              for fp in (src / sub).rglob("*"):
+                  if fp.is_file():
+                      needed.add(fp.relative_to(src).as_posix())
+
+          total_bytes = 0
+          for rel in sorted(needed):
+              s = src / rel
+              if not s.is_file():
+                  raise SystemExit(f"Missing referenced asset: {rel}")
+              t = dst / rel
+              t.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(s, t)
+              total_bytes += s.stat().st_size
+
+          print(f"Copied {len(needed)} referenced assets ({total_bytes / (1024 * 1024):.2f} MiB)")
+          PY
+          touch _site/.nojekyll
+          cat <<'EOF' > _site/index.html
+          <!doctype html>
+          <html lang="zh-CN">
+          <head>
+            <meta charset="utf-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1" />
+            <meta http-equiv="refresh" content="0; url=./pet-creation-guide/" />
+            <title>TinyLab — Pet Creation Guide</title>
+            <style>
+              body { font-family: system-ui, -apple-system, sans-serif; background: #121118; color: #f4f1f8; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+              a { color: #fda4af; }
+            </style>
+          </head>
+          <body>
+            <p>正在跳转至 <a href="./pet-creation-guide/">TinyLab · Neko Ojousama v3 制作记录指南</a>…</p>
+            <script>window.location.replace('./pet-creation-guide/');</script>
+          </body>
+          </html>
+          EOF
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

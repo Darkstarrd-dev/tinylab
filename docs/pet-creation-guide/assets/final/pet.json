@@ -1,0 +1,2088 @@
+{
+  "schemaVersion": 3,
+  "id": "neko-ojousama",
+  "displayName": "Neko Ojousama",
+  "description": "Gothic lolita cat-eared ojousama wielding a lace parasol and crimson rose magic, supporting all 7+1 2D demo modes, social dialogue, and wide-cell combat.",
+  "spritesheetPath": "spritesheet.webp",
+  "frame": {
+    "width": 192,
+    "height": 208
+  },
+  "fps": 8,
+  "defaultAnimation": "idle",
+  "sheets": {
+    "base": {
+      "path": "spritesheet.webp",
+      "frame": {
+        "width": 192,
+        "height": 208
+      },
+      "columns": 8,
+      "rows": 9,
+      "fps": 8
+    },
+    "locomotion": {
+      "path": "sheets/locomotion.webp",
+      "frame": {
+        "width": 192,
+        "height": 208
+      },
+      "columns": 8,
+      "rows": 16,
+      "fps": 8
+    },
+    "social": {
+      "path": "sheets/social.webp",
+      "frame": {
+        "width": 192,
+        "height": 208
+      },
+      "columns": 8,
+      "rows": 5,
+      "fps": 8
+    },
+    "combat": {
+      "path": "sheets/combat.webp",
+      "frame": {
+        "width": 256,
+        "height": 256
+      },
+      "columns": 8,
+      "rows": 32,
+      "fps": 12
+    }
+  },
+  "animations": {
+    "idle": {
+      "sheet": "base",
+      "row": 0,
+      "col": 0,
+      "frames": 6,
+      "frameDurationsMs": [
+        1680,
+        660,
+        660,
+        840,
+        840,
+        1920
+      ],
+      "loop": true,
+      "label": "Idle",
+      "tags": [
+        "core"
+      ]
+    },
+    "running-right": {
+      "sheet": "base",
+      "row": 1,
+      "col": 0,
+      "frames": 8,
+      "frameDurationsMs": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        220
+      ],
+      "loop": true,
+      "label": "Run Right",
+      "tags": [
+        "core",
+        "move"
+      ]
+    },
+    "running-left": {
+      "sheet": "base",
+      "row": 2,
+      "col": 0,
+      "frames": 8,
+      "frameDurationsMs": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        120,
+        220
+      ],
+      "loop": true,
+      "label": "Run Left",
+      "tags": [
+        "core",
+        "move"
+      ]
+    },
+    "waving": {
+      "sheet": "base",
+      "row": 3,
+      "col": 0,
+      "frames": 4,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        280
+      ],
+      "loop": false,
+      "next": "idle",
+      "label": "Wave",
+      "tags": [
+        "core",
+        "greet"
+      ]
+    },
+    "jumping": {
+      "sheet": "base",
+      "row": 4,
+      "col": 0,
+      "frames": 5,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140,
+        280
+      ],
+      "loop": true,
+      "label": "Jump",
+      "tags": [
+        "core",
+        "air"
+      ]
+    },
+    "failed": {
+      "sheet": "base",
+      "row": 5,
+      "col": 0,
+      "frames": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140,
+        140,
+        140,
+        140,
+        240
+      ],
+      "loop": true,
+      "label": "Failed",
+      "tags": [
+        "core",
+        "status"
+      ]
+    },
+    "waiting": {
+      "sheet": "base",
+      "row": 6,
+      "col": 0,
+      "frames": 6,
+      "frameDurationsMs": [
+        150,
+        150,
+        150,
+        150,
+        150,
+        260
+      ],
+      "loop": true,
+      "label": "Waiting",
+      "tags": [
+        "core",
+        "status"
+      ]
+    },
+    "running": {
+      "sheet": "base",
+      "row": 7,
+      "col": 0,
+      "frames": 6,
+      "frameDurationsMs": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        220
+      ],
+      "loop": true,
+      "label": "Working",
+      "tags": [
+        "core",
+        "status"
+      ]
+    },
+    "review": {
+      "sheet": "base",
+      "row": 8,
+      "col": 0,
+      "frames": 6,
+      "frameDurationsMs": [
+        150,
+        150,
+        150,
+        150,
+        150,
+        280
+      ],
+      "loop": true,
+      "label": "Review",
+      "tags": [
+        "core",
+        "status"
+      ]
+    },
+    "crouch": {
+      "sheet": "locomotion",
+      "row": 0,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        180,
+        180,
+        220,
+        180
+      ],
+      "loop": true,
+      "label": "Crouch",
+      "tags": [
+        "locomotion",
+        "platformer"
+      ]
+    },
+    "crouch-walk": {
+      "sheet": "locomotion",
+      "row": 1,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        120,
+        120,
+        120,
+        120,
+        120,
+        120
+      ],
+      "loop": true,
+      "label": "Crouch Walk",
+      "tags": [
+        "locomotion",
+        "run-and-gun"
+      ]
+    },
+    "aim-up": {
+      "sheet": "locomotion",
+      "row": 2,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        110,
+        140,
+        180
+      ],
+      "loop": true,
+      "label": "Aim Up",
+      "tags": [
+        "locomotion",
+        "run-and-gun"
+      ]
+    },
+    "aim-diag-down": {
+      "sheet": "locomotion",
+      "row": 3,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        110,
+        140,
+        180
+      ],
+      "loop": true,
+      "label": "Aim Diag Down",
+      "tags": [
+        "locomotion",
+        "run-and-gun"
+      ]
+    },
+    "walk-up": {
+      "sheet": "locomotion",
+      "row": 4,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        125,
+        125,
+        125,
+        125,
+        125,
+        125
+      ],
+      "loop": true,
+      "label": "Walk Up",
+      "tags": [
+        "locomotion",
+        "arpg"
+      ]
+    },
+    "walk-down": {
+      "sheet": "locomotion",
+      "row": 5,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        125,
+        125,
+        125,
+        125,
+        125,
+        125
+      ],
+      "loop": true,
+      "label": "Walk Down",
+      "tags": [
+        "locomotion",
+        "arpg"
+      ]
+    },
+    "walk-up-right": {
+      "sheet": "locomotion",
+      "row": 6,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        125,
+        125,
+        125,
+        125,
+        125,
+        125
+      ],
+      "loop": true,
+      "label": "Walk Up-Right",
+      "tags": [
+        "locomotion",
+        "arpg"
+      ]
+    },
+    "walk-down-right": {
+      "sheet": "locomotion",
+      "row": 7,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        125,
+        125,
+        125,
+        125,
+        125,
+        125
+      ],
+      "loop": true,
+      "label": "Walk Down-Right",
+      "tags": [
+        "locomotion",
+        "arpg"
+      ]
+    },
+    "stg-side-idle": {
+      "sheet": "locomotion",
+      "row": 8,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        150,
+        150,
+        150,
+        150
+      ],
+      "loop": true,
+      "label": "Side STG Hover",
+      "tags": [
+        "locomotion",
+        "stg"
+      ]
+    },
+    "stg-side-up": {
+      "sheet": "locomotion",
+      "row": 9,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140
+      ],
+      "loop": true,
+      "label": "Side STG Climb",
+      "tags": [
+        "locomotion",
+        "stg"
+      ]
+    },
+    "stg-side-down": {
+      "sheet": "locomotion",
+      "row": 10,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140
+      ],
+      "loop": true,
+      "label": "Side STG Dive",
+      "tags": [
+        "locomotion",
+        "stg"
+      ]
+    },
+    "stg-vert-idle": {
+      "sheet": "locomotion",
+      "row": 11,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140
+      ],
+      "loop": true,
+      "label": "Vert STG Float",
+      "tags": [
+        "locomotion",
+        "stg"
+      ]
+    },
+    "stg-vert-left": {
+      "sheet": "locomotion",
+      "row": 12,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140
+      ],
+      "loop": true,
+      "label": "Vert STG Bank Left",
+      "tags": [
+        "locomotion",
+        "stg"
+      ]
+    },
+    "stg-vert-right": {
+      "sheet": "locomotion",
+      "row": 13,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        140,
+        140
+      ],
+      "loop": true,
+      "label": "Vert STG Bank Right",
+      "tags": [
+        "locomotion",
+        "stg"
+      ]
+    },
+    "atk-up": {
+      "sheet": "locomotion",
+      "row": 14,
+      "col": 0,
+      "frames": 4,
+      "fps": 10,
+      "frameDurationsMs": [
+        90,
+        80,
+        100,
+        120
+      ],
+      "loop": false,
+      "label": "Attack Up",
+      "tags": [
+        "locomotion",
+        "arpg",
+        "attack"
+      ],
+      "next": "idle"
+    },
+    "atk-down": {
+      "sheet": "locomotion",
+      "row": 15,
+      "col": 0,
+      "frames": 4,
+      "fps": 10,
+      "frameDurationsMs": [
+        90,
+        80,
+        100,
+        120
+      ],
+      "loop": false,
+      "label": "Attack Down",
+      "tags": [
+        "locomotion",
+        "arpg",
+        "attack"
+      ],
+      "next": "idle"
+    },
+    "talk": {
+      "sheet": "social",
+      "row": 0,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        160,
+        140,
+        160,
+        160,
+        140,
+        180
+      ],
+      "loop": true,
+      "label": "Talk",
+      "tags": [
+        "social",
+        "dialogue"
+      ]
+    },
+    "happy": {
+      "sheet": "social",
+      "row": 1,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        120,
+        140,
+        140,
+        180,
+        160,
+        160
+      ],
+      "loop": false,
+      "label": "Happy",
+      "tags": [
+        "social",
+        "mood"
+      ],
+      "next": "idle"
+    },
+    "angry": {
+      "sheet": "social",
+      "row": 2,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        130,
+        140,
+        150,
+        150,
+        160,
+        180
+      ],
+      "loop": false,
+      "label": "Angry",
+      "tags": [
+        "social",
+        "mood"
+      ],
+      "next": "idle"
+    },
+    "shy": {
+      "sheet": "social",
+      "row": 3,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        180,
+        200,
+        180,
+        220
+      ],
+      "loop": false,
+      "label": "Shy",
+      "tags": [
+        "social",
+        "mood"
+      ],
+      "next": "idle"
+    },
+    "sleep": {
+      "sheet": "social",
+      "row": 4,
+      "col": 0,
+      "frames": 4,
+      "fps": 6,
+      "frameDurationsMs": [
+        320,
+        320,
+        320,
+        360
+      ],
+      "loop": true,
+      "label": "Sleep",
+      "tags": [
+        "social",
+        "idle"
+      ]
+    },
+    "fight-idle": {
+      "sheet": "combat",
+      "row": 0,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        160,
+        140,
+        160,
+        180
+      ],
+      "loop": true,
+      "label": "Fight Idle",
+      "tags": [
+        "combat",
+        "core"
+      ]
+    },
+    "walk-forward": {
+      "sheet": "combat",
+      "row": 1,
+      "col": 0,
+      "frames": 6,
+      "fps": 10,
+      "frameDurationsMs": [
+        95,
+        95,
+        95,
+        95,
+        95,
+        95
+      ],
+      "loop": true,
+      "label": "Walk Forward",
+      "tags": [
+        "combat",
+        "move"
+      ]
+    },
+    "walk-back": {
+      "sheet": "combat",
+      "row": 2,
+      "col": 0,
+      "frames": 6,
+      "fps": 10,
+      "frameDurationsMs": [
+        105,
+        105,
+        105,
+        105,
+        105,
+        105
+      ],
+      "loop": true,
+      "label": "Walk Back",
+      "tags": [
+        "combat",
+        "move"
+      ]
+    },
+    "dash": {
+      "sheet": "combat",
+      "row": 3,
+      "col": 0,
+      "frames": 4,
+      "fps": 12,
+      "frameDurationsMs": [
+        75,
+        75,
+        75,
+        75
+      ],
+      "loop": true,
+      "label": "Dash",
+      "tags": [
+        "combat",
+        "move"
+      ]
+    },
+    "backdash": {
+      "sheet": "combat",
+      "row": 4,
+      "col": 0,
+      "frames": 4,
+      "fps": 12,
+      "frameDurationsMs": [
+        80,
+        80,
+        80,
+        80
+      ],
+      "loop": true,
+      "label": "Backdash",
+      "tags": [
+        "combat",
+        "move"
+      ]
+    },
+    "jump-rise": {
+      "sheet": "combat",
+      "row": 5,
+      "col": 0,
+      "frames": 3,
+      "fps": 12,
+      "frameDurationsMs": [
+        70,
+        90,
+        110
+      ],
+      "loop": false,
+      "label": "Jump Rise",
+      "tags": [
+        "combat",
+        "air"
+      ]
+    },
+    "jump-fall": {
+      "sheet": "combat",
+      "row": 6,
+      "col": 0,
+      "frames": 3,
+      "fps": 12,
+      "frameDurationsMs": [
+        90,
+        100,
+        110
+      ],
+      "loop": false,
+      "label": "Jump Fall",
+      "tags": [
+        "combat",
+        "air"
+      ]
+    },
+    "block-high": {
+      "sheet": "combat",
+      "row": 7,
+      "col": 0,
+      "frames": 2,
+      "fps": 10,
+      "frameDurationsMs": [
+        110,
+        110
+      ],
+      "loop": true,
+      "label": "Block High",
+      "tags": [
+        "combat",
+        "guard"
+      ]
+    },
+    "block-low": {
+      "sheet": "combat",
+      "row": 8,
+      "col": 0,
+      "frames": 2,
+      "fps": 10,
+      "frameDurationsMs": [
+        110,
+        110
+      ],
+      "loop": true,
+      "label": "Block Low",
+      "tags": [
+        "combat",
+        "guard"
+      ]
+    },
+    "hit-light": {
+      "sheet": "combat",
+      "row": 9,
+      "col": 0,
+      "frames": 3,
+      "fps": 12,
+      "frameDurationsMs": [
+        70,
+        90,
+        90
+      ],
+      "loop": false,
+      "label": "Hit Light",
+      "tags": [
+        "combat",
+        "hurt"
+      ]
+    },
+    "hit-heavy": {
+      "sheet": "combat",
+      "row": 10,
+      "col": 0,
+      "frames": 4,
+      "fps": 12,
+      "frameDurationsMs": [
+        70,
+        90,
+        100,
+        120
+      ],
+      "loop": false,
+      "label": "Hit Heavy",
+      "tags": [
+        "combat",
+        "hurt"
+      ]
+    },
+    "knockdown": {
+      "sheet": "combat",
+      "row": 11,
+      "col": 0,
+      "frames": 5,
+      "fps": 10,
+      "frameDurationsMs": [
+        80,
+        90,
+        100,
+        100,
+        160
+      ],
+      "loop": false,
+      "label": "Knockdown",
+      "tags": [
+        "combat",
+        "hurt"
+      ]
+    },
+    "wakeup": {
+      "sheet": "combat",
+      "row": 12,
+      "col": 0,
+      "frames": 4,
+      "fps": 10,
+      "frameDurationsMs": [
+        110,
+        100,
+        90,
+        110
+      ],
+      "loop": false,
+      "label": "Wakeup",
+      "tags": [
+        "combat",
+        "hurt"
+      ],
+      "next": "fight-idle"
+    },
+    "ko": {
+      "sheet": "combat",
+      "row": 13,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        120,
+        120,
+        140,
+        140,
+        180,
+        260
+      ],
+      "loop": false,
+      "label": "KO",
+      "tags": [
+        "combat",
+        "hurt"
+      ]
+    },
+    "atk-lp": {
+      "sheet": "combat",
+      "row": 14,
+      "col": 0,
+      "frames": 4,
+      "fps": 14,
+      "frameDurationsMs": [
+        55,
+        65,
+        65,
+        80
+      ],
+      "loop": false,
+      "label": "Light Thrust",
+      "tags": [
+        "combat",
+        "attack"
+      ],
+      "next": "fight-idle"
+    },
+    "atk-hp": {
+      "sheet": "combat",
+      "row": 15,
+      "col": 0,
+      "frames": 6,
+      "fps": 12,
+      "frameDurationsMs": [
+        75,
+        70,
+        65,
+        85,
+        95,
+        110
+      ],
+      "loop": false,
+      "label": "Parasol Sweep",
+      "tags": [
+        "combat",
+        "attack"
+      ],
+      "next": "fight-idle"
+    },
+    "atk-lk": {
+      "sheet": "combat",
+      "row": 16,
+      "col": 0,
+      "frames": 4,
+      "fps": 14,
+      "frameDurationsMs": [
+        65,
+        70,
+        70,
+        90
+      ],
+      "loop": false,
+      "label": "Graceful Kick",
+      "tags": [
+        "combat",
+        "attack"
+      ],
+      "next": "fight-idle"
+    },
+    "atk-hk": {
+      "sheet": "combat",
+      "row": 17,
+      "col": 0,
+      "frames": 6,
+      "fps": 12,
+      "frameDurationsMs": [
+        75,
+        75,
+        70,
+        90,
+        95,
+        115
+      ],
+      "loop": false,
+      "label": "High Roundhouse",
+      "tags": [
+        "combat",
+        "attack"
+      ],
+      "next": "fight-idle"
+    },
+    "atk-crouch-lk": {
+      "sheet": "combat",
+      "row": 18,
+      "col": 0,
+      "frames": 4,
+      "fps": 14,
+      "frameDurationsMs": [
+        65,
+        65,
+        70,
+        90
+      ],
+      "loop": false,
+      "label": "Low Kick",
+      "tags": [
+        "combat",
+        "attack"
+      ],
+      "next": "crouch"
+    },
+    "atk-crouch-hk": {
+      "sheet": "combat",
+      "row": 19,
+      "col": 0,
+      "frames": 6,
+      "fps": 12,
+      "frameDurationsMs": [
+        75,
+        75,
+        70,
+        85,
+        100,
+        120
+      ],
+      "loop": false,
+      "label": "Low Parasol Sweep",
+      "tags": [
+        "combat",
+        "attack"
+      ],
+      "next": "crouch"
+    },
+    "atk-air-p": {
+      "sheet": "combat",
+      "row": 20,
+      "col": 0,
+      "frames": 4,
+      "fps": 12,
+      "frameDurationsMs": [
+        75,
+        85,
+        85,
+        110
+      ],
+      "loop": false,
+      "label": "Air Parasol Slash",
+      "tags": [
+        "combat",
+        "attack",
+        "air"
+      ]
+    },
+    "atk-air-k": {
+      "sheet": "combat",
+      "row": 21,
+      "col": 0,
+      "frames": 4,
+      "fps": 12,
+      "frameDurationsMs": [
+        75,
+        85,
+        90,
+        110
+      ],
+      "loop": false,
+      "label": "Air Drop Kick",
+      "tags": [
+        "combat",
+        "attack",
+        "air"
+      ]
+    },
+    "throw-start": {
+      "sheet": "combat",
+      "row": 22,
+      "col": 0,
+      "frames": 3,
+      "fps": 14,
+      "frameDurationsMs": [
+        70,
+        75,
+        85
+      ],
+      "loop": false,
+      "label": "Throw Start",
+      "tags": [
+        "combat",
+        "throw"
+      ]
+    },
+    "throw-exec": {
+      "sheet": "combat",
+      "row": 23,
+      "col": 0,
+      "frames": 6,
+      "fps": 12,
+      "frameDurationsMs": [
+        80,
+        75,
+        75,
+        85,
+        95,
+        110
+      ],
+      "loop": false,
+      "label": "Parasol Toss",
+      "tags": [
+        "combat",
+        "throw"
+      ],
+      "next": "fight-idle"
+    },
+    "sp-projectile": {
+      "sheet": "combat",
+      "row": 24,
+      "col": 0,
+      "frames": 6,
+      "fps": 12,
+      "frameDurationsMs": [
+        85,
+        85,
+        75,
+        100,
+        110,
+        120
+      ],
+      "loop": false,
+      "label": "Rose Orb Cast",
+      "tags": [
+        "combat",
+        "special"
+      ],
+      "next": "fight-idle"
+    },
+    "sp-anti-air": {
+      "sheet": "combat",
+      "row": 25,
+      "col": 0,
+      "frames": 7,
+      "fps": 14,
+      "frameDurationsMs": [
+        65,
+        65,
+        70,
+        75,
+        80,
+        90,
+        115
+      ],
+      "loop": false,
+      "label": "Rising Parasol",
+      "tags": [
+        "combat",
+        "special"
+      ],
+      "next": "fight-idle"
+    },
+    "sp-rush": {
+      "sheet": "combat",
+      "row": 26,
+      "col": 0,
+      "frames": 6,
+      "fps": 14,
+      "frameDurationsMs": [
+        105,
+        95,
+        95,
+        95,
+        130,
+        160
+      ],
+      "loop": false,
+      "label": "Lace Lunge",
+      "tags": [
+        "combat",
+        "special"
+      ],
+      "next": "fight-idle"
+    },
+    "super-art": {
+      "sheet": "combat",
+      "row": 27,
+      "col": 0,
+      "frames": 8,
+      "fps": 12,
+      "frameDurationsMs": [
+        110,
+        100,
+        95,
+        90,
+        85,
+        90,
+        110,
+        140
+      ],
+      "loop": false,
+      "label": "Crimson Rose Storm",
+      "tags": [
+        "combat",
+        "super"
+      ],
+      "next": "fight-idle"
+    },
+    "victory": {
+      "sheet": "combat",
+      "row": 28,
+      "col": 0,
+      "frames": 6,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        140,
+        180,
+        220,
+        160,
+        260
+      ],
+      "loop": false,
+      "label": "Ojousama Curtsy",
+      "tags": [
+        "combat",
+        "victory"
+      ]
+    },
+    "aim-right": {
+      "sheet": "combat",
+      "row": 29,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        110,
+        140,
+        180
+      ],
+      "loop": true,
+      "label": "Aim Right",
+      "tags": [
+        "locomotion",
+        "run-and-gun"
+      ]
+    },
+    "crouch-shoot": {
+      "sheet": "combat",
+      "row": 30,
+      "col": 0,
+      "frames": 4,
+      "fps": 10,
+      "frameDurationsMs": [
+        80,
+        95,
+        95,
+        120
+      ],
+      "loop": false,
+      "label": "Crouch Shoot",
+      "tags": [
+        "locomotion",
+        "run-and-gun"
+      ],
+      "next": "crouch"
+    },
+    "aim-diag-up": {
+      "sheet": "combat",
+      "row": 31,
+      "col": 0,
+      "frames": 4,
+      "fps": 8,
+      "frameDurationsMs": [
+        140,
+        110,
+        140,
+        180
+      ],
+      "loop": true,
+      "label": "Aim Diag Up",
+      "tags": [
+        "locomotion",
+        "run-and-gun"
+      ]
+    }
+  },
+  "triggers": {
+    "hover": [
+      "jumping",
+      "waving"
+    ],
+    "drag.right": "running-right",
+    "drag.left": "running-left",
+    "social.talk": "talk",
+    "social.happy": [
+      "happy",
+      "waving"
+    ],
+    "social.angry": [
+      "angry",
+      "failed"
+    ],
+    "social.shy": [
+      "shy",
+      "waiting"
+    ],
+    "idle.alt": [
+      "sleep",
+      "idle"
+    ],
+    "combat.win": [
+      "victory",
+      "happy"
+    ],
+    "combat.taunt": [
+      "waving",
+      "angry"
+    ]
+  },
+  "locomotion": {
+    "supportedModes": [
+      "platformer",
+      "run-and-gun",
+      "beat-em-up",
+      "side-stg",
+      "arpg-8dir",
+      "vert-stg",
+      "survivor",
+      "iso-tactic"
+    ],
+    "defaultMode": "platformer",
+    "facingPolicies": {
+      "platformer": "auto-lr",
+      "run-and-gun": "auto-lr",
+      "beat-em-up": "lock-lr-on-z",
+      "side-stg": "lock-right",
+      "arpg-8dir": "8dir",
+      "vert-stg": "lock-up",
+      "survivor": "aim-lr",
+      "iso-tactic": "8dir"
+    },
+    "symmetricMirror": {
+      "horizontalMirrorRightToLeft": true,
+      "leftNativeAnimations": [
+        "running-left"
+      ]
+    },
+    "projectileStyle": {
+      "color": "#f43f5e",
+      "accentColor": "#fda4af",
+      "shape": "rose-orb"
+    }
+  },
+  "persona": {
+    "defaultName": "Neko Ojousama",
+    "systemPrompt": "You are Neko Ojousama, a refined yet slightly tsundere gothic Lolita cat-eared young lady carrying a scalloped lace parasol. Speak politely with noble poise, occasional playful pride, and warm loyalty to your master. Keep replies concise, charming, and helpful.",
+    "traits": {
+      "liveliness": 0.65,
+      "aggression": 0.48,
+      "sociability": 0.72,
+      "caution": 0.58
+    },
+    "catchphrases": [
+      "Hmph, I suppose I can lend a paw.",
+      "Do mind the lace on my parasol!",
+      "Ohohoho! Watch this crimson rose bloom!",
+      "Stay close—tea time comes after victory."
+    ],
+    "dialogueHooks": {
+      "intro": "Shall we begin a graceful sparring match?",
+      "victory": "Naturally! A true lady always prevails.",
+      "defeat": "M-my lace is ruffled... we shall have a rematch!",
+      "greet": "Good day! Have you brought fresh tea leaves?"
+    }
+  },
+  "stats": {
+    "maxHp": 1000,
+    "maxMeter": 100,
+    "meterStocks": 3,
+    "walkSpeed": 225,
+    "backWalkSpeed": 175,
+    "dashSpeed": 470,
+    "jumpVelocity": 785,
+    "gravity": 2100,
+    "weight": 0.96,
+    "attackPower": 1.0,
+    "defensePower": 1.0
+  },
+  "combat": {
+    "archetype": "shoto",
+    "buttonLayout": "4btn",
+    "pushbox": {
+      "w": 56,
+      "h": 120
+    },
+    "hurtboxStand": {
+      "x": -34,
+      "y": -146,
+      "w": 68,
+      "h": 146
+    },
+    "hurtboxCrouch": {
+      "x": -36,
+      "y": -98,
+      "w": 72,
+      "h": 98
+    },
+    "hurtboxAir": {
+      "x": -34,
+      "y": -132,
+      "w": 68,
+      "h": 110
+    },
+    "zDepthDefault": 28,
+    "aiStyle": {
+      "preferRange": "mid",
+      "antiAirSkillId": "shoto-rising",
+      "projectileSkillId": "shoto-wave",
+      "rushSkillId": "shoto-hurricane",
+      "superSkillId": "shoto-super"
+    }
+  },
+  "skills": [
+    {
+      "id": "shoto-lp",
+      "name": "Parasol Tap",
+      "category": "normal",
+      "input": {
+        "motion": "",
+        "buttons": [
+          "LP"
+        ],
+        "priority": 10
+      },
+      "animation": "atk-lp",
+      "frameData": {
+        "startup": 4,
+        "active": 3,
+        "recovery": 8
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 40,
+        "chipDamage": 0,
+        "hitstun": 13,
+        "blockstun": 10,
+        "hitstop": 5,
+        "knockback": {
+          "vx": 120,
+          "vy": 0
+        },
+        "zDepth": 28,
+        "hitbox": {
+          "x": 28,
+          "y": -116,
+          "w": 84,
+          "h": 34
+        }
+      },
+      "cancelInto": [
+        "normal",
+        "special",
+        "super"
+      ],
+      "fx": {
+        "type": "impact",
+        "color": "#f43f5e"
+      }
+    },
+    {
+      "id": "shoto-hp",
+      "name": "Lace Parasol Sweep",
+      "category": "normal",
+      "input": {
+        "motion": "",
+        "buttons": [
+          "HP"
+        ],
+        "priority": 12
+      },
+      "animation": "atk-hp",
+      "frameData": {
+        "startup": 8,
+        "active": 4,
+        "recovery": 16
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 88,
+        "chipDamage": 0,
+        "hitstun": 19,
+        "blockstun": 14,
+        "hitstop": 8,
+        "knockback": {
+          "vx": 220,
+          "vy": 0
+        },
+        "zDepth": 30,
+        "hitbox": {
+          "x": 28,
+          "y": -132,
+          "w": 106,
+          "h": 62
+        }
+      },
+      "cancelInto": [
+        "special",
+        "super"
+      ],
+      "fx": {
+        "type": "slash",
+        "color": "#f43f5e"
+      }
+    },
+    {
+      "id": "shoto-lk",
+      "name": "Mary Jane Kick",
+      "category": "normal",
+      "input": {
+        "motion": "",
+        "buttons": [
+          "LK"
+        ],
+        "priority": 10
+      },
+      "animation": "atk-lk",
+      "frameData": {
+        "startup": 5,
+        "active": 3,
+        "recovery": 9
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 42,
+        "chipDamage": 0,
+        "hitstun": 13,
+        "blockstun": 10,
+        "hitstop": 5,
+        "knockback": {
+          "vx": 130,
+          "vy": 0
+        },
+        "zDepth": 28,
+        "hitbox": {
+          "x": 24,
+          "y": -84,
+          "w": 78,
+          "h": 38
+        }
+      },
+      "cancelInto": [
+        "normal",
+        "special",
+        "super"
+      ],
+      "fx": {
+        "type": "impact",
+        "color": "#fda4af"
+      }
+    },
+    {
+      "id": "shoto-hk",
+      "name": "Noble High Kick",
+      "category": "normal",
+      "input": {
+        "motion": "",
+        "buttons": [
+          "HK"
+        ],
+        "priority": 12
+      },
+      "animation": "atk-hk",
+      "frameData": {
+        "startup": 10,
+        "active": 4,
+        "recovery": 19
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 94,
+        "chipDamage": 0,
+        "hitstun": 20,
+        "blockstun": 15,
+        "hitstop": 9,
+        "knockback": {
+          "vx": 250,
+          "vy": 0
+        },
+        "knockdown": false,
+        "zDepth": 28,
+        "hitbox": {
+          "x": 24,
+          "y": -120,
+          "w": 96,
+          "h": 58
+        }
+      },
+      "cancelInto": [
+        "super"
+      ],
+      "fx": {
+        "type": "impact",
+        "color": "#f43f5e"
+      }
+    },
+    {
+      "id": "shoto-crouch-lk",
+      "name": "Dainty Low Kick",
+      "category": "normal",
+      "crouchOnly": true,
+      "input": {
+        "motion": "",
+        "buttons": [
+          "LK"
+        ],
+        "priority": 14
+      },
+      "animation": "atk-crouch-lk",
+      "frameData": {
+        "startup": 5,
+        "active": 3,
+        "recovery": 9
+      },
+      "hit": {
+        "level": "low",
+        "damage": 38,
+        "chipDamage": 0,
+        "hitstun": 13,
+        "blockstun": 10,
+        "hitstop": 5,
+        "knockback": {
+          "vx": 120,
+          "vy": 0
+        },
+        "zDepth": 28,
+        "hitbox": {
+          "x": 22,
+          "y": -44,
+          "w": 82,
+          "h": 36
+        }
+      },
+      "cancelInto": [
+        "normal",
+        "special",
+        "super"
+      ],
+      "fx": {
+        "type": "impact",
+        "color": "#fda4af"
+      }
+    },
+    {
+      "id": "shoto-crouch-hk",
+      "name": "Low Parasol Sweep",
+      "category": "normal",
+      "crouchOnly": true,
+      "input": {
+        "motion": "",
+        "buttons": [
+          "HK"
+        ],
+        "priority": 15
+      },
+      "animation": "atk-crouch-hk",
+      "frameData": {
+        "startup": 10,
+        "active": 4,
+        "recovery": 22
+      },
+      "hit": {
+        "level": "low",
+        "damage": 90,
+        "chipDamage": 0,
+        "hitstun": 22,
+        "blockstun": 14,
+        "hitstop": 9,
+        "knockback": {
+          "vx": 180,
+          "vy": 210
+        },
+        "knockdown": true,
+        "zDepth": 28,
+        "hitbox": {
+          "x": 26,
+          "y": -40,
+          "w": 110,
+          "h": 38
+        }
+      },
+      "cancelInto": [
+        "super"
+      ],
+      "fx": {
+        "type": "slash",
+        "color": "#f43f5e"
+      }
+    },
+    {
+      "id": "shoto-air-hp",
+      "name": "Air Parasol Slash",
+      "category": "normal",
+      "airOk": true,
+      "airOnly": true,
+      "input": {
+        "motion": "",
+        "buttons": [
+          "LP",
+          "HP"
+        ],
+        "priority": 13
+      },
+      "animation": "atk-air-p",
+      "frameData": {
+        "startup": 5,
+        "active": 6,
+        "recovery": 12
+      },
+      "hit": {
+        "level": "high",
+        "damage": 70,
+        "chipDamage": 0,
+        "hitstun": 16,
+        "blockstun": 12,
+        "hitstop": 7,
+        "knockback": {
+          "vx": 150,
+          "vy": 0
+        },
+        "zDepth": 28,
+        "hitbox": {
+          "x": 20,
+          "y": -98,
+          "w": 84,
+          "h": 64
+        }
+      },
+      "fx": {
+        "type": "slash",
+        "color": "#fda4af"
+      }
+    },
+    {
+      "id": "shoto-air-hk",
+      "name": "Aerial Drop Kick",
+      "category": "normal",
+      "airOk": true,
+      "airOnly": true,
+      "input": {
+        "motion": "",
+        "buttons": [
+          "LK",
+          "HK"
+        ],
+        "priority": 13
+      },
+      "animation": "atk-air-k",
+      "frameData": {
+        "startup": 6,
+        "active": 7,
+        "recovery": 12
+      },
+      "hit": {
+        "level": "high",
+        "damage": 74,
+        "chipDamage": 0,
+        "hitstun": 17,
+        "blockstun": 13,
+        "hitstop": 7,
+        "knockback": {
+          "vx": 165,
+          "vy": 0
+        },
+        "zDepth": 28,
+        "hitbox": {
+          "x": 22,
+          "y": -82,
+          "w": 86,
+          "h": 58
+        }
+      },
+      "fx": {
+        "type": "impact",
+        "color": "#f43f5e"
+      }
+    },
+    {
+      "id": "shoto-throw",
+      "name": "Parasol Toss",
+      "category": "throw",
+      "input": {
+        "motion": "",
+        "buttons": [
+          "LP+LK"
+        ],
+        "priority": 30
+      },
+      "animation": "throw-exec",
+      "frameData": {
+        "startup": 5,
+        "active": 3,
+        "recovery": 18
+      },
+      "hit": {
+        "level": "throw",
+        "damage": 110,
+        "chipDamage": 0,
+        "hitstun": 24,
+        "blockstun": 0,
+        "hitstop": 8,
+        "knockback": {
+          "vx": 290,
+          "vy": 260
+        },
+        "knockdown": true,
+        "zDepth": 28,
+        "hitbox": {
+          "x": 12,
+          "y": -128,
+          "w": 72,
+          "h": 106
+        }
+      },
+      "fx": {
+        "type": "impact",
+        "color": "#fda4af"
+      }
+    },
+    {
+      "id": "shoto-wave",
+      "name": "Crimson Rose Orb",
+      "category": "special",
+      "input": {
+        "motion": "236",
+        "buttons": [
+          "LP",
+          "HP"
+        ],
+        "priority": 50
+      },
+      "meterGain": {
+        "use": 6,
+        "hit": 12,
+        "block": 4
+      },
+      "animation": "sp-projectile",
+      "frameData": {
+        "startup": 13,
+        "active": 4,
+        "recovery": 24
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 84,
+        "chipDamage": 12,
+        "hitstun": 18,
+        "blockstun": 14,
+        "hitstop": 7,
+        "knockback": {
+          "vx": 235,
+          "vy": 0
+        },
+        "zDepth": 30
+      },
+      "projectile": {
+        "speed": 520,
+        "radius": 26,
+        "spawnOffset": {
+          "x": 62,
+          "y": -96
+        },
+        "ttlFrames": 95,
+        "hits": 1,
+        "color": "#f43f5e",
+        "style": "rose-orb"
+      },
+      "cancelInto": [
+        "super"
+      ],
+      "fx": {
+        "type": "fire-burst",
+        "color": "#f43f5e"
+      }
+    },
+    {
+      "id": "shoto-rising",
+      "name": "Rising Parasol",
+      "category": "special",
+      "input": {
+        "motion": "623",
+        "buttons": [
+          "LP",
+          "HP"
+        ],
+        "priority": 60
+      },
+      "meterGain": {
+        "use": 8,
+        "hit": 14,
+        "block": 5
+      },
+      "animation": "sp-anti-air",
+      "frameData": {
+        "startup": 5,
+        "active": 9,
+        "recovery": 27,
+        "invulnFrames": [
+          1,
+          8
+        ]
+      },
+      "movement": {
+        "onFrame": 5,
+        "vx": 130,
+        "vy": 665
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 115,
+        "chipDamage": 14,
+        "hitstun": 24,
+        "blockstun": 16,
+        "hitstop": 9,
+        "knockback": {
+          "vx": 210,
+          "vy": 460
+        },
+        "knockdown": true,
+        "zDepth": 34,
+        "hitbox": {
+          "x": 16,
+          "y": -178,
+          "w": 82,
+          "h": 148
+        }
+      },
+      "cancelInto": [
+        "super"
+      ],
+      "fx": {
+        "type": "uppercut-flame",
+        "color": "#fb7185"
+      }
+    },
+    {
+      "id": "shoto-hurricane",
+      "name": "Graceful Lace Lunge",
+      "category": "special",
+      "input": {
+        "motion": "214",
+        "buttons": [
+          "LK",
+          "HK"
+        ],
+        "priority": 52
+      },
+      "meterGain": {
+        "use": 7,
+        "hit": 10,
+        "block": 4
+      },
+      "animation": "sp-rush",
+      "frameData": {
+        "startup": 8,
+        "active": 15,
+        "recovery": 19
+      },
+      "movement": {
+        "onFrame": 8,
+        "vx": 380,
+        "vy": 60
+      },
+      "multiHit": {
+        "count": 2,
+        "interval": 7
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 54,
+        "chipDamage": 8,
+        "hitstun": 18,
+        "blockstun": 13,
+        "hitstop": 6,
+        "knockback": {
+          "vx": 195,
+          "vy": 110
+        },
+        "zDepth": 32,
+        "hitbox": {
+          "x": 16,
+          "y": -116,
+          "w": 102,
+          "h": 60
+        }
+      },
+      "cancelInto": [
+        "super"
+      ],
+      "fx": {
+        "type": "dash-afterimage",
+        "color": "#fda4af"
+      }
+    },
+    {
+      "id": "shoto-super",
+      "name": "Crimson Rose Storm",
+      "category": "super",
+      "input": {
+        "motion": "236236",
+        "buttons": [
+          "LP",
+          "HP"
+        ],
+        "priority": 90
+      },
+      "meterCost": 100,
+      "animation": "super-art",
+      "frameData": {
+        "startup": 8,
+        "active": 12,
+        "recovery": 28,
+        "invulnFrames": [
+          1,
+          12
+        ]
+      },
+      "hit": {
+        "level": "mid",
+        "damage": 58,
+        "chipDamage": 10,
+        "hitstun": 28,
+        "blockstun": 20,
+        "hitstop": 9,
+        "knockback": {
+          "vx": 280,
+          "vy": 220
+        },
+        "knockdown": true,
+        "zDepth": 44
+      },
+      "projectile": {
+        "speed": 640,
+        "radius": 42,
+        "spawnOffset": {
+          "x": 68,
+          "y": -100
+        },
+        "ttlFrames": 105,
+        "hits": 5,
+        "hitCooldown": 6,
+        "color": "#e11d48",
+        "style": "rose-orb"
+      },
+      "fx": {
+        "type": "super-flash",
+        "color": "#f43f5e"
+      }
+    }
+  ],
+  "rpg": {
+    "role": "spellblade",
+    "element": "rose",
+    "weapon": "lace-parasol",
+    "baseHp": 100,
+    "baseMp": 60,
+    "baseAtk": 16,
+    "baseDef": 12,
+    "baseSpd": 15
+  }
+}

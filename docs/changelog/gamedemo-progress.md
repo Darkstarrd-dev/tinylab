@@ -1,3 +1,11 @@
+## 2027-01-01 — Phase 5 独立终审 `PASS` 封板
+
+- 确认终审 `PASS`（0 P0 / 0 P1），收口 3 条纯指南/Pages 侧 P2 后整套 5 阶段工程正式封板，游戏插件与 `Fighter Lab` 未改动。
+
+## 2026-12-31 — Phase 5 全仓封板核对
+
+- 未改动 `web/games/*` 或 `Fighter Lab` 源码；新增的 `docs/pet-creation-guide/` 与 `.github/workflows/pages.yml` 为纯外部离线文档/Pages 站点，不进入 `//go:embed`；全量 `demo-games`/`demo-designer`/`fighter-lab*` 回归测试均绿灯通过。
+
 ## 2026-12-31 — Phase 3 独立审核整改（P0-5a / P0-5b 与 P2-1）
 
 - **P0-5a 修复**：在 `web/games/PetFighter/main.js`、`web/games/PetBeatEmUp/main.js` 与 `web/static/demo-fighter-lab-pack.js` 的 `makePaletteVariant` / `makePaletteVariantEntry` 中新增 `stripBaseArchetypeDefaults`，跨原型派生 `Noir (rushdown)` / `Crimson (heavy)` 时自动剥离基座 `stats`、`skills` 与 `combat.aiStyle`（同步剥离 Fighter Lab 的 `rawManifest`），保留 `sprite`/`animations`/`triggers`/`pushbox`/`hurtbox*`/`locomotion`/`persona`，彻底消除双原型技能堆叠（26 招→干净 13 招）与属性/AI 风格失效。

@@ -1,3 +1,11 @@
+## 2027-01-01 — Phase 5 独立终审 `PASS` 封板与 3 P2 收口
+
+- 独立终审裁决 `PASS`（0 P0 / 0 P1 / 3 P2）；完成 `build_guide_data.py` 源码摘录完整闭合、`guide.js` `arpg-8dir` 停步 `_holdFrame` 防闪帧与 `pages.yml` 按引用精简打包（立省 ~81 MiB），正式封板。
+
+## 2026-12-31 — Phase 5 离线制作记录指南与 GitHub Pages 发布收口（待独立终审）
+
+- 在 `docs/pet-creation-guide/` 落地 6 段式离线交互指南与内置纯原生 Canvas 2D 全形态预览器（`assets/final/` 解包自成品 `.codex-pet`，`data.js` 由 `scripts/build_guide_data.py` 确定性生成）；配置 `.github/workflows/pages.yml` 精确发布至 `https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/`（与 `POST /api/pet/open-guide` 常量一致），严守不进入 `//go:embed`。
+
 ## 2026-12-31 — Phase 4 独立审核 `PASS` 收口（3 P1 + 4 P2）
 
 - P1-1：`ademoSubstepPlatformer` 在 `!e.onGround && e.crouching` 时自动调用 `ademoSetCrouch(false)`（仍受 `ademoCanStandUp()` 防穿顶保护）。

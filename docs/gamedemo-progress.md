@@ -2,7 +2,7 @@
 
 > Demo 页游戏插件架构的单一事实来源：游戏作为**磁盘插件**按需加载，改游戏代码不重编译、不重启进程。
 > Demo 2D 精灵测试台（`web/static/assistant-demo.js`，现由 Desktop Pet 资产驱动）见 [`assistant-architecture.md`](assistant-architecture.md) §7，本文不重复；两者仅在暂停缝（§5）与 Demo 页共存布局上相交。
-> 最后核对：2026-12-31（Phase 3 默认内置宠切换与多角色异色镜像变体适配：`PetFighter`、`PetBeatEmUp` 与 `Fighter Lab` 移除全部旧 SVG 硬编码，默认加载 4 图集 `builtin-neko-ojousama`，并在仅有默认宠时自动派生 `Noir Ojousama`（`rushdown`）与 `Crimson Ojousama`（`heavy`）同素材异色镜像变体。过程叙述见 docs/changelog/gamedemo-progress.md）。
+> 最后核对：2027-01-01（Phase 5 独立终审 `PASS` 封板核对：游戏插件与 `Fighter Lab` 保持 Phase 3 `PASS` 态不变，外部离线指南 `docs/pet-creation-guide/` 与 `.github/workflows/pages.yml` 已收口 3 P2 并封板。过程叙述见 docs/changelog/gamedemo-progress.md）。
 
 ## 1. 功能面总览
 

@@ -1,3 +1,15 @@
+## 2027-01-01 — Phase 5（M5）独立终审 `PASS` 封板与 3 条 P2 收口
+
+- 独立终审裁决 `PASS`（0 P0 / 0 P1 / 3 P2）。已一次性收口全部 3 条 P2：`build_guide_data.py` 校正 `build_sheet.py` 源码摘录行号（`magentaScore` 105–117、`clearTransparentRgb` 49–62、`packAlign` 671–709、`quantizeAndWebp` 748–759 + 783–802）并重生成 `data.js`；`guide.js` 新增 `pv._holdFrame` 在 `arpg-8dir` 停步定格时清零并暂停 `frameTimerMs` 推进消除闪帧；`.github/workflows/pages.yml` 改按 `data.js`/`log.json` 实际引用 + `assets/final`+`assets/dist` 精准复制并校验零缺文件（artifact 体积由 ~231 MiB 精简至 ~150 MiB）。
+- `docs/pet-demo-2d-plan/README.md`、`PROJECT_MAP.md`、`docs/assistant-architecture.md` 与 `docs/gamedemo-progress.md` 均已更新为终审 `PASS` 封板态，整套 5 阶段工程正式收官。
+
+## 2026-12-31 — Phase 5（M5）交互式制作记录页、GitHub Pages 工作流与全仓文档收口（待独立终审）
+
+- 新增零外部依赖离线指南页 `docs/pet-creation-guide/{index.html,guide.css,guide.js,data.js}` 与确定性生成脚本 `scripts/build_guide_data.py`：从 `assets/dist/neko-ojousama-v3.codex-pet` 原字节解包 4 张成品 WebP 与 `pet.json` 至 `assets/final/`（SHA-256 与内置目录完全一致），同步挂出 `window.PET_GUIDE_DATA`（341 KiB，覆盖全部 55 步 / 72 次尝试 / 17 次退回重绘、54 条同布局 `keyedImage` 对比滑块、4 张 Contact Sheet、`build_sheet.py` 源码摘录、压缩前后体积表及 6 条 `pipelineFixLog`）；内置纯原生 Canvas 2D 全形态预览器（检查 62 轨 + 6 形态互动试玩，零 `getImageData`、零 `fetch`、零外链、严格 XSS 转义）。
+- 新增 `.github/workflows/pages.yml`（标准 `configure-pages`/`upload-pages-artifact`/`deploy-pages`），精准映射至 `https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/`，与后端 `PetCreationGuideURL` 及前端 `PET_CREATION_GUIDE_URL` 端到端一致。
+- 核验 `docs/pet-creation-guide/` 绝未被 `//go:embed` 纳入；Go 全变体构建通过，实测 `webview + playground + stripped` exe 体积 `42.82 MB`；全部 16 条 JS 回归测试与 `i18n-lint` 绿灯。
+- 将 `docs/pet-demo-2d-plan/` 从 §23 占位迁入 §19，登记 `docs/pet-creation-guide/` 与 `.github/workflows/pages.yml`，并同步 `AGENTS.md`、`docs/assistant-architecture.md`、`docs/gamedemo-progress.md` 与 `docs/pet-demo-2d-plan/README.md`（标 `[x] 待独立终审`）。
+
 ## 2026-12-31 — Phase 4（M4）独立审核 `PASS` 闭环与 P1/P2 收口
 
 - 独立审核裁决 `PASS`（0 P0，3 P1，4 P2），并一次性收口全部 P1/P2：`Platformer`/`RunAndGun` 蹲走离台下落自动退出下蹲（保留头顶阻挡校验）、`Survivor` 鼠标瞄准激活时水平移动事件同步 `e.facing`、补齐 `custom-flip-guard` 与等距完全隔断无解/斜向防穿角测试、`ademoCanDashMode` 移除 `run-and-gun`、`ademoStepIsoDir` 斜向禁穿相邻障碍夹角、`ademoSyncType2Options` 闭包改挂 `ademoRt.syncSubtypes` 并随 `cleanupAssistantDemo` 清理、`ShortcutHints` `demo.action` 对齐 `ARPG`/`RunAndGun`/`BeatEmUp`/`Platformer` 键位。

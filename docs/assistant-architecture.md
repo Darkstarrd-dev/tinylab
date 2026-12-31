@@ -1,6 +1,6 @@
 # TinyLab 智能助手系统基座架构（基于 Harness API）
 
-> **最后核对（2026-12-31，Phase 4 独立审核 `PASS` 闭环）：** `web/static/assistant-demo.js` 已升级为 7+1 全形态 2D 精灵测试台并收口全部 P1/P2 优化（消费 `locomotion`、多图集脚底锚点稳定、双向别名与防二次翻转自动镜像、离台退出下蹲、Survivor 瞄准同步、玫瑰魔法弹幕池与等距 A* 防穿角寻路）。过程叙述见 docs/changelog/assistant-architecture.md。
+> **最后核对（2027-01-01，Phase 5 独立终审 `PASS` 封板）：** 零依赖离线制作记录指南 `docs/pet-creation-guide/` 与 `.github/workflows/pages.yml`（精准发布至 `https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/`，未进入 `//go:embed`）通过独立终审并收口全部 3 P2（源码摘录闭合、`arpg-8dir` 停步防闪帧、Pages 资产按引用精简）。过程叙述见 docs/changelog/assistant-architecture.md。
 
 ## 1. 定位与设计原则
 
@@ -86,6 +86,8 @@
 - **解耦内核与窗内多 Pet 碰撞舞台（`web/static/pet-kit/` + `web/static/pet/`）**：`pet-kit`（v0.5.0）为零外部依赖、零 TinyLab 耦合、支持 Browser/Node 双环境且可整体复制到孤立目录独立运行的共享底座，覆盖 `pet-runtime.js`（含 `locomotion` 清洗与 2D 全形态回退链）/`actor-world.js`/`render2d.js`/`ai-brain.js`/`input-core.js`/`combat-core.js`（同时驱动桌面多 Pet 社交舞台、`PetFighter` 街机格斗与 `PetBeatEmUp` 2.5D 清版闯关）；`web/static/pet/pet-social-host.js` 为 TinyLab 宿主适配器（非流式 `/v1/chat/completions` + `/api/pet/instances/{id}/memory*`）；`pet-overlay.js` 重构为 `#tinylab-pet-stage`（`pointer-events: none`）单一 rAF 多 Pet 统一物理碰撞舞台（每宠独立 `<canvas class="pet-actor-canvas">` 经 `SpriteClock` + `Render2D.drawPetFrame` 统一渲染、`ActorWorld` 防穿透推挤与 `ground`/`free2d` 切换、HTML `textContent` 防 XSS 气泡、独立单击/双击 `PetChat.toggleForPet(id)`/7 项右键菜单、隐藏停帧与 `abort()`）；`settings_pet.js` 升级为 4 持久容器隔离的多实例/自治社交/性格/权限/记忆重置管理中心（独立二次确认 `.pet-confirm-overlay` 不覆盖 `#modal-overlay`，抗高频 SSE 草稿保护）；`pet-authoring-skill.js` 升级至 `3.1.0`，覆盖 4 图集、`locomotion` 规范与 QA/打包流程。
 - **Assistant Demo 7+1 全形态测试台（`web/static/assistant-demo.js`）**：两级下拉 `ADEMO_TYPES` 覆盖 **Scroller**（`Platformer` / `RunAndGun` / `BeatEmUp` / `SideSTG`）、**Topdown**（`ARPG` / `VertSTG` / `Survivor`）与 **Isometric**（`Tactic`）共 8 种形态。并行拉取 `/api/pet/state` + `GET /api/pet/manifest/{id}` 消费 `locomotion`（`facingPolicies`、`symmetricMirror`、`projectileStyle`），缺失时安全回退默认策略且过滤原型污染键；按 URL 去重缓存多图集并用基准 `defaultAnimation`/`idle` 帧尺寸驱动碰撞箱、渲染时以脚底中心 `(footX, footY)` 按世界像素比例锚定绘制（`192×208` → `256×256` 宽格零跳动）；`EVENT_ALIASES` 双向兼容连字符与下划线命名；`ademoShouldMirror` 仅在 `facing === -1`、非 `lock-right`/`lock-up`、且非原生左向（不在 `leftNativeAnimations` 且不以 `-left`/`_left` 结尾）时执行水平镜像。物理与行为：`Platformer` 地面下蹲（碰撞箱缩 35% 且头顶受阻不起身）/`K` 或双击冲刺/`L` 站蹲防御；`RunAndGun` 8 向瞄准（`aim-right`/`aim-up`/`aim-diag-up`/`aim-diag-down`/`crouch-shoot`）与玫瑰魔法弹连射；`BeatEmUp` 2.5D `(x, z, y)` 移动与 `lock-lr-on-z` 锁朝向 + 高度感知阴影；`SideSTG` `lock-right` 恒朝右向右 3 路弹幕；`ARPG` 8 向归一化移动（不受鼠标覆盖）与停步保持末朝向（优先 `idle-*`，否则定格末向第 0 帧）+ 多向攻击/冲刺/防御；`VertSTG` `lock-up` 恒背朝上向上 3 路弹幕；`Survivor` 鼠标悬停驱动镜像与向光标射击；`Tactic` 10×10 标准 2:1 等距菱形网格 + 8 向 A* 寻路（避障防斜穿、停步保持末朝向）+ 方向键逐格步进。弹幕（上限 48）与火花（上限 64）池在切换形态与 `cleanupAssistantDemo` 时清空，HUD 实时展示 `mode`/`policy`/`state`/`[mirror]`/`[fallback]`/`[hold]`/`event`/`facing`/`ground`/`crouch`/`aim`/`proj`。
 
+- **交互式制作记录指南（`docs/pet-creation-guide/` + `.github/workflows/pages.yml`，严禁 embed）**：零外部 CDN/零 `fetch`/零 `getImageData` 的 6 段式纯原生静态页（`index.html`/`guide.css`/`guide.js`/`data.js`/`scripts/build_guide_data.py`/`assets/final/`），完整还原 `Neko Ojousama v3` 从 Tier 1 单图到 4 图集 62 动画 3.36 MiB 成品包的真实 55 步（17 次退回）过程与内置 Canvas 2D 全形态预览器；经 GitHub Pages 自动部署至 `https://darkstarrd-dev.github.io/tinylab/pet-creation-guide/`，与 `POST /api/pet/open-guide` 硬编码常量严格一致。
+
 ## 8. 变更维护清单
 
 | 变更 | 同步点 |
@@ -98,3 +100,4 @@
 | 修改 Desktop Pet 对话 Modal | `web/static/pet/pet-chat.{js,css}` + `pet-overlay.js` + `pet-engine.js` + `web/static/i18n.js` + `web/pet-chat.test.js` + `web/pet-engine-dblclick.test.js` |
 | 修改桌面宠物与 `pet-kit` 内核 | `internal/pet/*` + `internal/api/pet/*` + `web/static/pet-kit/*` + `web/static/pet/*` + `web/static/settings/settings_pet.js` + `web/{pet-kit-core,pet-kit-social,pet-kit-fighter,pet-kit-brawler,pet-kit-portable,desktop-pet}.test.js` + 本文 §7 + `PROJECT_MAP.md` |
 | 修改 Assistant Demo 7+1 测试台 | `web/static/assistant-demo.js` + `web/static/style-demo.css` + `web/static/i18n.js` + `web/static/shortcut-hints.js` + `web/assistant-demo.test.js` + 本文 §7 + `PROJECT_MAP.md` |
+| 修改 Pet 离线制作记录指南 / Pages | `docs/pet-creation-guide/{index.html,guide.css,guide.js,data.js,log.json}` + `scripts/build_guide_data.py` + `.github/workflows/pages.yml`（严禁 embed）+ 本文 §7 + `PROJECT_MAP.md` |
