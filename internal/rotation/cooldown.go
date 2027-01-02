@@ -51,8 +51,6 @@ func (s *Selector) MarkUnavailableWithOverride(providerID, keyID, model string, 
 		return time.Time{}
 	}
 	state.Lock()
-	defer state.Unlock()
-
 	var backoff time.Duration
 	if overrideSec != nil {
 		sec := *overrideSec
@@ -77,6 +75,8 @@ func (s *Selector) MarkUnavailableWithOverride(providerID, keyID, model string, 
 	state.ModelLocks[model] = unlock
 	state.ModelStatus[model] = "cooldown"
 	state.ModelErrors[model] = fmt.Sprintf("%d: %s", statusCode, truncate(body, 200))
+	state.Unlock()
+
 	if s.onStateChange != nil {
 		s.onStateChange()
 	}
@@ -89,15 +89,22 @@ func (s *Selector) ClearError(providerID, keyID, model string) {
 		return
 	}
 	state.Lock()
-	defer state.Unlock()
-
-	delete(state.ModelLocks, model)
-	delete(state.ModelStatus, model)
-	delete(state.ModelErrors, model)
-	if len(state.ModelLocks) == 0 {
-		state.BackoffLevel = 0
+	_, hasLock := state.ModelLocks[model]
+	_, hasStatus := state.ModelStatus[model]
+	_, hasErr := state.ModelErrors[model]
+	resetBackoff := len(state.ModelLocks) == 0 && state.BackoffLevel != 0
+	changed := hasLock || hasStatus || hasErr || resetBackoff
+	if changed {
+		delete(state.ModelLocks, model)
+		delete(state.ModelStatus, model)
+		delete(state.ModelErrors, model)
+		if len(state.ModelLocks) == 0 {
+			state.BackoffLevel = 0
+		}
 	}
-	if s.onStateChange != nil {
+	state.Unlock()
+
+	if changed && s.onStateChange != nil {
 		s.onStateChange()
 	}
 }
@@ -108,11 +115,8 @@ func (s *Selector) isKeyAvailable(state *keystate.KeyRuntimeState, model string)
 
 	now := time.Now()
 
-	if unlock, ok := state.ModelLocks[model]; ok {
-		if now.Before(unlock) {
-			return false
-		}
-		delete(state.ModelLocks, model)
+	if unlock, ok := state.ModelLocks[model]; ok && now.Before(unlock) {
+		return false
 	}
 
 	for m, unlock := range state.ModelLocks {
@@ -208,12 +212,12 @@ func (s *Selector) MarkDailyQuotaLocked(providerID, keyID, model string, body st
 		return time.Time{}
 	}
 	state.Lock()
-	defer state.Unlock()
-
 	unlock := nextCSTMidnight05()
 	state.ModelLocks[model] = unlock
 	state.ModelStatus[model] = "locked"
 	state.ModelErrors[model] = fmt.Sprintf("429 daily quota: %s", truncate(body, 200))
+	state.Unlock()
+
 	if s.onStateChange != nil {
 		s.onStateChange()
 	}
@@ -221,22 +225,22 @@ func (s *Selector) MarkDailyQuotaLocked(providerID, keyID, model string, body st
 	return unlock
 }
 
-// MarkBalanceLocked marks a key as permanently unusable for a model due to an
+// MarkBalanceLocked locks a key for a model until next CST 00:05 due to an
 // account-level balance exhaustion error (e.g. ModelScope 402 insufficient_balance_error).
-// Unlike a transient cooldown, this persists until next CST 00:05 — retrying or switching
-// to another key of the same broke account is futile.
+// Unlike a transient cooldown, retrying or switching to another key of the same broke
+// account is futile until the daily balance resets.
 func (s *Selector) MarkBalanceLocked(providerID, keyID, model, body string) time.Time {
 	state := s.reg.GetKeyState(providerID, keyID)
 	if state == nil {
 		return time.Time{}
 	}
 	state.Lock()
-	defer state.Unlock()
-
 	unlock := nextCSTMidnight05()
 	state.ModelLocks[model] = unlock
 	state.ModelStatus[model] = "locked"
 	state.ModelErrors[model] = fmt.Sprintf("402 insufficient balance: %s", truncate(body, 200))
+	state.Unlock()
+
 	if s.onStateChange != nil {
 		s.onStateChange()
 	}
@@ -253,12 +257,12 @@ func (s *Selector) MarkRateLimited(providerID, keyID, model string, duration tim
 		return time.Time{}
 	}
 	state.Lock()
-	defer state.Unlock()
-
 	unlock := time.Now().Add(duration)
 	state.ModelLocks[model] = unlock
 	state.ModelStatus[model] = "cooldown"
 	state.ModelErrors[model] = fmt.Sprintf("rate limited: %s (%v)", model, duration)
+	state.Unlock()
+
 	if s.onStateChange != nil {
 		s.onStateChange()
 	}

@@ -473,3 +473,60 @@ func TestUnifiedLocalEngineMultiPortRoutingAndUpstreamModel(t *testing.T) {
 		t.Fatalf("EnsureReady calls = %d, want 2", len(ensurer.calls))
 	}
 }
+
+// TestLocalEngineActiveKeyUsesResolvedBaseURL 验证受管 LocalEngine 即使配置了
+// Active Key（不走 placeholder 分支），仍使用 ResolveLocalEngineTarget 返回的 BaseURL。
+func TestLocalEngineActiveKeyUsesResolvedBaseURL(t *testing.T) {
+	var hitResolved bool
+	resolvedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitResolved = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"resolved","choices":[]}`))
+	}))
+	defer resolvedSrv.Close()
+
+	var hitConfigured bool
+	configuredSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitConfigured = true
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"configured","choices":[]}`))
+	}))
+	defer configuredSrv.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.Providers = []config.Provider{
+		{
+			ID:       config.LocalEngineProviderID,
+			Name:     "Local Engine",
+			Prefix:   config.LocalEngineProviderID,
+			BaseURL:  configuredSrv.URL,
+			APIType:  config.APITypeLocalEngine,
+			IsActive: true,
+			Keys:     []config.Key{{ID: "k1", Key: "sk-local", Name: "K1", IsActive: true, Priority: 1}},
+			Models:   []config.ModelDef{{ID: "m1"}},
+		},
+	}
+	h, _ := newLocalEngineTestHandler(cfg)
+	ensurer := &multiPortLocalEngineEnsurer{
+		fakeLocalEngineEnsurer: fakeLocalEngineEnsurer{
+			managed: map[string]bool{config.LocalEngineProviderID: true},
+		},
+		targets: map[string]struct {
+			baseURL       string
+			upstreamModel string
+		}{
+			"m1": {baseURL: resolvedSrv.URL, upstreamModel: "m1"},
+		},
+	}
+	h.SetLocalEngineEnsurer(ensurer)
+
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"localengine/m1"}`))
+	w := httptest.NewRecorder()
+	h.ChatCompletions(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d; body = %s", w.Code, w.Body.String())
+	}
+	if !hitResolved || hitConfigured {
+		t.Fatalf("expected resolved BaseURL hit=%v (got configured hit=%v)", hitResolved, hitConfigured)
+	}
+}

@@ -46,14 +46,24 @@ var DefaultErrorRules = []ErrorRule{
 	{BodyMatch: "insufficient balance", Action: ActionDailyQuota},
 	// Loomy daily quota exhaustion (ref 2945203): 14018 Credits exhausted.
 	// 每日赠送额度按 UTC+8 自然日重置，锁至次日 CST 00:05，而不是滑动 24h 冷却。
-	{BodyMatch: "14018", Action: ActionDailyQuota},
+	// 使用精确错误码字段匹配，避免普通 400 正文提及相同数字（如 token 数）时误锁健康池。
+	{BodyMatch: `"code":14018`, Action: ActionDailyQuota},
+	{BodyMatch: `"code": 14018`, Action: ActionDailyQuota},
+	{BodyMatch: `"code":"14018"`, Action: ActionDailyQuota},
+	{BodyMatch: `"code": "14018"`, Action: ActionDailyQuota},
+	{BodyMatch: "14018 credits", Action: ActionDailyQuota},
 	{BodyMatch: "credits exhausted", Action: ActionDailyQuota},
 	// WorkBuddy channel verification failure (ref eeda381): 11128 with "conversation id missing".
 	// 网关对特定账号回 HTTP 400 {"code":11128,"msg":"conversation id missing"}，换号即可放行，且不应写冷却。
 	{BodyMatch: "conversation id missing", Action: ActionRotateOnly},
 	// Buddy/WorkBuddy safety policy rejection (ref 89f53be): 11140 request illegal (now HTTP 400).
 	// 拦截按账号生效（同一请求在其他账号可 200），写 30 分钟冷却并换号。
-	{BodyMatch: "11140", Action: ActionCooldown, CooldownSec: 1800},
+	// 使用精确错误码字段匹配，避免 trace_id 等字段含相同数字时误冷却健康 key。
+	{BodyMatch: `"code":11140`, Action: ActionCooldown, CooldownSec: 1800},
+	{BodyMatch: `"code": 11140`, Action: ActionCooldown, CooldownSec: 1800},
+	{BodyMatch: `"code":"11140"`, Action: ActionCooldown, CooldownSec: 1800},
+	{BodyMatch: `"code": "11140"`, Action: ActionCooldown, CooldownSec: 1800},
+	{BodyMatch: "11140 request illegal", Action: ActionCooldown, CooldownSec: 1800},
 	{BodyMatch: "request illegal", Action: ActionCooldown, CooldownSec: 1800},
 	// Aggregator (newapi/2api-style) reporting its OWN upstream failed — the
 	// request shape was fine, the aggregator's backend transiently errored.

@@ -126,3 +126,40 @@ func TestClassifyError_LoomyCreditsExhaustedDailyQuota(t *testing.T) {
 	}
 }
 
+func TestClassifyError_14018And11140ExactMatch(t *testing.T) {
+	// 正例：精确错误码字段匹配仍生效。
+	for _, body := range []string{
+		`{"code":14018,"desc":"insufficient"}`,
+		`{"code": 14018,"desc":"insufficient"}`,
+		`{"code":"14018","desc":"insufficient"}`,
+		`{"code": "14018","desc":"insufficient"}`,
+		`{"error":{"message":"14018 credits"}}`,
+	} {
+		if r := ClassifyError(400, body); r.Action != ActionDailyQuota {
+			t.Errorf("body=%s -> action=%v, want ActionDailyQuota", body, r.Action)
+		}
+	}
+	for _, body := range []string{
+		`{"code":11140,"msg":"blocked"}`,
+		`{"code": 11140,"msg":"blocked"}`,
+		`{"code":"11140","msg":"blocked"}`,
+		`{"code": "11140","msg":"blocked"}`,
+		`{"error":"11140 request illegal"}`,
+	} {
+		if r := ClassifyError(400, body); r.Action != ActionCooldown || r.CooldownSec != 1800 {
+			t.Errorf("body=%s -> action=%v cooldown=%d, want ActionCooldown/1800", body, r.Action, r.CooldownSec)
+		}
+	}
+
+	// 反例：普通 400 正文仅偶然包含相同数字，必须透传且不得误锁健康池。
+	negatives := []string{
+		`{"error":{"message":"your messages resulted in 14018 tokens"}}`,
+		`{"trace_id":"req_11140_abc","error":{"message":"invalid parameter"}}`,
+	}
+	for _, body := range negatives {
+		if r := ClassifyError(400, body); r.Action != ActionPassThrough {
+			t.Errorf("negative body=%s -> action=%v, want ActionPassThrough", body, r.Action)
+		}
+	}
+}
+

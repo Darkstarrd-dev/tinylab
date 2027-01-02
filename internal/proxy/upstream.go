@@ -193,11 +193,11 @@ func (h *Handler) forwardUpstream(ctx context.Context, sel *rotation.SelectedKey
 	case entryFormat == combo.EntryFormatOpenAIResponses:
 		upstreamURL, req, err = buildUpstreamRequest(ctx, sel, body, "/v1/responses", true)
 	case entryFormat == combo.EntryFormatGoogle:
-		realModel := ""
+		realModel := upstreamModel
 		cleanBody := body
 		var m map[string]any
 		if err := json.Unmarshal(body, &m); err == nil {
-			if modelVal, ok := m["model"].(string); ok {
+			if modelVal, ok := m["model"].(string); ok && modelVal != "" {
 				realModel = modelVal
 			}
 			delete(m, "model")

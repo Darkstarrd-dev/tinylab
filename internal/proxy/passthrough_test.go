@@ -311,3 +311,25 @@ func TestCooldownWait_WaitsThenStill502(t *testing.T) {
 		t.Fatalf("returned too fast (elapsed=%v); expected Part B to wait for the ~300ms lock before exhausting", elapsed)
 	}
 }
+
+func TestPassThrough_PreservesUpstreamContentType(t *testing.T) {
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("plain text ok"))
+	}))
+	defer mockUpstream.Close()
+
+	h := newSingleKeyHandler(t, mockUpstream.URL, 1)
+	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"test/gpt-4","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ChatCompletions(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("expected upstream Content-Type preserved, got %q", got)
+	}
+}

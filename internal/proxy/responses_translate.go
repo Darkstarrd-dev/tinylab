@@ -330,6 +330,8 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	// streamResponse): byte-level silence past the configured window is an
 	// error, not a clean EOF.
 	var streamIdleTimeoutErr error
+	// upstreamReadErr 记录非 EOF 且非空闲超时的上游断连错误。
+	var upstreamReadErr error
 	// Live token counters are atomic: the read loop stores them while a
 	// background ticker goroutine loads them to push live updates to the
 	// Recent Requests OUT column, mirroring streamResponse (stream.go).
@@ -535,6 +537,13 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 					provName = sel.Provider.Name
 				}
 				h.logger.Warn("[%s] %s/%s: %v → 中止流并记录错误 (responses→chat)", reqID, provName, model, ite)
+			} else if err != io.EOF {
+				upstreamReadErr = err
+				provName := ""
+				if sel != nil {
+					provName = sel.Provider.Name
+				}
+				h.logger.Warn("[%s] %s/%s: 上游流中断: %v → 不合成终态并记录错误 (responses→chat)", reqID, provName, model, err)
 			}
 			break
 		}
@@ -544,7 +553,7 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	// When the upstream closed without response.completed (its stream fabric
 	// can drop terminal events), synthesize a "stop" finish so strict clients
 	// don't hang; [DONE] always follows.
-	if !streamAborted && !clientDisconnected {
+	if !streamAborted && !clientDisconnected && streamIdleTimeoutErr == nil && upstreamReadErr == nil {
 		if !conv.done {
 			writeChunk(conv.contentDelta("", "stop"))
 		}
@@ -564,24 +573,23 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	}
 	status := "success"
 	errMsg := ""
+	streamDecision := "success"
 	if streamAborted {
 		status = "error"
 		errMsg = "SSE stream exceeded line buffer budget"
+		streamDecision = "line buffer exceeded"
 	} else if clientDisconnected {
 		status = "error"
 		errMsg = "client disconnected"
+		streamDecision = "client disconnected"
 	} else if streamIdleTimeoutErr != nil {
 		status = "error"
 		errMsg = streamIdleTimeoutErr.Error()
-	}
-	streamDecision := "success"
-	switch {
-	case streamAborted:
-		streamDecision = "line buffer exceeded"
-	case streamIdleTimeoutErr != nil:
 		streamDecision = "stream idle timeout"
-	case status == "error":
-		streamDecision = "client disconnected"
+	} else if upstreamReadErr != nil {
+		status = "error"
+		errMsg = upstreamReadErr.Error()
+		streamDecision = "upstream stream interrupted"
 	}
 	// Terminal split mirroring stream.go: per-split local estimates first,
 	// then aggregate. No usage chunk all stream long must not record OUT=0.
@@ -607,12 +615,24 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 
 func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.Response, model string, sel *rotation.SelectedKey, latencyMs int64, reqBody []byte, reqID string, reqHeaders http.Header, upstreamURL string, originalModel, sessionKey string) {
 	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
+	budget := int64(maxPassThroughBodyBytes)
+	if h.maxPassThroughBody > 0 && h.maxPassThroughBody < budget {
+		budget = h.maxPassThroughBody
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, budget+1))
 	if err != nil {
 		if sel != nil {
 			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, "failed to read upstream response: "+err.Error(), reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat read error", "")
 		}
 		writeProxyError(w, reqID, sel, http.StatusBadGateway, "failed to read upstream response")
+		return
+	}
+	if int64(len(body)) > budget {
+		h.logger.Error("upstream responses body exceeds %d bytes, refusing pass-through", budget)
+		if sel != nil {
+			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, "upstream response exceeds maximum size", reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "response too large", "")
+		}
+		writeProxyError(w, reqID, sel, http.StatusBadGateway, "upstream response exceeds maximum size")
 		return
 	}
 	var j map[string]any

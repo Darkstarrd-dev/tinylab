@@ -34,8 +34,8 @@ func TestResolve_NotFound(t *testing.T) {
 
 func TestResolve_Fallback(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A"},
-		{ID: "p2", Prefix: "provB", Name: "B"},
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "fb", Strategy: "fallback",
@@ -66,9 +66,9 @@ func TestResolve_Fallback(t *testing.T) {
 
 func TestResolve_RoundRobin_Sticky(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A"},
-		{ID: "p2", Prefix: "provB", Name: "B"},
-		{ID: "p3", Prefix: "provC", Name: "C"},
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
+		{ID: "p3", Prefix: "provC", Name: "C", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "rr", Strategy: "round-robin",
@@ -89,8 +89,8 @@ func TestResolve_RoundRobin_Sticky(t *testing.T) {
 // stats hook, never the critical hook (which is reserved for cooldown locks).
 func TestRotateTargets_StatsHookNotCriticalHook(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A"},
-		{ID: "p2", Prefix: "provB", Name: "B"},
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "rr", Strategy: "round-robin",
@@ -121,8 +121,8 @@ func TestRotateTargets_StatsHookNotCriticalHook(t *testing.T) {
 // 2 calls and rotate on the 3rd.
 func TestResolve_RoundRobin_UsesConfiguredStickyLimit(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A"},
-		{ID: "p2", Prefix: "provB", Name: "B"},
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "rr", Strategy: "round-robin",
@@ -158,8 +158,8 @@ func TestResolve_RoundRobin_UsesConfiguredStickyLimit(t *testing.T) {
 // of 3 (rotation on the 4th call).
 func TestResolve_RoundRobin_ZeroStickyLimitFallsBackToDefault(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A"},
-		{ID: "p2", Prefix: "provB", Name: "B"},
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "rr", Strategy: "round-robin",
@@ -192,9 +192,9 @@ func TestResolve_RoundRobin_ZeroStickyLimitFallsBackToDefault(t *testing.T) {
 
 func TestResolve_RoundRobin_Rotate(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A"},
-		{ID: "p2", Prefix: "provB", Name: "B"},
-		{ID: "p3", Prefix: "provC", Name: "C"},
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
+		{ID: "p3", Prefix: "provC", Name: "C", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "rr", Strategy: "round-robin",
@@ -239,13 +239,13 @@ func TestResolve_InvalidModelFormat(t *testing.T) {
 
 func TestResolve_GreedySquirrel_TierOrdering(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A", Models: []config.ModelDef{
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true, Models: []config.ModelDef{
 			{ID: "model-a", QuotaType: "unlimited"},
 		}},
-		{ID: "p2", Prefix: "provB", Name: "B", Models: []config.ModelDef{
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true, Models: []config.ModelDef{
 			{ID: "model-b", QuotaType: "paid"},
 		}},
-		{ID: "p3", Prefix: "provC", Name: "C", Models: []config.ModelDef{
+		{ID: "p3", Prefix: "provC", Name: "C", IsActive: true, Models: []config.ModelDef{
 			{ID: "model-c", QuotaType: "limited"},
 		}},
 	}
@@ -282,11 +282,11 @@ func TestResolve_GreedySquirrel_TierOrdering(t *testing.T) {
 
 func TestResolve_GreedySquirrel_UnknownQuotaDefaultsLimited(t *testing.T) {
 	providers := []config.Provider{
-		{ID: "p1", Prefix: "provA", Name: "A", Models: []config.ModelDef{
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true, Models: []config.ModelDef{
 			{ID: "model-a", QuotaType: "unlimited"},
 		}},
-		{ID: "p2", Prefix: "provB", Name: "B"},
-		{ID: "p3", Prefix: "provC", Name: "C"},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
+		{ID: "p3", Prefix: "provC", Name: "C", IsActive: true},
 	}
 	c := config.Combo{
 		ID: "c1", Name: "gs2", Strategy: "greedy-squirrel",
@@ -345,10 +345,10 @@ func TestSplitModel(t *testing.T) {
 // anthropicProviders returns a provider set mixing anthropic and openai types.
 func anthropicOpenaiProviders() []config.Provider {
 	return []config.Provider{
-		{ID: "a1", Prefix: "anthA", Name: "AnthA", APIType: "anthropic"},
-		{ID: "a2", Prefix: "anthB", Name: "AnthB", APIType: "anthropic"},
-		{ID: "o1", Prefix: "openA", Name: "OpenA", APIType: "openai"},
-		{ID: "o2", Prefix: "openB", Name: "OpenB"},
+		{ID: "a1", Prefix: "anthA", Name: "AnthA", APIType: "anthropic", IsActive: true},
+		{ID: "a2", Prefix: "anthB", Name: "AnthB", APIType: "anthropic", IsActive: true},
+		{ID: "o1", Prefix: "openA", Name: "OpenA", APIType: "openai", IsActive: true},
+		{ID: "o2", Prefix: "openB", Name: "OpenB", IsActive: true},
 	}
 }
 
@@ -389,5 +389,81 @@ func TestResolve_AnthropicEntryDoesNotFilter(t *testing.T) {
 	// the OpenAI entry behavior.
 	if len(plan.Targets) != 4 {
 		t.Fatalf("expected 4 unfiltered targets for anthropic entry, got %d: %+v", len(plan.Targets), plan.Targets)
+	}
+}
+
+func TestResolve_SkipsInactiveProvider(t *testing.T) {
+	providers := []config.Provider{
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: false},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
+	}
+	c := config.Combo{
+		ID: "c1", Name: "fb-inactive", Strategy: "fallback",
+		Models: []string{"provA/model-a", "provB/model-b"},
+	}
+	r := New(testRegistryWithProviders(providers, c))
+
+	plan, err := r.Resolve("fb-inactive", EntryFormatOpenAI)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan == nil || len(plan.Targets) != 1 {
+		t.Fatalf("expected 1 active target, got %+v", plan)
+	}
+	if plan.Targets[0].ProviderID != "p2" || plan.Targets[0].Model != "model-b" {
+		t.Fatalf("unexpected target: %+v", plan.Targets[0])
+	}
+}
+
+func TestResolve_StripsDuplicatePrefixAndID(t *testing.T) {
+	providers := []config.Provider{
+		{
+			ID: "prov-id", Prefix: "provA", Name: "A", IsActive: true,
+			Models: []config.ModelDef{{ID: "real-model", Alias: "alias-m", QuotaType: "unlimited"}},
+		},
+	}
+	c := config.Combo{
+		ID: "c1", Name: "dup-prefix", Strategy: "fallback",
+		Models: []string{"provA/provA/prov-id/alias-m"},
+	}
+	r := New(testRegistryWithProviders(providers, c))
+
+	plan, err := r.Resolve("dup-prefix", EntryFormatOpenAI)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if plan == nil || len(plan.Targets) != 1 {
+		t.Fatalf("expected 1 target, got %+v", plan)
+	}
+	if plan.Targets[0].Model != "real-model" || plan.Targets[0].QuotaType != "unlimited" {
+		t.Fatalf("unexpected resolved target: %+v", plan.Targets[0])
+	}
+}
+
+func TestRotateTargets_ClampsOutOfRangeAndNegativeIndex(t *testing.T) {
+	providers := []config.Provider{
+		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
+		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
+	}
+	c := config.Combo{
+		ID: "c1", Name: "rr-bounds", Strategy: "round-robin",
+		Models: []string{"provA/model-a", "provB/model-b"},
+	}
+	reg := testRegistryWithProviders(providers, c)
+	r := New(reg)
+	curVer := reg.ComboVersion("rr-bounds")
+
+	for _, badIdx := range []int{-3, 99} {
+		r.mu.Lock()
+		r.state["rr-bounds"] = &comboState{index: badIdx, consecCount: 0, version: curVer}
+		r.mu.Unlock()
+
+		plan, err := r.Resolve("rr-bounds", EntryFormatOpenAI)
+		if err != nil {
+			t.Fatalf("badIdx=%d unexpected error: %v", badIdx, err)
+		}
+		if plan == nil || len(plan.Targets) != 2 || plan.Targets[0].ProviderID != "p1" {
+			t.Fatalf("badIdx=%d expected index clamped to 0 (p1 first), got %+v", badIdx, plan)
+		}
 	}
 }

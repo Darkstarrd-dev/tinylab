@@ -1025,11 +1025,20 @@ func TestSetProxy(t *testing.T) {
 		t.Fatalf("expected nil proxyURL when port empty, got %v", u)
 	}
 
+	// host:port pasted into host field with empty port must still be extracted.
+	if err := h.SetProxy(true, "127.0.0.1:8080", ""); err != nil {
+		t.Fatalf("SetProxy host:port with empty port: %v", err)
+	}
+	u, ok := h.proxyURL.Load().(*url.URL)
+	if !ok || u == nil || u.Host != "127.0.0.1:8080" {
+		t.Fatalf("expected proxy host 127.0.0.1:8080, got %v", h.proxyURL.Load())
+	}
+
 	// Valid proxy configuration stores a *url.URL.
 	if err := h.SetProxy(true, "127.0.0.1", "2080"); err != nil {
 		t.Fatalf("SetProxy: %v", err)
 	}
-	u, ok := h.proxyURL.Load().(*url.URL)
+	u, ok = h.proxyURL.Load().(*url.URL)
 	if !ok || u == nil {
 		t.Fatalf("expected non-nil *url.URL proxyURL, got %v", h.proxyURL.Load())
 	}

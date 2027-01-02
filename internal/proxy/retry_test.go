@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/rotation"
 )
 
@@ -38,7 +39,7 @@ func TestHandle429_DailyQuota(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 5}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {
@@ -72,7 +73,7 @@ func TestHandle429_RateLimited(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 5}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {
@@ -119,7 +120,7 @@ func TestHandle429_Transient(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 0}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {
@@ -351,8 +352,172 @@ func TestClassifySenseNova429_TPM(t *testing.T) {
 }
 
 func TestClassifySenseNova429_TPM_ShortBody(t *testing.T) {
-	if got := classifySenseNova429("tpm"); got != sn429TPM {
-		t.Fatalf("expected sn429TPM for 'tpm', got %d", got)
+	// 无 BaseURL 时不得误判短 "tpm"，仅 SenseNova URL 下才匹配短 "tpm"。
+	if got := classifySenseNova429("tpm"); got != sn429Unknown {
+		t.Fatalf("expected sn429Unknown without sensenova URL, got %d", got)
+	}
+	if got := classifySenseNova429ForProvider("https://api.sensenova.cn/v1", "tpm"); got != sn429TPM {
+		t.Fatalf("expected sn429TPM for sensenova URL with 'tpm', got %d", got)
+	}
+}
+
+func TestClassifySenseNova429ForProvider(t *testing.T) {
+	openAI429 := `{"error":{"message":"Rate limit reached for gpt-4o in organization org-1 on tokens per min (TPM): Limit 30000"}}`
+	if got := classifySenseNova429ForProvider("https://api.openai.com/v1", openAI429); got != sn429Unknown {
+		t.Fatalf("non-sensenova OpenAI TPM 429 must return sn429Unknown, got %d", got)
+	}
+	if got := classifySenseNova429ForProvider("https://api.openai.com/v1", `{"message":"rate limit exceeded on dimension: tpm"}`); got != sn429TPM {
+		t.Fatalf("explicit SenseNova 'dimension: tpm' phrase should match, got %d", got)
+	}
+	if got := classifySenseNova429ForProvider("https://api.sensenova.cn/v1", openAI429); got != sn429TPM {
+		t.Fatalf("sensenova URL should match 'tpm', got %d", got)
+	}
+}
+
+func TestHandle429_ActionRotateOnly_NoCooldown(t *testing.T) {
+	h := newTestHandler(t)
+	sel := newSelectedKey()
+
+	resp := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       io.NopCloser(strings.NewReader(`{"code":11128,"msg":"conversation id missing"}`)),
+		Header:     http.Header{},
+	}
+
+	state := &retryState{maxRetries: 5}
+	rerouted, written := h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	if rerouted || written {
+		t.Fatalf("expected rerouted=false written=false, got rerouted=%v written=%v", rerouted, written)
+	}
+
+	keyState := h.reg.GetKeyState("test", "key1")
+	if keyState == nil {
+		t.Fatal("expected key state")
+	}
+	keyState.Lock()
+	locks := len(keyState.ModelLocks)
+	status := keyState.ModelStatus["gpt-4"]
+	backoff := keyState.BackoffLevel
+	keyState.Unlock()
+
+	if locks != 0 || status != "" || backoff != 0 {
+		t.Fatalf("ActionRotateOnly on 429 must not lock/cool key, got locks=%d status=%q backoff=%d", locks, status, backoff)
+	}
+	if len(state.excludeKeyIDs) != 1 || state.excludeKeyIDs[0] != "key1" {
+		t.Fatalf("expected key1 excluded once, got %v", state.excludeKeyIDs)
+	}
+}
+
+func TestHandle429_ActionPassThrough(t *testing.T) {
+	origRules := rotation.DefaultErrorRules
+	rotation.DefaultErrorRules = append([]rotation.ErrorRule{
+		{StatusCode: http.StatusTooManyRequests, BodyMatch: "tinylab-test-429-passthrough", Action: rotation.ActionPassThrough},
+	}, origRules...)
+	t.Cleanup(func() {
+		rotation.DefaultErrorRules = origRules
+	})
+
+	h := newTestHandler(t)
+	sel := newSelectedKey()
+	bodyText := `{"error":"tinylab-test-429-passthrough"}`
+	resp := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       io.NopCloser(strings.NewReader(bodyText)),
+		Header:     http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
+	}
+
+	state := &retryState{maxRetries: 5, temp429Retries: 2, tpmWaitRetries: 1, consecutive5xx: 3}
+	w := httptest.NewRecorder()
+	rerouted, written := h.handle429(w, resp, sel, "test", "gpt-4", time.Now(), state, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), "req-429-pt", nil, "", "", "")
+	if rerouted || !written {
+		t.Fatalf("expected rerouted=false written=true, got rerouted=%v written=%v", rerouted, written)
+	}
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected status 429, got %d", w.Code)
+	}
+	if w.Body.String() != bodyText {
+		t.Fatalf("expected body %q, got %q", bodyText, w.Body.String())
+	}
+	if got := w.Header().Get("Content-Type"); got != "text/plain; charset=utf-8" {
+		t.Fatalf("expected Content-Type preserved, got %q", got)
+	}
+	if w.Header().Get("X-TinyLab-Request-Id") != "req-429-pt" || w.Header().Get("X-TinyLab-Trace-Id") != "req-429-pt" || w.Header().Get("X-TinyLab-Provider") != "Test Provider" || w.Header().Get("X-TinyLab-Key") != "Key Main" {
+		t.Fatalf("missing identity headers: %+v", w.Header())
+	}
+
+	keyState := h.reg.GetKeyState("test", "key1")
+	if keyState == nil {
+		t.Fatal("expected key state")
+	}
+	keyState.Lock()
+	locks := len(keyState.ModelLocks)
+	status := keyState.ModelStatus["gpt-4"]
+	backoff := keyState.BackoffLevel
+	keyState.Unlock()
+	if locks != 0 || status != "" || backoff != 0 {
+		t.Fatalf("ActionPassThrough on 429 must not cool/lock key, got locks=%d status=%q backoff=%d", locks, status, backoff)
+	}
+	if len(state.excludeKeyIDs) != 0 {
+		t.Fatalf("ActionPassThrough on 429 must NOT exclude healthy key, got %v", state.excludeKeyIDs)
+	}
+	if state.temp429Retries != 0 || state.tpmWaitRetries != 0 || state.consecutive5xx != 0 {
+		t.Fatalf("expected retry counters reset, got temp429=%d tpm=%d 5xx=%d", state.temp429Retries, state.tpmWaitRetries, state.consecutive5xx)
+	}
+
+	// 验证上游 Content-Type 为空时回落 application/json。
+	respNoCT := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       io.NopCloser(strings.NewReader(bodyText)),
+		Header:     http.Header{},
+	}
+	wNoCT := httptest.NewRecorder()
+	if r2, w2 := h.handle429(wNoCT, respNoCT, sel, "test", "gpt-4", time.Now(), &retryState{maxRetries: 5}, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil), "req-429-pt-2", nil, "", "", ""); r2 || !w2 {
+		t.Fatalf("expected rerouted=false written=true, got %v %v", r2, w2)
+	}
+	if got := wNoCT.Header().Get("Content-Type"); got != "application/json" {
+		t.Fatalf("expected fallback Content-Type application/json, got %q", got)
+	}
+}
+
+func TestHandleUpstreamError_PlaygroundSourceSilencesWarn(t *testing.T) {
+	h := newTestHandler(t)
+	sel := newSelectedKey()
+
+	// Playground 来源：不应打印“上游返回 400”格式错误 Warn。
+	pgReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	pgReq.Header.Set("X-TinyLab-Source", "playground")
+	respPG := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Body:       io.NopCloser(strings.NewReader(`{"error":"bad param"}`)),
+		Header:     http.Header{"Content-Type": {"application/json"}},
+	}
+	logger := h.logger.(*console.Logger)
+	beforePG := len(logger.AllLines())
+	h.handleUpstreamError(httptest.NewRecorder(), respPG, sel, "test", "gpt-4", &retryState{maxRetries: 1}, pgReq, "pg-req", nil, "", time.Now(), "", "")
+	for _, line := range logger.AllLines()[beforePG:] {
+		if strings.Contains(line, "直接返回客户端") {
+			t.Fatalf("playground pass-through 400 must silence warn log, got %q", line)
+		}
+	}
+
+	// 非 Playground 来源：应正常输出 Warn。
+	normalReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	respNormal := &http.Response{
+		StatusCode: http.StatusBadRequest,
+		Body:       io.NopCloser(strings.NewReader(`{"error":"bad param"}`)),
+		Header:     http.Header{"Content-Type": {"application/json"}},
+	}
+	beforeNormal := len(logger.AllLines())
+	h.handleUpstreamError(httptest.NewRecorder(), respNormal, sel, "test", "gpt-4", &retryState{maxRetries: 1}, normalReq, "normal-req", nil, "", time.Now(), "", "")
+	found := false
+	for _, line := range logger.AllLines()[beforeNormal:] {
+		if strings.Contains(line, "直接返回客户端") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("non-playground pass-through 400 must emit warn log")
 	}
 }
 
@@ -449,7 +614,7 @@ func TestHandle429_NIMCooldown(t *testing.T) {
 
 	before := time.Now()
 	state := &retryState{maxRetries: 2}
-	h.handle429(resp, sel, "test", "gpt-4", before, state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", before, state, &http.Request{}, "test-id", nil, "", "", "")
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {
@@ -487,7 +652,7 @@ func TestHandle429_DailyQuotaViaBodyText(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 5}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {
@@ -517,7 +682,7 @@ func TestHandle429_WithExistingKeyExclusion(t *testing.T) {
 		Header:     http.Header{},
 	}
 
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	// With maxRetries=0, the key should be excluded after retry exhaustion
 	if len(state.excludeKeyIDs) < 2 {
@@ -616,7 +781,7 @@ func TestHandle429_TPM_FirstRetry(t *testing.T) {
 
 	state := &retryState{maxRetries: 5}
 	// This should set tpmWaitRetries=1 and return (no exclusion)
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	if state.tpmWaitRetries != 1 {
 		t.Fatalf("expected tpmWaitRetries=1, got %d", state.tpmWaitRetries)
@@ -639,7 +804,7 @@ func TestHandle429_RPM_ExcludesAccount(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 5}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	// RPM �?MarkRateLimited + excludeSameAccountKeys
 	if len(state.excludeKeyIDs) == 0 {
@@ -661,7 +826,7 @@ func TestHandle429_MaxRetriesExhausted(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 0}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	// With maxRetries=0, temp429Retries should not be < maxRetries
 	// So it falls through to: exclude + OnKeyFailure
@@ -697,7 +862,7 @@ func TestHandle429_ModelScopeExhausted(t *testing.T) {
 	}
 
 	state := &retryState{maxRetries: 5}
-	h.handle429(resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
+	h.handle429(httptest.NewRecorder(), resp, sel, "test", "gpt-4", time.Now(), state, &http.Request{}, "test-id", nil, "", "", "")
 
 	keyState := h.reg.GetKeyState("test", "key1")
 	if keyState == nil {

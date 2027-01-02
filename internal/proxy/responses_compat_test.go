@@ -406,3 +406,63 @@ data: {"type":"response.completed","response":{"id":"resp_1","status":"requires_
 		t.Errorf("client never received [DONE]: %s", clientBody)
 	}
 }
+
+func TestPassThroughResponsesAsChat_OverBudgetReturns502(t *testing.T) {
+	h := newCompatTestHandler(t, "http://upstream.invalid")
+	h.maxPassThroughBody = 32
+	sel := &rotation.SelectedKey{
+		Provider: config.Provider{ID: "p1", Name: "P1", Prefix: "p1", IsActive: true},
+		Key:      config.Key{ID: "k1", Key: "sk-1", Name: "K1", IsActive: true},
+		KeyName:  "K1",
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"id":"resp_big","output_text":"this body exceeds 32 bytes easily"}`)),
+	}
+	rec := httptest.NewRecorder()
+	h.passThroughResponsesAsChat(rec, resp, "muse-1.2", sel, 10, []byte(`{}`), "req-big", nil, "", "muse-1.2", "")
+
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 for over-budget response, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "upstream response exceeds maximum size") {
+		t.Fatalf("unexpected error body: %s", rec.Body.String())
+	}
+	rb := h.usage.(*usage.RingBuffer)
+	entry, ok := rb.ByID("req-big")
+	if !ok || entry.Status != "error" {
+		t.Fatalf("expected error usage recorded, got ok=%v entry=%+v", ok, entry)
+	}
+}
+
+func TestChatToResponsesBody_MaxCompletionTokens(t *testing.T) {
+	out := chatToResponsesBody(map[string]any{
+		"model":                 "gpt-5",
+		"max_completion_tokens": float64(512),
+		"messages":              []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	if got := out["max_output_tokens"]; got != 512 {
+		t.Fatalf("float64 max_completion_tokens -> %v, want 512", got)
+	}
+
+	outInt := chatToResponsesBody(map[string]any{
+		"model":                 "gpt-5",
+		"max_completion_tokens": 256,
+		"messages":              []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	if got := outInt["max_output_tokens"]; got != 256 {
+		t.Fatalf("int max_completion_tokens -> %v, want 256", got)
+	}
+
+	// max_tokens 为正值时优先保留 max_tokens，不被 max_completion_tokens 覆盖。
+	outBoth := chatToResponsesBody(map[string]any{
+		"model":                 "gpt-5",
+		"max_tokens":            128,
+		"max_completion_tokens": 512,
+		"messages":              []any{map[string]any{"role": "user", "content": "hi"}},
+	})
+	if got := outBoth["max_output_tokens"]; got != 128 {
+		t.Fatalf("positive max_tokens should win -> %v, want 128", got)
+	}
+}

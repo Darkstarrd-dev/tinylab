@@ -312,7 +312,8 @@ func (h *Handler) forwardWithRetryWatch(w http.ResponseWriter, r *http.Request, 
 			// Unreachable by construction; fail loudly rather than hang.
 			h.logger.Error("[%s] attempt stopped without a response: %v", logTag, res.terminal)
 			writeProxyError(w, reqID, nil, http.StatusBadGateway, "internal retry state error")
-			return forwardExhausted, reqID
+			// 响应已写出（502）：按“已提交”契约返回，避免调用方叠加再写 502。
+			return forwardWritten, reqID
 		}
 	}
 }
@@ -354,6 +355,10 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 	}
 	sel, err := at.h.keySel.SelectKey(at.providerID, at.upstreamModel, at.state.excludeKeyIDs)
 	if err == nil {
+		// 受管 LocalEngine 即使配置了 Active Key，也须保持运行时解析出的 BaseURL 覆盖。
+		if at.state.localEngineManaged && at.localEngineBaseURL != "" {
+			sel.Provider.BaseURL = at.localEngineBaseURL
+		}
 		return sel, attemptResult{next: outcomeRetry}
 	}
 	if at.routeWatch != nil && at.routeWatch.stale() {
@@ -390,7 +395,7 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 			return nil, attemptResult{next: outcomeReroute}
 		}
 		if at.callerTag != "" {
-			at.h.logger.Error("[%s] %s: no available keys for %s/%s（所有 key 已耗尽，返回 502）| %s", at.logTag, at.callerTag, at.dispName, at.upstreamModel, at.callerTag)
+			at.h.logger.Error("[%s] no available keys for %s/%s（所有 key 已耗尽，返回 502）| %s", at.logTag, at.dispName, at.upstreamModel, at.callerTag)
 		} else {
 			at.h.logger.Error("[%s] no available keys for %s/%s（所有 key 已耗尽，返回 502）", at.logTag, at.dispName, at.upstreamModel)
 		}
@@ -400,6 +405,10 @@ func (at *attemptContext) selectKey(r *http.Request) (*rotation.SelectedKey, att
 		// key identity; the response still advertises the request ID.
 		at.h.recordNoKeyFailure(at.reqID, at.providerID, at.dispName, at.upstreamModel, at.originalModel, "no available keys (all keys exhausted)", r.Header, at.bodyBytes, at.sessionKey)
 		return nil, attemptResult{next: outcomeStop, terminal: errNoKeysAvailable}
+	}
+	// 冷却等待后重新选 key 成功，同样保持受管 LocalEngine BaseURL 覆盖。
+	if at.state.localEngineManaged && at.localEngineBaseURL != "" {
+		sel.Provider.BaseURL = at.localEngineBaseURL
 	}
 	return sel, attemptResult{next: outcomeRetry}
 }
@@ -772,7 +781,11 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 			resp.Body.Close()
 			return attemptResult{next: outcomeReroute}
 		}
-		if at.h.handle429(resp, sel, at.providerID, at.upstreamModel, startTime, at.state, r, at.reqID, upstreamBody, upstreamURL, at.originalModel, at.sessionKey) {
+		rerouted, written := at.h.handle429(w, resp, sel, at.providerID, at.upstreamModel, startTime, at.state, r, at.reqID, upstreamBody, upstreamURL, at.originalModel, at.sessionKey)
+		if written {
+			return attemptResult{next: outcomeStop, written: true}
+		}
+		if rerouted {
 			return attemptResult{next: outcomeReroute}
 		}
 		if at.routeWatch != nil && at.routeWatch.stale() {
@@ -792,6 +805,9 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		// retry once before classifying the error — the injected option is a
 		// measurement aid, not worth failing the request over.
 		if at.injectedStreamOpts && !at.streamOptsStripped && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+			// 重试前排空小体积响应体并关闭，防止响应体与 TCP 连接泄漏。
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
 			delete(at.parsed, "stream_options")
 			at.streamOptsStripped = true
 			at.h.logger.Debug("[%s] upstream rejected injected stream_options (%d) → stripped and retrying once", at.logTag, resp.StatusCode)

@@ -209,7 +209,7 @@ func (h *Handler) ManagementClient(p config.Provider) *http.Client {
 func (h *Handler) SetProxy(enabled bool, host, port string) error {
 	host = strings.TrimSpace(host)
 	port = strings.TrimSpace(port)
-	if !enabled || host == "" || port == "" {
+	if !enabled || host == "" {
 		h.proxyURL.Store((*url.URL)(nil))
 		return nil
 	}
@@ -231,6 +231,11 @@ func (h *Handler) SetProxy(enabled bool, host, port string) error {
 				host = host[:idx]
 			}
 		}
+	}
+
+	if port == "" {
+		h.proxyURL.Store((*url.URL)(nil))
+		return nil
 	}
 
 	portNum, err := strconv.Atoi(port)

@@ -93,8 +93,8 @@ func chatToResponsesBody(chat map[string]any) map[string]any {
 	if v, ok := chat["top_p"]; ok {
 		out["top_p"] = v
 	}
-	// Chat uses max_tokens; Responses uses max_output_tokens.
-	if v, ok := chat["max_tokens"]; ok {
+	// Chat uses max_tokens (or max_completion_tokens); Responses uses max_output_tokens.
+	setMaxOutputTokens := func(v any) {
 		// JSON decode yields float64; in-process map builders may pass int.
 		switch f := v.(type) {
 		case float64:
@@ -105,6 +105,14 @@ func chatToResponsesBody(chat map[string]any) map[string]any {
 			if f > 0 {
 				out["max_output_tokens"] = f
 			}
+		}
+	}
+	if v, ok := chat["max_tokens"]; ok {
+		setMaxOutputTokens(v)
+	}
+	if _, exists := out["max_output_tokens"]; !exists {
+		if v, ok := chat["max_completion_tokens"]; ok {
+			setMaxOutputTokens(v)
 		}
 	}
 	// tools: chat is externally tagged [{type:"function",function:{name,...}}],

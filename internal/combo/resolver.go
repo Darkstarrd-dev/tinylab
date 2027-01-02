@@ -2,6 +2,7 @@ package combo
 
 import (
 	"fmt"
+	"strings"
 
 	"sync"
 
@@ -109,6 +110,27 @@ func (r *Resolver) Resolve(comboName string, entryFormat EntryFormat) (*ComboPla
 			}
 			continue
 		}
+		if !provider.IsActive {
+			if r.logger != nil {
+				r.logger.Warn("[combo] warning: combo %q model %q: provider %q is inactive, skipping", comboName, m, provider.ID)
+			}
+			continue
+		}
+		// 剥离重复的 provider.Prefix/ 与 provider.ID/ 前缀，保持与 forward_request.go 语义一致。
+		for {
+			trimmed := false
+			if provider.Prefix != "" && strings.HasPrefix(model, provider.Prefix+"/") {
+				model = strings.TrimPrefix(model, provider.Prefix+"/")
+				trimmed = true
+			}
+			if provider.ID != "" && strings.HasPrefix(model, provider.ID+"/") {
+				model = strings.TrimPrefix(model, provider.ID+"/")
+				trimmed = true
+			}
+			if !trimmed {
+				break
+			}
+		}
 		mt := ModelTarget{ProviderID: provider.ID, Model: model}
 		// Resolve alias to real model ID: combo config may reference models by
 		// alias (matching the display ID returned by the API).
@@ -169,6 +191,9 @@ func (r *Resolver) rotateTargets(comboName string, targets []ModelTarget) []Mode
 		st.version = curVer
 	}
 
+	if st.index < 0 || st.index >= len(targets) {
+		st.index = 0
+	}
 	st.consecCount++
 	if st.consecCount > r.effectiveStickyLimit() {
 		st.index = (st.index + 1) % len(targets)

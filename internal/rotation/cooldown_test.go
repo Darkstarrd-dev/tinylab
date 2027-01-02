@@ -316,3 +316,99 @@ func TestBackoffSequence(t *testing.T) {
 		}
 	}
 }
+
+func TestClearError_NoOpDoesNotTriggerStateChange(t *testing.T) {
+	_, sel := setupTest(t)
+	called := 0
+	sel.SetStateHook(func() { called++ })
+
+	sel.ClearError("test", "a", "gpt-4")
+	if called != 0 {
+		t.Fatalf("expected ClearError on clean key not to trigger onStateChange, got %d", called)
+	}
+
+	// 若无锁但 BackoffLevel 非 0，仍须归零并触发写盘回调。
+	state := sel.reg.GetKeyState("test", "a")
+	state.Lock()
+	state.BackoffLevel = 2
+	state.Unlock()
+
+	sel.ClearError("test", "a", "gpt-4")
+	if called != 1 {
+		t.Fatalf("expected ClearError resetting BackoffLevel to trigger onStateChange once, got %d", called)
+	}
+	state.Lock()
+	lvl := state.BackoffLevel
+	state.Unlock()
+	if lvl != 0 {
+		t.Fatalf("expected BackoffLevel 0, got %d", lvl)
+	}
+}
+
+func TestIsKeyAvailable_ExpiredLockClearsStatusAndErrors(t *testing.T) {
+	reg, sel := setupTest(t)
+	state := reg.GetKeyState("test", "a")
+
+	state.Lock()
+	state.ModelLocks["gpt-4"] = time.Now().Add(-time.Minute)
+	state.ModelStatus["gpt-4"] = "cooldown"
+	state.ModelErrors["gpt-4"] = "429: too many requests"
+	state.Unlock()
+
+	if !sel.isKeyAvailable(state, "gpt-4") {
+		t.Fatal("expected expired key to be available")
+	}
+
+	state.Lock()
+	_, hasLock := state.ModelLocks["gpt-4"]
+	_, hasStatus := state.ModelStatus["gpt-4"]
+	_, hasErr := state.ModelErrors["gpt-4"]
+	state.Unlock()
+
+	if hasLock || hasStatus || hasErr {
+		t.Fatalf("expected expired lock/status/error all deleted, got lock=%v status=%v err=%v", hasLock, hasStatus, hasErr)
+	}
+}
+
+func TestCooldownCallbacksRunWithoutKeyLock(t *testing.T) {
+	reg, sel := setupTest(t)
+	state := reg.GetKeyState("test", "a")
+
+	stateCalls := 0
+	obsCalls := 0
+	assertUnlocked := func(label string) {
+		// 若回调仍在持有 state.Lock() 时执行，此处会在超时前阻塞并判定失败。
+		done := make(chan struct{})
+		go func() {
+			state.Lock()
+			state.Unlock()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("%s invoked while key state lock is still held", label)
+		}
+	}
+	sel.SetStateHook(func() {
+		assertUnlocked("onStateChange")
+		stateCalls++
+	})
+	sel.SetRateLimitObserver(func(keyID, modelID string, untilMs int64) {
+		assertUnlocked("noteRateLimit")
+		obsCalls++
+	})
+
+	sel.MarkUnavailable("test", "a", "gpt-4", 500, "err")
+	sel.ClearError("test", "a", "gpt-4")
+	sel.MarkDailyQuotaLocked("test", "a", "gpt-4", "daily quota")
+	sel.MarkBalanceLocked("test", "a", "gpt-4", "balance")
+	sel.MarkRateLimited("test", "a", "gpt-4", 10*time.Second)
+
+	if stateCalls != 5 {
+		t.Fatalf("expected 5 onStateChange calls, got %d", stateCalls)
+	}
+	if obsCalls != 3 {
+		t.Fatalf("expected 3 noteRateLimit calls, got %d", obsCalls)
+	}
+}

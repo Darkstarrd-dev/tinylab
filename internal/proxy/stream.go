@@ -44,7 +44,28 @@ func setUpstreamIdentityHeaders(w http.ResponseWriter, sel *rotation.SelectedKey
 }
 
 func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, model string, sel *rotation.SelectedKey, latencyMs int64, reqBody []byte, normalize bool, reqID string, reqHeaders http.Header, upstreamURL string, entryFormat combo.EntryFormat, originalModel, sessionKey string) {
-	defer resp.Body.Close()
+	// 统一收口 resp.Body.Close()，确保主 goroutine defer 与 post-[DONE] 定时器并发安全且至多关闭一次。
+	var bodyCloseOnce sync.Once
+	closeBody := func() {
+		bodyCloseOnce.Do(func() {
+			_ = resp.Body.Close()
+		})
+	}
+	var doneClosed atomic.Bool
+	var doneCloseMu sync.Mutex
+	var doneTimer *time.Timer
+	var doneStopped bool
+	defer func() {
+		doneCloseMu.Lock()
+		doneStopped = true
+		t := doneTimer
+		doneTimer = nil
+		doneCloseMu.Unlock()
+		if t != nil {
+			t.Stop()
+		}
+		closeBody()
+	}()
 
 	streamStart := time.Now()
 	var inflightID int64
@@ -178,6 +199,8 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	// the read. Distinct from a clean EOF — the attempt is recorded as an
 	// error instead of a truncated "success".
 	var streamIdleTimeoutErr error
+	// upstreamReadErr 记录非 EOF、非空闲超时且非主动关闭 [DONE] 后的上游读错误。
+	var upstreamReadErr error
 	// Terminal-marker tracking: some upstreams (notably opencode.ai's
 	// /v1/chat/completions) stream content but never emit the standard
 	// finish_reason chunk or data: [DONE] sentinel - the connection just
@@ -195,7 +218,23 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	var doneCloseOnce sync.Once
 	armDoneClose := func() {
 		doneCloseOnce.Do(func() {
-			time.AfterFunc(streamDoneGrace, func() { _ = resp.Body.Close() })
+			doneCloseMu.Lock()
+			if doneStopped {
+				doneCloseMu.Unlock()
+				return
+			}
+			doneTimer = time.AfterFunc(streamDoneGrace, func() {
+				doneCloseMu.Lock()
+				if doneStopped {
+					doneCloseMu.Unlock()
+					return
+				}
+				// 主动关流前先在锁内原子置标记，再解锁执行 Close 避免持锁阻塞。
+				doneClosed.Store(true)
+				doneCloseMu.Unlock()
+				closeBody()
+			})
+			doneCloseMu.Unlock()
 		})
 	}
 	noteChunk := func(payload string) {
@@ -447,6 +486,13 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					provName = sel.Provider.Name
 				}
 				h.logger.Warn("[%s] %s/%s: %v → 中止流并记录错误", reqID, provName, model, ite)
+			} else if err != io.EOF && !doneClosed.Load() {
+				upstreamReadErr = err
+				provName := ""
+				if sel != nil {
+					provName = sel.Provider.Name
+				}
+				h.logger.Warn("[%s] %s/%s: 上游流中断: %v → 不合成终态并记录错误", reqID, provName, model, err)
 			}
 			remaining := sb.Remaining()
 			if remaining != "" {
@@ -471,7 +517,10 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					}
 					if _, werr := w.Write([]byte(out + "\n")); werr != nil {
 						h.logger.Debug("client disconnected during SSE stream: %v", werr)
+						clientDisconnected = true
+						break
 					}
+					flusher.Flush()
 				} else {
 					// 非 normalize / non-OpenAI 路径：remaining 已经在循环中通过
 					// w.Write(buf[:n]) 原样发出，不应重复写出。仅提取 token 计入
@@ -510,6 +559,19 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 						if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
 							h.sigCache.Put(id, sig)
 						}
+						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
+							reasoningEncrypted.Store(true)
+						}
+						ct, res := countContentSplit([]byte(payload), time.Now().UnixMilli(), &lastChatChunkMs)
+						if ct > 0 {
+							contentCharsTotal.Add(int64(ct))
+						}
+						if res > 0 {
+							reasoningCharsTotal.Add(int64(res))
+						}
+						if (ct > 0 || res > 0) && firstContentMs.Load() == 0 {
+							firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
+						}
 					}
 				}
 				if h.debugMode() && reqID != "" && entryFormat == combo.EntryFormatOpenAI {
@@ -529,7 +591,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	// terminal here; it is harmless when the upstream did send one (we only
 	// fill the gap: no finish chunk if a finish_reason was seen, no [DONE]
 	// if one already flowed).
-	if !streamAborted && !clientDisconnected && sel != nil && entryFormat == combo.EntryFormatOpenAI && !streamSawDone {
+	if !streamAborted && !clientDisconnected && streamIdleTimeoutErr == nil && upstreamReadErr == nil && sel != nil && entryFormat == combo.EntryFormatOpenAI && !streamSawDone {
 		var synth strings.Builder
 		synth.WriteString(`data: {"id":`)
 		synth.WriteString(strconv.Quote(respID))
@@ -566,24 +628,23 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	}
 	status := "success"
 	errMsg := ""
+	streamDecision := "success"
 	if streamAborted {
 		status = "error"
 		errMsg = "SSE stream exceeded line buffer budget"
+		streamDecision = "line buffer exceeded"
 	} else if clientDisconnected {
 		status = "error"
 		errMsg = "client disconnected"
+		streamDecision = "client disconnected"
 	} else if streamIdleTimeoutErr != nil {
 		status = "error"
 		errMsg = streamIdleTimeoutErr.Error()
-	}
-	streamDecision := "success"
-	switch {
-	case streamAborted:
-		streamDecision = "line buffer exceeded"
-	case streamIdleTimeoutErr != nil:
 		streamDecision = "stream idle timeout"
-	case status == "error":
-		streamDecision = "client disconnected"
+	} else if upstreamReadErr != nil {
+		status = "error"
+		errMsg = upstreamReadErr.Error()
+		streamDecision = "upstream stream interrupted"
 	}
 	// Terminal split: per-split local estimates first, then aggregate.
 	// Upstream reasoning usage (output_tokens_details.reasoning_tokens) is
@@ -665,7 +726,11 @@ func (h *Handler) passThroughResponse(w http.ResponseWriter, resp *http.Response
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
+	if ct != "" {
+		w.Header().Set("Content-Type", ct)
+	} else {
+		w.Header().Set("Content-Type", "application/json")
+	}
 	setUpstreamIdentityHeaders(w, sel, reqID)
 	w.WriteHeader(resp.StatusCode)
 

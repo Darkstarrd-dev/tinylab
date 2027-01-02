@@ -174,12 +174,15 @@ func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, mode
 }
 
 // handle429 processes HTTP 429 responses. Distinguishes daily quota locks from temporary rate limits.
-// Returns true when a watched QuickSlot/Combo changed during backoff and the caller should reroute immediately.
-func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, providerID, model string, startTime time.Time, state *retryState, r *http.Request, reqID string, reqBody []byte, upstreamURL string, originalModel, sessionKey string) bool {
+// Returns (rerouted, written): rerouted is true when a watched QuickSlot/Combo changed during backoff
+// and the caller should reroute immediately; written is true when an ActionPassThrough 429 response
+// was handled terminally (written to client when w != nil) and the retry loop must stop without
+// cooling or excluding the key.
+func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rotation.SelectedKey, providerID, model string, startTime time.Time, state *retryState, r *http.Request, reqID string, reqBody []byte, upstreamURL string, originalModel, sessionKey string) (rerouted bool, written bool) {
 	if state.pinned {
 		// 钉选探测：429 不写冷却/日配额锁/排除状态（pinnedFinalize 已接管）。
 		resp.Body.Close()
-		return false
+		return false, false
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
@@ -203,7 +206,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 		state.tpmWaitRetries = 0
 		h.logger.Warn("429 NIM: key %s cooled ladder, rotating", sel.Key.Name)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 NIM cooldown ladder, rotate", "")
-		return false
+		return false, false
 	}
 
 	// Parse rate-limit headers from the 429 response (ModelScope returns them even on 429)
@@ -233,7 +236,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 		state.temp429Retries = 0
 		h.logger.Warn("429 quota exhausted: %s | locked Key %s until next CST day", util.TruncStr(bodyStr, 200), sel.Key.Name)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 quota exhausted → daily lock", "")
-		return false
+		return false, false
 	}
 
 	// If adapter has quota info but not exhausted, use progressive backoff sequence
@@ -253,18 +256,18 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 backoff "+strconv.Itoa(delay)+"s", "")
 			if aborted, rerouted := waitRetryDelay(r.Context(), state.routeWatch, time.Duration(delay)*time.Second); aborted {
 				h.logger.Debug("client canceled during 429 backoff")
-				return false
+				return false, false
 			} else if rerouted {
-				return true
+				return true, false
 			}
-			return false
+			return false, false
 		}
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.keySel.OnKeyFailure(providerID, sel.Key.ID, model, 429, bodyStr)
 		h.logger.Warn("429 retries exhausted for Key %s, switching", sel.Key.Name)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 retries exhausted → switch", "")
-		return false
+		return false, false
 	}
 
 	// SenseNova plan-entitlement exhaustion: the account's token plan is used up.
@@ -276,7 +279,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 		state.temp429Retries = 0
 		h.logger.Warn("429 entitlement exhausted: %s | Key %s cooled 300m, switching account", util.TruncStr(bodyStr, 200), sel.Key.Name)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 entitlement exhausted → cool 300m, switch account", "")
-		return false
+		return false, false
 	}
 
 	// SenseNova-style 429: no rate-limit headers, but body is classifiable into rpm/tpm.
@@ -285,7 +288,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 	//   - tpm (token count): if the request itself is large, any account will 429 immediately;
 	//     switching keys causes a cascade that locks all keys. So tpm waits and retries the
 	//     same key instead of switching.
-	if snType := classifySenseNova429(bodyStr); snType != sn429Unknown {
+	if snType := classifySenseNova429ForProvider(sel.Provider.BaseURL, bodyStr); snType != sn429Unknown {
 		switch snType {
 		case sn429RPM:
 			// rpm exhausted: per-account. Cool current key+model 60s, exclude same-account
@@ -305,11 +308,11 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 				h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 tpm → wait 15s retry same key", "")
 				if aborted, rerouted := waitRetryDelay(r.Context(), state.routeWatch, 15*time.Second); aborted {
 					h.logger.Debug("client canceled during TPM wait")
-					return false
+					return false, false
 				} else if rerouted {
-					return true
+					return true, false
 				}
-				return false
+				return false, false
 			}
 			h.cooldown.MarkRateLimited(providerID, sel.Key.ID, model, 60*time.Second)
 			state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
@@ -317,7 +320,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 			h.logger.Warn("429 tpm: %s | Key %s cooled 60s after retry exhausted", util.TruncStr(bodyStr, 200), sel.Key.Name)
 			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 tpm cooled 60s after retry exhausted", "")
 		}
-		return false
+		return false, false
 	}
 
 	// Fallback: use ClassifyError for generic error classification, then original logic
@@ -329,21 +332,47 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 		state.temp429Retries = 0
 		h.logger.Warn("429 daily quota: %s | locked Key %s until next CST day", util.TruncStr(bodyStr, 200), sel.Key.Name)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 daily quota lock", "")
-		return false
+		return false, false
 	case rotation.ActionCooldown:
 		h.cooldown.MarkRateLimited(providerID, sel.Key.ID, model, time.Duration(rule.CooldownSec)*time.Second)
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429: %s | Key %s cooled %ds", util.TruncStr(bodyStr, 200), sel.Key.Name, rule.CooldownSec)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 cooldown "+strconv.Itoa(rule.CooldownSec)+"s", "")
-		return false
+		return false, false
 	case rotation.ActionTransient:
 		h.cooldown.MarkRateLimited(providerID, sel.Key.ID, model, time.Duration(rotation.DefaultTransientCooldownSec)*time.Second)
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429: %s | Key %s cooled %ds (transient)", util.TruncStr(bodyStr, 200), sel.Key.Name, rotation.DefaultTransientCooldownSec)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 transient cooldown", "")
-		return false
+		return false, false
+	case rotation.ActionRotateOnly:
+		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
+		state.temp429Retries = 0
+		h.logger.Warn("429: %s | Key %s 仅换号，不写冷却标记", util.TruncStr(bodyStr, 200), sel.Key.Name)
+		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 rotate only (no cooldown)", "")
+		return false, false
+	case rotation.ActionPassThrough:
+		// 透传契约：原样返回客户端、不重试、不冷却、不排除健康 key。
+		if w != nil {
+			ct := resp.Header.Get("Content-Type")
+			if ct == "" {
+				ct = "application/json"
+			}
+			setUpstreamIdentityHeaders(w, sel, reqID)
+			w.Header().Set("Content-Type", ct)
+			w.WriteHeader(resp.StatusCode)
+			_, _ = w.Write(body)
+		}
+		state.temp429Retries = 0
+		state.tpmWaitRetries = 0
+		state.consecutive5xx = 0
+		if r == nil || r.Header.Get("X-TinyLab-Source") != "playground" {
+			h.logger.Warn("429: %s | Key %s 命中透传规则 → 直接返回客户端，不冷却且不排除 key", util.TruncStr(bodyStr, 200), sel.Key.Name)
+		}
+		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 pass-through (no cooldown)", "")
+		return false, true
 	case rotation.ActionBackoff:
 		// fall through to existing retry logic
 	}
@@ -354,7 +383,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 		state.temp429Retries = 0
 		h.logger.Warn("429 daily quota: %s | locked Key %s until next CST day", util.TruncStr(bodyStr, 200), sel.Key.Name)
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 daily quota lock", "")
-		return false
+		return false, false
 	}
 
 	maxRetries := state.maxRetries
@@ -372,11 +401,11 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 backoff "+strconv.Itoa(delay)+"s", "")
 		if aborted, rerouted := waitRetryDelay(r.Context(), state.routeWatch, time.Duration(delay)*time.Second); aborted {
 			h.logger.Debug("client canceled during 429 backoff")
-			return false
+			return false, false
 		} else if rerouted {
-			return true
+			return true, false
 		}
-		return false
+		return false, false
 	}
 
 	state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
@@ -384,7 +413,7 @@ func (h *Handler) handle429(resp *http.Response, sel *rotation.SelectedKey, prov
 	h.keySel.OnKeyFailure(providerID, sel.Key.ID, model, 429, bodyStr)
 	h.logger.Warn("429 retries exhausted for Key %s, switching", sel.Key.Name)
 	h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 retries exhausted → switch", "")
-	return false
+	return false, false
 }
 
 // handleUpstreamError processes HTTP 5xx and 4xx (non-429) responses.
@@ -463,7 +492,7 @@ func (h *Handler) handleUpstreamError(w http.ResponseWriter, resp *http.Response
 		w.Header().Set("Content-Type", ct)
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
-		if !strings.Contains(tag, "src=playground") {
+		if r == nil || r.Header.Get("X-TinyLab-Source") != "playground" {
 			h.logger.Warn("[%s] %s: 上游返回 %d（请求格式错误：%s）→ 直接返回客户端，不冷却 key", tag, sel.Key.Name, resp.StatusCode, util.TruncStr(bodyStr, 500))
 		}
 		state.temp429Retries = 0
@@ -536,17 +565,27 @@ const (
 	sn429TPM                      // {"message":"rate limit exceeded on dimension: tpm","type":"invalid_request_error","code":"429001"}
 )
 
-// classifySenseNova429 inspects the 429 body to determine if it's an rpm or tpm limit.
-// Returns sn429Unknown if the body doesn't match SenseNova patterns.
-func classifySenseNova429(body string) senseNova429Type {
+// classifySenseNova429ForProvider 按 Provider BaseURL 与响应体识别 SenseNova 风格 429。
+// 仅当 BaseURL 指向 sensenova 时才接受短 "tpm" 子串，避免误劫持 OpenAI/Groq 等
+// "tokens per min (TPM)" 限流响应。
+func classifySenseNova429ForProvider(baseURL, body string) senseNova429Type {
 	lower := strings.ToLower(body)
 	if strings.Contains(lower, "rpm exhausted") {
 		return sn429RPM
 	}
-	if strings.Contains(lower, "tpm") {
+	if strings.Contains(lower, "dimension: tpm") {
+		return sn429TPM
+	}
+	if strings.Contains(strings.ToLower(baseURL), "sensenova") && strings.Contains(lower, "tpm") {
 		return sn429TPM
 	}
 	return sn429Unknown
+}
+
+// classifySenseNova429 inspects the 429 body without a provider URL.
+// Only SenseNova-specific phrases match so generic "(TPM)" errors are not hijacked.
+func classifySenseNova429(body string) senseNova429Type {
+	return classifySenseNova429ForProvider("", body)
 }
 
 // isSenseNovaEntitlementExhausted detects SenseNova's plan-level quota error:

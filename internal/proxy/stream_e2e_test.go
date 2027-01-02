@@ -2,10 +2,12 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -235,5 +237,152 @@ func TestStreamResponse_DoneClosesLingeringUpstream(t *testing.T) {
 	}
 	if out := w.Body.String(); !strings.Contains(out, "data: [DONE]") {
 		t.Errorf("terminal marker not relayed to client: %q", out)
+	}
+	rb := h.usage.(*usage.RingBuffer)
+	entry, ok := rb.ByID("test-done-linger")
+	if !ok || entry.Status != "success" || entry.Decision != "success" {
+		t.Fatalf("expected post-[DONE] forced close to remain success, got ok=%v entry=%+v", ok, entry)
+	}
+}
+
+type failingStreamReader struct {
+	chunks []string
+	idx    int
+	err    error
+}
+
+func (f *failingStreamReader) Read(p []byte) (int, error) {
+	if f.idx < len(f.chunks) {
+		n := copy(p, f.chunks[f.idx])
+		f.idx++
+		return n, nil
+	}
+	return 0, f.err
+}
+
+func TestStreamResponse_UpstreamErrorDoesNotForgeDone(t *testing.T) {
+	h := newTestHandlerWithCustomProvider(t, sseTestProvider("http://localhost:9999"),
+		config.RotationConfig{Strategy: "fill-first", MaxRetries: 0, BackoffMaxSec: 300})
+	w := httptest.NewRecorder()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(&failingStreamReader{
+			chunks: []string{"data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"},
+			err:    errors.New("upstream connection reset"),
+		}),
+	}
+
+	h.streamResponse(w, resp, "gpt-4", sseSelectedKey(), 5, []byte("{}"), false, "req-err-stream", nil, "", combo.EntryFormatOpenAI, "", "")
+
+	out := w.Body.String()
+	if strings.Contains(out, "data: [DONE]") || strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Fatalf("upstream read error must NOT forge terminal marker: %q", out)
+	}
+	rb := h.usage.(*usage.RingBuffer)
+	entry, ok := rb.ByID("req-err-stream")
+	if !ok {
+		t.Fatal("expected usage entry recorded")
+	}
+	if entry.Status != "error" || entry.Decision != "upstream stream interrupted" {
+		t.Fatalf("unexpected usage entry: status=%q decision=%q err=%q", entry.Status, entry.Decision, entry.Error)
+	}
+}
+
+func TestStreamResponsesAsChat_UpstreamErrorDoesNotForgeDone(t *testing.T) {
+	h := newTestHandlerWithCustomProvider(t, sseTestProvider("http://localhost:9999"),
+		config.RotationConfig{Strategy: "fill-first", MaxRetries: 0, BackoffMaxSec: 300})
+	w := httptest.NewRecorder()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(&failingStreamReader{
+			chunks: []string{"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"},
+			err:    errors.New("upstream pipe broken"),
+		}),
+	}
+
+	h.streamResponsesAsChat(w, resp, "muse-1.2", sseSelectedKey(), 5, []byte("{}"), "req-err-r2c", nil, "", "", "")
+
+	out := w.Body.String()
+	if strings.Contains(out, "data: [DONE]") || strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Fatalf("responses→chat upstream read error must NOT forge terminal marker: %q", out)
+	}
+	rb := h.usage.(*usage.RingBuffer)
+	entry, ok := rb.ByID("req-err-r2c")
+	if !ok {
+		t.Fatal("expected usage entry recorded")
+	}
+	if entry.Status != "error" || entry.Decision != "upstream stream interrupted" {
+		t.Fatalf("unexpected usage entry: status=%q decision=%q err=%q", entry.Status, entry.Decision, entry.Error)
+	}
+}
+
+func TestStreamResponse_TrailingRemainingCountsContentSplit(t *testing.T) {
+	h := newTestHandlerWithCustomProvider(t, sseTestProvider("http://localhost:9999"),
+		config.RotationConfig{Strategy: "fill-first", MaxRetries: 0, BackoffMaxSec: 300})
+	w := httptest.NewRecorder()
+	// 末尾无换行符的 chunk 会落入 sb.Remaining()。
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(`data: {"id":"c1","choices":[{"delta":{"content":"hello world!!","reasoning_content":"think!!!"}}]}`)),
+	}
+
+	h.streamResponse(w, resp, "gpt-4", sseSelectedKey(), 5, []byte("{}"), false, "req-rem-split", nil, "", combo.EntryFormatOpenAI, "", "")
+
+	rb := h.usage.(*usage.RingBuffer)
+	entry, ok := rb.ByID("req-rem-split")
+	if !ok {
+		t.Fatal("expected usage entry")
+	}
+	if entry.Status != "success" {
+		t.Fatalf("expected success status, got %q", entry.Status)
+	}
+	if entry.OutputTokens <= 0 {
+		t.Fatalf("expected OutputTokens > 0 from trailing remaining chunk, got %d", entry.OutputTokens)
+	}
+	if !strings.Contains(w.Body.String(), "hello world!!") {
+		t.Fatalf("expected trailing remaining flushed to client, got %q", w.Body.String())
+	}
+}
+
+type countCloseReader struct {
+	r          io.Reader
+	closeCount atomic.Int32
+}
+
+func (c *countCloseReader) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func (c *countCloseReader) Close() error {
+	c.closeCount.Add(1)
+	return nil
+}
+
+func TestStreamResponse_NormalEOFDoesNotDoubleClose(t *testing.T) {
+	h := newTestHandlerWithCustomProvider(t, sseTestProvider("http://localhost:9999"),
+		config.RotationConfig{Strategy: "fill-first", MaxRetries: 0, BackoffMaxSec: 300})
+	body := &countCloseReader{
+		r: strings.NewReader("data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"),
+	}
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       body,
+	}
+	w := httptest.NewRecorder()
+	h.streamResponse(w, resp, "gpt-4", sseSelectedKey(), 5, []byte("{}"), false, "req-eof-once", nil, "", combo.EntryFormatOpenAI, "", "")
+
+	// 等待超过 streamDoneGrace，确保即使定时器曾被武装也不会在正常 EOF 返回后二次或异步关闭。
+	time.Sleep(streamDoneGrace + 150*time.Millisecond)
+	if got := body.closeCount.Load(); got != 1 {
+		t.Fatalf("expected resp.Body.Close() called exactly once, got %d", got)
+	}
+	rb := h.usage.(*usage.RingBuffer)
+	entry, ok := rb.ByID("req-eof-once")
+	if !ok || entry.Status != "success" || entry.Decision != "success" {
+		t.Fatalf("expected success usage entry, got ok=%v entry=%+v", ok, entry)
 	}
 }
