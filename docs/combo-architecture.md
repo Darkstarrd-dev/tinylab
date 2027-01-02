@@ -2,14 +2,14 @@
 
 > **文档定位：** `internal/combo/` 包实现的 canonical 架构事实基线。后续设计、排障和代码评审应先读取本文，再按“源码锚点”核对本次变更涉及的局部代码。
 >
-> **最后核对（2026-12-25，Combo 变更即时重置 `round-robin` 游标）：** `comboState` 新增 `version uint64`，`rotateTargets` 对照 `r.reg.ComboVersion(comboName)` 在 Combo 路由配置变更时立即重置 `index=0, consecCount=0`（`RestoreComboState` 同步初始化 `version`），避免修改后仍粘性停留在旧模型；配合代理侧 `RouteWatcher` 实现在途请求即时切换。
+> **最后核对（2027-01-02，核心路由批次 1–3 收口）：** `Resolve` 拒绝停用 Combo（`combo.Disabled` 返回错误）、跳过 `!provider.IsActive` 的目标并复用 `util.StripProviderPrefix` 剥离重复前缀；`rotateTargets` 按 `reg.ComboVersion` 即时重置 `round-robin` 游标并钳制越界索引；移除遗留关键态死钩子，统一使用 `SetStatsHook`（30s 去抖持久化）。历史变更见 docs/changelog/combo-architecture.md。
 
 ## 1. 范围与结论
 
 `internal/combo/` 是 TinyLab 的 **Combo 组合策略模块**，把“组合名（combo name）”解析为一个有序的 `ComboPlan`（`[]ModelTarget`）交由 proxy 驱动执行。它自身不做 HTTP 转发、SSE、用量记录、key 轮询或冷却记账——这些仍由 proxy / rotation 负责。combo 只是**名称 → 执行计划**的解析层。
 
-- **谁调用它：** `internal/proxy/` 通过 `ComboResolver` 接口（proxy/interfaces.go:61-64）注入 `*combo.Resolver`，在 `handleProxy` 先以 `IsComboName` 判断请求 `model` 是否为 combo 名（forward.go:46-49），是则走 `handleCombo` 调 `Resolve` 取计划并按策略驱动（forward.go:87-122）；`internal/app/app.go` 作为组合根构造 `Resolver` 并挂 `SetStateHook` 持久化 `state.yaml`（app.go:127、168）。
-- **它调用谁：** `registry.Registry`（读 combo/provider 定义、`GetComboByName` 查名、`GetProviderByPrefix` 解前缀、`ListCombos`）、`config`（Combo / ModelDef 定义）、`state`（ComboSnapshot 持久化）。combo 不写文件，状态变更经注入的 `onStateChange` 旁路回调触发。
+- **谁调用它：** `internal/proxy/` 通过 `ComboResolver` 接口（proxy/interfaces.go）注入 `*combo.Resolver`，在 `handleProxy` 先以 `IsComboName` 判断请求 `model` 是否为 combo 名，是则走 `handleCombo` 调 `Resolve` 取计划并按策略驱动；`internal/app/app.go` 作为组合根构造 `Resolver` 并挂 `SetStatsHook`（30s 去抖）持久化 `state.yaml`。
+- **它调用谁：** `registry.Registry`（读 combo/provider 定义、`GetComboByName` 查名、`GetProviderByPrefix` 解前缀、`ListCombos`、`ComboVersion`、`RotationSettings`）、`util`（`SplitModel` / `StripProviderPrefix`）、`config`（Combo / ModelDef 定义）、`state`（ComboSnapshot 持久化）。combo 不写文件，轮转计数变更经注入的 `onStatsChange` 旁路回调触发。
 
 ```mermaid
 flowchart LR
@@ -17,7 +17,7 @@ flowchart LR
     Res["combo.Resolver"]
     Reg["registry.Registry"]
     Cfg["config (Combo / ModelDef)"]
-    Hook["onStateChange 钩子 -> state.yaml"]
+    Hook["onStatsChange 钩子 -> state.yaml"]
 
     Proxy -->|"IsComboName / Resolve"| Res
     Res -->|"GetComboByName / GetProviderByPrefix / ListCombos"| Reg
@@ -45,7 +45,7 @@ flowchart LR
 AGENTS.md 不精确之处（以本文源码锚点为准）：
 
 - **轮转状态归属：** AGENTS.md §6 把 Combo 描述为“移植自 9router combo.js”；实际 combo 的轮转状态（index/consecCount）由 `internal/combo` 自己持有（resolver.go:50-53、45），而非复用 rotation 的 registry 状态；只有 key 选择/冷却仍经过 rotation。
-- **sticky 阈值：** AGENTS.md 用“stickyLimit”泛指；combo 的 round-robin 粘性阈值在源码中**硬编码为 3**（resolver.go:146 `if st.consecCount > 3`），不可通过配置调整。
+- **sticky 阈值：** combo 的 round-robin 粘性阈值经 `effectiveStickyLimit()` 读取全局 `rotation.stickyLimit`（`≤0` 时回退默认值 `3`）。
 
 ## 3. Resolver 与归属边界
 
@@ -57,11 +57,12 @@ type Resolver struct {
     mu    sync.Mutex
     state map[string]*comboState // combo name → rotation state
 
-    onStateChange func() // injected by main.go for state persistence
+    onStatsChange func() // 轮转计数的尽力持久化回调（30s 去抖，F-08）
+    logger        Logger
 }
 ```
 
-`New(reg)` 只存 registry 指针并初始化 `state` map，**不**分配运行时状态（resolver.go:55-58）。`SetStateHook`（resolver.go:163-168）注入 `onStateChange` 回调，每次轮转状态变更后由 `rotateTargets` 调用（resolver.go:151-153）。
+`New(reg)` 只存 registry 指针并初始化 `state` map，**不**分配运行时状态。`SetStatsHook` 注入 `onStatsChange` 回调（nil 保留旧值），每次轮转状态变更后由 `rotateTargets` 调用（已移除遗留关键态死方法与死字段）。
 
 ### 3.2 ComboResolver 接口（proxy/interfaces.go:61-64）
 
@@ -74,9 +75,9 @@ type ComboResolver interface {
 
 `*combo.Resolver` 结构性满足该接口，proxy 不再依赖具体类型（proxy/interfaces.go:58-64 注释）。
 
-### 3.3 组合根接线（app.go:127、165、168）
+### 3.3 组合根接线（app.go）
 
-`app.go` 在 `Init` 中：`a.comboRes = combo.New(a.reg)`（app.go:127）；持久化启用时 `state.WithComboStateProvider(a.comboRes.SnapshotComboStates, a.comboRes.RestoreComboState)`（app.go:165），并在 `comboRes.SetStateHook(a.stateManager.ScheduleWrite)`（app.go:168）把状态变更接到 `state.yaml` 写入调度。Restore 在 `Run` 早期、HTTP 服务启动前完成（app.go:200-208）。
+`app.go` 在 `buildComponents` 中：`a.comboRes = combo.New(a.reg)`；持久化启用时 `state.WithComboStateProvider(a.comboRes.SnapshotComboStates, a.comboRes.RestoreComboState)`，并在 `comboRes.SetStatsHook(a.stateManager.ScheduleStatsWrite)` 把轮转计数变更接到 `state.yaml` 的 30s 去抖写入调度（遗留关键态死钩子已移除）。Restore 在 `Run` 早期、HTTP 服务启动前完成。
 
 ### 3.4 归属边界：状态归 combo，而非 registry
 
@@ -140,10 +141,10 @@ flowchart TD
 
 `rotateTargets`（resolver.go:134-161）在 `mu` 锁内：
 
-1. 取/建 `comboState{index:0, consecCount:0}`（resolver.go:139-143）；
-2. `consecCount++`；若 `consecCount > 3`（`st.index = (st.index+1) % len(targets); consecCount = 1`）（resolver.go:145-149）——**粘性阈值硬编码 3**；
-3. 触发 `onStateChange`（resolver.go:151-153）；
-4. 返回把 `st.index` 旋到首位的切片副本（resolver.go:155-160）。
+1. 取/建 `comboState{index:0, consecCount:0, version:curVer}`，并在 `st.version != curVer` 时重置游标、钳制越界/负数 `st.index` 为 `0`；
+2. `st.consecCount++`；若 `st.consecCount > r.effectiveStickyLimit()`（读取全局 `rotation.stickyLimit`，`≤0` 回退默认值 `3`），则 `st.index = (st.index+1) % len(targets); st.consecCount = 1`；
+3. 触发 `onStatsChange`（30s 去抖，F-08）；
+4. 返回把 `st.index` 旋到首位的切片副本。
 
 proxy 只取 `plan.Targets[0]`（forward.go:108-111），失败写 502（forward.go:110）。**跨 target 切换是“请求计数轮转”，不构成失败回退**——某 target 的 key 全部耗尽时该请求直接 502，不会自动跳到下一个 target。
 
@@ -215,7 +216,7 @@ providers:
 |---|---|---|
 | `ModelTarget` | resolver.go:28-33 | 解析出的 `ProviderID` / `Model` / `QuotaType` |
 | `ComboPlan` | resolver.go:35-39 | `Strategy` + `Targets []ModelTarget`（greedy-squirrel 内部按层排序） |
-| `Resolver` | resolver.go:41-48 | `reg` / `mu` / `state map[string]*comboState` / `onStateChange`（**自持轮转状态**） |
+| `Resolver` | resolver.go | `reg` / `mu` / `state map[string]*comboState` / `onStatsChange` / `logger`（**自持轮转状态**） |
 | `comboState` | resolver.go:50-53 | `index int` / `consecCount int`（per-combo 轮转游标，仅 round-robin 用） |
 | `config.Combo` | types.go:129-136 | combo 配置：`ID`/`Name`/`Strategy`/`Models`/`Disabled`/`DisabledModels` |
 | `config.ModelDef` | types.go:32-34 | `ID` / `QuotaType`（配额层级挂在模型上） |
@@ -225,13 +226,13 @@ providers:
 
 - `SnapshotComboStates`（resolver.go:170-183）：在 `mu` 锁内遍历 `state` map，按 **combo 名** 为 key 输出 `state.ComboSnapshot{Index, ConsecCount}`（注意 key 是 `state.yaml` 中 combos map 的 key，即 combo 名）。
 - `RestoreComboState`（resolver.go:185-202）：先 `GetComboByName(id)` 复查（resolver.go:187-189），不存在报错；再 `mu` 锁内写回 `index`/`consecCount`（resolver.go:193-200）。因按名复查，**被改名的 combo 会丢失其持久化状态**（旧名找不到新名，新名新建空 state）。
-- `SetStateHook`（resolver.go:163-168）在 `rotateTargets` 每次轮转后触发 `onStateChange`，由 `app.go` 接到 `stateManager.ScheduleWrite`（app.go:168）去抖动写 `state.yaml`。
+- `SetStatsHook` 在 `rotateTargets` 每次轮转后触发 `onStatsChange`，由 `app.go` 接到 `stateManager.ScheduleStatsWrite`（30s 去抖，F-08）写 `state.yaml`；遗留关键态死钩子已移除。
 
 **归属边界重申：** combo 的轮转状态（`comboState`）由 `Resolver.state` 自持并持久化；这与 rotation 把 per-key 状态委托给 `registry.KeyRuntimeState` 相反——combo 不依赖 registry 保存任何运行时游标。
 
 ## 10. 并发模型
 
-- **单一 `sync.Mutex`（resolver.go:44）：** 保护 `state map[string]*comboState` 的全部读写。`SnapshotComboStates`（resolver.go:171-172）、`RestoreComboState`（resolver.go:190-191）、`rotateTargets`（resolver.go:135-136）、`SetStateHook`（resolver.go:164-165）均加同一把锁。
+- **单一 `sync.Mutex`（resolver.go）：** 保护 `state map[string]*comboState` 的全部读写。`SnapshotComboStates`、`RestoreComboState`、`rotateTargets`、`SetStatsHook` 均加同一把锁。
 - **临界区短：** `rotateTargets` 仅在锁内完成“取/建 state → 计数/轮转 → 复制切片 → 触发回调”，不跨 registry 调用、不阻塞转发。
 - **无 per-combo 锁：** 锁是 resolver 级单锁，所有 combo 共享；高频跨 combo 并发时彼此串行，但仅影响轮转计数更新，不在锁内做网络 IO。
 - **IsComboName / Resolve 读取：** 二者经 `registry` 的 `cfgMu.RLock` 读配置（registry/combos.go:16-17），与 combo 的 `mu` 互不嵌套。
@@ -239,7 +240,7 @@ providers:
 ## 11. 已知约束与风险
 
 1. **round-robin 只暴露 `Targets[0]`：** 跨 target 旋转是 per-combo 计数轮转，proxy 不跨 target 回退（forward.go:108-111），某 target key 全耗尽直接 502。
-2. **sticky 阈值硬编码 3：** resolver.go:146 `if st.consecCount > 3`，无配置项，不可调。
+2. **sticky 阈值共享全局 `rotation.stickyLimit`：** `effectiveStickyLimit()` 读取 `r.reg.RotationSettings().StickyLimit`（`≤0` 回退 `3`），无 per-combo 独立配置。
 3. **未知 strategy 静默当配置顺序处理：** `Resolve` 不后处理，`handleCombo` 的 `default` 才报 400（forward.go:119-120）；即配置写错策略名时，combo 仍会"成功"解析，直到 proxy 路由时才 400。
 4. **无 QuotaType 校验：** 任意字符串落入 `limited` 桶（resolver.go:214-215），不会报错或告警。
 5. **DisabledModels 仅精确匹配：** `isModelDisabled` 用 `d == model` 全等（resolver.go:225-231），不支持前缀/通配；且匹配的是完整 `"prefix/model"` 串。
@@ -252,35 +253,42 @@ providers:
 
 ## 12. 测试与验证现状
 
-### 12.1 测试文件与覆盖（resolver_test.go）
+### 12.1 测试文件与覆盖（`internal/combo/resolver_test.go`）
 
-| 测试函数 | 覆盖内容（锚点） |
+| 测试函数 | 覆盖内容 |
 |---|---|
-| `TestResolve_NotFound` | 未知 combo → `plan==nil` 且无 error（resolver_test.go:24-33） |
-| `TestResolve_Fallback` | fallback 保持配置顺序，`Targets[0].ProviderID=="p1"`、`[1].ProviderID=="p2"`，ProviderID 为真实 ID（35-65） |
-| `TestResolve_RoundRobin_Sticky` | 连续 3 次 `Targets[0]` 均为 p1（粘性阈值为 3）（67-85） |
-| `TestResolve_RoundRobin_Rotate` | 第 4 次调用 `Targets[0]` 轮转到 p2（87-106） |
-| `TestResolve_EmptyModels` | 空 `Models` → `plan==nil`（108-119） |
-| `TestResolve_InvalidModelFormat` | 无 `/` 的 model → `plan==nil`（121-132） |
-| `TestResolve_GreedySquirrel_TierOrdering` | unlimited→limited→paid 排序（134-175） |
-| `TestResolve_GreedySquirrel_UnknownQuotaDefaultsLimited` | 空 QuotaType 兜底 limited（177-208） |
-| `TestIsComboName` | 存在/不存在 combo 名判定正确（210-220） |
-| `TestSplitModel` | `deepseek/deepseek-chat`、`no-slash`、`a/b/c` 切分（222-237） |
+| `TestResolve_NotFound` | 未知 combo → `plan==nil` 且无 error |
+| `TestResolve_Fallback` | fallback 保持配置顺序，`ProviderID` 为真实 ID |
+| `TestResolve_RoundRobin_Sticky` | 默认粘性阈值下连续 3 次 `Targets[0]` 均为 p1 |
+| `TestRotateTargets_TriggersStatsHook` | round-robin 轮转变更正常触发 `SetStatsHook`（F-08 统计态） |
+| `TestResolve_RoundRobin_UsesConfiguredStickyLimit` | 配置 `stickyLimit=2` 时连续 2 次粘性、第 3 次轮转 |
+| `TestResolve_RoundRobin_ZeroStickyLimitFallsBackToDefault` | `stickyLimit=0` 回退默认 3、第 4 次轮转 |
+| `TestResolve_RoundRobin_Rotate` | 第 4 次调用 `Targets[0]` 轮转到 p2 |
+| `TestResolve_EmptyModels` | 空 `Models` → `plan==nil` |
+| `TestResolve_InvalidModelFormat` | 无 `/` 的 model → `plan==nil` |
+| `TestResolve_GreedySquirrel_TierOrdering` | unlimited→limited→paid 排序 |
+| `TestResolve_GreedySquirrel_UnknownQuotaDefaultsLimited` | 空 QuotaType 兜底 limited |
+| `TestIsComboName` | 存在/不存在 combo 名判定正确 |
+| `TestSplitModel` | `deepseek/deepseek-chat`、`no-slash`、`a/b/c` 切分 |
+| `TestResolve_DoesNotFilterByEntryFormat` | OpenAI 入口不按 `APIType` 过滤目标 |
+| `TestResolve_AnthropicEntryDoesNotFilter` | Anthropic 入口不按 `APIType` 过滤目标 |
+| `TestResolve_SkipsInactiveProvider` | 自动跳过 `!provider.IsActive` 的目标 |
+| `TestResolve_StripsDuplicatePrefixAndID` | 剥离重复 `prefix/` 与 `id/` 后再做 alias/QuotaType 解析 |
+| `TestRotateTargets_ClampsOutOfRangeAndNegativeIndex` | 负数与越界 `comboState.index` 钳制回 `0` |
 
-共 10 个测试函数，覆盖解析主路径、三种策略、disabled 守卫之外的空/非法输入与 QuotaType 兜底。
+共 18 个测试函数，覆盖解析主路径、三种策略、`stickyLimit` 配置与回退、`SetStatsHook` 触发、软策略不过滤、停用 Provider 跳过、重复前缀剥离、越界/负索引钳制及 QuotaType 兜底。
 
 ### 12.2 已测 vs 未测
 
-- **已测：** fallback/round-robin/greedy-squirrel 的计划构造与排序；粘性 3 与轮转；空/无斜杠/未命中 QuotaType；`IsComboName`；`SplitModel`。
-- **未充分覆盖（按源码锚点）：**
-  - **disabled combo 错误路径：** resolver.go:75-77 返回 error，但无测试；proxy 写 400（forward.go:89-91）也未在 combo 包内测。
-  - **DisabledModels 过滤：** isModelDisabled 分支（resolver.go:81-83、225-232）无测试。
-  - **未知 provider 前缀跳过 + 警告：** resolver.go:90-93 无测试（仅日志，无断言）。
-  - **SnapshotComboStates / RestoreComboState 往返：** resolver.go:170-202 无测试；改名丢状态（#9）未验证。
-  - **SetStateHook 触发：** resolver.go:163-168、151-153 的回调未被任何测试验证。
-  - **ListCombos 透传：** resolver.go:240-243 无测试。
-  - **未知 strategy 透传：** `Resolve` 不后处理、`handleCombo` 报 400 的路径（forward.go:119-120）无测试。
-  - **重复 model 去重行为：** resolver.go:79-111 不去重（#7）无测试。
+- **已测：** fallback/round-robin/greedy-squirrel 计划构造与排序；默认粘性 3 与 `rotation.stickyLimit` 配置/回退；`SetStatsHook` 回调触发；空/无斜杠/未命中 QuotaType；`IsComboName`；`SplitModel`；OpenAI/Anthropic 软策略不过滤；停用 Provider 跳过；重复 prefix/ID 剥离；越界与负索引钳制。
+- **未充分覆盖（按源码现状）：**
+  - **disabled combo 错误路径：** `combo.Disabled` 返回 error，当前 `resolver_test.go` 尚无直接单测；proxy 写 400 也未在 combo 包内测。
+  - **DisabledModels 过滤：** `isModelDisabled` 分支无测试。
+  - **未知 provider 前缀跳过 + 警告：** 仅日志告警，无断言测试。
+  - **SnapshotComboStates / RestoreComboState 往返：** 改名丢状态（#9）未验证。
+  - **ListCombos 透传：** 无测试。
+  - **未知 strategy 透传：** `Resolve` 不后处理、`handleCombo` 报 400 的路径无测试。
+  - **重复 model 不去重行为：** 无测试。
 
 ### 12.3 建议验证命令
 
@@ -296,7 +304,7 @@ go build -o tinylab .
 
 本包（internal/combo）：
 
-- `resolver.go`：ModelTarget（28-33）、ComboPlan（35-39）、Resolver 结构体（41-48）、comboState（50-53）、New（55-58）、Resolve 算法（70-132）、rotateTargets（134-161）、SetStateHook（163-168）、SnapshotComboStates（170-183）、RestoreComboState（185-202）、sortTargetsByTier（204-223）、isModelDisabled（225-232）、IsComboName（234-238）、ListCombos（240-243）。
+- `resolver.go`：`ModelTarget`、`ComboPlan`、`Resolver` 结构体（含 `onStatsChange` / `logger`）、`Logger` 接口、`SetLogger`、`comboState`（含 `version`）、`New`、`Resolve` 算法（停用检查、跳过 `!provider.IsActive`、调用 `util.StripProviderPrefix`）、`rotateTargets`、`effectiveStickyLimit`、`SetStatsHook`、`SnapshotComboStates`、`RestoreComboState`、`sortTargetsByTier`、`isModelDisabled`、`IsComboName`、`ListCombos`。
 
 外部依赖：
 
@@ -305,9 +313,9 @@ go build -o tinylab .
 - `internal/config/types.go`：Combo（129-136）、ModelDef（32-34）、Combos 字段（211）。
 - `internal/config/defaults.go`：Combos 默认空（55）、ModelDef 空 QuotaType 填 limited（98-100）。
 - `internal/registry/combos.go`：GetComboByName（15-25）、**GetComboByID（73-84，供 combo 批量测速排序 handler 使用）**、ListCombos（7-13）。
-- `internal/util/util.go`：SplitModel 首个 `/` 切分（6-13）。
+- `internal/util/util.go`：`SplitModel`（首个 `/` 切分）、`StripProviderPrefix`（循环剥离重复 provider prefix/ID 段）。
 - `internal/state/state.go`：ComboSnapshot（41-44）、Snapshot.Combos（17-22）、Save 原子写（79-96）。
-- `internal/app/app.go`：combo 接线 New（127）、WithComboStateProvider（165）、SetStateHook（168）、Restore（200-208）。
+- `internal/app/app.go`：combo 接线 `New`、`WithComboStateProvider`、`SetStatsHook`（30s 去抖）、`Restore`。
 
 ### 13.1 关联功能：Combo 批量测速排序（不在本包，但读写 Combo 模型顺序）
 

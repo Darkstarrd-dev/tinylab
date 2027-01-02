@@ -8,7 +8,6 @@ import (
 	"net/http"
 
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/combo"
@@ -332,74 +331,12 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 	var streamIdleTimeoutErr error
 	// upstreamReadErr 记录非 EOF 且非空闲超时的上游断连错误。
 	var upstreamReadErr error
-	// Live token counters are atomic: the read loop stores them while a
-	// background ticker goroutine loads them to push live updates to the
-	// Recent Requests OUT column, mirroring streamResponse (stream.go).
-	var inputTokens atomic.Int64
-	var outputTokens atomic.Int64
-	var upstreamReasoningTokens atomic.Int64
-	var contentCharsTotal atomic.Int64
-	// reasoningCharsTotal is the RES split; contentCharsTotal stays CT-only.
-	var reasoningCharsTotal atomic.Int64
-	// reasoningEncrypted flags opaque (encrypted) reasoning observed on the
-	// stream. Encrypted bytes are uncountable, but their presence flips the
-	// RES column to the "enc" sentinel instead of 0.
-	var reasoningEncrypted atomic.Bool
-	// firstContentMs anchors the frontend GT clock; 0 = no content yet.
-	var firstContentMs atomic.Int64
+	var metrics streamMetrics
 	conv := newResponsesToChatState(model)
 
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		var lastPush time.Time
-		var lastIn, lastOut, lastRes, lastCt int64
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				if reqID == "" {
-					continue
-				}
-				it := inputTokens.Load()
-				ot := outputTokens.Load()
-				ur := upstreamReasoningTokens.Load()
-				// Live split estimates, same caliber as stream.go: upstream
-				// usage chunks may arrive only at stream end (or never).
-				cc := contentCharsTotal.Load()
-				rc := reasoningCharsTotal.Load()
-				// Same enc-sentinel contract as stream.go: opaque reasoning
-				// with no plaintext counterpart carries -1, normalized to 0
-				// in all output/speed math.
-				effRes := int(ur)
-				if effRes <= 0 {
-					effRes = applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
-				}
-				effCt := int(cc / 4)
-				eff := int(ot)
-				if eff == 0 && splitOutputTotal(effRes, effCt) > 0 {
-					eff = splitOutputTotal(effRes, effCt)
-				}
-				if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes && int64(effCt) == lastCt {
-					continue
-				}
-				if time.Since(lastPush) < 200*time.Millisecond {
-					continue
-				}
-				lastPush = time.Now()
-				lastIn, lastOut, lastRes, lastCt = it, int64(eff), int64(effRes), int64(effCt)
-				inForTracker := -1
-				if it > 0 {
-					inForTracker = int(it)
-				}
-				h.EntryTracker.UpdateTokensSplit(reqID, inForTracker, eff, effRes, effCt)
-				h.broadcastTokensSplit(reqID, int(it), eff, effRes, effCt, firstContentMs.Load())
-			}
-		}
-	}()
+	// 启动 250ms 后台进度广播，并在函数退出时幂等停表等待。
+	metrics.startBroadcaster(h, reqID)
+	defer metrics.stop()
 	var lastEntryRefresh time.Time
 
 	writeChunk := func(b []byte) {
@@ -410,6 +347,50 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 		} else {
 			flusher.Flush()
 		}
+	}
+
+	// processLine 仅对翻译后的 chat chunk 统计本地字符数，避免与原始 Responses payload 双计。
+	processLine := func(line string) {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "data:") {
+			return
+		}
+		payload := strings.TrimSpace(t[5:])
+		if payload == "" || payload == "[DONE]" {
+			return
+		}
+		pb := []byte(payload)
+		var ev map[string]any
+		if err := json.Unmarshal(pb, &ev); err != nil {
+			return
+		}
+		if !metrics.reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
+			metrics.reasoningEncrypted.Store(true)
+		}
+		for _, c := range conv.OnEvent(ev) {
+			writeChunk(c)
+			// 统计翻译后 chat chunk 的字符数用于实时 OUT 估算（覆盖不返回 usage 的上游）。
+			if n := sseContentLength(c); n > 0 {
+				metrics.contentCharsTotal.Add(int64(n))
+				if metrics.firstContentMs.Load() == 0 {
+					metrics.firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
+				}
+			}
+			if n := sseReasoningLength(c); n > 0 {
+				metrics.reasoningCharsTotal.Add(int64(n))
+				if metrics.firstContentMs.Load() == 0 {
+					metrics.firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
+				}
+			}
+		}
+		if conv.usageInput > 0 {
+			metrics.inputTokens.Store(int64(conv.usageInput))
+		}
+		if conv.usageOutput > 0 {
+			metrics.outputTokens.Store(int64(conv.usageOutput))
+		}
+		// 仅从原始 Responses payload 提取 usage/reasoning_tokens/enc，不重复计数分项字符。
+		metrics.extractSSEPayload(pb, combo.EntryFormatOpenAIResponses, false, nil, 0, false)
 	}
 
 	for {
@@ -423,57 +404,6 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 				h.logger.Error("SSE stream aborted: %v", ferr)
 				streamAborted = true
 				break
-			}
-			processLine := func(line string) {
-				t := strings.TrimSpace(line)
-				if !strings.HasPrefix(t, "data:") {
-					return
-				}
-				payload := strings.TrimSpace(t[5:])
-				if payload == "" || payload == "[DONE]" {
-					return
-				}
-				var ev map[string]any
-				if err := json.Unmarshal([]byte(payload), &ev); err != nil {
-					return
-				}
-				if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
-					reasoningEncrypted.Store(true)
-				}
-				for _, c := range conv.OnEvent(ev) {
-					writeChunk(c)
-					// Count translated chat-chunk content chars for the live
-					// OUT estimate (covers upstreams with no usage chunks).
-					if n := sseContentLength(c); n > 0 {
-						contentCharsTotal.Add(int64(n))
-						if firstContentMs.Load() == 0 {
-							firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
-						}
-					}
-					if n := sseReasoningLength(c); n > 0 {
-						reasoningCharsTotal.Add(int64(n))
-						if firstContentMs.Load() == 0 {
-							firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
-						}
-					}
-				}
-				if conv.usageInput > 0 {
-					inputTokens.Store(int64(conv.usageInput))
-				}
-				if conv.usageOutput > 0 {
-					outputTokens.Store(int64(conv.usageOutput))
-				}
-				if in, out := util.ExtractTokens([]byte(payload)); in > 0 || out > 0 {
-					if in > 0 {
-						inputTokens.Store(int64(in))
-					}
-					if out > 0 {
-						outputTokens.Store(int64(out))
-					}
-				}
-				if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
-					upstreamReasoningTokens.Store(int64(rt))
-				}
 			}
 			for _, line := range lines {
 				processLine(line)
@@ -489,44 +419,7 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 		if err != nil {
 			if err == io.EOF {
 				if rem := sb.Remaining(); rem != "" {
-					t := strings.TrimSpace(rem)
-					if strings.HasPrefix(t, "data:") {
-						payload := strings.TrimSpace(t[5:])
-						if payload != "" && payload != "[DONE]" {
-							var ev map[string]any
-							if uerr := json.Unmarshal([]byte(payload), &ev); uerr == nil {
-								if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
-									reasoningEncrypted.Store(true)
-								}
-								for _, c := range conv.OnEvent(ev) {
-									writeChunk(c)
-									if n := sseContentLength(c); n > 0 {
-										contentCharsTotal.Add(int64(n))
-									}
-									if n := sseReasoningLength(c); n > 0 {
-										reasoningCharsTotal.Add(int64(n))
-									}
-								}
-								if conv.usageInput > 0 {
-									inputTokens.Store(int64(conv.usageInput))
-								}
-								if conv.usageOutput > 0 {
-									outputTokens.Store(int64(conv.usageOutput))
-								}
-								if in, out := util.ExtractTokens([]byte(payload)); in > 0 || out > 0 {
-									if in > 0 {
-										inputTokens.Store(int64(in))
-									}
-									if out > 0 {
-										outputTokens.Store(int64(out))
-									}
-								}
-								if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
-									upstreamReasoningTokens.Store(int64(rt))
-								}
-							}
-						}
-					}
+					processLine(rem)
 				}
 			}
 			var ite *StreamIdleTimeoutError
@@ -591,26 +484,11 @@ func (h *Handler) streamResponsesAsChat(w http.ResponseWriter, resp *http.Respon
 		errMsg = upstreamReadErr.Error()
 		streamDecision = "upstream stream interrupted"
 	}
-	// Terminal split mirroring stream.go: per-split local estimates first,
-	// then aggregate. No usage chunk all stream long must not record OUT=0.
-	// Same enc-sentinel contract as stream.go: encrypted reasoning with no
-	// plaintext counterpart records -1 instead of 0.
-	finalRes := int(upstreamReasoningTokens.Load())
-	if finalRes <= 0 {
-		finalRes = applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
-	}
-	finalCt := int(contentCharsTotal.Load() / 4)
-	finalOut := int(outputTokens.Load())
-	if finalOut == 0 && splitOutputTotal(finalRes, finalCt) > 0 {
-		finalOut = splitOutputTotal(finalRes, finalCt)
-		outputTokens.Store(int64(finalOut))
-	}
-	if finalOut > 0 && upstreamReasoningTokens.Load() > 0 && finalOut >= finalRes {
-		finalCt = finalOut - finalRes
-	}
-	h.logger.Info("\U0001f4ca [stream] %s | in=%d | out=%d | conn=%s (responses→chat)", sel.Provider.Name, inputTokens.Load(), outputTokens.Load(), sel.KeyName)
+	metrics.stop()
+	inTok, outTok, finalRes, finalCt := metrics.finalize()
+	h.logger.Info("\U0001f4ca [stream] %s | in=%d | out=%d | conn=%s (responses→chat)", sel.Provider.Name, inTok, outTok, sel.KeyName)
 	h.logger.Info("\U0001f300 [STREAM] %s | %s | %dms | %d (responses→chat)", sel.Provider.Name, model, totalLatencyMs, resp.StatusCode)
-	h.recordUsage(reqID, sel.Provider.Name, model, sel, status, totalLatencyMs, latencyMs, int(inputTokens.Load()), int(outputTokens.Load()), errMsg, reqBody, sseBody, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, streamDecision, "", finalRes, finalCt)
+	h.recordUsage(reqID, model, sel, status, totalLatencyMs, latencyMs, inTok, outTok, errMsg, reqBody, sseBody, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, streamDecision, "", finalRes, finalCt)
 }
 
 func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.Response, model string, sel *rotation.SelectedKey, latencyMs int64, reqBody []byte, reqID string, reqHeaders http.Header, upstreamURL string, originalModel, sessionKey string) {
@@ -622,7 +500,7 @@ func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.R
 	body, err := io.ReadAll(io.LimitReader(resp.Body, budget+1))
 	if err != nil {
 		if sel != nil {
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, "failed to read upstream response: "+err.Error(), reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat read error", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, "failed to read upstream response: "+err.Error(), reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat read error", "")
 		}
 		writeProxyError(w, reqID, sel, http.StatusBadGateway, "failed to read upstream response")
 		return
@@ -630,7 +508,7 @@ func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.R
 	if int64(len(body)) > budget {
 		h.logger.Error("upstream responses body exceeds %d bytes, refusing pass-through", budget)
 		if sel != nil {
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, "upstream response exceeds maximum size", reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "response too large", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, "upstream response exceeds maximum size", reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "response too large", "")
 		}
 		writeProxyError(w, reqID, sel, http.StatusBadGateway, "upstream response exceeds maximum size")
 		return
@@ -642,7 +520,7 @@ func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.R
 		w.WriteHeader(resp.StatusCode)
 		_, _ = w.Write(body)
 		if sel != nil {
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "success", latencyMs, 0, 0, 0, "", reqBody, body, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat raw passthrough", "")
+			h.recordUsage(reqID, model, sel, "success", latencyMs, 0, 0, 0, "", reqBody, body, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "responses→chat raw passthrough", "")
 		}
 		return
 	}
@@ -722,6 +600,6 @@ func (h *Handler) passThroughResponsesAsChat(w http.ResponseWriter, resp *http.R
 	_, _ = w.Write(b)
 	if sel != nil {
 		in, out := util.ExtractTokens(b)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "success", latencyMs, 0, in, out, "", reqBody, b, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "success", "")
+		h.recordUsage(reqID, model, sel, "success", latencyMs, 0, in, out, "", reqBody, b, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "success", "")
 	}
 }

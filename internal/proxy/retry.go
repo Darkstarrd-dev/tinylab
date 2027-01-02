@@ -168,7 +168,7 @@ func (h *Handler) handleNetworkError(sel *rotation.SelectedKey, providerID, mode
 	if !startTime.IsZero() {
 		latencyMs = time.Since(startTime).Milliseconds()
 	}
-	h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, err.Error(), reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "network error → backoff, switch key", "")
+	h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, err.Error(), reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "network error → backoff, switch key", "")
 	state.temp429Retries = 0
 	state.tpmWaitRetries = 0
 }
@@ -205,7 +205,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		state.temp429Retries = 0
 		state.tpmWaitRetries = 0
 		h.logger.Warn("429 NIM: key %s cooled ladder, rotating", sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 NIM cooldown ladder, rotate", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 NIM cooldown ladder, rotate", "")
 		return false, false
 	}
 
@@ -235,7 +235,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429 quota exhausted: %s | locked Key %s until next CST day", util.TruncStr(bodyStr, 200), sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 quota exhausted → daily lock", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 quota exhausted → daily lock", "")
 		return false, false
 	}
 
@@ -253,7 +253,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 			}
 			h.logger.Warn("429: %s | retrying in %ds (attempt %d/%d) [Key %s]",
 				util.TruncStr(bodyStr, 200), delay, state.temp429Retries, maxBackoffRetries, sel.Key.Name)
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 backoff "+strconv.Itoa(delay)+"s", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 backoff "+strconv.Itoa(delay)+"s", "")
 			if aborted, rerouted := waitRetryDelay(r.Context(), state.routeWatch, time.Duration(delay)*time.Second); aborted {
 				h.logger.Debug("client canceled during 429 backoff")
 				return false, false
@@ -266,7 +266,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		state.temp429Retries = 0
 		h.keySel.OnKeyFailure(providerID, sel.Key.ID, model, 429, bodyStr)
 		h.logger.Warn("429 retries exhausted for Key %s, switching", sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 retries exhausted → switch", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 retries exhausted → switch", "")
 		return false, false
 	}
 
@@ -278,7 +278,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		h.excludeSameAccountKeys(sel, state)
 		state.temp429Retries = 0
 		h.logger.Warn("429 entitlement exhausted: %s | Key %s cooled 300m, switching account", util.TruncStr(bodyStr, 200), sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 entitlement exhausted → cool 300m, switch account", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 entitlement exhausted → cool 300m, switch account", "")
 		return false, false
 	}
 
@@ -297,7 +297,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 			h.excludeSameAccountKeys(sel, state)
 			state.temp429Retries = 0
 			h.logger.Warn("429 rpm: %s | Key %s cooled 60s, switching account", util.TruncStr(bodyStr, 200), sel.Key.Name)
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 rpm → cool 60s, switch account", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 rpm → cool 60s, switch account", "")
 		case sn429TPM:
 			// tpm exceeded: per-account. Do NOT switch keys (a large request will 429 on any
 			// account). Wait 15s and retry the same key once; if still 429, cool 60s and fail.
@@ -305,7 +305,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 				state.tpmWaitRetries++
 				h.logger.Warn("429 tpm: %s | Key %s waiting 15s, retrying same key (attempt %d/1)",
 					util.TruncStr(bodyStr, 200), sel.Key.Name, state.tpmWaitRetries)
-				h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 tpm → wait 15s retry same key", "")
+				h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 tpm → wait 15s retry same key", "")
 				if aborted, rerouted := waitRetryDelay(r.Context(), state.routeWatch, 15*time.Second); aborted {
 					h.logger.Debug("client canceled during TPM wait")
 					return false, false
@@ -318,7 +318,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 			state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 			state.tpmWaitRetries = 0
 			h.logger.Warn("429 tpm: %s | Key %s cooled 60s after retry exhausted", util.TruncStr(bodyStr, 200), sel.Key.Name)
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 tpm cooled 60s after retry exhausted", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 tpm cooled 60s after retry exhausted", "")
 		}
 		return false, false
 	}
@@ -331,27 +331,27 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429 daily quota: %s | locked Key %s until next CST day", util.TruncStr(bodyStr, 200), sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 daily quota lock", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 daily quota lock", "")
 		return false, false
 	case rotation.ActionCooldown:
 		h.cooldown.MarkRateLimited(providerID, sel.Key.ID, model, time.Duration(rule.CooldownSec)*time.Second)
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429: %s | Key %s cooled %ds", util.TruncStr(bodyStr, 200), sel.Key.Name, rule.CooldownSec)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 cooldown "+strconv.Itoa(rule.CooldownSec)+"s", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 cooldown "+strconv.Itoa(rule.CooldownSec)+"s", "")
 		return false, false
 	case rotation.ActionTransient:
 		h.cooldown.MarkRateLimited(providerID, sel.Key.ID, model, time.Duration(rotation.DefaultTransientCooldownSec)*time.Second)
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429: %s | Key %s cooled %ds (transient)", util.TruncStr(bodyStr, 200), sel.Key.Name, rotation.DefaultTransientCooldownSec)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 transient cooldown", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 transient cooldown", "")
 		return false, false
 	case rotation.ActionRotateOnly:
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429: %s | Key %s 仅换号，不写冷却标记", util.TruncStr(bodyStr, 200), sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 rotate only (no cooldown)", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 rotate only (no cooldown)", "")
 		return false, false
 	case rotation.ActionPassThrough:
 		// 透传契约：原样返回客户端、不重试、不冷却、不排除健康 key。
@@ -371,7 +371,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		if r == nil || r.Header.Get("X-TinyLab-Source") != "playground" {
 			h.logger.Warn("429: %s | Key %s 命中透传规则 → 直接返回客户端，不冷却且不排除 key", util.TruncStr(bodyStr, 200), sel.Key.Name)
 		}
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 pass-through (no cooldown)", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 pass-through (no cooldown)", "")
 		return false, true
 	case rotation.ActionBackoff:
 		// fall through to existing retry logic
@@ -382,7 +382,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		state.excludeKeyIDs = append(state.excludeKeyIDs, sel.Key.ID)
 		state.temp429Retries = 0
 		h.logger.Warn("429 daily quota: %s | locked Key %s until next CST day", util.TruncStr(bodyStr, 200), sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 daily quota lock", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 daily quota lock", "")
 		return false, false
 	}
 
@@ -398,7 +398,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 		}
 		h.logger.Warn("429: %s | retrying in %ds (attempt %d/%d) [Key %s]",
 			util.TruncStr(bodyStr, 200), delay, state.temp429Retries, maxRetries, sel.Key.Name)
-		h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 backoff "+strconv.Itoa(delay)+"s", "")
+		h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 backoff "+strconv.Itoa(delay)+"s", "")
 		if aborted, rerouted := waitRetryDelay(r.Context(), state.routeWatch, time.Duration(delay)*time.Second); aborted {
 			h.logger.Debug("client canceled during 429 backoff")
 			return false, false
@@ -412,7 +412,7 @@ func (h *Handler) handle429(w http.ResponseWriter, resp *http.Response, sel *rot
 	state.temp429Retries = 0
 	h.keySel.OnKeyFailure(providerID, sel.Key.ID, model, 429, bodyStr)
 	h.logger.Warn("429 retries exhausted for Key %s, switching", sel.Key.Name)
-	h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 retries exhausted → switch", "")
+	h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "429 retries exhausted → switch", "")
 	return false, false
 }
 
@@ -442,7 +442,7 @@ func (h *Handler) handleUpstreamError(w http.ResponseWriter, resp *http.Response
 	bodyStr := string(body)
 
 	latencyMs := time.Since(startTime).Milliseconds()
-	h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "upstream error", "")
+	h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, bodyStr, reqBody, body, resp.Header, resp.StatusCode, requestHeaders(r), upstreamURL, originalModel, sessionKey, "upstream error", "")
 
 	// Provider-level retry overrides also normalize the 5xx backoff below into
 	// a uniform interval when both overrides are set.

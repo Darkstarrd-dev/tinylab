@@ -1,3 +1,9 @@
+## 2027-01-02 — 核心路由批次 1–3 收口（流式组件抽离、并发限流与冗余清理）
+
+- **批次 3（精简收口）：** 新增 `internal/proxy/stream_metrics.go` 与 `stream_metrics_test.go`，抽离 `streamMetrics`（原子计数、幂等 `startBroadcaster`/`stop` + `sync.WaitGroup`、`finalize`、`extractSSEPayload`），收口 `streamResponse`（normalize/非 normalize/remaining 三分支）、`streamResponsesAsChat`（保留翻译后 chat chunk 计数语义且 `countSplit=false` 防双计，并复合并消除重复 `processLine`）与 `pinnedFinalize`（保留 `StatusCode < 400` 门控与 debug 广播）。删除零引用死类型 `cappedWriter`；`forward_request.go` 改调 `util.StripProviderPrefix`；精简 `stream_debug.go::parseAndBroadcastChunk` 的未用 `sb`、`media_redact.go::redactStringValue` 的未用 `key`、`recorder.go::recordUsage` 的冗余 `provider` 参数（同步更新包内全部调用点与测试）。
+- **批次 2（`65ff4d9`）：** `hardlimit.go` 升级为非持锁等待 + `wakeCh` 即时唤醒、`Release` 按 `reservationID` 精确移除未对账事件、`Reconcile` 释放额度唤醒等待者、`cleanExpired` 前移拷贝 + `clear` 复用切片；`forward_retry.go` 增加请求体预处理缓存与按 `attempt` 隔离的 `hlAttemptSeq`；非 Combo 直连跳过 `cloneJSONValue`；`util.ExtractTokens`/`ExtractReasoningTokens` 改为字节子串 fast-path + 结构体解码；`stream_usage.go` 优化常量针扫描；新增 `batch2_fixes_test.go` 与扩展 `hardlimit_test.go`。
+- **批次 1（`69dfb1b`）：** `stream.go` 用 `bodyCloseOnce` 统一收口 `resp.Body.Close()`、`doneClosed` 原子同步，非 EOF 上游读错中止并记录 error 且不合成终态；`responses_translate.go` 对齐非 EOF 上游断连语义；`retry.go` 仅对 `sensenova` 启用短 `tpm` 匹配、`handle429` 透传响应写身份头；`forward_retry.go` `pinnedKeyNotFound` 与兜底分支保持 `written=true` 契约且受管 LocalEngine 保持运行时 BaseURL 覆盖；新增 `batch1_fixes_test.go`。
+
 ## 2026-12-28 — Trace 全链路稳态修复与读写互斥强化（LR-03..LR-09）
 
 - `trace_writer.go` 新增 `WithExclusiveIO` 与 `Handler.WithExclusiveTraceIO`，将 `SweepTracesOnce`、`purgeIndexLines` 与 `ClearTraces` 与后台刷盘在 `ioMu` 下串行化，修复 Windows 文件锁重命名竞态；过滤清零的 `index-*.jsonl` 直接删除；`req/` 缺失时继续执行 `MaxDiskMB` 与 reconcile。

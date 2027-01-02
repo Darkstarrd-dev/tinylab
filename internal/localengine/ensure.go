@@ -43,7 +43,7 @@ func (m *Manager) resolveEngine(providerID, modelID string) (engineID string, un
 // model name for a managed local-engine request. This lets the unified
 // "localengine" provider route each model to its own configured host:port.
 func (m *Manager) ResolveLocalEngineTarget(providerID, modelID string) (baseURL, upstreamModel string, ok bool) {
-	engineID, unified, found := m.resolveEngine(providerID, modelID)
+	engineID, _, found := m.resolveEngine(providerID, modelID)
 	if !found {
 		return "", "", false
 	}
@@ -54,8 +54,6 @@ func (m *Manager) ResolveLocalEngineTarget(providerID, modelID string) (baseURL,
 	baseURL = "http://" + endpointFor(spec)
 	if spec.UpstreamModel != "" {
 		upstreamModel = spec.UpstreamModel
-	} else if !unified {
-		upstreamModel = modelID
 	} else {
 		upstreamModel = modelID
 	}

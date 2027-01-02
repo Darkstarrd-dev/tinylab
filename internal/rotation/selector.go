@@ -189,7 +189,7 @@ func (s *Selector) SelectKey(providerID, model string, excludeKeyIDs []string) (
 	if !chosenOk {
 		switch s.effectiveStrategy(provider) {
 		case "round-robin":
-			chosen, chosenOk = s.selectRoundRobin(provider, candidates, model)
+			chosen, chosenOk = s.selectRoundRobin(provider, candidates)
 		case "failover":
 			chosen, chosenOk = s.selectRotation(provider, candidates)
 		default:

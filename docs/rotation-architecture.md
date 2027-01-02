@@ -1,19 +1,8 @@
-> **最后核对（2026-10-05，F-08 状态持久化分级）：** `Selector` 新增 `onStatsChange` 钩子（`SetStatsHook`，selector.go）——统计态变更（`SelectKey` 成功路径的 `LastUsedAt`/`ConsecCount`、`RotateToBack` 的 failover 队列顺序、`OnNIMRequestSuccess` 的 NIM 计数）改调 stats 钩子，由 `app.go` 接到 `state.Manager.ScheduleStatsWrite`（30s 去抖，`DefaultStatsDebounce`）；关键态变更（`MarkUnavailableWithOverride`/`ClearError`/`MarkNIM429`/`MarkDailyQuotaLocked`/`MarkBalanceLocked`/`MarkRateLimited`）仍走 `onStateChange`→`ScheduleWrite`（500ms 去抖）不变。双通道定时器互不取消、同写全量快照，`FlushSync` 停双定时器并同步全量。稳态高 QPS 选 key 不再触发每 500ms 一次的 state.yaml 全量写。此前：2026-08-31 Provider 级 Retry/Cooldown override（过程叙述见 docs/changelog/rotation-architecture.md）。
->
-> **最后核对（2026-10-07，R5：401/403 改为「只换号、不写冷却」）：** 新增第 6 个动作 `ActionRotateOnly`，并把 401/403 从 `ActionCooldown 120s` 改为它 —— **换号与写冷却是两件事**（ref 0abaf1a 的 2026-10-06 全池被封事故：网关对全池回 401，写冷却让一次请求把 6 个号各封 24h）。上轮（2026-08-29，Round-2 P1-07/NIM与currentKey对齐）： `monitor/currentKey` 与 `SelectKey` 语义对齐——NIM 使能时以 `WaitNIMInterval==0` 过滤候选，`ManualKey` pin 优先；`Entry.ProviderID` 新增并参与 `decInFlightForKey` 精确匹配，跨 Provider KeyID 碰撞不再误扣。
-﻿# TinyLab Rotation Key 轮询架构
+# TinyLab Rotation Key 轮询架构
+
+> **最后核对（2027-01-02，核心路由批次 1–3 收口）：** `error_rules.go` 对 `14018`/`11140` 改用精确 JSON 错误码字段匹配、`11128` 归入 `ActionRotateOnly`；`cooldown.go` `ClearError` 仅在状态实际变更时锁外回调 `onStateChange`；`nim.go` 修正 `effectiveNIMSettingsFor` 优先级（`provider.IsNIM()` 优先 `NIMConfig`）、新增 `ReserveNIMInterval` 并发预约时间槽并确保全部回调锁外触发；`strategy.go` `selectRoundRobin(provider, keys)` 移除未用 `model` 参数并采用单遍扫描 + `oldestSet` 哨兵防时钟回拨；`selector.go` 复用已取 provider 消除重复查询。历史变更见 docs/changelog/rotation-architecture.md。
 
 > **文档定位：** `internal/rotation/` 包实现的 canonical 架构事实基线。后续设计、排障和代码评审应先读取本文，再按“源码锚点”核对本次变更涉及的局部代码。
->
-> **最后核对：** 2026-07-25，仓库工作区（`main`）。**运行时状态类型抽离 + 反向依赖消除**：per-key 运行时状态类型 `KeyRuntimeState`/`QuotaInfo` 迁移到新包 `internal/keystate`；`rotation` 不再 `import registry`，改为 `import keystate`（类型）+ 依赖本包新定义的 `KeyStateProvider` 接口（`GetProvider`/`GetKeyState`，`*registry.Registry` 结构性满足，由 `app.go` 组合根注入）。`Selector.reg` 字段类型由 `*registry.Registry` 改为 `KeyStateProvider`。`proxy.ModelResolver.GetKeyState` 返回类型随之改为 `*keystate.KeyRuntimeState`。行为不变。此前：test-proto 单协议 endpoint 替换复合探测 + URL 归一化修复。
->
-> **最后核对（2026-08-03，审计修复）：** `IsDailyQuota429` 收紧（quota 关键字 + 日额度标记 + 排除 `try again in`，§8.5）；`DefaultErrorRules` 新增 5xx 区间规则 `{StatusMin:500, StatusMax:599, Action:ActionBackoff}`（error_rules.go:68-74）——未映射 5xx 从 `ActionTransient`（30s 锁健康 key）改为短退避切 key；`ErrorRule` 新增 `StatusMin`/`StatusMax` 区间字段；NIM 三个路径（`WaitNIMInterval`/`OnNIMRequestSuccess`/`MarkNIM429`）改为**先读配置（cfgMu RLock 释放）再锁 key state（ks.mu）**，消除与 `Reload`（cfgMu→stateMu）、`SnapshotKeyStates`（stateMu→ks.mu）构成的 cfgMu→stateMu→ks.mu→cfgMu 死锁环。
->
-> **最后核对（2026-08-29，人工指定活跃 Key）：** `Selector` 新增内存态 per-provider 人工 pin（`manualPins map[string]string` + `manualMu`，selector.go:39-45）：`SetManualKey(providerID, keyID)`（selector.go:64-72，空 keyID 清除）/ `ManualKey(providerID)`（selector.go:77-81）。`SelectKey` 在 NIM 过滤之后、策略分发之前优先命中 pin（selector.go:127-135）——pin 仅在 key 位于可用候选（active、未排除、无模型锁、NIM 达标）时生效，否则回退策略选择；**不改配置、不持久化、重启即失**。入口为 Monitor 页面 QuotaMonitor 多 Key 子行 Shift+点击 → `POST /api/providers/{id}/keys/{kid}/activate`（api/keys/register.go）；Monitor 的 `currentKey`/`getModelKeys` in-use 判定同步感知 pin（api/monitor/register.go），保证 UI 徽标与实际选择一致。
-
-> **2026-07-18 更新（软策略修正 + Responses 路由 + 多协议探测）：** (1) **移除 anthropic 入口的 target 过滤**——`Resolver.Resolve(name, entryFormat)` 不再对 `entryFormat == EntryFormatAnthropic` 做 `IsAnthropic()` 过滤（resolver.go:103-118 已删除），现对所有 `entryFormat` 返回同一 target 集合；`entryFormat` 参数保留但不再被消费（供未来扩展）。(2) **新增 OpenAI Responses 入口** `EntryFormatOpenAIResponses`（resolver.go:22-25），与 OpenAI Chat / Anthropic 并列。(3) **协议感知 usage 提取**——OpenAI Chat / Responses 入口走 `util.ExtractTokens`；Anthropic 入口走 `parseAnthropicSSEUsage`（`internal/proxy/stream.go:415-450`）提取 `message_start`/`message_delta` 的 input/output tokens 并复用 `recordUsage`。(4) **多协议探测**——`api/probe_model.go`+`probe_common.go` 三协议并发探测，结果写回 `config.ModelDef.Protocols` 与 `state.yaml` 的 `probes` map。rotation 仍对协议无感知，Key 轮询/冷却/退避对三入口完全复用同一套机制。详见 §4.4、§5（usage）、§17、§18。
->
-> **2026-07-26 更新（`ActionPassThrough` + 400/422 默认 + `SonestCooldown`，行为变更）：** 错误分类新增第 5 个动作 `ActionPassThrough`——上游 4xx 请求格式错误（key 健康）原样返回客户端，proxy 不重试/不锁/不排除 key。`DefaultErrorRules` 新增状态规则 `{StatusCode:400, Action:ActionPassThrough}`、`{StatusCode:422, Action:ActionPassThrough}`（⚠️ 当时的 401/403 `ActionCooldown` 已在 2026-10-07 R5 改为 `ActionRotateOnly`——见文首最后核对行；402/404 仍 `ActionCooldown` 120s，429 仍 `ActionBackoff`）；新增文本规则 `{BodyMatch:"upstream request failed", Action:ActionBackoff}`（聚合器自身上游瞬时失败 → 重试，文本规则优先于状态规则可覆盖 400/422 默认）。`ClassifyError` 先文本后状态的优先级不变。`CooldownManager` 接口新增 `SonestCooldown(providerID, model, excludeKeyIDs) (CooldownInfo, bool)` + `CooldownInfo{Deadline, KeyID, KeyName, Reason}`：返回 provider 下未排除、当前 `ModelLocks[model]` 仍锁定（到期在未来）的 key 中最早到期者；已过期锁视为可用（跳过），供 proxy "无可用 key" 时等待最近冷却到期而非即时 502。`*rotation.Selector` 结构性满足新接口，`proxy.New` 签名不变。
 
 ## 1. 范围与结论
 
@@ -234,9 +223,9 @@ flowchart LR
 
 注意 `statusCode` **仅**用于拼接到 `ModelErrors` 文本，不参与分支（cooldown.go:44）——即不论 500/429/其它非 NIM 码，都走同一指数退避。
 
-### 7.2 ClearError（cooldown.go:51-68）
+### 7.2 ClearError（cooldown.go）
 
-删除该 model 的 `ModelLocks`/`ModelStatus`/`ModelErrors`（cooldown.go:59-61）；仅当 `len(ModelLocks)==0`（所有 model 锁清空）时才把 `BackoffLevel` 归零（cooldown.go:62-64）。因此**一个 key 的不同 model 冷却相互独立**，`BackoffLevel` 是 key 全局计数而非 per-model。
+删除该 model 的 `ModelLocks`/`ModelStatus`/`ModelErrors`；仅当 `len(ModelLocks)==0`（所有 model 锁清空）且 `BackoffLevel != 0` 时把 `BackoffLevel` 归零。**仅当状态实际发生变化（`changed == true`）时才在解锁后触发 `onStateChange`**，避免健康 Key 每次 2xx 成功都无谓触发 `state.yaml` 去抖写盘。因此**一个 key 的不同 model 冷却相互独立**，`BackoffLevel` 是 key 全局计数而非 per-model。
 
 ### 7.3 isKeyAvailable（cooldown.go:70-92）
 
@@ -323,10 +312,15 @@ type ErrorRule struct {
 | 8 | body 含 `overloaded` | ActionBackoff | — |
 | 9 | body 含 `insufficient_balance` | ActionDailyQuota | — |
 | 10 | body 含 `insufficient balance` | ActionDailyQuota | — |
+| 10a | body 含 `"code":14018` / `"code": 14018` / `"code":"14018"` / `"code": "14018"` / `14018 credits` / `credits exhausted` | ActionDailyQuota | — |
+| 10b | body 含 `conversation id missing`（WorkBuddy 11128） | ActionRotateOnly | — |
+| 10c | body 含 `"code":11140` / `"code": 11140` / `"code":"11140"` / `"code": "11140"` / `11140 request illegal` / `request illegal` | ActionCooldown | 1800 |
+| 10d | body 含 `upstream request failed` | ActionBackoff | — |
 | 11 | status `401` | **ActionRotateOnly** | — |
 | 12 | status `402` | ActionCooldown | 120 |
 | 13 | status `403` | **ActionRotateOnly** | — |
 | 14 | status `404` | ActionCooldown | 120 |
+| 14a | status `400` / `422` | ActionPassThrough | — |
 | 15 | status `429` | ActionBackoff | — |
 | 16 | status `500`-`599`（区间） | ActionBackoff | — |
 
@@ -346,17 +340,18 @@ NIM（NVIDIA）走独立路径，由 `Provider.IsNIM()`（config/types.go:102-10
 
 ### 10.1 配置与默认值
 
-- `NIMSettings`（config/types.go:121-126）：`RequestCountPerKey`、`MinIntervalMs`、`CooldownLadderMin`、`MaxConcurrent`。
-- `ModelNIMOverride`（config/types.go:40-48）：per-model 级别 NIM 覆盖，含 `Enabled`、`RequestCountPerKey`、`MinIntervalMs`（无 `CooldownLadderMin`，使用默认值）。
-- `getNIMDefaults`（nim.go:12-14）：`reqCount=30`、`minIntervalMs=2200`、`ladder=[15,30]`（分钟）。
-- `getNIMSettings`（nim.go:17-37）：无 `NIMConfig` 或字段为 0 时回退默认值（nim.go:19-35）。
-- `getModelNIMOverride`（nim.go:18-35）：在 provider.Models 中查找匹配 model 的 `NIMOver` 字段；若 `nil` 或 `Enabled==false` 返回 nil。
-- `getEffectiveNIMSettings`（nim.go:37-55）：先尝试 model 级别覆盖（`getModelNIMOverride`），若命中且启用则使用其值（cooldown ladder 用默认 `[15,30]`），否则回退到 provider 级别的 `getNIMSettings`。
+- `NIMSettings`（config/types.go）：`RequestCountPerKey`、`MinIntervalMs`、`CooldownLadderMin`、`MaxConcurrent`（已标 `Deprecated`，当前未读取）。
+- `ModelNIMOverride`（config/types.go）：per-model 级别 NIM 覆盖，含 `Enabled`、`RequestCountPerKey`、`MinIntervalMs`（无 `CooldownLadderMin`，使用默认值）。
+- `getNIMDefaults`（nim.go）：`reqCount=30`、`minIntervalMs=2200`、`ladder=[15,30]`（分钟）。
+- `nimSettingsFromProvider` / `getNIMSettings`（nim.go）：无 `NIMConfig` 或字段为 0 时回退默认值。
+- `getModelNIMOverrideFor` / `getModelNIMOverride`（nim.go）：在 provider.Models 中查找匹配 model 的 `NIMOver` 字段；若 `nil` 或 `Enabled==false` 返回 nil。
+- `effectiveNIMSettingsFor` / `getEffectiveNIMSettings`（nim.go）：**优先级修正为 `provider.IsNIM()` 优先使用 provider 级 `NIMConfig`**（未配字段回退默认）；仅对非 NIM provider 检查 model 级 `NIMOver`（cooldown ladder 用默认 `[15,30]`）。
 
-### 10.2 最小间隔与成功计数
+### 10.2 最小间隔、并发预约与成功计数
 
-- `WaitNIMInterval(providerID, keyID, model)`（nim.go:82-112）：**先读配置**（`getEffectiveNIMSettings`，cfgMu RLock 释放）**再锁 key state**（`ks.mu`）——锁序 cfgMu→ks.mu 无重叠，消除与 `Reload`/`SnapshotKeyStates` 的死锁环（2026-08-03）。读取 `NIMLastSendTime`，若 `elapsed < minIntervalMs` 返回剩余等待，否则 0；无前次发送返回 0。`minIntervalMs` 通过 `getEffectiveNIMSettings` 解析，支持 per-model 覆盖。
-- `OnNIMRequestSuccess`（nim.go:113-141）：`NIMRequestCount++`、`NIMLastSendTime=now`；达 `reqCount` 时计数清零并 `RotatedAt=now`（通过 `getEffectiveNIMSettings` 读取 `reqCount`），触发 `onStateChange`。同样先读配置再锁 state（锁序同 `WaitNIMInterval`）。
+- `WaitNIMInterval(providerID, keyID, model)`（nim.go）：**先读配置**（`getEffectiveNIMSettings`，cfgMu RLock 释放）**再锁 key state**（`ks.mu`）——锁序 cfgMu→ks.mu 无重叠。兼容 `ReserveNIMInterval` 写入的未来预约时间戳：返回 `NIMLastSendTime + interval - now`（≤0 返回 0）。
+- `ReserveNIMInterval(providerID, keyID, model)`（nim.go）：在锁内原子推进 `NIMLastSendTime` 预约下一发送时间槽，返回调用方需等待的时长，并在**锁外**触发 `onStatsChange`，让并发请求错峰排队、避免同时击穿 `min_interval`。
+- `OnNIMRequestSuccess`（nim.go）：`NIMRequestCount++`；仅当 `now.After(state.NIMLastSendTime)` 时更新 `NIMLastSendTime`（防止覆盖更晚的并发预约槽）；达 `reqCount` 时计数清零并 `RotatedAt=now`；**锁外**触发 `onStatsChange`（F-08）。同样先读配置再锁 state。
 
 ### 10.3 NIM 429 阶梯
 
@@ -391,7 +386,7 @@ flowchart TD
 - **字段：** `Enabled`（bool）、`RequestCountPerKey`（int，默认 30）、`MinIntervalMs`（int，默认 2200）。
 - **无 `CooldownLadderMin`**：per-model 覆盖使用默认阶梯 `[15, 30]` 分钟。
 - **优先级：** provider 级别 `IsNIM()` 为 true 时，model 级别 `NIMOverride` 被忽略，所有 model 使用 provider 的 `NIMConfig`。
-- **生效路径：** `getModelNIMOverride`（nim.go:18-35）在 provider.Models 中查找匹配 model 的 `NIMOver`；`getEffectiveNIMSettings`（nim.go:37-55）先查 model 覆盖，未命中或未启用时回退到 `getNIMSettings`；所有 NIM 方法（`WaitNIMInterval`、`OnNIMRequestSuccess`、`MarkNIM429`、`filterNIMCandidates`）均通过 `getEffectiveNIMSettings` 读取参数。
+- **生效路径：** `getModelNIMOverrideFor` 在 provider.Models 中查找匹配 model 的 `NIMOver`；`effectiveNIMSettingsFor`（nim.go）优先检查 `provider.IsNIM()`（命中则使用 provider 级 `NIMConfig`），仅非 NIM provider 回退检查 model 覆盖；所有 NIM 方法（`WaitNIMInterval`、`ReserveNIMInterval`、`OnNIMRequestSuccess`、`MarkNIM429`、`filterNIMCandidatesFor`）均统一经由此优先级规则。
 - **门控：** `IsNIMEnabled(providerID, model)`（selector.go:164-177）代替 `provider.IsNIM()` 作为 NIM 限速的总入口，proxy 层（forward.go、retry.go）和 `SelectKey`、`OnKeyFailure` 均使用此方法。
 
 ## 11. 速率限制头解析
@@ -544,7 +539,7 @@ go build -o tinylab .
 | 修改 NIM | nim.go（getNIMSettings/getModelNIMOverride/getEffectiveNIMSettings/WaitNIMInterval/OnNIMRequestSuccess/MarkNIM429/filterNIMCandidates）+ config NIMSettings（121-126）+ ModelNIMOverride（40-48）+ IsNIM（102-107）+ selector.go IsNIMEnabled + OnKeyFailure NIM 分支 + proxy 层 IsNIMEnabled 门控（forward.go、retry.go） |
 | 修改速率限制头 | ratelimit.go 各 Adapter（36-56）+ adapterRegistry（59-64）+ GetAdapter（71-80） |
 | 修改运行时状态字段 | `keystate/state.go` KeyRuntimeState(26-51) + `registry/state.go` snapshotKeyState(76-102)/RestoreKeyState(113-146) + state.yaml 快照/恢复；rotation 函数签名 `*keystate.KeyRuntimeState`（cooldown.go/nim.go/strategy.go）+ `proxy/interfaces.go` `ModelResolver.GetKeyState` 返回类型 |
-| 修改状态持久化分级/钩子接线（F-08） | `state/manager.go` `ScheduleWrite`/`ScheduleStatsWrite`/`flushNow`/`flushStats`/`FlushSync` + `DefaultStatsDebounce`；rotation `selector.go` `SetStateHook`/`SetStatsHook` + 各触发点钩子归类（MarkUnavailableWithOverride/ClearError/MarkNIM429/MarkDailyQuotaLocked/MarkBalanceLocked/MarkRateLimited→critical；SelectKey 成功/RotateToBack/OnNIMRequestSuccess→stats）+ combo `resolver.go` `SetStateHook`/`SetStatsHook`/rotateTargets；组合根 `app.go` `SetStateHook`/`SetStatsHook` 接线；测试 `stateclass_test.go` + `manager_stats_test.go` |
+| 修改状态持久化分级/钩子接线（F-08） | `state/manager.go` `ScheduleWrite`/`ScheduleStatsWrite`/`flushNow`/`flushStats`/`FlushSync` + `DefaultStatsDebounce`；rotation `selector.go` `SetStateHook`/`SetStatsHook` + 各触发点钩子归类（MarkUnavailableWithOverride/ClearError/MarkNIM429/MarkDailyQuotaLocked/MarkBalanceLocked/MarkRateLimited→critical；SelectKey 成功/RotateToBack/OnNIMRequestSuccess→stats）+ combo `resolver.go` `SetStatsHook`/rotateTargets；组合根 `app.go` `SetStateHook`/`SetStatsHook` 接线；测试 `stateclass_test.go` + `manager_stats_test.go` |
 | 修改人工指定活跃 Key（Monitor Shift+点击 pin） | selector.go `manualPins`/`manualMu`（39-45）+ `SetManualKey`（64-72）/`ManualKey`（77-81）+ SelectKey pin 优先分支（127-135）；api/keys/register.go `activateKey`（`POST /providers/{id}/keys/{kid}/activate`）；api/monitor/register.go `currentKey`/`getModelKeys` in-use pin 感知；前端 `web/static/monitor/monitor_quota.js` `quotaKeyRowClick` |
 | 新增/修改 Anthropic 协议路由（combo 入口过滤，已移除） | combo/resolver.go `Resolve(name, entryFormat)` **不再**做 `entryFormat==EntryFormatAnthropic` 的 `IsAnthropic()` 过滤（原 103-118 已删除，现 resolver.go:70-135 对所有 entryFormat 返回同一 target 集合）；EntryFormat 类型（14-25，新增 `EntryFormatOpenAIResponses` 22-25）；rotation 的 SelectKey / 冷却 / 退避 / 配额锁对三入口 provider 复用同一套机制（selector.go:47-108、cooldown.go、error_rules.go，不按协议分支） |
 | 软策略修正 / Responses 路由 / 单协议探测 | combo/resolver.go 移除 anthropic `IsAnthropic()` 过滤 + 保留 `entryFormat` 参数（供未来扩展）；config/types.go `ModelDef.Protocols`（50）+ `Protocol*` 常量（31-37）+ validate.go `validateModelDef`；proxy/forward.go 删除入口协议严格匹配（§13.1）+ upstream.go 三分支 + stream.go `parseAnthropicSSEUsage`（415-450）；api/probe_model.go `testProviderModelProto` 单协议单次探测（**不持久化**）+ probe_common.go `normalizeProbeBaseURL` + `buildProbeURL`/`buildAnthropicURL` 归一化修复 + probe_proto_test.go；前端 providers.js/combos.js/quickslots.js 串行调用三次实现三协议探测；registry `UpdateModelProtocols` + `UpdateProbeRecord`/`GetProbeRecord`/`SnapshotProbeRecords`/`RestoreProbeRecord` + `WithProbeStateProvider`（app.go:166） |

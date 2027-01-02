@@ -432,7 +432,7 @@ func (h *Handler) TaskGet(w http.ResponseWriter, r *http.Request, taskID, modelS
 	resp, err := h.forwardGetUpstream(r.Context(), sel, path, r.Header)
 	latencyMs := time.Since(startTime).Milliseconds()
 	if err != nil {
-		h.recordUsage(reqID, sel.Provider.Name, upstreamModel, sel, "error", latencyMs, 0, 0, 0, err.Error(), nil, nil, nil, 0, r.Header, path, upstreamModel, "", "task poll error", "")
+		h.recordUsage(reqID, upstreamModel, sel, "error", latencyMs, 0, 0, 0, err.Error(), nil, nil, nil, 0, r.Header, path, upstreamModel, "", "task poll error", "")
 		writeProxyError(w, reqID, sel, http.StatusBadGateway, "upstream request failed")
 		return
 	}
@@ -461,7 +461,7 @@ func (h *Handler) TaskGet(w http.ResponseWriter, r *http.Request, taskID, modelS
 		status = "error"
 		errMsg = clipStr(string(bodyBytes), 500)
 	}
-	h.recordUsage(reqID, sel.Provider.Name, upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, nil, bodyBytes, resp.Header, resp.StatusCode, r.Header, upstreamURL, upstreamModel, "", "task poll", "")
+	h.recordUsage(reqID, upstreamModel, sel, status, latencyMs, 0, 0, 0, errMsg, nil, bodyBytes, resp.Header, resp.StatusCode, r.Header, upstreamURL, upstreamModel, "", "task poll", "")
 }
 
 // ImageTask supports async image-task polling (e.g. ModelScope) for callers

@@ -141,21 +141,8 @@ func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request, path strin
 		}
 		providerID = provider.ID
 
-		// Clean up potential duplicate provider prefix/ID in upstreamModel
-		for {
-			trimmed := false
-			if provider.Prefix != "" && strings.HasPrefix(upstreamModel, provider.Prefix+"/") {
-				upstreamModel = strings.TrimPrefix(upstreamModel, provider.Prefix+"/")
-				trimmed = true
-			}
-			if provider.ID != "" && strings.HasPrefix(upstreamModel, provider.ID+"/") {
-				upstreamModel = strings.TrimPrefix(upstreamModel, provider.ID+"/")
-				trimmed = true
-			}
-			if !trimmed {
-				break
-			}
-		}
+		// 剥离 upstreamModel 开头重复的 provider prefix/ID 段。
+		upstreamModel = util.StripProviderPrefix(provider.Prefix, provider.ID, upstreamModel)
 
 		// NOTE: entry-format ↔ provider protocol matching was removed. TinyLab
 		// fronts aggregating proxies (e.g. newapi / 2api) that serve multiple

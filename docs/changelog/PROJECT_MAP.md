@@ -1,3 +1,9 @@
+## 2027-01-02 — 核心路由批次 1–3 收口（修复 / 性能 / 精简）
+
+- 批次 1（`69dfb1b`）修复代理转发、错误分类（`14018`/`11140` 精确错误码、`11128` 换号不冷却）、冷却状态（`ClearError` 锁外条件回调）、流式错误中止与 Combo 停用/去前缀解析；新增 `batch1_fixes_test.go`。
+- 批次 2（`65ff4d9`）优化 `HardLimiter` 非持锁等待与 `Release`、`NIM` 优先级修正与 `ReserveNIMInterval` 并发预约、`Registry` 四张 O(1) 查找索引、`util.ExtractTokens`/`ExtractReasoningTokens` 字节子串 fast-path 与结构体解码、以及路由预处理缓存；新增 `batch2_fixes_test.go`、`registry/index_test.go`。
+- 批次 3 新增 `internal/proxy/stream_metrics.go`（+ `stream_metrics_test.go`）统一收口 `streamResponse`/`streamResponsesAsChat`/`pinnedFinalize` 的实时计数、250ms 广播与终态计算；删除死类型 `cappedWriter`、重复 `enableManagedLocalProviderNetwork`、`combo.Resolver.SetStateHook`/`onStateChange` 与 `localengine` 冗余分支；在 `internal/util/util.go` 抽离 `StripProviderPrefix` 消除多处重复剥离循环并复用 `util.SplitModel`；精简 `selectRoundRobin`/`parseAndBroadcastChunk`/`redactStringValue`/`recordUsage` 未使用参数；为遗留配置字段/方法添加 `Deprecated` 注释。
+
 ## 2027-01-01 — 修复 GitHub Pages Action 缺失 ignored `keyed` PNG
 
 - 首个 Pages 部署因 `.gitignore` 忽略 `docs/pet-creation-guide/assets/03-phase2/*/keyed/` 在 Runner 上报 `Missing referenced asset: atk-air-k-keyed.png`。

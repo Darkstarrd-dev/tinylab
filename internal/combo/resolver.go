@@ -2,8 +2,6 @@ package combo
 
 import (
 	"fmt"
-	"strings"
-
 	"sync"
 
 	"github.com/tinylab/tinylab/internal/config"
@@ -47,8 +45,7 @@ type Resolver struct {
 	mu    sync.Mutex
 	state map[string]*comboState // combo name → rotation state
 
-	onStateChange func() // injected by main.go for state persistence
-	onStatsChange func() // best-effort persistence for rotation counters
+	onStatsChange func() // 轮转计数的尽力持久化回调（30s 去抖）
 	logger        Logger
 }
 
@@ -117,20 +114,7 @@ func (r *Resolver) Resolve(comboName string, entryFormat EntryFormat) (*ComboPla
 			continue
 		}
 		// 剥离重复的 provider.Prefix/ 与 provider.ID/ 前缀，保持与 forward_request.go 语义一致。
-		for {
-			trimmed := false
-			if provider.Prefix != "" && strings.HasPrefix(model, provider.Prefix+"/") {
-				model = strings.TrimPrefix(model, provider.Prefix+"/")
-				trimmed = true
-			}
-			if provider.ID != "" && strings.HasPrefix(model, provider.ID+"/") {
-				model = strings.TrimPrefix(model, provider.ID+"/")
-				trimmed = true
-			}
-			if !trimmed {
-				break
-			}
-		}
+		model = util.StripProviderPrefix(provider.Prefix, provider.ID, model)
 		mt := ModelTarget{ProviderID: provider.ID, Model: model}
 		// Resolve alias to real model ID: combo config may reference models by
 		// alias (matching the display ID returned by the API).
@@ -225,13 +209,6 @@ func (r *Resolver) effectiveStickyLimit() int {
 		limit = 3
 	}
 	return limit
-}
-
-// SetStateHook sets a callback that is called when combo rotation state changes.
-func (r *Resolver) SetStateHook(fn func()) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.onStateChange = fn
 }
 
 // SetStatsHook sets the callback for stats-class persistence (combo rotation

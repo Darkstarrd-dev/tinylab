@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/util"
 )
 
 func sanitizeAlias(providerPrefix, providerID, alias string) string {
@@ -12,21 +13,7 @@ func sanitizeAlias(providerPrefix, providerID, alias string) string {
 	if alias == "" {
 		return ""
 	}
-	for {
-		trimmed := false
-		if providerPrefix != "" && strings.HasPrefix(alias, providerPrefix+"/") {
-			alias = strings.TrimPrefix(alias, providerPrefix+"/")
-			trimmed = true
-		}
-		if providerID != "" && strings.HasPrefix(alias, providerID+"/") {
-			alias = strings.TrimPrefix(alias, providerID+"/")
-			trimmed = true
-		}
-		if !trimmed {
-			break
-		}
-	}
-	return alias
+	return util.StripProviderPrefix(providerPrefix, providerID, alias)
 }
 
 // ListModels returns the custom model definitions for a provider.

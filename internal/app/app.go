@@ -178,7 +178,6 @@ func (a *App) buildComponents() error {
 	a.pgUsageBuf = usage.New(50)
 	a.quotaTracker = usage.NewQuotaTracker()
 
-	enableManagedLocalProviderNetwork(cfg)
 	a.reg = registry.New(cfg)
 	a.reg.SetReloadHook(enableManagedLocalProviderNetwork)
 	a.selector = rotation.New(a.reg, &cfg.Rotation)
@@ -321,10 +320,8 @@ func (a *App) buildComponents() error {
 			state.WithProbeStateProvider(a.reg.SnapshotProbeRecords, a.reg.RestoreProbeRecord),
 		)
 		a.selector.SetStateHook(a.stateManager.ScheduleWrite)
-		a.comboRes.SetStateHook(a.stateManager.ScheduleWrite)
-		// Stats-class changes (rotation counters, combo indices) use the
-		// long-debounce stats hook so steady QPS does not force a state.yaml
-		// write every 500ms (F-08).
+		// 统计态变更（轮转计数、combo 索引）走长去抖 stats 钩子，避免稳态 QPS
+		// 每 500ms 触发一次 state.yaml 全量写盘（F-08）。
 		a.selector.SetStatsHook(a.stateManager.ScheduleStatsWrite)
 		a.comboRes.SetStatsHook(a.stateManager.ScheduleStatsWrite)
 	}

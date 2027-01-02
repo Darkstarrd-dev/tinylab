@@ -23,7 +23,7 @@ func TestRecordUsage_AssistantRoutesToBuiltinBufferAndKeepsSource(t *testing.T) 
 
 	reqHdr := make(http.Header)
 	reqHdr.Set("X-TinyLab-Source", "assistant")
-	h.recordUsage("req-ast-1", "Alpha", "gpt-4o", sel, "ok", 100, 20, 10, 5, "", nil, nil, nil, 200, reqHdr, "https://example.com", "gpt-4o", "", "", "")
+	h.recordUsage("req-ast-1", "gpt-4o", sel, "ok", 100, 20, 10, 5, "", nil, nil, nil, 200, reqHdr, "https://example.com", "gpt-4o", "", "", "")
 
 	if got := len(proxyBuf.All()); got != 0 {
 		t.Fatalf("assistant request polluted external proxy buffer (len=%d)", got)

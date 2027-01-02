@@ -195,7 +195,7 @@ func redactJSONValue(v any, key string) any {
 		}
 		return out
 	case string:
-		return redactStringValue(t, key)
+		return redactStringValue(t)
 	default:
 		return v
 	}
@@ -233,7 +233,7 @@ func redactGoogleInlineData(im map[string]any) map[string]any {
 
 // redactStringValue 净化单个字符串值：data URL 保留 MIME 前缀、移除载荷；
 // 超长纯 base64 串（视频/音频帧等任意键名）整体占位。
-func redactStringValue(s, key string) string {
+func redactStringValue(s string) string {
 	if strings.Contains(s, ";base64,") {
 		return dataURLAllRegex.ReplaceAllStringFunc(s, func(m string) string {
 			sub := dataURLAllRegex.FindStringSubmatch(m)
@@ -250,7 +250,6 @@ func redactStringValue(s, key string) string {
 	if looksLikeBase64Blob(s) {
 		return fmt.Sprintf(redactedBlobMarker, len(s))
 	}
-	_ = key
 	return s
 }
 

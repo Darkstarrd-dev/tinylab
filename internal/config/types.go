@@ -9,9 +9,11 @@ import (
 
 // RotationConfig controls key selection behavior.
 type RotationConfig struct {
-	Strategy      string `yaml:"strategy" json:"strategy"`
-	StickyLimit   int    `yaml:"stickyLimit" json:"stickyLimit"`
-	MaxRetries    int    `yaml:"maxRetries" json:"maxRetries"`
+	Strategy    string `yaml:"strategy" json:"strategy"`
+	StickyLimit int    `yaml:"stickyLimit" json:"stickyLimit"`
+	MaxRetries  int    `yaml:"maxRetries" json:"maxRetries"`
+	// Deprecated: 历史遗留字段，当前退避序列由指数退避与 RetryIntervalOverrideSec 驱动；
+	// 为保持 config.yaml 的 KnownFields(true) 解码兼容性保留。
 	RetryDelaySec int    `yaml:"retryDelaySec" json:"retryDelaySec"`
 	BackoffMaxSec int    `yaml:"backoffMaxSec" json:"backoffMaxSec"`
 	StatePersist  bool   `yaml:"state_persist" json:"statePersist"`
@@ -246,6 +248,9 @@ func (p Provider) IsCline() bool {
 
 // IsAnthropic reports whether this provider speaks the Anthropic Messages API
 // (used to switch auth header, upstream URL construction and entry-format filtering).
+//
+// Deprecated: 历史遗留方法，当前代理与 Combo 路由已不再按 provider.APIType 过滤或切换认证头；
+// 保留以维持既有调用兼容。
 func (p Provider) IsAnthropic() bool {
 	return p.APIType == "anthropic"
 }
@@ -256,7 +261,9 @@ type NIMSettings struct {
 	RequestCountPerKey int   `yaml:"request_count_per_key" json:"request_count_per_key"`
 	MinIntervalMs      int   `yaml:"min_interval_ms" json:"min_interval_ms"`
 	CooldownLadderMin  []int `yaml:"cooldown_ladder" json:"cooldown_ladder"`
-	MaxConcurrent      int   `yaml:"max_concurrent" json:"max_concurrent"`
+	// Deprecated: 历史遗留字段，当前 NIM 并发由轮转与 min_interval 控制而未读取该字段；
+	// 为保持 config.yaml 的 KnownFields(true) 解码兼容性保留。
+	MaxConcurrent int `yaml:"max_concurrent" json:"max_concurrent"`
 }
 
 // HardLimitSettings enables provider-level outbound rate limiting over a
@@ -537,13 +544,13 @@ type AssistantConfig struct {
 
 // Pet size bounds, stage modes, social defaults, and instance limits.
 const (
-	PetSizeMin              = 60
-	PetSizeMax              = 360
-	PetSizeDefault          = 180
-	DefaultBuiltinID        = "builtin-neko-ojousama"
-	PetStageModeGround      = "ground" // 默认：底部地平线巡逻防遮挡
-	PetStageModeFree2D      = "free2d" // 全视口 2D 自由漫游
-	DefaultPetInstanceID    = "default"
+	PetSizeMin               = 60
+	PetSizeMax               = 360
+	PetSizeDefault           = 180
+	DefaultBuiltinID         = "builtin-neko-ojousama"
+	PetStageModeGround       = "ground" // 默认：底部地平线巡逻防遮挡
+	PetStageModeFree2D       = "free2d" // 全视口 2D 自由漫游
+	DefaultPetInstanceID     = "default"
 	DefaultSocialCooldownSec = 120
 	DefaultSocialMaxTurns    = 3
 	DefaultMemoryCompactAt   = 12
@@ -567,17 +574,17 @@ type PetPosition struct {
 
 // PetInstanceConfig configures one active or disabled pet instance on the in-window stage.
 type PetInstanceConfig struct {
-	ID               string       `yaml:"id" json:"id"`                                     // UUID 或 "default"
-	PetID            string       `yaml:"petId" json:"petId"`                               // 指向 builtin 或 customPets[].id
-	Name             string       `yaml:"name,omitempty" json:"name,omitempty"`             // 昵称（<= 24 rune）
-	Enabled          *bool        `yaml:"enabled,omitempty" json:"enabled"`                 // 默认 true
-	IsPrimary        bool         `yaml:"isPrimary,omitempty" json:"isPrimary,omitempty"`   // 主实例标记
-	Size             int          `yaml:"size,omitempty" json:"size"`                       // [60, 360]，默认 180
-	Model            string       `yaml:"model,omitempty" json:"model,omitempty"`           // 独立对话与社交模型
+	ID               string       `yaml:"id" json:"id"`                                   // UUID 或 "default"
+	PetID            string       `yaml:"petId" json:"petId"`                             // 指向 builtin 或 customPets[].id
+	Name             string       `yaml:"name,omitempty" json:"name,omitempty"`           // 昵称（<= 24 rune）
+	Enabled          *bool        `yaml:"enabled,omitempty" json:"enabled"`               // 默认 true
+	IsPrimary        bool         `yaml:"isPrimary,omitempty" json:"isPrimary,omitempty"` // 主实例标记
+	Size             int          `yaml:"size,omitempty" json:"size"`                     // [60, 360]，默认 180
+	Model            string       `yaml:"model,omitempty" json:"model,omitempty"`         // 独立对话与社交模型
 	PersonaPrompt    string       `yaml:"personaPrompt,omitempty" json:"personaPrompt,omitempty"`
 	Traits           *PetTraits   `yaml:"traits,omitempty" json:"traits,omitempty"`
 	WebSearchEnabled bool         `yaml:"webSearchEnabled,omitempty" json:"webSearchEnabled"`
-	HarnessEnabled   *bool        `yaml:"harnessEnabled,omitempty" json:"harnessEnabled"`   // 主实例默认 true，新建副实例默认 false
+	HarnessEnabled   *bool        `yaml:"harnessEnabled,omitempty" json:"harnessEnabled"`             // 主实例默认 true，新建副实例默认 false
 	CombatArchetype  string       `yaml:"combatArchetype,omitempty" json:"combatArchetype,omitempty"` // ""|"shoto"|"rushdown"|"heavy"
 	Position         *PetPosition `yaml:"position,omitempty" json:"position,omitempty"`
 }

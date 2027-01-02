@@ -1,9 +1,7 @@
 package registry
 
 import (
-	"strings"
-
-	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/util"
 )
 
 // SweepStaleComboModels removes combo model references that no longer resolve
@@ -129,7 +127,7 @@ func (r *Registry) isRefAliveLocked(ref string, comboNames map[string]bool) bool
 	if comboNames[ref] {
 		return true
 	}
-	prefix, rest := splitRefPrefix(ref)
+	prefix, rest := util.SplitModel(ref)
 	if prefix == "" || rest == "" {
 		return false
 	}
@@ -138,42 +136,13 @@ func (r *Registry) isRefAliveLocked(ref string, comboNames map[string]bool) bool
 		return false
 	}
 	p := &r.config.Providers[idx]
-	cleaned := stripProviderPrefix(p, rest)
+	cleaned := util.StripProviderPrefix(p.Prefix, p.ID, rest)
 	for _, md := range p.Models {
 		if md.ID == rest || md.ID == cleaned || md.Alias == rest || md.Alias == cleaned {
 			return true
 		}
 	}
 	return false
-}
-
-// splitRefPrefix splits "prefix/rest" at the first '/'. It mirrors
-// util.SplitModel without adding an import edge.
-func splitRefPrefix(s string) (string, string) {
-	if i := strings.IndexByte(s, '/'); i > 0 {
-		return s[:i], s[i+1:]
-	}
-	return "", s
-}
-
-// stripProviderPrefix removes repeated provider prefix/ID segments from a
-// model rest (e.g. "or/or/m" or "lm/id/m"), mirroring the proxy forward path
-// and sanitizeAlias so stored refs with redundant segments still match.
-func stripProviderPrefix(p *config.Provider, rest string) string {
-	for {
-		trimmed := false
-		if p.Prefix != "" && strings.HasPrefix(rest, p.Prefix+"/") {
-			rest = strings.TrimPrefix(rest, p.Prefix+"/")
-			trimmed = true
-		}
-		if p.ID != "" && strings.HasPrefix(rest, p.ID+"/") {
-			rest = strings.TrimPrefix(rest, p.ID+"/")
-			trimmed = true
-		}
-		if !trimmed {
-			return rest
-		}
-	}
 }
 
 func indexOfStr(s []string, v string) int {

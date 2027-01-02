@@ -22,6 +22,32 @@ func TestSplitModel(t *testing.T) {
 	}
 }
 
+func TestStripProviderPrefix(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		id     string
+		model  string
+		want   string
+	}{
+		{"no match", "or", "prov-1", "openai/gpt-4", "openai/gpt-4"},
+		{"single prefix", "or", "prov-1", "or/model-a", "model-a"},
+		{"single id", "or", "prov-1", "prov-1/model-a", "model-a"},
+		{"repeated mixed", "or", "prov-1", "or/prov-1/or/model-a", "model-a"},
+		{"empty prefix and id", "", "", "or/model-a", "or/model-a"},
+		{"preserve inner slash", "or", "prov-1", "or/openai/gpt-4", "openai/gpt-4"},
+		{"empty model", "or", "prov-1", "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := StripProviderPrefix(tc.prefix, tc.id, tc.model); got != tc.want {
+				t.Errorf("StripProviderPrefix(%q, %q, %q) = %q, want %q",
+					tc.prefix, tc.id, tc.model, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTruncStr(t *testing.T) {
 	tests := []struct {
 		input string

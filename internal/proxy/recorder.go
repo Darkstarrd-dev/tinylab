@@ -86,7 +86,7 @@ func (h *Handler) redactEntryForHarness(entry usage.Entry, credential string) us
 	return cp
 }
 
-func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.SelectedKey, status string, latencyMs int64, ttftMs int64, inputTokens, outputTokens int, errMsg string, reqBody []byte, respBody []byte, respHeaders http.Header, respStatus int, reqHeaders http.Header, upstreamURL string, originalModel string, sessionKey string, decision string, provenance string, split ...int) {
+func (h *Handler) recordUsage(id, model string, sel *rotation.SelectedKey, status string, latencyMs int64, ttftMs int64, inputTokens, outputTokens int, errMsg string, reqBody []byte, respBody []byte, respHeaders http.Header, respStatus int, reqHeaders http.Header, upstreamURL string, originalModel string, sessionKey string, decision string, provenance string, split ...int) {
 	credential := sel.Key.Key
 	if provenance == "" && reqHeaders != nil {
 		provenance = reqHeaders.Get("X-TinyLab-Provenance")

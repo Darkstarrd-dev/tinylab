@@ -106,89 +106,10 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	// the end-of-stream payload retained in the usage ring is capped.
 	sseBuf := newCappedBodyBuffer(maxCapturedBodyBytes)
 	var lastEntryRefresh time.Time
-	// inputTokens/outputTokens/contentCharsTotal are atomic: the read loop
-	// (single goroutine) stores them while a background ticker goroutine loads
-	// them to push live token updates to the UI independent of the upstream
-	// read cadence (see the goroutine below).
-	var inputTokens atomic.Int64
-	var outputTokens atomic.Int64
-	var upstreamReasoningTokens atomic.Int64
-	var contentCharsTotal atomic.Int64
-	// reasoningCharsTotal accumulates RES-split chars (reasoning_content et
-	// al); contentCharsTotal stays CT-only. Live RES/CT estimates derive
-	// from these two, independent of upstream usage/timings chunks.
-	var reasoningCharsTotal atomic.Int64
-	// reasoningEncrypted flags opaque (encrypted) reasoning observed on the
-	// stream. Encrypted bytes are uncountable, but their presence flips the
-	// RES column to the "enc" sentinel instead of 0.
-	var reasoningEncrypted atomic.Bool
-	// firstContentMs records the server-side UnixMilli of the first content
-	// chunk (reasoning OR content, any provider fabric). It anchors the frontend GT clock
-	// independent of usage/timings chunks; 0 = no content seen yet.
-	var firstContentMs atomic.Int64
-	// lastChatChunkMs stamps the last translated chat row for mixed-stream
-	// dedup (countContentSplit suppresses the duplicate native Responses
-	// row). Loop-local: only the read loop calls countContentSplit.
-	var lastChatChunkMs int64
-
-	// Time-driven token broadcast. The old code only pushed a token update
-	// after a read batch arrived AND 1500ms had elapsed — during an upstream
-	// silence (e.g. a long reasoning phase with no data arriving) no tick
-	// fired at all, so Recent's output column stayed frozen mid-stream. This
-	// goroutine pushes on a 250ms ticker whenever the counters changed since
-	// the last push (rate-capped to <=5 broadcasts/sec), independent of reads.
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		ticker := time.NewTicker(250 * time.Millisecond)
-		defer ticker.Stop()
-		var lastPush time.Time
-		var lastIn, lastOut, lastRes, lastCt int64
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				if reqID == "" {
-					continue
-				}
-				it := inputTokens.Load()
-				ot := outputTokens.Load()
-				ur := upstreamReasoningTokens.Load()
-				cc := contentCharsTotal.Load()
-				rc := reasoningCharsTotal.Load()
-				// Live split estimates: upstream usage may arrive only at
-				// stream end (or never), so fall back to locally counted
-				// chars per split. Aggregate eff keeps the old contract.
-				// Encrypted (opaque) reasoning is uncountable: with no
-				// plaintext counterpart RES carries the enc sentinel (-1),
-				// normalized to 0 in all output/speed math.
-				effRes := int(ur)
-				if effRes <= 0 {
-					effRes = applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
-				}
-				effCt := int(cc / 4)
-				eff := int(ot)
-				if eff == 0 && splitOutputTotal(effRes, effCt) > 0 {
-					eff = splitOutputTotal(effRes, effCt)
-				}
-				if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes && int64(effCt) == lastCt {
-					continue
-				}
-				if time.Since(lastPush) < 200*time.Millisecond {
-					continue
-				}
-				lastPush = time.Now()
-				lastIn, lastOut, lastRes, lastCt = it, int64(eff), int64(effRes), int64(effCt)
-				inForTracker := -1
-				if it > 0 {
-					inForTracker = int(it)
-				}
-				h.EntryTracker.UpdateTokensSplit(reqID, inForTracker, eff, effRes, effCt)
-				h.broadcastTokensSplit(reqID, int(it), eff, effRes, effCt, firstContentMs.Load())
-			}
-		}
-	}()
+	var metrics streamMetrics
+	// 启动 250ms 后台进度广播，并在函数退出（含异常早返）时幂等停表等待。
+	metrics.startBroadcaster(h, reqID)
+	defer metrics.stop()
 
 	var clientDisconnected bool
 	// streamAborted records a controlled abort caused by an over-budget SSE
@@ -311,51 +232,13 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 						payload := strings.TrimSpace(trimmed[5:])
 						noteChunk(payload)
 						if payload != "[DONE]" {
-							pb := []byte(payload)
-							if entryFormat == combo.EntryFormatAnthropic {
-								// Anthropic streams usage across two events
-								// (message_start → input_tokens, message_delta →
-								// output_tokens). The OpenAI extractor must NOT
-								// run here: it matches anthropic's
-								// usage.output_tokens in message_delta and would
-								// clobber input_tokens to 0.
-								if in, out, ok := parseAnthropicSSEUsage(pb); ok {
-									if in > 0 {
-										inputTokens.Store(int64(in))
-									}
-									if out > 0 {
-										outputTokens.Store(int64(out))
-									}
-								}
-							} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
-								// Conditional per-field store: a usage chunk
-								// carrying only one of the two counts must not
-								// clobber the other back to 0 (review +5).
-								if in > 0 {
-									inputTokens.Store(int64(in))
-								}
-								if out > 0 {
-									outputTokens.Store(int64(out))
-								}
-							}
-							if rt := util.ExtractReasoningTokens(pb); rt > 0 {
-								upstreamReasoningTokens.Store(int64(rt))
-							}
-							if isGeminiCompat {
-								if id, sig, ok := extractThoughtSignature(pb); ok {
-									h.sigCache.Put(id, sig)
-								}
-							}
-							if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
-								reasoningEncrypted.Store(true)
-							}
-							ct, res := countContentSplit(pb, nowMs, &lastChatChunkMs)
+							ct, res := metrics.extractSSEPayload([]byte(payload), entryFormat, isGeminiCompat, h.sigCache, nowMs, true)
 							contentChars += ct
 							reasoningChars += res
 						}
 					}
 					if h.debugMode() && reqID != "" && entryFormat == combo.EntryFormatOpenAI {
-						h.parseAndBroadcastChunk(reqID, line, sb)
+						h.parseAndBroadcastChunk(reqID, line)
 					}
 				}
 			} else {
@@ -402,45 +285,9 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 						} else if payload == "[DONE]" {
 							continue
 						}
-						pb := []byte(payload)
-						if entryFormat == combo.EntryFormatAnthropic {
-							// Anthropic streams usage across two events
-							// (message_start → input_tokens, message_delta →
-							// output_tokens). The OpenAI extractor must NOT run
-							// here: it matches anthropic's usage.output_tokens in
-							// message_delta and would clobber input_tokens to 0.
-							if ain, aout, aok := parseAnthropicSSEUsage(pb); aok {
-								if ain > 0 {
-									inputTokens.Store(int64(ain))
-								}
-								if aout > 0 {
-									outputTokens.Store(int64(aout))
-								}
-							}
-						} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
-							// Conditional per-field store (see normalize branch).
-							if in > 0 {
-								inputTokens.Store(int64(in))
-							}
-							if out > 0 {
-								outputTokens.Store(int64(out))
-							}
-						}
-						if rt := util.ExtractReasoningTokens(pb); rt > 0 {
-							upstreamReasoningTokens.Store(int64(rt))
-						}
-						if isGeminiCompat {
-							if id, sig, ok := extractThoughtSignature(pb); ok {
-								h.sigCache.Put(id, sig)
-							}
-						}
-						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
-							reasoningEncrypted.Store(true)
-						}
-						ct, res := countContentSplit(pb, nowMs, &lastChatChunkMs)
+						ct, res := metrics.extractSSEPayload([]byte(payload), entryFormat, isGeminiCompat, h.sigCache, nowMs, true)
 						contentChars += ct
-						// RES split: reasoning deltas accumulate separately so
-						// the Recent RES/CT columns stay segregated.
+						// RES 分项独立累加，保持 Recent RES/CT 列分离。
 						reasoningChars += res
 					} else if !rawForward {
 						// Preserve non-data SSE fields (event:..., : comments,
@@ -452,7 +299,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 						}
 					}
 					if h.debugMode() && reqID != "" && entryFormat == combo.EntryFormatOpenAI {
-						h.parseAndBroadcastChunk(reqID, line, sb)
+						h.parseAndBroadcastChunk(reqID, line)
 					}
 				}
 			}
@@ -469,14 +316,6 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					h.InflightUpdates.Signal()
 					lastSSEPush = time.Now()
 				}
-			}
-			contentCharsTotal.Add(int64(contentChars))
-			reasoningCharsTotal.Add(int64(reasoningChars))
-			// First locally observed incremental (reasoning OR content)
-			// anchors GT; CompareAndSwap keeps the earliest stamp across
-			// concurrent batches.
-			if (contentChars > 0 || reasoningChars > 0) && firstContentMs.Load() == 0 {
-				firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
 			}
 			if now := time.Now(); now.Sub(lastEntryRefresh) >= time.Second {
 				h.EntryTracker.Refresh(reqID)
@@ -541,54 +380,11 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					payload := strings.TrimSpace(line[5:])
 					noteChunk(payload)
 					if payload != "[DONE]" {
-						pb := []byte(payload)
-						nowMs := time.Now().UnixMilli()
-						if entryFormat == combo.EntryFormatAnthropic {
-							// Anthropic usage spans message_start +
-							// message_delta; skip the OpenAI extractor (see
-							// the per-line branch above for the rationale).
-							if in, out, ok := parseAnthropicSSEUsage(pb); ok {
-								if in > 0 {
-									inputTokens.Store(int64(in))
-								}
-								if out > 0 {
-									outputTokens.Store(int64(out))
-								}
-							}
-						} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
-							// Conditional per-field store (see normalize branch).
-							if in > 0 {
-								inputTokens.Store(int64(in))
-							}
-							if out > 0 {
-								outputTokens.Store(int64(out))
-							}
-						}
-						if rt := util.ExtractReasoningTokens(pb); rt > 0 {
-							upstreamReasoningTokens.Store(int64(rt))
-						}
-						if isGeminiCompat {
-							if id, sig, ok := extractThoughtSignature(pb); ok {
-								h.sigCache.Put(id, sig)
-							}
-						}
-						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
-							reasoningEncrypted.Store(true)
-						}
-						ct, res := countContentSplit(pb, nowMs, &lastChatChunkMs)
-						if ct > 0 {
-							contentCharsTotal.Add(int64(ct))
-						}
-						if res > 0 {
-							reasoningCharsTotal.Add(int64(res))
-						}
-						if (ct > 0 || res > 0) && firstContentMs.Load() == 0 {
-							firstContentMs.CompareAndSwap(0, nowMs)
-						}
+						metrics.extractSSEPayload([]byte(payload), entryFormat, isGeminiCompat, h.sigCache, time.Now().UnixMilli(), true)
 					}
 				}
 				if h.debugMode() && reqID != "" && entryFormat == combo.EntryFormatOpenAI {
-					h.parseAndBroadcastChunk(reqID, line, sb)
+					h.parseAndBroadcastChunk(reqID, line)
 				}
 			}
 			break
@@ -631,8 +427,10 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 		h.logger.Warn("stream response with nil selector, skipping usage recording")
 		return
 	}
+	metrics.stop()
+	inTok, outTok, finalRes, finalCt := metrics.finalize()
 	totalLatencyMs := latencyMs + time.Since(streamStart).Milliseconds()
-	h.logger.Info("\U0001f4ca [stream] %s | in=%d | out=%d | conn=%s", sel.Provider.Name, inputTokens.Load(), outputTokens.Load(), sel.KeyName)
+	h.logger.Info("\U0001f4ca [stream] %s | in=%d | out=%d | conn=%s", sel.Provider.Name, inTok, outTok, sel.KeyName)
 	dspModel := resolveDisplayModel(sel.Provider.Name, model, originalModel, h.aliases)
 	h.logger.Info("\U0001f300 [STREAM] %s | %s | %dms | %d", sel.Provider.Name, dspModel, totalLatencyMs, resp.StatusCode)
 	sseBody := sseBuf.Bytes()
@@ -659,24 +457,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 		errMsg = upstreamReadErr.Error()
 		streamDecision = "upstream stream interrupted"
 	}
-	// Terminal split: per-split local estimates first, then aggregate.
-	// Upstream reasoning usage (output_tokens_details.reasoning_tokens) is
-	// parsed where present in the loop; per-split fallbacks keep RES/CT
-	// segregated when only raw chars were observed.
-	// Encrypted reasoning with no plaintext counterpart records the enc
-	// sentinel (-1) instead of 0; normalized to 0 in aggregate/speed math.
-	finalRes := int(upstreamReasoningTokens.Load())
-	if finalRes <= 0 {
-		finalRes = applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
-	}
-	finalCt := int(contentCharsTotal.Load() / 4)
-	if outputTokens.Load() == 0 && splitOutputTotal(finalRes, finalCt) > 0 {
-		outputTokens.Store(int64(splitOutputTotal(finalRes, finalCt)))
-	}
-	if ot := int(outputTokens.Load()); ot > 0 && upstreamReasoningTokens.Load() > 0 && ot >= finalRes {
-		finalCt = ot - finalRes
-	}
-	h.recordUsage(reqID, sel.Provider.Name, model, sel, status, totalLatencyMs, latencyMs, int(inputTokens.Load()), int(outputTokens.Load()), errMsg, reqBody, sseBody, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, streamDecision, "", finalRes, finalCt)
+	h.recordUsage(reqID, model, sel, status, totalLatencyMs, latencyMs, inTok, outTok, errMsg, reqBody, sseBody, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, streamDecision, "", finalRes, finalCt)
 }
 
 // budget caps a non-streaming upstream response buffered for
@@ -698,7 +479,7 @@ func (h *Handler) passThroughResponse(w http.ResponseWriter, resp *http.Response
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
 		if sel != nil {
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "success", latencyMs, 0, 0, 0, "", reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "success", "")
+			h.recordUsage(reqID, model, sel, "success", latencyMs, 0, 0, 0, "", reqBody, nil, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, "success", "")
 		}
 		return
 	}
@@ -725,7 +506,7 @@ func (h *Handler) passThroughResponse(w http.ResponseWriter, resp *http.Response
 	if err != nil {
 		h.logger.Error("failed to read upstream response: %v", err)
 		if sel != nil {
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, err.Error(), reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "network error", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, err.Error(), reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "network error", "")
 		}
 		writeError(w, http.StatusBadGateway, "failed to read upstream response")
 		return
@@ -733,7 +514,7 @@ func (h *Handler) passThroughResponse(w http.ResponseWriter, resp *http.Response
 	if int64(len(bodyBytes)) > budget {
 		h.logger.Error("upstream response exceeds %d bytes, refusing pass-through", budget)
 		if sel != nil {
-			h.recordUsage(reqID, sel.Provider.Name, model, sel, "error", latencyMs, 0, 0, 0, "upstream response exceeds maximum size", reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "response too large", "")
+			h.recordUsage(reqID, model, sel, "error", latencyMs, 0, 0, 0, "upstream response exceeds maximum size", reqBody, nil, nil, 0, reqHeaders, upstreamURL, originalModel, sessionKey, "response too large", "")
 		}
 		writeError(w, http.StatusBadGateway, "upstream response exceeds maximum size")
 		return
@@ -768,5 +549,5 @@ func (h *Handler) passThroughResponse(w http.ResponseWriter, resp *http.Response
 	if status == "error" {
 		ptDecision = "client disconnected"
 	}
-	h.recordUsage(reqID, sel.Provider.Name, model, sel, status, latencyMs, 0, inputTokens, outputTokens, errMsg, reqBody, respBodyForEntry, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, ptDecision, "")
+	h.recordUsage(reqID, model, sel, status, latencyMs, 0, inputTokens, outputTokens, errMsg, reqBody, respBodyForEntry, resp.Header, resp.StatusCode, reqHeaders, upstreamURL, originalModel, sessionKey, ptDecision, "")
 }

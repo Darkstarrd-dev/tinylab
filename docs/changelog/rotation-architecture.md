@@ -2,6 +2,21 @@
 
 > 本文件存放 `docs/rotation-architecture.md` 顶部「最后核对」行的历史流水与变更过程叙述（最新在上）。正文只保留当前态事实。
 
+## 2027-01-02 · 核心路由批次 1–3 收口（错误码精确匹配 / NIM 并发预约 / 锁外回调 / 参数精简）
+
+- **批次 3（精简收口）：** `strategy.go::selectRoundRobin(provider, keys)` 移除未用 `model` 参数并同步更新 `selector.go` 调用点；整理 `docs/rotation-architecture.md` 顶部多条历史「最后核对」行迁移至本变更日志。
+- **批次 2（`65ff4d9`）：** `nim.go` 修正 `effectiveNIMSettingsFor` 优先级（`provider.IsNIM()` 优先 `NIMConfig`、仅非 NIM provider 才读 model 级 `NIMOver`），新增 `ReserveNIMInterval` 并发错峰预约时间槽并保证 `OnNIMRequestSuccess` 不覆盖更晚预约槽；`MarkNIM429`/`OnNIMRequestSuccess`/`ReserveNIMInterval` 统一在锁外触发回调；`selector.go` 复用已取 provider 避免重复 `GetProvider`；`strategy.go::selectRoundRobin` 改为单遍扫描并用 `oldestSet` 哨兵替代 `time.Now()` 防时钟回拨误选。
+- **批次 1（`69dfb1b`）：** `error_rules.go` 对 `14018`/`11140` 改用精确 JSON 错误码字段匹配防正文数字误判；`cooldown.go` `ClearError` 仅在状态实际变更时于锁外触发 `onStateChange`（避免健康 Key 每次 2xx 触发无谓写盘）。
+
+## 2026-10-07 · 历史核对行整理（归档自文档顶部）
+
+- **2026-10-07（R5）：** 新增第 6 个动作 `ActionRotateOnly`，401/403 由 `ActionCooldown 120s` 改为只换号不写冷却（避免网关全局 401 放大为全池封锁）。
+- **2026-08-29（人工指定活跃 Key）：** `Selector` 新增内存态 `manualPins`/`manualMu`（`SetManualKey`/`ManualKey`），`SelectKey` 在 NIM 过滤后优先命中可用 pin；`monitor/currentKey` 与 `SelectKey` 语义对齐。
+- **2026-08-03（审计修复）：** 收紧 `IsDailyQuota429`；新增 5xx 区间规则 `ActionBackoff`；NIM 路径先读配置再锁 `ks.mu` 消除死锁环。
+- **2026-07-26：** 新增 `ActionPassThrough`（400/422 默认透传）与 `CooldownManager.SonestCooldown`。
+- **2026-07-25：** 运行时状态类型 `KeyRuntimeState`/`QuotaInfo` 抽离至 `internal/keystate`，`rotation` 通过 `KeyStateProvider` 接口解耦 `registry`。
+- **2026-07-18：** 移除 `entryFormat` 对 anthropic 的 target 过滤，新增 `EntryFormatOpenAIResponses` 与协议感知 usage 提取。
+
 ## 2026-10-05 · F-08 状态持久化分级
 
 **背景：** `docs/ProjectAnalysis.md` F-08——每次 `SelectKey` 成功都触发 `onStateChange` → `ScheduleWrite`（500ms 去抖全量快照写），高 QPS 下 state.yaml 持续重写，写放大与 key 数、probe 记录数成正比。

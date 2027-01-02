@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/combo"
@@ -727,7 +726,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 					// 「最后一发」已经发过仍排队 ⇒ 排队真正终态（预算用尽后
 					// 还重发了一次，上游依旧排队，这就是终态证据）。
 					errMsg := fmt.Sprintf("upstream queue timeout (waited %dms over %d attempts)", at.state.queueWaitedMS, at.state.queueAttempts)
-					at.h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, errMsg, upstreamBody, nil, nil, http.StatusServiceUnavailable, r.Header, upstreamURL, at.originalModel, at.sessionKey, "queue timeout exhausted", "")
+					at.h.recordUsage(at.reqID, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, errMsg, upstreamBody, nil, nil, http.StatusServiceUnavailable, r.Header, upstreamURL, at.originalModel, at.sessionKey, "queue timeout exhausted", "")
 					writeProxyError(w, at.reqID, sel, http.StatusServiceUnavailable, errMsg)
 					// Our retry budget is exhausted: this 503 is the final
 					// response (written=true) — the caller must not add a 502.
@@ -743,7 +742,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 				at.state.queueAttempts++
 				if at.state.queueAttempts > maxQueueAttempts {
 					errMsg := fmt.Sprintf("upstream queue timeout (%d attempts)", maxQueueAttempts)
-					at.h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, errMsg, upstreamBody, nil, nil, http.StatusServiceUnavailable, r.Header, upstreamURL, at.originalModel, at.sessionKey, "queue attempts exhausted", "")
+					at.h.recordUsage(at.reqID, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, errMsg, upstreamBody, nil, nil, http.StatusServiceUnavailable, r.Header, upstreamURL, at.originalModel, at.sessionKey, "queue attempts exhausted", "")
 					writeProxyError(w, at.reqID, sel, http.StatusServiceUnavailable, errMsg)
 					return attemptResult{next: outcomeStop, written: true}
 				}
@@ -774,7 +773,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 			if at.state.sameKeyRetries > maxSameKeyRetries {
 				at.h.logger.Error("[%s] %s/%s: same-key retry limit exceeded (%d)", at.logTag, at.dispName, at.upstreamModel, maxSameKeyRetries)
 				errMsg := fmt.Sprintf("upstream retry limit exceeded (%d attempts)", maxSameKeyRetries)
-				at.h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, errMsg, upstreamBody, nil, nil, http.StatusServiceUnavailable, r.Header, upstreamURL, at.originalModel, at.sessionKey, "same-key retry exhausted", "")
+				at.h.recordUsage(at.reqID, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, errMsg, upstreamBody, nil, nil, http.StatusServiceUnavailable, r.Header, upstreamURL, at.originalModel, at.sessionKey, "same-key retry exhausted", "")
 				writeProxyError(w, at.reqID, sel, http.StatusServiceUnavailable, errMsg)
 				return attemptResult{next: outcomeStop, written: true}
 			}
@@ -800,7 +799,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 				if msg == "" {
 					msg = fmt.Sprintf("模型 %s 当前请求量饱和，请换模型或稍后重试", at.upstreamModel)
 				}
-				at.h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, msg, upstreamBody, nil, nil, http.StatusTooManyRequests, r.Header, upstreamURL, at.originalModel, at.sessionKey, "model saturation exhausted", "")
+				at.h.recordUsage(at.reqID, at.upstreamModel, sel, "error", time.Since(startTime).Milliseconds(), 0, 0, 0, msg, upstreamBody, nil, nil, http.StatusTooManyRequests, r.Header, upstreamURL, at.originalModel, at.sessionKey, "model saturation exhausted", "")
 				writeProxyError(w, at.reqID, sel, http.StatusTooManyRequests, msg)
 				return attemptResult{next: outcomeStop, written: true}
 			}
@@ -1016,13 +1015,13 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		if r.Context().Err() != nil {
 			return attemptResult{next: outcomeAbort}
 		}
-		h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", ttftMs, 0, 0, 0, netErr.Error(), reqBody, nil, nil, 0, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix+": network error", "")
+		h.recordUsage(at.reqID, at.upstreamModel, sel, "error", ttftMs, 0, 0, 0, netErr.Error(), reqBody, nil, nil, 0, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix+": network error", "")
 		writeProxyError(w, at.reqID, sel, http.StatusBadGateway, decisionPrefix+" upstream error: "+netErr.Error())
 		return attemptResult{next: outcomeStop, written: true}
 	}
 	if resp == nil {
 		// 防御：forwardUpstream 契约上不返回 (nil, nil)。
-		h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, "error", ttftMs, 0, 0, 0, decisionPrefix+": empty upstream response", reqBody, nil, nil, 0, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix+": empty response", "")
+		h.recordUsage(at.reqID, at.upstreamModel, sel, "error", ttftMs, 0, 0, 0, decisionPrefix+": empty upstream response", reqBody, nil, nil, 0, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix+": empty response", "")
 		writeProxyError(w, at.reqID, sel, http.StatusBadGateway, decisionPrefix+": empty upstream response")
 		return attemptResult{next: outcomeStop, written: true}
 	}
@@ -1054,56 +1053,11 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		firstChunkDone := false
 		cw := newCappedBodyBuffer(maxCapturedBodyBytes)
 		sb := sse.NewSSELineBuffer(0, 0)
-		var inputTokens, outputTokens, upstreamReasoningTokens, contentCharsTotal, reasoningCharsTotal atomic.Int64
-		var reasoningEncrypted atomic.Bool
-		var firstContentMs atomic.Int64
-		var lastChatChunkMs int64
-
-		done := make(chan struct{})
-		go func() {
-			ticker := time.NewTicker(250 * time.Millisecond)
-			defer ticker.Stop()
-			var lastPush time.Time
-			var lastIn, lastOut, lastRes, lastCt int64
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					if at.reqID == "" {
-						continue
-					}
-					it := inputTokens.Load()
-					ot := outputTokens.Load()
-					ur := upstreamReasoningTokens.Load()
-					cc := contentCharsTotal.Load()
-					rc := reasoningCharsTotal.Load()
-					effRes := int(ur)
-					if effRes <= 0 {
-						effRes = applyReasoningSentinel(int(rc/4), rc, reasoningEncrypted.Load())
-					}
-					effCt := int(cc / 4)
-					eff := int(ot)
-					if eff == 0 && splitOutputTotal(effRes, effCt) > 0 {
-						eff = splitOutputTotal(effRes, effCt)
-					}
-					if it == lastIn && int64(eff) == lastOut && int64(effRes) == lastRes && int64(effCt) == lastCt {
-						continue
-					}
-					if time.Since(lastPush) < 200*time.Millisecond {
-						continue
-					}
-					lastPush = time.Now()
-					lastIn, lastOut, lastRes, lastCt = it, int64(eff), int64(effRes), int64(effCt)
-					inForTracker := -1
-					if it > 0 {
-						inForTracker = int(it)
-					}
-					h.EntryTracker.UpdateTokensSplit(at.reqID, inForTracker, eff, effRes, effCt)
-					h.broadcastTokensSplit(at.reqID, int(it), eff, effRes, effCt, firstContentMs.Load())
-				}
-			}
-		}()
+		var metrics streamMetrics
+		if resp.StatusCode < 400 {
+			metrics.startBroadcaster(h, at.reqID)
+			defer metrics.stop()
+		}
 
 		processSSELine := func(line string) (int, int) {
 			t := strings.TrimSpace(line)
@@ -1114,40 +1068,9 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 			if payload == "" || payload == "[DONE]" {
 				return 0, 0
 			}
-			pb := []byte(payload)
-			if at.entryFormat == combo.EntryFormatAnthropic {
-				if ain, aout, ok := parseAnthropicSSEUsage(pb); ok {
-					if ain > 0 {
-						inputTokens.Store(int64(ain))
-					}
-					if aout > 0 {
-						outputTokens.Store(int64(aout))
-					}
-				}
-			} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
-				if in > 0 {
-					inputTokens.Store(int64(in))
-				}
-				if out > 0 {
-					outputTokens.Store(int64(out))
-				}
-			}
-			if rt := util.ExtractReasoningTokens(pb); rt > 0 {
-				upstreamReasoningTokens.Store(int64(rt))
-			}
-			if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
-				reasoningEncrypted.Store(true)
-			}
-			ct, res := countContentSplit(pb, time.Now().UnixMilli(), &lastChatChunkMs)
-			if ct > 0 || res > 0 {
-				contentCharsTotal.Add(int64(ct))
-				reasoningCharsTotal.Add(int64(res))
-				if firstContentMs.Load() == 0 {
-					firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
-				}
-			}
+			ct, res := metrics.extractSSEPayload([]byte(payload), at.entryFormat, false, nil, time.Now().UnixMilli(), true)
 			if h.debugMode() && at.reqID != "" && at.entryFormat == combo.EntryFormatOpenAI {
-				h.parseAndBroadcastChunk(at.reqID, line, sb)
+				h.parseAndBroadcastChunk(at.reqID, line)
 			}
 			return ct, res
 		}
@@ -1206,7 +1129,7 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 				break
 			}
 		}
-		close(done)
+		metrics.stop()
 
 		totalLatencyMs := ttftMs + time.Since(streamStart).Milliseconds()
 		status := "success"
@@ -1223,23 +1146,12 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 		if cw.Truncated() {
 			captured = marshalTruncatedBody(captured, cw.Total())
 		}
-		finalRes := int(upstreamReasoningTokens.Load())
-		if finalRes <= 0 {
-			finalRes = applyReasoningSentinel(int(reasoningCharsTotal.Load()/4), reasoningCharsTotal.Load(), reasoningEncrypted.Load())
-		}
-		finalCt := int(contentCharsTotal.Load() / 4)
-		finalOut := int(outputTokens.Load())
-		if finalOut == 0 && splitOutputTotal(finalRes, finalCt) > 0 {
-			finalOut = splitOutputTotal(finalRes, finalCt)
-		}
-		if finalOut > 0 && upstreamReasoningTokens.Load() > 0 && finalOut >= finalRes {
-			finalCt = finalOut - finalRes
-		}
+		inTok, finalOut, finalRes, finalCt := metrics.finalize()
 		recordedTTFT := ttftMs
 		if resp.StatusCode >= 400 {
 			recordedTTFT = 0
 		}
-		h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, status, totalLatencyMs, recordedTTFT, int(inputTokens.Load()), finalOut, errMsg, reqBody, captured, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix+" (stream)", "", finalRes, finalCt)
+		h.recordUsage(at.reqID, at.upstreamModel, sel, status, totalLatencyMs, recordedTTFT, inTok, finalOut, errMsg, reqBody, captured, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix+" (stream)", "", finalRes, finalCt)
 		return attemptResult{next: outcomeStop, written: true}
 	}
 
@@ -1267,29 +1179,8 @@ func (h *Handler) pinnedFinalize(w http.ResponseWriter, r *http.Request, sel *ro
 	if cw.Truncated() {
 		recordedBody = marshalTruncatedBody(rawCaptured, cw.Total())
 	}
-	h.recordUsage(at.reqID, sel.Provider.Name, at.upstreamModel, sel, status, totalLatencyMs, 0, inTok, outTok, errMsg, reqBody, recordedBody, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix, "")
+	h.recordUsage(at.reqID, at.upstreamModel, sel, status, totalLatencyMs, 0, inTok, outTok, errMsg, reqBody, recordedBody, resp.Header, resp.StatusCode, r.Header, upstreamURL, at.originalModel, at.sessionKey, decisionPrefix, "")
 	return attemptResult{next: outcomeStop, written: true}
-}
-
-// cappedWriter 累积至多 max 字节（超出部分丢弃但保留总体数计数），
-// 供钉选流式透传捕获 trace 记录使用。
-type cappedWriter struct {
-	buf   []byte
-	max   int
-	total int64
-}
-
-func (c *cappedWriter) Write(p []byte) (int, error) {
-	c.total += int64(len(p))
-	room := c.max - len(c.buf)
-	if room > 0 {
-		if len(p) > room {
-			c.buf = append(c.buf, p[:room]...)
-		} else {
-			c.buf = append(c.buf, p...)
-		}
-	}
-	return len(p), nil
 }
 
 // flushWriter 每次 Write 后刷新底层 ResponseWriter（SSE 透传实时性）。

@@ -76,7 +76,7 @@ func (s *Selector) selectFillFirst(keys []config.Key) (config.Key, bool) {
 	return best, true
 }
 
-func (s *Selector) selectRoundRobin(provider *config.Provider, keys []config.Key, model string) (config.Key, bool) {
+func (s *Selector) selectRoundRobin(provider *config.Provider, keys []config.Key) (config.Key, bool) {
 	if len(keys) == 0 {
 		return config.Key{}, false
 	}

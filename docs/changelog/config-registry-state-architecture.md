@@ -1,3 +1,8 @@
+## 2027-01-02 — 核心路由批次 2–3 收口（Registry O(1) 索引 / 前缀工具复用 / 遗留字段 Deprecated 标注）
+
+- **批次 3（精简收口）：** 在 `internal/util/util.go` 新增 `StripProviderPrefix(prefix, id, model)`；`internal/registry/models.go::sanitizeAlias` 与 `internal/registry/sweep.go` 统一复用 `util.StripProviderPrefix` 与 `util.SplitModel`（移除重复的 `stripProviderPrefix`/`splitRefPrefix`）；`internal/config/types.go` 为 `RotationConfig.RetryDelaySec`、`NIMSettings.MaxConcurrent`、`Provider.IsAnthropic()` 添加 `Deprecated` 注释（保留字段不删以维持 `KnownFields(true)` 兼容性）。
+- **批次 2（`65ff4d9`）：** `internal/registry/registry.go` 新增 `providersByID`/`providersByPrefix`/`combosByName`/`quickSlotsByName` 四张 O(1) 查找索引及 `rebuildIndexesLocked`（重复键保持首次出现优先），在 `providers.go`/`combos.go`/`quickslots.go`/`models.go`/`sweep.go` 全部写路径同步重建并切换热路径查找；新增 `internal/registry/index_test.go`。
+
 ## 2026-12-30 — `pet-kit` Phase 5 终态锚点抽审
 
 - 核对 `internal/config/types.go` 结构体行号锚点：`AssistantConfig` `:525`、`PetInstanceConfig` `:569`、`PetSocialConfig` `:599`、`PetConfig` `:670`、`Config` `:705`，确认 `pet.outsideWindow`/`pet.anchor` Pattern B 迁移与 `KnownFields(true)` 严格解码无回归。

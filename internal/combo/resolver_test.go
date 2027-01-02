@@ -84,10 +84,9 @@ func TestResolve_RoundRobin_Sticky(t *testing.T) {
 	}
 }
 
-// TestRotateTargets_StatsHookNotCriticalHook guards the F-08 persistence-class
-// split: combo rotation-position changes are stats-class and must hit only the
-// stats hook, never the critical hook (which is reserved for cooldown locks).
-func TestRotateTargets_StatsHookNotCriticalHook(t *testing.T) {
+// TestRotateTargets_TriggersStatsHook 验证 F-08 持久化分级后，combo 轮转位置变更
+// 正常触发 stats 钩子（死方法 SetStateHook 已移除）。
+func TestRotateTargets_TriggersStatsHook(t *testing.T) {
 	providers := []config.Provider{
 		{ID: "p1", Prefix: "provA", Name: "A", IsActive: true},
 		{ID: "p2", Prefix: "provB", Name: "B", IsActive: true},
@@ -98,8 +97,7 @@ func TestRotateTargets_StatsHookNotCriticalHook(t *testing.T) {
 	}
 	r := New(testRegistryWithProviders(providers, c))
 
-	var critical, stats int
-	r.SetStateHook(func() { critical++ })
+	var stats int
 	r.SetStatsHook(func() { stats++ })
 
 	for i := range 5 {
@@ -109,9 +107,6 @@ func TestRotateTargets_StatsHookNotCriticalHook(t *testing.T) {
 	}
 	if stats == 0 {
 		t.Fatal("rotation changes did not reach the stats hook")
-	}
-	if critical != 0 {
-		t.Fatalf("rotation changes hit the critical hook %d times, want 0", critical)
 	}
 }
 

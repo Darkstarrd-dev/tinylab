@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // SplitModel parses "provider/model" into (providerID, model).
@@ -14,6 +15,25 @@ func SplitModel(s string) (string, string) {
 		}
 	}
 	return "", s
+}
+
+// StripProviderPrefix 循环剥离模型名开头重复的 provider prefix/ID 段
+// （例如 "or/or/m" 或 "lm/id/m"），保证路由解析、别名校验与引用清理口径一致。
+func StripProviderPrefix(prefix, id, model string) string {
+	for {
+		trimmed := false
+		if prefix != "" && strings.HasPrefix(model, prefix+"/") {
+			model = strings.TrimPrefix(model, prefix+"/")
+			trimmed = true
+		}
+		if id != "" && strings.HasPrefix(model, id+"/") {
+			model = strings.TrimPrefix(model, id+"/")
+			trimmed = true
+		}
+		if !trimmed {
+			return model
+		}
+	}
 }
 
 // TruncStr truncates a string to n characters, appending "..." if truncated.
