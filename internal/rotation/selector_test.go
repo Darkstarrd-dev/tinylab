@@ -363,3 +363,46 @@ func TestSelectKey_ManualPinCleared(t *testing.T) {
 		t.Fatalf("expected strategy pick 'a' after clearing pin, got %s", sk.Key.ID)
 	}
 }
+
+func TestSelectRoundRobin_SinglePassClockSkew(t *testing.T) {
+	reg, sel := setupTestProvider(t, []int{1, 2, 3}, "round-robin", 2)
+
+	// 场景 1：全部 key 的 LastUsedAt 都晚于当前时间（模拟时钟回拨），且粘性已满。
+	// 使用 oldestSet 哨兵必须准确选中最早使用的 "b"，而非误选首元素 "a"。
+	future := time.Now().Add(10 * time.Minute)
+	stA := reg.GetKeyState("test", "a")
+	stB := reg.GetKeyState("test", "b")
+	stC := reg.GetKeyState("test", "c")
+
+	stA.Lock()
+	stA.LastUsedAt = future.Add(2 * time.Minute)
+	stA.ConsecCount = 1
+	stA.Unlock()
+
+	stB.Lock()
+	stB.LastUsedAt = future.Add(1 * time.Minute) // 最久未用（LRU）
+	stB.ConsecCount = 2
+	stB.Unlock()
+
+	stC.Lock()
+	stC.LastUsedAt = future.Add(3 * time.Minute) // 最新使用，但 ConsecCount==stickyLimit
+	stC.ConsecCount = 2
+	stC.Unlock()
+
+	sk, err := sel.SelectKey("test", "gpt-4", nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if sk.Key.ID != "b" {
+		t.Fatalf("expected LRU key 'b' under clock skew, got %s", sk.Key.ID)
+	}
+
+	// 场景 2：最新使用的 "b" 当前 ConsecCount 刚从 0 变为 1 (< stickyLimit=2)，应保持粘性选 "b"。
+	sk2, err := sel.SelectKey("test", "gpt-4", nil)
+	if err != nil {
+		t.Fatalf("unexpected error on sticky pick: %v", err)
+	}
+	if sk2.Key.ID != "b" {
+		t.Fatalf("expected sticky key 'b', got %s", sk2.Key.ID)
+	}
+}

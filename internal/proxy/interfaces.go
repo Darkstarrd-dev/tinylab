@@ -60,6 +60,7 @@ type KeySelector interface {
 type NIMProvider interface {
 	IsNIMEnabled(providerID, model string) bool
 	WaitNIMInterval(providerID, keyID, model string) time.Duration
+	ReserveNIMInterval(providerID, keyID, model string) time.Duration
 	OnNIMRequestSuccess(providerID, keyID, model string)
 	MarkNIM429(providerID, keyID, model string) time.Time
 }

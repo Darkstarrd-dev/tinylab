@@ -205,9 +205,7 @@ func (h *Handler) recordUsage(id string, provider, model string, sel *rotation.S
 		})
 	}
 	h.UsageUpdates.Signal()
-	if h.hardLimit != nil {
-		h.hardLimit.Reconcile(sel.Provider.ID, id, inputTokens+outputTokens)
-	}
+	h.reconcileHLReservation(sel.Provider.ID, id, inputTokens+outputTokens)
 }
 
 // recordNoKeyFailure records a terminal proxy-local failure where no key could

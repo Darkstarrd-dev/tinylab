@@ -138,6 +138,10 @@ func NormalizeSSEChunk(line string) string {
 	if payload == "[DONE]" {
 		return line
 	}
+	// Fast-path：普通增量 chunk 不含 choices 或 null，直接原样返回避免 JSON 解析与重排。
+	if !strings.Contains(payload, `"choices"`) || !strings.Contains(payload, "null") {
+		return line
+	}
 
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(payload), &obj); err != nil {

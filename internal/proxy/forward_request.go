@@ -186,7 +186,9 @@ func (h *Handler) handleProxy(w http.ResponseWriter, r *http.Request, path strin
 		// NIM providers must not participate in Combo routing: the model name
 		// carries a nv/* prefix and never matches a combo name, so no combo
 		// resolution is attempted for them — fall through to the forward path.
-		outcome, reqID := h.forwardWithRetryWatch(w, r, providerID, upstreamModel, path, bodyBytes, parsed, isStream, msgCount, "", provider.Name, entryFormat, originalModel, sessionKey, rw)
+		// 活跃 routeWatch（QuickSlot 在途可触发 reroute）时深拷贝 parsed，防止原目标改写泄漏到新目标；
+		// 纯直连单目标（rw 未激活）跳过 cloneJSONValue 以节省热路径分配。
+		outcome, reqID := h.forwardWithRetryOpt(w, r, providerID, upstreamModel, path, bodyBytes, parsed, isStream, msgCount, "", provider.Name, entryFormat, originalModel, sessionKey, rw, rw.active())
 		switch outcome {
 		case forwardRerouted:
 			r.Header.Del(RetryDropHeaderMarker)

@@ -17,10 +17,28 @@ type hlEvent struct {
 type hlWindow struct {
 	mu     sync.Mutex
 	events []hlEvent
-	sum    int // 窗口内 token 估值/实际值之和
+	sum    int           // 窗口内 token 估值/实际值之和
+	wakeCh chan struct{} // Release 或 Reconcile 降额时关闭并重建，用于唤醒等待者
 }
 
-// cleanExpired 淘汰窗口内已过期的事件，并同步扣减 sum。必须在持有 w.mu 锁时调用。
+// ensureWakeLocked 确保 wakeCh 已初始化。必须在持有 w.mu 锁时调用。
+func (w *hlWindow) ensureWakeLocked() {
+	if w.wakeCh == nil {
+		w.wakeCh = make(chan struct{})
+	}
+}
+
+// wakeLocked 唤醒所有正在等待本窗口额度的 goroutine。必须在持有 w.mu 锁时调用。
+func (w *hlWindow) wakeLocked() {
+	if w.wakeCh != nil {
+		close(w.wakeCh)
+		w.wakeCh = make(chan struct{})
+	}
+}
+
+// cleanExpired 淘汰窗口内已过期的事件，并同步扣减 sum。
+// 采用前移拷贝 + clear 复用底层切片，避免底层数组无限增长和 reqID 字符串滞留。
+// 必须在持有 w.mu 锁时调用。
 func (w *hlWindow) cleanExpired(now time.Time, windowDur time.Duration) {
 	cutoff := now.Add(-windowDur)
 	i := 0
@@ -29,7 +47,14 @@ func (w *hlWindow) cleanExpired(now time.Time, windowDur time.Duration) {
 		i++
 	}
 	if i > 0 {
-		w.events = w.events[i:]
+		if i == len(w.events) {
+			clear(w.events)
+			w.events = w.events[:0]
+		} else {
+			n := copy(w.events, w.events[i:])
+			clear(w.events[n:])
+			w.events = w.events[:n]
+		}
 		if w.sum < 0 {
 			w.sum = 0
 		}
@@ -95,7 +120,13 @@ func (l *HardLimiter) getWindow(providerID string) *hlWindow {
 	return w
 }
 
-// WaitAndReserve 计算维持两个限制所需的等待时间，在 context 保护下等待，并在发送时插入一条预留事件。
+func (l *HardLimiter) lookupWindow(providerID string) *hlWindow {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.windows[providerID]
+}
+
+// WaitAndReserve 计算维持两个限制所需的等待时间，在非持锁状态下等待，并在额度满足时插入一条预留事件。
 // 成功返回 true；若 ctx 取消则返回 false（不插入预留事件）。
 func (l *HardLimiter) WaitAndReserve(ctx context.Context, providerID, reqID string, rpm, tpm, estTokens int) bool {
 	if rpm <= 0 && tpm <= 0 {
@@ -106,6 +137,74 @@ func (l *HardLimiter) WaitAndReserve(ctx context.Context, providerID, reqID stri
 	}
 
 	w := l.getWindow(providerID)
+	windowDur := l.window
+	if windowDur <= 0 {
+		windowDur = defaultHLWindow
+	}
+
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for {
+		if ctx.Err() != nil {
+			return false
+		}
+
+		w.mu.Lock()
+		now := time.Now()
+		w.cleanExpired(now, windowDur)
+
+		wait := w.computeWait(now, windowDur, rpm, tpm, estTokens)
+		if wait <= 0 {
+			w.events = append(w.events, hlEvent{
+				reqID:  reqID,
+				at:     now,
+				tokens: estTokens,
+			})
+			w.sum += estTokens
+			w.mu.Unlock()
+			return true
+		}
+
+		w.ensureWakeLocked()
+		wake := w.wakeCh
+		// 释放窗口锁后再等待，避免长等待阻塞并发短超时请求取消、Release 或 Reconcile。
+		w.mu.Unlock()
+
+		if timer == nil {
+			timer = time.NewTimer(wait)
+		} else {
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(wait)
+		}
+
+		select {
+		case <-ctx.Done():
+			return false
+		case <-wake:
+		case <-timer.C:
+		}
+	}
+}
+
+// Release 精确移除指定 reservationID 对应的未对账事件，扣减窗口 token 总和并唤醒等待者。
+func (l *HardLimiter) Release(providerID, reservationID string) {
+	if reservationID == "" {
+		return
+	}
+	w := l.lookupWindow(providerID)
+	if w == nil {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -117,36 +216,31 @@ func (l *HardLimiter) WaitAndReserve(ctx context.Context, providerID, reqID stri
 	now := time.Now()
 	w.cleanExpired(now, windowDur)
 
-	wait := w.computeWait(now, windowDur, rpm, tpm, estTokens)
-	if wait > 0 {
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-
-		select {
-		case <-ctx.Done():
-			return false
-		case <-timer.C:
+	for i := len(w.events) - 1; i >= 0; i-- {
+		if w.events[i].reqID == reservationID {
+			w.sum -= w.events[i].tokens
+			if w.sum < 0 {
+				w.sum = 0
+			}
+			copy(w.events[i:], w.events[i+1:])
+			w.events[len(w.events)-1] = hlEvent{}
+			w.events = w.events[:len(w.events)-1]
+			w.wakeLocked()
+			return
 		}
 	}
-
-	now = time.Now()
-	w.cleanExpired(now, windowDur)
-	w.events = append(w.events, hlEvent{
-		reqID:  reqID,
-		at:     now,
-		tokens: estTokens,
-	})
-	w.sum += estTokens
-
-	return true
 }
 
 // Reconcile 用实际返回的 tokens（inputTokens+outputTokens）替换指定 reqID 最近一条未过期事件的估值，并调整窗口 sum。
+// 若实际用量低于预估（释放了窗口额度），立即唤醒等待中的请求。
 func (l *HardLimiter) Reconcile(providerID, reqID string, actualTokens int) {
 	if actualTokens < 0 {
 		actualTokens = 0
 	}
-	w := l.getWindow(providerID)
+	w := l.lookupWindow(providerID)
+	if w == nil {
+		return
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
@@ -165,6 +259,9 @@ func (l *HardLimiter) Reconcile(providerID, reqID string, actualTokens int) {
 			w.sum += delta
 			if w.sum < 0 {
 				w.sum = 0
+			}
+			if delta < 0 {
+				w.wakeLocked()
 			}
 			break
 		}

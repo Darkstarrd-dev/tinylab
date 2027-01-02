@@ -8,9 +8,6 @@ import (
 )
 
 func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
-	providers := h.providers.ListProviders()
-	combos := h.comboList.ListCombos()
-
 	type modelObj struct {
 		ID          string `json:"id"`
 		Object      string `json:"object"`
@@ -23,7 +20,7 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 
 	var models []modelObj = []modelObj{}
 
-	// quickSlotOnly 模式：仅返回 quickslot 中的模型，不返回 provider/combo 模型
+	// quickSlotOnly 模式：提前返回，跳过无用的 ListProviders 与 ListCombos。
 	if h.quickSlotOnly() {
 		for _, qs := range h.quickSlots.ListQuickSlots() {
 			if qs.Disabled {
@@ -42,6 +39,9 @@ func (h *Handler) ListModels(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+
+	providers := h.providers.ListProviders()
+	combos := h.comboList.ListCombos()
 
 	for _, p := range providers {
 		if !p.IsActive {

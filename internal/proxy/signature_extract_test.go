@@ -52,3 +52,11 @@ func TestExtractThoughtSignature_NotToolCall(t *testing.T) {
 		t.Fatalf("expected ok=false for plain content chunk")
 	}
 }
+
+func TestExtractThoughtSignature_FastPathNoKeyword(t *testing.T) {
+	// 不含 thought_signature 子串的非法 JSON 也应在 fast-path 提前返回 false。
+	payload := []byte(`{"choices":[{"delta":{"content":"abc"}}`)
+	if _, _, ok := extractThoughtSignature(payload); ok {
+		t.Fatalf("expected ok=false when keyword absent")
+	}
+}

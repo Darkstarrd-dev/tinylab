@@ -35,11 +35,12 @@ func (r *Registry) ListQuickSlots() []config.QuickSlot {
 func (r *Registry) GetQuickSlotByName(name string) (*config.QuickSlot, bool) {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	for i := range r.config.QuickSlots {
-		if r.config.QuickSlots[i].Name == name {
-			qs := r.config.QuickSlots[i]
-			return &qs, true
-		}
+	if r.config == nil {
+		return nil, false
+	}
+	if idx, ok := r.quickSlotsByName[name]; ok && idx >= 0 && idx < len(r.config.QuickSlots) && r.config.QuickSlots[idx].Name == name {
+		qs := r.config.QuickSlots[idx]
+		return &qs, true
 	}
 	return nil, false
 }
@@ -75,6 +76,7 @@ func (r *Registry) AddQuickSlot(qs config.QuickSlot) {
 	qs.Models = sanitizeQuickSlotModels(qs.Models)
 	qs.DisabledModels = sanitizeQuickSlotModels(qs.DisabledModels)
 	r.config.QuickSlots = append(r.config.QuickSlots, qs)
+	r.rebuildQuickSlotIndexesLocked()
 	r.route.notifyQuickSlot(qs.Name)
 }
 
@@ -93,6 +95,9 @@ func (r *Registry) UpdateQuickSlot(id string, updates config.QuickSlot) bool {
 			r.config.QuickSlots[i].DisabledModels = updates.DisabledModels
 			r.config.QuickSlots[i].Order = updates.Order
 			r.config.QuickSlots[i].SelectedIndex = updates.SelectedIndex
+			if prev.Name != updates.Name {
+				r.rebuildQuickSlotIndexesLocked()
+			}
 			if changed {
 				if prev.Name != updates.Name {
 					r.route.notifyQuickSlot(prev.Name, updates.Name)
@@ -143,6 +148,7 @@ func (r *Registry) DeleteQuickSlot(id string) bool {
 		if qs.ID == id {
 			deletedName := qs.Name
 			r.config.QuickSlots = append(r.config.QuickSlots[:i], r.config.QuickSlots[i+1:]...)
+			r.rebuildQuickSlotIndexesLocked()
 			r.route.notifyQuickSlot(deletedName)
 			return true
 		}
@@ -192,6 +198,7 @@ func (r *Registry) ReorderQuickSlots(ids []string) {
 		reordered[i].Order = i + 1
 	}
 	r.config.QuickSlots = reordered
+	r.rebuildQuickSlotIndexesLocked()
 }
 
 // --- QuickSlot Presets ---
@@ -295,5 +302,6 @@ func (r *Registry) ApplyQuickSlotPreset(name string) bool {
 	if len(changedNames) > 0 {
 		r.route.notifyQuickSlot(changedNames...)
 	}
+	r.rebuildQuickSlotIndexesLocked()
 	return true
 }

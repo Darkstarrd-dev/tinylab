@@ -196,3 +196,186 @@ func TestHardLimiter_Concurrent(t *testing.T) {
 		t.Fatalf("expected %d events, got %d", workers, len(w.events))
 	}
 }
+
+func TestHardLimiter_ConcurrentCancelNotBlocked(t *testing.T) {
+	hl := NewHardLimiter()
+	hl.window = 2 * time.Second
+
+	// 先占满窗口（rpm=1）
+	if !hl.WaitAndReserve(context.Background(), "p1", "r1", 1, 0, 0) {
+		t.Fatal("r1 failed")
+	}
+
+	// 启动前序长等待请求
+	longCtx, longCancel := context.WithCancel(context.Background())
+	defer longCancel()
+	longDone := make(chan bool, 1)
+	go func() {
+		longDone <- hl.WaitAndReserve(longCtx, "p1", "r-long", 1, 0, 0)
+	}()
+
+	time.Sleep(30 * time.Millisecond)
+
+	// 并发短超时请求必须不被前序长等待阻塞，快速取消返回 false
+	shortCtx, shortCancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer shortCancel()
+	start := time.Now()
+	if hl.WaitAndReserve(shortCtx, "p1", "r-short", 1, 0, 0) {
+		t.Fatal("expected short-timeout waiter to return false")
+	}
+	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
+		t.Fatalf("short waiter blocked by long waiter: took %v", elapsed)
+	}
+
+	longCancel()
+	if <-longDone {
+		t.Fatal("expected canceled long waiter to return false")
+	}
+}
+
+func TestHardLimiter_ReconcileWakesWaiter(t *testing.T) {
+	hl := NewHardLimiter()
+	hl.window = 5 * time.Second
+
+	// 预占 90/100 tokens
+	if !hl.WaitAndReserve(context.Background(), "p1", "r1", 0, 100, 90) {
+		t.Fatal("r1 failed")
+	}
+
+	// r2 需要 50 tokens，正常需等 5s
+	done := make(chan bool, 1)
+	start := time.Now()
+	go func() {
+		done <- hl.WaitAndReserve(context.Background(), "p1", "r2", 0, 100, 50)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	// Reconcile 将 r1 实际 token 调低至 20，释放 70 tokens（20+50<=100），应立即唤醒 r2
+	hl.Reconcile("p1", "r1", 20)
+
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("expected r2 to succeed after Reconcile")
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("expected prompt wakeup after Reconcile, took %v", elapsed)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for Reconcile wakeup")
+	}
+}
+
+func TestHardLimiter_ReleaseFreesQuota(t *testing.T) {
+	hl := NewHardLimiter()
+	hl.window = 5 * time.Second
+
+	// 同时测 RPM=1 与 TPM=100
+	if !hl.WaitAndReserve(context.Background(), "p1", "r1#1", 1, 100, 90) {
+		t.Fatal("r1#1 failed")
+	}
+
+	done := make(chan bool, 1)
+	start := time.Now()
+	go func() {
+		done <- hl.WaitAndReserve(context.Background(), "p1", "r2#1", 1, 100, 90)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	// 释放不存在的 reservationID 不应影响 r1#1
+	hl.Release("p1", "other#1")
+	select {
+	case <-done:
+		t.Fatal("releasing unrelated id must not unblock r2#1")
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// 精确释放 r1#1，立即归还 RPM 与 TPM 并唤醒 r2#1
+	hl.Release("p1", "r1#1")
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("expected r2#1 to succeed after Release")
+		}
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("expected prompt wakeup after Release, took %v", elapsed)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for Release wakeup")
+	}
+}
+
+func TestHardLimiter_CleanExpiredReusesBackingArray(t *testing.T) {
+	w := &hlWindow{}
+	now := time.Now()
+	for i := 0; i < 6; i++ {
+		w.events = append(w.events, hlEvent{
+			reqID:  "old-" + string(rune('0'+i)),
+			at:     now.Add(-2 * time.Minute),
+			tokens: 10,
+		})
+		w.sum += 10
+	}
+	for i := 0; i < 2; i++ {
+		w.events = append(w.events, hlEvent{
+			reqID:  "new-" + string(rune('0'+i)),
+			at:     now.Add(-10 * time.Second),
+			tokens: 5,
+		})
+		w.sum += 5
+	}
+	origCap := cap(w.events)
+	w.cleanExpired(now, time.Minute)
+	if len(w.events) != 2 || w.sum != 10 {
+		t.Fatalf("unexpected window after partial expire: len=%d sum=%d", len(w.events), w.sum)
+	}
+	if cap(w.events) != origCap {
+		t.Fatalf("expected backing array cap %d to be reused, got %d", origCap, cap(w.events))
+	}
+	if w.events[0].reqID != "new-0" || w.events[1].reqID != "new-1" {
+		t.Fatalf("unexpected surviving events: %+v", w.events)
+	}
+	// 确认尾部被 clear，不滞留 reqID 字符串引用
+	full := w.events[:origCap]
+	for i := 2; i < origCap; i++ {
+		if full[i].reqID != "" || full[i].tokens != 0 {
+			t.Fatalf("expected cleared slot at %d, got %+v", i, full[i])
+		}
+	}
+
+	// 全部过期分支
+	w.cleanExpired(now.Add(2*time.Minute), time.Minute)
+	if len(w.events) != 0 || w.sum != 0 {
+		t.Fatalf("expected empty window after full expire: len=%d sum=%d", len(w.events), w.sum)
+	}
+	if cap(w.events) != origCap {
+		t.Fatalf("expected backing array cap %d preserved on full expire, got %d", origCap, cap(w.events))
+	}
+	full = w.events[:origCap]
+	for i := 0; i < origCap; i++ {
+		if full[i].reqID != "" || full[i].tokens != 0 {
+			t.Fatalf("expected cleared slot at %d after full expire, got %+v", i, full[i])
+		}
+	}
+}
+
+func TestHardLimiter_EstTokensExceedsTPMNoLivelock(t *testing.T) {
+	hl := NewHardLimiter()
+	hl.window = 100 * time.Millisecond
+	// 空窗口下单个请求估算值超过 TPM：必须直接放行，避免活锁
+	start := time.Now()
+	if !hl.WaitAndReserve(context.Background(), "p1", "big-1", 0, 100, 500) {
+		t.Fatal("expected single oversized request on empty window to pass")
+	}
+	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
+		t.Fatalf("expected immediate pass on empty window, took %v", elapsed)
+	}
+	// 窗口非空时，下一条超 TPM 请求等待老事件过期后再放行
+	start = time.Now()
+	if !hl.WaitAndReserve(context.Background(), "p1", "big-2", 0, 100, 500) {
+		t.Fatal("expected second oversized request to pass after expiry")
+	}
+	if elapsed := time.Since(start); elapsed < 70*time.Millisecond {
+		t.Fatalf("expected wait for previous event expiry, took %v", elapsed)
+	}
+}

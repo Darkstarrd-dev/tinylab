@@ -1,10 +1,14 @@
 package rotation
 
 import (
+	"sort"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/tinylab/tinylab/internal/config"
+	"github.com/tinylab/tinylab/internal/keystate"
 )
 
 func setupNIMTest(t *testing.T) (*fakeStore, *Selector) {
@@ -246,5 +250,198 @@ func TestNIMFailover_RequestCountThen429(t *testing.T) {
 	}
 	if sk.Key.ID != "a" {
 		t.Fatalf("expected key 'a' after reset, got %s", sk.Key.ID)
+	}
+}
+
+func TestNIMReserveInterval_ConcurrentStaggers(t *testing.T) {
+	_, sel := setupNIMTest(t)
+
+	const n = 4
+	waits := make([]time.Duration, n)
+	var wg sync.WaitGroup
+	wg.Add(n)
+	start := make(chan struct{})
+	for i := 0; i < n; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			waits[idx] = sel.ReserveNIMInterval("nvidia", "a", "gpt-4")
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	sort.Slice(waits, func(i, j int) bool { return waits[i] < waits[j] })
+	// min_interval=100ms：4 个并发请求应错峰预约在 ~0ms, ~100ms, ~200ms, ~300ms。
+	if waits[0] != 0 {
+		t.Fatalf("expected first waiter delay 0, got %v (all=%v)", waits[0], waits)
+	}
+	for i := 1; i < n; i++ {
+		diff := waits[i] - waits[i-1]
+		if diff < 70*time.Millisecond || diff > 130*time.Millisecond {
+			t.Fatalf("expected staggered gap ~100ms between slot %d and %d, got %v (all=%v)", i-1, i, diff, waits)
+		}
+	}
+
+	// 只读 WaitNIMInterval 对未来预约槽位应返回正向剩余等待（约 400ms 左右，而非异常大值）。
+	nextWait := sel.WaitNIMInterval("nvidia", "a", "gpt-4")
+	if nextWait < 300*time.Millisecond || nextWait > 450*time.Millisecond {
+		t.Fatalf("expected WaitNIMInterval ~400ms after 4 reservations, got %v", nextWait)
+	}
+
+	// OnNIMRequestSuccess 不应回退已预约的更晚时间槽。
+	state := sel.reg.GetKeyState("nvidia", "a")
+	state.Lock()
+	reserved := state.NIMLastSendTime
+	state.Unlock()
+	sel.OnNIMRequestSuccess("nvidia", "a", "gpt-4")
+	state.Lock()
+	after := state.NIMLastSendTime
+	state.Unlock()
+	if after.Before(reserved) {
+		t.Fatalf("OnNIMRequestSuccess regressed reserved NIMLastSendTime: before=%v after=%v", reserved, after)
+	}
+}
+
+func TestNIMPriority_ProviderWinsOverModelOverride(t *testing.T) {
+	cfg := &config.Config{
+		Providers: []config.Provider{
+			{
+				ID:       "nvidia",
+				Name:     "Nvidia",
+				BaseURL:  "https://integrate.api.nvidia.com/v1",
+				APIType:  "nim",
+				IsActive: true,
+				NIMConfig: &config.NIMSettings{
+					RequestCountPerKey: 12,
+					MinIntervalMs:      1500,
+					CooldownLadderMin:  []int{5, 10},
+				},
+				Models: []config.ModelDef{
+					{
+						ID: "m1",
+						NIMOver: &config.ModelNIMOverride{
+							Enabled:            true,
+							RequestCountPerKey: 99,
+							MinIntervalMs:      9999,
+						},
+					},
+				},
+				Keys: []config.Key{{ID: "k1", IsActive: true}},
+			},
+			{
+				ID:       "custom",
+				Name:     "Custom",
+				BaseURL:  "https://api.example.com/v1",
+				APIType:  "openai",
+				IsActive: true,
+				Models: []config.ModelDef{
+					{
+						ID: "m-nim",
+						NIMOver: &config.ModelNIMOverride{
+							Enabled:            true,
+							RequestCountPerKey: 7,
+							MinIntervalMs:      800,
+						},
+					},
+				},
+				Keys: []config.Key{{ID: "k1", IsActive: true}},
+			},
+		},
+		Rotation: config.RotationConfig{Strategy: "failover"},
+	}
+	reg := newFakeStore(cfg)
+	sel := New(reg, &cfg.Rotation)
+
+	// NIM provider 优先使用 provider 级 NIMConfig，不被模型级 NIMOver 覆盖。
+	reqCount, minInt, ladder := sel.getEffectiveNIMSettings("nvidia", "m1")
+	if reqCount != 12 || minInt != 1500 || len(ladder) != 2 || ladder[0] != 5 {
+		t.Fatalf("expected provider NIMConfig (12,1500,[5 10]), got (%d,%d,%v)", reqCount, minInt, ladder)
+	}
+	// 非 NIM provider 仍然启用模型级 NIMOver。
+	reqCount2, minInt2, _ := sel.getEffectiveNIMSettings("custom", "m-nim")
+	if reqCount2 != 7 || minInt2 != 800 {
+		t.Fatalf("expected non-NIM model NIMOver (7,800), got (%d,%d)", reqCount2, minInt2)
+	}
+}
+
+func assertStateUnlocked(t *testing.T, state *keystate.KeyRuntimeState, name string) bool {
+	t.Helper()
+	acquired := make(chan struct{})
+	go func() {
+		state.Lock()
+		state.Unlock()
+		close(acquired)
+	}()
+	select {
+	case <-acquired:
+		return true
+	case <-time.After(200 * time.Millisecond):
+		t.Errorf("%s called while holding KeyRuntimeState lock", name)
+		return false
+	}
+}
+
+func TestNIMCallbacksRunOutsideStateLock(t *testing.T) {
+	_, sel := setupNIMTest(t)
+	state := sel.reg.GetKeyState("nvidia", "a")
+
+	var statsChecked, stateChecked, rlChecked atomic.Bool
+	// 若回调仍在持有 state.mu 时触发，goroutine 无法在 200ms 内获取 state.Lock()。
+	sel.SetStatsHook(func() {
+		if assertStateUnlocked(t, state, "onStatsChange") {
+			statsChecked.Store(true)
+		}
+	})
+	sel.SetStateHook(func() {
+		if assertStateUnlocked(t, state, "onStateChange") {
+			stateChecked.Store(true)
+		}
+	})
+	sel.SetRateLimitObserver(func(keyID, modelID string, untilMs int64) {
+		if assertStateUnlocked(t, state, "rateLimitObserver") {
+			rlChecked.Store(true)
+		}
+	})
+
+	sel.OnNIMRequestSuccess("nvidia", "a", "gpt-4")
+	if !statsChecked.Load() {
+		t.Fatal("onStatsChange was not invoked")
+	}
+
+	sel.MarkNIM429("nvidia", "a", "gpt-4")
+	if !stateChecked.Load() {
+		t.Fatal("onStateChange was not invoked")
+	}
+	if !rlChecked.Load() {
+		t.Fatal("rateLimitObserver was not invoked")
+	}
+}
+
+type countingKeyStateProvider struct {
+	inner KeyStateProvider
+	calls atomic.Int64
+}
+
+func (c *countingKeyStateProvider) GetProvider(providerID string) (*config.Provider, bool) {
+	c.calls.Add(1)
+	return c.inner.GetProvider(providerID)
+}
+
+func (c *countingKeyStateProvider) GetKeyState(providerID, keyID string) *keystate.KeyRuntimeState {
+	return c.inner.GetKeyState(providerID, keyID)
+}
+
+func TestSelectKey_SingleGetProviderCall(t *testing.T) {
+	reg, _ := setupNIMTest(t)
+	counting := &countingKeyStateProvider{inner: reg}
+	rot := config.RotationConfig{Strategy: "failover", StickyLimit: 3, BackoffMaxSec: 240}
+	sel := New(counting, &rot)
+
+	if _, err := sel.SelectKey("nvidia", "gpt-4", nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := counting.calls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 GetProvider call in SelectKey, got %d", got)
 	}
 }

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ type SignatureCache struct {
 	entries    map[string]sigEntry
 	maxEntries int
 	ttl        time.Duration
+	lastEvict  time.Time // 上次执行全表过期扫描的时间
 }
 
 const (
@@ -58,7 +60,11 @@ func (c *SignatureCache) Put(toolCallID, signature string) {
 	defer c.mu.Unlock()
 
 	now := time.Now()
-	c.evictExpired(now)
+	// 仅在接近容量上限或距上次扫描超过 ttl/4 时才全表清理过期条目，避免每次 Put O(N)。
+	if len(c.entries) >= c.maxEntries || c.lastEvict.IsZero() || now.Sub(c.lastEvict) >= c.ttl/4 {
+		c.evictExpired(now)
+		c.lastEvict = now
+	}
 
 	if len(c.entries) >= c.maxEntries {
 		var oldestID string
@@ -108,7 +114,12 @@ func (c *SignatureCache) evictExpired(now time.Time) {
 // thought_signature nested under delta.tool_calls[].extra_content.google.
 // It returns the tool_call id (the cache key) and signature on the first match.
 // A malformed payload or a payload without a signature returns ok=false.
+var thoughtSignatureBytes = []byte("thought_signature")
+
 func extractThoughtSignature(payload []byte) (toolCallID, signature string, ok bool) {
+	if !bytes.Contains(payload, thoughtSignatureBytes) {
+		return "", "", false
+	}
 	var obj map[string]any
 	if err := json.Unmarshal(payload, &obj); err != nil {
 		return "", "", false

@@ -23,43 +23,38 @@ func (r *Registry) ListProviders() []config.Provider {
 func (r *Registry) HasProvider(id string) bool {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	for i := range r.config.Providers {
-		if r.config.Providers[i].ID == id {
-			return true
-		}
-	}
-	return false
+	_, ok := r.providerIndexByIDLocked(id)
+	return ok
 }
 
 func (r *Registry) GetProvider(id string) (*config.Provider, bool) {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	for i := range r.config.Providers {
-		if r.config.Providers[i].ID == id {
-			p := r.config.Providers[i]
-			return &p, true
-		}
+	idx, ok := r.providerIndexByIDLocked(id)
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	p := r.config.Providers[idx]
+	return &p, true
 }
 
 // GetProviderByPrefix finds a provider by its prefix string.
 func (r *Registry) GetProviderByPrefix(prefix string) (*config.Provider, bool) {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	for i := range r.config.Providers {
-		if r.config.Providers[i].Prefix == prefix {
-			p := r.config.Providers[i]
-			return &p, true
-		}
+	idx, ok := r.providerIndexByPrefixLocked(prefix)
+	if !ok {
+		return nil, false
 	}
-	return nil, false
+	p := r.config.Providers[idx]
+	return &p, true
 }
 
 func (r *Registry) AddProvider(p config.Provider) {
 	r.cfgMu.Lock()
 	defer r.cfgMu.Unlock()
 	r.config.Providers = append(r.config.Providers, p)
+	r.rebuildProviderIndexesLocked()
 
 	r.stateMu.Lock()
 	defer r.stateMu.Unlock()
@@ -97,6 +92,7 @@ func (r *Registry) UpsertProvider(p config.Provider) {
 	if !replaced {
 		r.config.Providers = append(r.config.Providers, p)
 	}
+	r.rebuildProviderIndexesLocked()
 	// Reconcile per-key runtime state with the new key set: keep states of
 	// surviving keys (cooldown/lock/backoff survive a refresh), init the new
 	// ones, drop the vanished ones.
@@ -148,6 +144,7 @@ func (r *Registry) UpdateProvider(id string, updates config.Provider) bool {
 			r.config.Providers[i].StreamIdleTimeoutSec = updates.StreamIdleTimeoutSec
 			// 注意：Keys 和 Models 不在此更新——前者通过 createKey/updateKey/deleteKey
 			// API 操作，后者通过 addProviderModel 等 API 操作，避免误覆盖。
+			r.rebuildProviderIndexesLocked()
 			return true
 		}
 	}
@@ -160,6 +157,7 @@ func (r *Registry) DeleteProvider(id string) bool {
 	for i, p := range r.config.Providers {
 		if p.ID == id {
 			r.config.Providers = append(r.config.Providers[:i], r.config.Providers[i+1:]...)
+			r.rebuildProviderIndexesLocked()
 
 			r.sweepStaleRefsLocked()
 
@@ -248,5 +246,6 @@ func (r *Registry) ReorderProvider(id string, targetIndex int) error {
 	providers = append(append([]config.Provider{}, locals...), ordinary...)
 
 	r.config.Providers = providers
+	r.rebuildProviderIndexesLocked()
 	return nil
 }

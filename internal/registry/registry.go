@@ -12,11 +12,15 @@ import (
 
 // Registry provides thread-safe access to providers, keys, combos, and runtime key states.
 type Registry struct {
-	cfgMu      sync.RWMutex
-	config     *config.Config
-	reloadHook func(*config.Config)
-	stateMu    sync.RWMutex
-	states     map[string]*keystate.KeyRuntimeState
+	cfgMu             sync.RWMutex
+	config            *config.Config
+	providersByID     map[string]int // providerID -> 首次出现的 slice 下标（由 cfgMu 保护）
+	providersByPrefix map[string]int // providerPrefix -> 首次出现的 slice 下标（由 cfgMu 保护）
+	combosByName      map[string]int // comboName -> 首次出现的 slice 下标（由 cfgMu 保护）
+	quickSlotsByName  map[string]int // quickSlotName -> 首次出现的 slice 下标（由 cfgMu 保护）
+	reloadHook        func(*config.Config)
+	stateMu           sync.RWMutex
+	states            map[string]*keystate.KeyRuntimeState
 	// probeRecords holds the latest lightweight probe detail per (provider, model).
 	// Key format is "providerID::modelID". Guarded by stateMu.
 	probeRecords map[string]*state.ProbeRecord
@@ -30,8 +34,85 @@ func New(cfg *config.Config) *Registry {
 		states:       make(map[string]*keystate.KeyRuntimeState),
 		probeRecords: make(map[string]*state.ProbeRecord),
 	}
+	r.rebuildIndexesLocked()
 	r.reloadStatesLocked()
 	return r
+}
+
+// rebuildIndexesLocked 重建全部只读查找索引。调用方必须持有 cfgMu 写锁。
+// 重复 ID/Prefix/Name 保持首次出现优先，与原线性扫描语义完全一致。
+func (r *Registry) rebuildIndexesLocked() {
+	r.rebuildProviderIndexesLocked()
+	r.rebuildComboIndexesLocked()
+	r.rebuildQuickSlotIndexesLocked()
+}
+
+func (r *Registry) rebuildProviderIndexesLocked() {
+	if r.config == nil {
+		r.providersByID = make(map[string]int)
+		r.providersByPrefix = make(map[string]int)
+		return
+	}
+	r.providersByID = make(map[string]int, len(r.config.Providers))
+	r.providersByPrefix = make(map[string]int, len(r.config.Providers))
+	for i := range r.config.Providers {
+		id := r.config.Providers[i].ID
+		if _, exists := r.providersByID[id]; !exists {
+			r.providersByID[id] = i
+		}
+		prefix := r.config.Providers[i].Prefix
+		if _, exists := r.providersByPrefix[prefix]; !exists {
+			r.providersByPrefix[prefix] = i
+		}
+	}
+}
+
+func (r *Registry) rebuildComboIndexesLocked() {
+	if r.config == nil {
+		r.combosByName = make(map[string]int)
+		return
+	}
+	r.combosByName = make(map[string]int, len(r.config.Combos))
+	for i := range r.config.Combos {
+		name := r.config.Combos[i].Name
+		if _, exists := r.combosByName[name]; !exists {
+			r.combosByName[name] = i
+		}
+	}
+}
+
+func (r *Registry) rebuildQuickSlotIndexesLocked() {
+	if r.config == nil {
+		r.quickSlotsByName = make(map[string]int)
+		return
+	}
+	r.quickSlotsByName = make(map[string]int, len(r.config.QuickSlots))
+	for i := range r.config.QuickSlots {
+		name := r.config.QuickSlots[i].Name
+		if _, exists := r.quickSlotsByName[name]; !exists {
+			r.quickSlotsByName[name] = i
+		}
+	}
+}
+
+func (r *Registry) providerIndexByIDLocked(id string) (int, bool) {
+	if r.config == nil {
+		return -1, false
+	}
+	if idx, ok := r.providersByID[id]; ok && idx >= 0 && idx < len(r.config.Providers) && r.config.Providers[idx].ID == id {
+		return idx, true
+	}
+	return -1, false
+}
+
+func (r *Registry) providerIndexByPrefixLocked(prefix string) (int, bool) {
+	if r.config == nil {
+		return -1, false
+	}
+	if idx, ok := r.providersByPrefix[prefix]; ok && idx >= 0 && idx < len(r.config.Providers) && r.config.Providers[idx].Prefix == prefix {
+		return idx, true
+	}
+	return -1, false
 }
 
 func (r *Registry) reloadStatesLocked() {
@@ -118,6 +199,7 @@ func (r *Registry) Reload(cfg *config.Config) {
 		changedQuickSlots = diffQuickSlotNames(r.config.QuickSlots, cfg.QuickSlots)
 	}
 	r.config = cfg
+	r.rebuildIndexesLocked()
 	r.reloadStatesLocked()
 	if len(changedCombos) > 0 {
 		r.route.notifyCombo(changedCombos...)

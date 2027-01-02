@@ -103,6 +103,9 @@ type Handler struct {
 	// first use — see keyProxyClientsFor).
 	keyProxyMu      sync.Mutex
 	keyProxyClients map[string]*keyProxyClientSet
+	// hlResMu 保护 hlReservations（reqID → 当前 attempt 尚未对账的 HardLimiter reservationID）。
+	hlResMu        sync.Mutex
+	hlReservations map[string]string
 }
 
 // New constructs a proxy Handler from capability interfaces rather than concrete
@@ -253,10 +256,14 @@ func (h *Handler) SetProxy(enabled bool, host, port string) error {
 	return nil
 }
 
+const maxKeyProxyClients = 64
+
 // keyProxyClientSet is the cached client pair for one per-key egress proxy.
 type keyProxyClientSet struct {
-	plain  *http.Client // non-streaming（Timeout 由 clientFor 按当前设置套用）
-	stream *http.Client // streaming（无 Timeout，连接生命周期跟随请求 context）
+	plain     *http.Client    // non-streaming（Timeout 由 clientFor 按当前设置套用）
+	stream    *http.Client    // streaming（无 Timeout，连接生命周期跟随请求 context）
+	transport *http.Transport // 独立连接池，淘汰时关闭空闲连接
+	lastUsed  time.Time       // 最近命中时间，供上限淘汰最旧项
 }
 
 // keyProxyClientsFor returns (and lazily builds) the client pair for a key's
@@ -275,26 +282,54 @@ func (h *Handler) keyProxyClientsFor(raw string) (*keyProxyClientSet, bool) {
 	if raw == "" {
 		return nil, false
 	}
+	var evictedTr *http.Transport
 	h.keyProxyMu.Lock()
-	defer h.keyProxyMu.Unlock()
 	if set, ok := h.keyProxyClients[raw]; ok {
+		set.lastUsed = time.Now()
+		h.keyProxyMu.Unlock()
 		return set, true
 	}
 	pu, err := url.Parse(raw)
 	if err != nil || pu.Host == "" || (pu.Scheme != "http" && pu.Scheme != "https") {
+		h.keyProxyMu.Unlock()
 		return nil, false
 	}
 	// 每个代理串一份独立 Transport：连接池按出口隔离（复用 provider 级的直连
 	// transport 会把两种出口的连接混在同一个池里，等于没换出口）。
 	tr := newUpstreamTransport(func(*http.Request) (*url.URL, error) { return pu, nil })
+	now := time.Now()
 	set := &keyProxyClientSet{
-		plain:  &http.Client{Transport: tr, Timeout: time.Duration(h.upstreamTimeoutSec.Load()) * time.Second},
-		stream: &http.Client{Transport: tr},
+		plain:     &http.Client{Transport: tr, Timeout: time.Duration(h.upstreamTimeoutSec.Load()) * time.Second},
+		stream:    &http.Client{Transport: tr},
+		transport: tr,
+		lastUsed:  now,
 	}
 	if h.keyProxyClients == nil {
 		h.keyProxyClients = map[string]*keyProxyClientSet{}
 	}
+	if len(h.keyProxyClients) >= maxKeyProxyClients {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, v := range h.keyProxyClients {
+			if first || v.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = v.lastUsed
+				first = false
+			}
+		}
+		if oldestKey != "" {
+			if victim := h.keyProxyClients[oldestKey]; victim != nil {
+				evictedTr = victim.transport
+			}
+			delete(h.keyProxyClients, oldestKey)
+		}
+	}
 	h.keyProxyClients[raw] = set
+	h.keyProxyMu.Unlock()
+	if evictedTr != nil {
+		evictedTr.CloseIdleConnections()
+	}
 	return set, true
 }
 
@@ -619,6 +654,59 @@ func (h *Handler) getLocalEngineEnsurer() LocalEngineEnsurer {
 	return e
 }
 
+func (h *Handler) setActiveHLReservation(reqID, reservationID string) {
+	if reqID == "" || reservationID == "" {
+		return
+	}
+	h.hlResMu.Lock()
+	if h.hlReservations == nil {
+		h.hlReservations = make(map[string]string)
+	}
+	h.hlReservations[reqID] = reservationID
+	h.hlResMu.Unlock()
+}
+
+func (h *Handler) consumeActiveHLReservation(reqID string) (string, bool) {
+	if reqID == "" {
+		return "", false
+	}
+	h.hlResMu.Lock()
+	resID, ok := h.hlReservations[reqID]
+	if ok {
+		delete(h.hlReservations, reqID)
+	}
+	h.hlResMu.Unlock()
+	return resID, ok
+}
+
+func (h *Handler) releaseActiveHLReservation(reqID, providerID, reservationID string) {
+	if reqID == "" || reservationID == "" {
+		return
+	}
+	shouldRelease := false
+	h.hlResMu.Lock()
+	if cur, ok := h.hlReservations[reqID]; ok && cur == reservationID {
+		delete(h.hlReservations, reqID)
+		shouldRelease = true
+	}
+	h.hlResMu.Unlock()
+	if shouldRelease && h.hardLimit != nil {
+		h.hardLimit.Release(providerID, reservationID)
+	}
+}
+
+func (h *Handler) reconcileHLReservation(providerID, reqID string, actualTokens int) {
+	if h.hardLimit == nil {
+		return
+	}
+	if resID, ok := h.consumeActiveHLReservation(reqID); ok {
+		h.hardLimit.Reconcile(providerID, resID, actualTokens)
+		return
+	}
+	// 兼容外部或单元测试直接以 reqID 预留并对账的路径。
+	h.hardLimit.Reconcile(providerID, reqID, actualTokens)
+}
+
 // SweepStaleEntries removes orphan in-flight processing entries older than maxAge,
 // decrements their in-flight counters, records a timeout usage entry, and broadcasts
 // request-done.
@@ -628,14 +716,20 @@ func (h *Handler) SweepStaleEntries(maxAge time.Duration) int {
 	}
 	stale := h.EntryTracker.SweepStale(maxAge)
 	for _, e := range stale {
-		if e.KeyID != "" && h.keyState != nil && h.providers != nil {
-			for _, p := range h.providers.ListProviders() {
-				if e.ProviderID != "" && p.ID != e.ProviderID && p.Name != e.Provider {
-					continue
-				}
-				if ks := h.keyState.GetKeyState(p.ID, e.KeyID); ks != nil {
+		if e.KeyID != "" && h.keyState != nil {
+			if e.ProviderID != "" {
+				if ks := h.keyState.GetKeyState(e.ProviderID, e.KeyID); ks != nil {
 					ks.DecInFlight()
-					break
+				}
+			} else if h.providers != nil {
+				for _, p := range h.providers.ListProviders() {
+					if e.Provider != "" && p.Name != e.Provider {
+						continue
+					}
+					if ks := h.keyState.GetKeyState(p.ID, e.KeyID); ks != nil {
+						ks.DecInFlight()
+						break
+					}
 				}
 			}
 		}

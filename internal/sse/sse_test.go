@@ -247,3 +247,17 @@ func TestNormalizeSSEChunk_FinalUsageKept(t *testing.T) {
 		t.Fatalf("expected real usage preserved, got: %s", out)
 	}
 }
+
+func TestNormalizeSSEChunk_FastPath(t *testing.T) {
+	// 无 choices 字段或无 null 字面量的普通 chunk 必须原样返回（不触发重新序列化）。
+	cases := []string{
+		`data: {"id":"1","choices":[{"delta":{"content":"hello"}}]}`,
+		`data: {"type":"response.output_text.delta","delta":"hi"}`,
+		`data: {"id":"1","usage":{"prompt_tokens":1,"completion_tokens":2},"extra":null}`,
+	}
+	for _, line := range cases {
+		if out := NormalizeSSEChunk(line); out != line {
+			t.Fatalf("expected fast-path line unchanged:\n got: %s\nwant: %s", out, line)
+		}
+	}
+}

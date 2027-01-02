@@ -36,6 +36,18 @@ func WithClientRequest(ctx context.Context, r *http.Request) context.Context {
 	return context.WithValue(ctx, currentClientRequestKey{}, r)
 }
 
+type googleBodyPreparedKey struct{}
+
+// withGoogleBodyPrepared 标记 Google 请求体已剔除 model/stream 字段，避免 upstream 重复序列化。
+func withGoogleBodyPrepared(ctx context.Context) context.Context {
+	return context.WithValue(ctx, googleBodyPreparedKey{}, true)
+}
+
+func isGoogleBodyPrepared(ctx context.Context) bool {
+	v, _ := ctx.Value(googleBodyPreparedKey{}).(bool)
+	return v
+}
+
 // upstreamClientFor returns the non-streaming upstream client for sel: the
 // **per-key** egress client when the key carries its own proxy, else the
 // proxy-routed client when sel.Provider.UseProxy is set AND a proxy URL is
@@ -195,15 +207,19 @@ func (h *Handler) forwardUpstream(ctx context.Context, sel *rotation.SelectedKey
 	case entryFormat == combo.EntryFormatGoogle:
 		realModel := upstreamModel
 		cleanBody := body
-		var m map[string]any
-		if err := json.Unmarshal(body, &m); err == nil {
-			if modelVal, ok := m["model"].(string); ok && modelVal != "" {
-				realModel = modelVal
-			}
-			delete(m, "model")
-			delete(m, "stream")
-			if nb, err := json.Marshal(m); err == nil {
-				cleanBody = nb
+		// 已由 forwardAttempt 预处理的 Google 请求体跳过 Unmarshal/Marshal；
+		// 外部直调 forwardUpstream 或未预处理时，仅当 body 仍含 model/stream 键才执行兜底。
+		if !isGoogleBodyPrepared(ctx) && (bytes.Contains(body, []byte(`"model"`)) || bytes.Contains(body, []byte(`"stream"`))) {
+			var m map[string]any
+			if err := json.Unmarshal(body, &m); err == nil {
+				if modelVal, ok := m["model"].(string); ok && modelVal != "" {
+					realModel = modelVal
+				}
+				delete(m, "model")
+				delete(m, "stream")
+				if nb, err := json.Marshal(m); err == nil {
+					cleanBody = nb
+				}
 			}
 		}
 		upstreamURL = urlutil.BuildGoogleGenerateContentURL(sel.Provider.BaseURL, realModel, isStream)

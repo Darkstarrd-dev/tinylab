@@ -70,3 +70,44 @@ func TestSignatureCache_LRU(t *testing.T) {
 		t.Fatalf("expected entry 'b' to survive")
 	}
 }
+
+func TestSignatureCache_PeriodicEviction(t *testing.T) {
+	c := &SignatureCache{
+		entries:    make(map[string]sigEntry),
+		maxEntries: 100,
+		ttl:        100 * time.Millisecond,
+	}
+	c.Put("old", "sig-old")
+	// 人工将 old 的 putAt 设成已过期，但 lastEvict 设为刚刚，验证未到 ttl/4 且未满容时不触发全表扫。
+	now := time.Now()
+	c.mu.Lock()
+	c.entries["old"] = sigEntry{signature: "sig-old", putAt: now.Add(-200 * time.Millisecond)}
+	c.lastEvict = now
+	c.mu.Unlock()
+
+	c.Put("fresh", "sig-fresh")
+	c.mu.RLock()
+	_, stillPresent := c.entries["old"]
+	c.mu.RUnlock()
+	if !stillPresent {
+		t.Fatal("expected Put to skip full eviction scan before ttl/4 when under capacity")
+	}
+
+	// 将 lastEvict 回调到超过 ttl/4 之前，下一次 Put 必须执行过期清理并更新 lastEvict。
+	c.mu.Lock()
+	c.lastEvict = now.Add(-50 * time.Millisecond)
+	prevEvict := c.lastEvict
+	c.mu.Unlock()
+
+	c.Put("trigger", "sig-trigger")
+	c.mu.RLock()
+	_, stillPresent = c.entries["old"]
+	updatedEvict := c.lastEvict
+	c.mu.RUnlock()
+	if stillPresent {
+		t.Fatal("expected expired entry 'old' to be evicted once ttl/4 elapsed")
+	}
+	if !updatedEvict.After(prevEvict) {
+		t.Fatalf("expected lastEvict to advance, prev=%v updated=%v", prevEvict, updatedEvict)
+	}
+}

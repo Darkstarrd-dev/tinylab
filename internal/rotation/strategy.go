@@ -90,6 +90,11 @@ func (s *Selector) selectRoundRobin(provider *config.Provider, keys []config.Key
 	var current *config.Key
 	var currentLastUsed time.Time
 	currentConsec := 0
+	oldest := keys[0]
+	var oldestTime time.Time
+	oldestSet := false
+	// 单遍扫描同时追踪最新使用的 Key（粘性判断）与最久未用的 Key（LRU 切换），
+	// 使用 oldestSet 哨兵替代 time.Now()，防止系统时钟回拨导致误选首元素。
 	for i := range keys {
 		state := s.reg.GetKeyState(providerID, keys[i].ID)
 		if state == nil {
@@ -102,24 +107,15 @@ func (s *Selector) selectRoundRobin(provider *config.Provider, keys []config.Key
 			current = &k
 			currentConsec = consec
 		}
+		if !oldestSet || lu.Before(oldestTime) {
+			oldestTime = lu
+			oldest = keys[i]
+			oldestSet = true
+		}
 	}
 
 	if current != nil && currentConsec < stickyLimit {
 		return *current, true
-	}
-
-	oldest := keys[0]
-	oldestTime := time.Now()
-	for _, k := range keys {
-		state := s.reg.GetKeyState(providerID, k.ID)
-		if state == nil {
-			continue
-		}
-		lu := readLastUsedAt(state)
-		if lu.Before(oldestTime) {
-			oldestTime = lu
-			oldest = k
-		}
 	}
 
 	state := s.reg.GetKeyState(providerID, oldest.ID)

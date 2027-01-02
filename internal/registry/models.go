@@ -369,20 +369,16 @@ func (r *Registry) UpdateModelImgSizes(providerID, modelID string, sizes []strin
 func (r *Registry) ResolveModelAlias(providerPrefix, aliasOrModelID string) (modelID string, found bool) {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	// The prefix lookup is inlined instead of calling GetProviderByPrefix,
-	// which would re-acquire cfgMu.RLock while it is already held.
-	for i := range r.config.Providers {
-		if r.config.Providers[i].Prefix != providerPrefix {
-			continue
-		}
-		p := &r.config.Providers[i]
-		cleanInput := sanitizeAlias(p.Prefix, p.ID, aliasOrModelID)
-		for _, m := range p.Models {
-			if m.Alias != "" && (m.Alias == aliasOrModelID || m.Alias == cleanInput) {
-				return m.ID, true
-			}
-		}
+	idx, ok := r.providerIndexByPrefixLocked(providerPrefix)
+	if !ok {
 		return aliasOrModelID, false
+	}
+	p := &r.config.Providers[idx]
+	cleanInput := sanitizeAlias(p.Prefix, p.ID, aliasOrModelID)
+	for _, m := range p.Models {
+		if m.Alias != "" && (m.Alias == aliasOrModelID || m.Alias == cleanInput) {
+			return m.ID, true
+		}
 	}
 	return aliasOrModelID, false
 }
@@ -392,18 +388,16 @@ func (r *Registry) ResolveModelAlias(providerPrefix, aliasOrModelID string) (mod
 func (r *Registry) GetModelByAliasOrID(providerID, aliasOrModel string) (config.ModelDef, bool) {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	for i := range r.config.Providers {
-		if r.config.Providers[i].ID != providerID {
-			continue
-		}
-		p := &r.config.Providers[i]
-		cleanInput := sanitizeAlias(p.Prefix, p.ID, aliasOrModel)
-		for _, m := range p.Models {
-			if m.Alias == aliasOrModel || m.Alias == cleanInput || m.ID == aliasOrModel || m.ID == cleanInput {
-				return m, true
-			}
-		}
+	idx, ok := r.providerIndexByIDLocked(providerID)
+	if !ok {
 		return config.ModelDef{}, false
+	}
+	p := &r.config.Providers[idx]
+	cleanInput := sanitizeAlias(p.Prefix, p.ID, aliasOrModel)
+	for _, m := range p.Models {
+		if m.Alias == aliasOrModel || m.Alias == cleanInput || m.ID == aliasOrModel || m.ID == cleanInput {
+			return m, true
+		}
 	}
 	return config.ModelDef{}, false
 }

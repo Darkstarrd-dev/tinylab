@@ -428,68 +428,111 @@ func (h *Handler) currentKey(providerName, model string) currentKey {
 		return currentKey{}
 	}
 	strategy := provider.RotationStrategy
-	if strategy == "" {
+	if strategy == "" && h.d.Selector != nil {
 		strategy = h.d.Selector.Settings().Strategy
 	}
-	type sk struct {
-		id        string
-		name      string
-		usable    bool
-		priority  int
-		configIdx int
-		rotatedAt time.Time
-		lastUsed  time.Time
+	nimEnabled := h.d.Selector != nil && h.d.Selector.IsNIMEnabled(provider.ID, model)
+	nimReqCount := 0
+	if nimEnabled {
+		nimReqCount = h.d.Selector.EffectiveNIMRequestCount(provider.ID, model)
 	}
-	cands := make([]sk, 0, len(provider.Keys))
+	type sk struct {
+		id          string
+		name        string
+		usable      bool
+		priority    int
+		configIdx   int
+		rotatedAt   time.Time
+		lastUsed    time.Time
+		consecCount int
+		nimEligible bool
+	}
+	allUsable := make([]sk, 0, len(provider.Keys))
+	nimCands := make([]sk, 0, len(provider.Keys))
+	now := time.Now()
 	for idx, k := range provider.Keys {
-		entry := sk{id: k.ID, name: k.Name, priority: k.Priority, configIdx: idx}
+		entry := sk{id: k.ID, name: k.Name, priority: k.Priority, configIdx: idx, nimEligible: true}
 		state := h.d.Reg.GetKeyState(provider.ID, k.ID)
 		if state != nil {
 			func() {
 				state.Lock()
 				defer state.Unlock()
 				entry.usable = k.IsActive
-				if unlock, ok := state.ModelLocks[model]; ok && time.Now().Before(unlock) {
+				if unlock, ok := state.ModelLocks[model]; ok && now.Before(unlock) {
 					entry.usable = false
 				}
 				entry.rotatedAt = state.RotatedAt
 				entry.lastUsed = state.LastUsedAt
+				entry.consecCount = state.ConsecCount
+				if nimEnabled {
+					entry.nimEligible = state.NIMRequestCount < nimReqCount
+				}
 			}()
 		} else {
 			entry.usable = k.IsActive
+			if nimEnabled {
+				entry.nimEligible = false
+			}
 		}
 		if !entry.usable {
 			continue
 		}
-		// P1-07: when NIM is enabled for provider/model, filter to the same
-		// candidate set SelectKey sees (NIM interval throttling excludes keys
-		// that would still be wait-blocked).
-		if h.d.Selector != nil && h.d.Selector.IsNIMEnabled(provider.ID, model) {
-			if h.d.Selector.WaitNIMInterval(provider.ID, k.ID, model) > 0 {
-				continue
-			}
+		allUsable = append(allUsable, entry)
+		if nimEnabled && entry.nimEligible {
+			nimCands = append(nimCands, entry)
 		}
-		cands = append(cands, entry)
+	}
+	cands := allUsable
+	// 与 filterNIMCandidates 保持一致：仅当仍有未达轮转上限的候选时收窄；全部达上限时回退全集。
+	if nimEnabled && len(nimCands) > 0 {
+		cands = nimCands
 	}
 	if len(cands) == 0 {
 		return currentKey{}
 	}
 	// A manually pinned key (Shift+click in the monitor UI) wins while usable,
 	// matching SelectKey's preference order.
-	if pin := h.d.Selector.ManualKey(provider.ID); pin != "" {
-		for _, c := range cands {
-			if c.id == pin {
-				return currentKey{ID: c.id, Name: c.name}
+	if h.d.Selector != nil {
+		if pin := h.d.Selector.ManualKey(provider.ID); pin != "" {
+			for _, c := range cands {
+				if c.id == pin {
+					return currentKey{ID: c.id, Name: c.name}
+				}
 			}
 		}
 	}
-	sort.SliceStable(cands, func(i, j int) bool {
-		switch strategy {
-		case "round-robin":
-			if !cands[i].lastUsed.Equal(cands[j].lastUsed) {
-				return cands[i].lastUsed.After(cands[j].lastUsed)
+	if strategy == "round-robin" {
+		stickyLimit := provider.StickyLimit
+		if stickyLimit <= 0 && h.d.Selector != nil {
+			stickyLimit = h.d.Selector.Settings().StickyLimit
+		}
+		if stickyLimit <= 0 {
+			stickyLimit = 3
+		}
+		var current *sk
+		var currentLastUsed time.Time
+		oldest := &cands[0]
+		var oldestTime time.Time
+		oldestSet := false
+		for i := range cands {
+			if cands[i].lastUsed.After(currentLastUsed) {
+				currentLastUsed = cands[i].lastUsed
+				current = &cands[i]
 			}
-		case "failover":
+			if !oldestSet || cands[i].lastUsed.Before(oldestTime) {
+				oldestTime = cands[i].lastUsed
+				oldest = &cands[i]
+				oldestSet = true
+			}
+		}
+		// 尊重粘性上限：未满则保持当前 Key，已满则切换至 LRU oldest。
+		if current != nil && current.consecCount < stickyLimit {
+			return currentKey{ID: current.id, Name: current.name}
+		}
+		return currentKey{ID: oldest.id, Name: oldest.name}
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if strategy == "failover" {
 			if !cands[i].rotatedAt.Equal(cands[j].rotatedAt) {
 				return cands[i].rotatedAt.Before(cands[j].rotatedAt)
 			}

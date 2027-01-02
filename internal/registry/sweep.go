@@ -133,18 +133,16 @@ func (r *Registry) isRefAliveLocked(ref string, comboNames map[string]bool) bool
 	if prefix == "" || rest == "" {
 		return false
 	}
-	for i := range r.config.Providers {
-		p := &r.config.Providers[i]
-		if p.Prefix != prefix {
-			continue
-		}
-		cleaned := stripProviderPrefix(p, rest)
-		for _, md := range p.Models {
-			if md.ID == rest || md.ID == cleaned || md.Alias == rest || md.Alias == cleaned {
-				return true
-			}
-		}
+	idx, ok := r.providerIndexByPrefixLocked(prefix)
+	if !ok {
 		return false
+	}
+	p := &r.config.Providers[idx]
+	cleaned := stripProviderPrefix(p, rest)
+	for _, md := range p.Models {
+		if md.ID == rest || md.ID == cleaned || md.Alias == rest || md.Alias == cleaned {
+			return true
+		}
 	}
 	return false
 }

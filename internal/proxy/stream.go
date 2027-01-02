@@ -68,6 +68,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 	}()
 
 	streamStart := time.Now()
+	isGeminiCompat := sel != nil && sel.Provider.IsGeminiOpenAICompat()
 	var inflightID int64
 	if sel != nil {
 		inflightID = h.Inflight.Register(sel.Provider.ID, sel.Key.ID)
@@ -297,6 +298,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					streamAborted = true
 					break
 				}
+				nowMs := time.Now().UnixMilli()
 				for _, line := range lines {
 					out := sse.NormalizeSSEChunk(line)
 					if _, werr := w.Write([]byte(out + "\n")); werr != nil {
@@ -305,10 +307,11 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 						break
 					}
 					totalOutput += len(out) + 1
-					if strings.HasPrefix(strings.TrimSpace(line), "data:") {
-						payload := strings.TrimSpace(strings.TrimSpace(line)[5:])
+					if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "data:") {
+						payload := strings.TrimSpace(trimmed[5:])
 						noteChunk(payload)
 						if payload != "[DONE]" {
+							pb := []byte(payload)
 							if entryFormat == combo.EntryFormatAnthropic {
 								// Anthropic streams usage across two events
 								// (message_start → input_tokens, message_delta →
@@ -316,7 +319,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 								// run here: it matches anthropic's
 								// usage.output_tokens in message_delta and would
 								// clobber input_tokens to 0.
-								if in, out, ok := parseAnthropicSSEUsage([]byte(payload)); ok {
+								if in, out, ok := parseAnthropicSSEUsage(pb); ok {
 									if in > 0 {
 										inputTokens.Store(int64(in))
 									}
@@ -324,7 +327,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 										outputTokens.Store(int64(out))
 									}
 								}
-							} else if in, out := util.ExtractTokens([]byte(payload)); in > 0 || out > 0 {
+							} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
 								// Conditional per-field store: a usage chunk
 								// carrying only one of the two counts must not
 								// clobber the other back to 0 (review +5).
@@ -335,16 +338,18 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 									outputTokens.Store(int64(out))
 								}
 							}
-							if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+							if rt := util.ExtractReasoningTokens(pb); rt > 0 {
 								upstreamReasoningTokens.Store(int64(rt))
 							}
-							if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
-								h.sigCache.Put(id, sig)
+							if isGeminiCompat {
+								if id, sig, ok := extractThoughtSignature(pb); ok {
+									h.sigCache.Put(id, sig)
+								}
 							}
-							if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
+							if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
 								reasoningEncrypted.Store(true)
 							}
-							ct, res := countContentSplit([]byte(payload), time.Now().UnixMilli(), &lastChatChunkMs)
+							ct, res := countContentSplit(pb, nowMs, &lastChatChunkMs)
 							contentChars += ct
 							reasoningChars += res
 						}
@@ -374,6 +379,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					streamAborted = true
 					break
 				}
+				nowMs := time.Now().UnixMilli()
 				for _, line := range lines {
 					orig := line
 					line = strings.TrimSpace(line)
@@ -396,13 +402,14 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 						} else if payload == "[DONE]" {
 							continue
 						}
+						pb := []byte(payload)
 						if entryFormat == combo.EntryFormatAnthropic {
 							// Anthropic streams usage across two events
 							// (message_start → input_tokens, message_delta →
 							// output_tokens). The OpenAI extractor must NOT run
 							// here: it matches anthropic's usage.output_tokens in
 							// message_delta and would clobber input_tokens to 0.
-							if ain, aout, aok := parseAnthropicSSEUsage([]byte(payload)); aok {
+							if ain, aout, aok := parseAnthropicSSEUsage(pb); aok {
 								if ain > 0 {
 									inputTokens.Store(int64(ain))
 								}
@@ -410,7 +417,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 									outputTokens.Store(int64(aout))
 								}
 							}
-						} else if in, out := util.ExtractTokens([]byte(payload)); in > 0 || out > 0 {
+						} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
 							// Conditional per-field store (see normalize branch).
 							if in > 0 {
 								inputTokens.Store(int64(in))
@@ -419,16 +426,18 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 								outputTokens.Store(int64(out))
 							}
 						}
-						if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+						if rt := util.ExtractReasoningTokens(pb); rt > 0 {
 							upstreamReasoningTokens.Store(int64(rt))
 						}
-						if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
-							h.sigCache.Put(id, sig)
+						if isGeminiCompat {
+							if id, sig, ok := extractThoughtSignature(pb); ok {
+								h.sigCache.Put(id, sig)
+							}
 						}
-						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
+						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
 							reasoningEncrypted.Store(true)
 						}
-						ct, res := countContentSplit([]byte(payload), time.Now().UnixMilli(), &lastChatChunkMs)
+						ct, res := countContentSplit(pb, nowMs, &lastChatChunkMs)
 						contentChars += ct
 						// RES split: reasoning deltas accumulate separately so
 						// the Recent RES/CT columns stay segregated.
@@ -532,11 +541,13 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 					payload := strings.TrimSpace(line[5:])
 					noteChunk(payload)
 					if payload != "[DONE]" {
+						pb := []byte(payload)
+						nowMs := time.Now().UnixMilli()
 						if entryFormat == combo.EntryFormatAnthropic {
 							// Anthropic usage spans message_start +
 							// message_delta; skip the OpenAI extractor (see
 							// the per-line branch above for the rationale).
-							if in, out, ok := parseAnthropicSSEUsage([]byte(payload)); ok {
+							if in, out, ok := parseAnthropicSSEUsage(pb); ok {
 								if in > 0 {
 									inputTokens.Store(int64(in))
 								}
@@ -544,7 +555,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 									outputTokens.Store(int64(out))
 								}
 							}
-						} else if in, out := util.ExtractTokens([]byte(payload)); in > 0 || out > 0 {
+						} else if in, out := util.ExtractTokens(pb); in > 0 || out > 0 {
 							// Conditional per-field store (see normalize branch).
 							if in > 0 {
 								inputTokens.Store(int64(in))
@@ -553,16 +564,18 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 								outputTokens.Store(int64(out))
 							}
 						}
-						if rt := util.ExtractReasoningTokens([]byte(payload)); rt > 0 {
+						if rt := util.ExtractReasoningTokens(pb); rt > 0 {
 							upstreamReasoningTokens.Store(int64(rt))
 						}
-						if id, sig, ok := extractThoughtSignature([]byte(payload)); ok {
-							h.sigCache.Put(id, sig)
+						if isGeminiCompat {
+							if id, sig, ok := extractThoughtSignature(pb); ok {
+								h.sigCache.Put(id, sig)
+							}
 						}
-						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning([]byte(payload)) {
+						if !reasoningEncrypted.Load() && sseHasEncryptedReasoning(pb) {
 							reasoningEncrypted.Store(true)
 						}
-						ct, res := countContentSplit([]byte(payload), time.Now().UnixMilli(), &lastChatChunkMs)
+						ct, res := countContentSplit(pb, nowMs, &lastChatChunkMs)
 						if ct > 0 {
 							contentCharsTotal.Add(int64(ct))
 						}
@@ -570,7 +583,7 @@ func (h *Handler) streamResponse(w http.ResponseWriter, resp *http.Response, mod
 							reasoningCharsTotal.Add(int64(res))
 						}
 						if (ct > 0 || res > 0) && firstContentMs.Load() == 0 {
-							firstContentMs.CompareAndSwap(0, time.Now().UnixMilli())
+							firstContentMs.CompareAndSwap(0, nowMs)
 						}
 					}
 				}

@@ -3,7 +3,32 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"time"
+)
+
+var (
+	needleContent          = []byte(`"content"`)
+	needleText             = []byte(`"text"`)
+	needleDelta            = []byte(`"delta"`)
+	needleArguments        = []byte(`"arguments"`)
+	needlePartialJSON      = []byte(`"partial_json"`)
+	needleReasoningContent = []byte(`"reasoning_content"`)
+	needleReasoning        = []byte(`"reasoning"`)
+	needleReasoningText    = []byte(`"reasoning_text"`)
+	needleThinking         = []byte(`"thinking"`)
+	needleThought          = []byte(`"thought"`)
+	needleType             = []byte(`"type"`)
+	needleEncryptedContent = []byte(`"encrypted_content"`)
+	needleChoices          = []byte(`"choices"`)
+	needleRespPrefix       = []byte("response.")
+	needleRespReasoning    = []byte("response.reasoning")
+	needleDeltaSuffix      = []byte(".delta")
+	needleDotDeltaQuote    = []byte(`.delta"`)
+	needleTrue             = []byte("true")
+
+	sseContentNeedles   = [][]byte{needleContent, needleText, needleDelta, needleArguments, needlePartialJSON}
+	sseReasoningNeedles = [][]byte{needleReasoningContent, needleReasoning, needleReasoningText, needleThinking, needleThought}
 )
 
 func isJSONSpace(b byte) bool {
@@ -16,12 +41,7 @@ func isJSONSpace(b byte) bool {
 // keeps per-chunk overhead minimal while supporting both compact JSON
 // (`"key":"..."`) and spaced/pretty JSON (`"key": "..."`, e.g. Python
 // json.dumps used by local inference servers).
-func sseJSONStringFieldLen(payload []byte, key string) int {
-	needle := make([]byte, 0, len(key)+2)
-	needle = append(needle, '"')
-	needle = append(needle, key...)
-	needle = append(needle, '"')
-
+func sseJSONStringFieldLen(payload, needle []byte) int {
 	maxLen := 0
 	offset := 0
 	for offset < len(payload) {
@@ -85,12 +105,7 @@ func sseJSONStringFieldLen(payload []byte, key string) int {
 
 // sseJSONStringFieldValue returns the first raw (unquoted) string value for
 // key in payload, allowing arbitrary JSON whitespace around ':'.
-func sseJSONStringFieldValue(payload []byte, key string) ([]byte, bool) {
-	needle := make([]byte, 0, len(key)+2)
-	needle = append(needle, '"')
-	needle = append(needle, key...)
-	needle = append(needle, '"')
-
+func sseJSONStringFieldValue(payload, needle []byte) ([]byte, bool) {
 	offset := 0
 	for offset < len(payload) {
 		rel := bytes.Index(payload[offset:], needle)
@@ -143,8 +158,8 @@ func sseJSONStringFieldValue(payload []byte, key string) ([]byte, bool) {
 // provider-segregated.
 func sseContentLength(payload []byte) int {
 	maxLen := 0
-	for _, key := range []string{"content", "text", "delta", "arguments", "partial_json"} {
-		if length := sseJSONStringFieldLen(payload, key); length > maxLen {
+	for _, needle := range sseContentNeedles {
+		if length := sseJSONStringFieldLen(payload, needle); length > maxLen {
 			maxLen = length
 		}
 	}
@@ -158,8 +173,8 @@ func sseContentLength(payload []byte) int {
 // sseContentLength so RES/CT stay segregated end to end.
 func sseReasoningLength(payload []byte) int {
 	maxLen := 0
-	for _, key := range []string{"reasoning_content", "reasoning", "reasoning_text", "thinking", "thought"} {
-		if length := sseJSONStringFieldLen(payload, key); length > maxLen {
+	for _, needle := range sseReasoningNeedles {
+		if length := sseJSONStringFieldLen(payload, needle); length > maxLen {
 			maxLen = length
 		}
 	}
@@ -180,14 +195,14 @@ const mixedSuppressWindow = 2 * time.Second
 // isTranslatedChatPayload reports whether payload is an already-translated
 // OpenAI chat chunk (the preferred counting source in a mixed stream).
 func isTranslatedChatPayload(payload []byte) bool {
-	return bytes.Contains(payload, []byte(`"choices"`))
+	return bytes.Contains(payload, needleChoices)
 }
 
 // isNativeResponsesPayload reports whether payload is a native Responses
 // protocol event row (the suppressed source in a mixed stream).
 func isNativeResponsesPayload(payload []byte) bool {
-	if v, ok := sseJSONStringFieldValue(payload, "type"); ok {
-		return bytes.HasPrefix(v, []byte("response."))
+	if v, ok := sseJSONStringFieldValue(payload, needleType); ok {
+		return bytes.HasPrefix(v, needleRespPrefix)
 	}
 	return false
 }
@@ -196,8 +211,8 @@ func isNativeResponsesPayload(payload []byte) bool {
 // an incremental reasoning/thinking delta event (e.g.
 // response.reasoning_summary_text.delta, response.reasoning_text.delta).
 func isResponsesReasoningDeltaEvent(payload []byte) bool {
-	if v, ok := sseJSONStringFieldValue(payload, "type"); ok {
-		return bytes.HasPrefix(v, []byte("response.reasoning")) && bytes.HasSuffix(v, []byte(".delta"))
+	if v, ok := sseJSONStringFieldValue(payload, needleType); ok {
+		return bytes.HasPrefix(v, needleRespReasoning) && bytes.HasSuffix(v, needleDeltaSuffix)
 	}
 	return false
 }
@@ -248,15 +263,14 @@ func countContentSplit(payload []byte, nowUnixMilli int64, lastChatUnixMilli *in
 }
 
 func sseHasThoughtTrue(payload []byte) bool {
-	needle := []byte(`"thought"`)
 	offset := 0
 	for offset < len(payload) {
-		rel := bytes.Index(payload[offset:], needle)
+		rel := bytes.Index(payload[offset:], needleThought)
 		if rel < 0 {
 			return false
 		}
 		keyStart := offset + rel
-		i := keyStart + len(needle)
+		i := keyStart + len(needleThought)
 		offset = i
 		p := keyStart - 1
 		for p >= 0 && isJSONSpace(payload[p]) {
@@ -275,7 +289,7 @@ func sseHasThoughtTrue(payload []byte) bool {
 		for i < len(payload) && isJSONSpace(payload[i]) {
 			i++
 		}
-		if bytes.HasPrefix(payload[i:], []byte("true")) {
+		if bytes.HasPrefix(payload[i:], needleTrue) {
 			return true
 		}
 	}
@@ -319,10 +333,10 @@ func splitGeminiPartsLen(payload []byte) (ct, res int, ok bool) {
 // full text, so counting them duplicates the deltas (CT roughly doubles and
 // the derived SPD inflates). Only *.delta rows are countable.
 func isResponsesDeltaEvent(payload []byte) bool {
-	if v, ok := sseJSONStringFieldValue(payload, "type"); ok {
-		return bytes.HasSuffix(v, []byte(".delta"))
+	if v, ok := sseJSONStringFieldValue(payload, needleType); ok {
+		return bytes.HasSuffix(v, needleDeltaSuffix)
 	}
-	return bytes.Contains(payload, []byte(`.delta"`))
+	return bytes.Contains(payload, needleDotDeltaQuote)
 }
 
 // reasoningEncryptedSentinel marks ReasoningTokens when the stream carried
@@ -337,7 +351,7 @@ const reasoningEncryptedSentinel = -1
 // the RES column from 0 to the "enc" sentinel so "no reasoning" and "hidden
 // reasoning" stay distinguishable. Empty or null values do not count.
 func sseHasEncryptedReasoning(payload []byte) bool {
-	v, ok := sseJSONStringFieldValue(payload, "encrypted_content")
+	v, ok := sseJSONStringFieldValue(payload, needleEncryptedContent)
 	return ok && len(v) > 0
 }
 
@@ -429,19 +443,5 @@ func parseSSEChunkDelta(payload []byte) []chunkDelta {
 // formatTokenDelta builds a short delta string for usage chunks so the
 // frontend can display a readable summary.
 func formatTokenDelta(field string, value int) string {
-	return field + "=" + itoa(value)
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
+	return field + "=" + strconv.Itoa(value)
 }

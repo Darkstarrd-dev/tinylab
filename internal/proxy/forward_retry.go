@@ -97,6 +97,18 @@ type attemptContext struct {
 	localEngineBaseURL string
 	// routeWatch signals mid-flight QuickSlot/Combo edits (nil for direct model calls).
 	routeWatch *routeWatch
+
+	// 请求体预处理缓存（重试期间复用，避免重复深遍历 ensureToolCallIDs/backfill 与序列化）。
+	preparedBody        []byte
+	preparedPath        string
+	preparedFormat      combo.EntryFormat
+	preparedModel       string
+	preparedGoogleClean bool
+	bodyPrepared        bool
+	bodyDirty           bool
+
+	// HardLimiter 按 attempt 隔离的预约序列号。
+	hlAttemptSeq int
 }
 
 func (at *attemptContext) upstreamContext(parent context.Context) (context.Context, func(), context.CancelFunc) {
@@ -142,18 +154,15 @@ func (h *Handler) forwardWithRetry(w http.ResponseWriter, r *http.Request, provi
 }
 
 func (h *Handler) forwardWithRetryWatch(w http.ResponseWriter, r *http.Request, providerID, upstreamModel, path string, bodyBytes []byte, parsed map[string]any, isStream bool, msgCount int, logLabel, providerName string, entryFormat combo.EntryFormat, originalModel string, sessionKey string, rw *routeWatch) (forwardOutcome, string) {
+	return h.forwardWithRetryOpt(w, r, providerID, upstreamModel, path, bodyBytes, parsed, isStream, msgCount, logLabel, providerName, entryFormat, originalModel, sessionKey, rw, true)
+}
+
+func (h *Handler) forwardWithRetryOpt(w http.ResponseWriter, r *http.Request, providerID, upstreamModel, path string, bodyBytes []byte, parsed map[string]any, isStream bool, msgCount int, logLabel, providerName string, entryFormat combo.EntryFormat, originalModel string, sessionKey string, rw *routeWatch, cloneParsed bool) (forwardOutcome, string) {
 	state := &retryState{maxRetries: h.maxRetries(), routeWatch: rw}
 
-	// Per-target working copy: combo fallback passes the SAME parsed map to
-	// every target's forwardWithRetry, and the loop below rewrites it
-	// (model, stream_options, tool_call ids, Gemini thought signatures).
-	// Without a copy those rewrites leak into the next target — e.g. a
-	// Gemini target's backfilled extra_content would be forwarded to a
-	// non-Gemini upstream. The copy is made once per forwardWithRetry call,
-	// so retries within this call share it (mutations persist across retries
-	// as before). A plain shallow copy would not suffice: the rewrites touch
-	// nested maps/slices inside messages.
-	if parsed != nil {
+	// Combo 多目标调用会共享同一个 parsed map，必须深拷贝以防改写泄漏到下一个目标；
+	// 非 Combo 直连单目标调用跳过深拷贝以节省热路径 CPU 与内存分配。
+	if cloneParsed && parsed != nil {
 		parsed = cloneJSONValue(parsed).(map[string]any)
 	}
 
@@ -429,13 +438,25 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	if keyState != nil {
 		keyState.IncInFlight()
 	}
+	entryRegistered := false
+	hlReserved := false
+	hlResID := ""
 	// F-04: unified per-attempt finalization. Runs after the synchronous
-	// stream/pass-through handling on success, and on every early return —
-	// including the pre-entry-registration paths, where Remove is a no-op.
+	// stream/pass-through handling on success, and on every early return.
 	defer func() {
-		at.h.EntryTracker.Remove(at.reqID)
-		if keyState != nil {
-			keyState.DecInFlight()
+		if !entryRegistered {
+			if keyState != nil {
+				keyState.DecInFlight()
+			}
+		} else if at.h.EntryTracker.Remove(at.reqID) {
+			// 仅当本 goroutine 实际摘除了 EntryTracker 条目时才扣减 InFlight；
+			// 返回 false 说明 SweepStaleEntries 已先摘除并代扣，防止双扣。
+			if keyState != nil {
+				keyState.DecInFlight()
+			}
+		}
+		if hlReserved {
+			at.h.releaseActiveHLReservation(at.reqID, at.providerID, hlResID)
 		}
 		at.h.InflightUpdates.Signal()
 	}()
@@ -445,7 +466,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	}
 
 	// Provider hard limit: sliding-window RPM/TPM throttling before send.
-	if at.cfgProvider != nil && at.cfgProvider.HardLimit != nil {
+	if at.h.hardLimit != nil && at.cfgProvider != nil && at.cfgProvider.HardLimit != nil {
 		hl := at.cfgProvider.HardLimit
 		var rpm, tpm int
 		if hl.RPMEnabled && hl.RPM > 0 {
@@ -456,8 +477,10 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		}
 		if rpm > 0 || tpm > 0 {
 			est := len(at.bodyBytes) / 4 // same rough estimate as processingEntry.InputTokens
+			at.hlAttemptSeq++
+			resID := fmt.Sprintf("%s#%d", at.reqID, at.hlAttemptSeq)
 			waitCtx, stopHLWatch, cancelHL := at.upstreamContext(r.Context())
-			ok := at.h.hardLimit.WaitAndReserve(waitCtx, at.providerID, at.reqID, rpm, tpm, est)
+			ok := at.h.hardLimit.WaitAndReserve(waitCtx, at.providerID, resID, rpm, tpm, est)
 			stopHLWatch()
 			cancelHL()
 			if !ok {
@@ -472,13 +495,17 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 				}
 				return attemptResult{next: outcomeAbort}
 			}
+			hlReserved = true
+			hlResID = resID
+			at.h.setActiveHLReservation(at.reqID, resID)
 		}
 	}
 
-	// NIM min_interval: wait if too soon since last send on this key.
+	// NIM min_interval: reserve the next allowed send slot so concurrent
+	// requests stagger cleanly instead of bursting together.
 	// 钉选探测不排队（测速语义），也不计数（避免污染生产轮转计数）。
 	if at.cfgProvider != nil && at.pinnedKeyID == "" && at.h.nim.IsNIMEnabled(at.providerID, at.upstreamModel) {
-		if wait := at.h.nim.WaitNIMInterval(at.providerID, sel.Key.ID, at.upstreamModel); wait > 0 {
+		if wait := at.h.nim.ReserveNIMInterval(at.providerID, sel.Key.ID, at.upstreamModel); wait > 0 {
 			at.h.logger.Debug("NIM min_interval wait %v for key %s", wait, sel.Key.Name)
 			if aborted, rerouted := waitRetryDelay(r.Context(), at.routeWatch, wait); aborted {
 				at.h.logger.Debug("client canceled during NIM wait")
@@ -491,37 +518,57 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 
 	// multipart 路径 parsed==nil：请求体原样转发（model 字段已在
 	// handleProxy 内重写），跳过全部 JSON 改写。
-	if at.parsed != nil {
-		at.parsed["model"] = at.upstreamModel
-		ensureToolCallIDs(at.parsed)
-		if at.cfgProvider != nil && at.cfgProvider.IsGeminiOpenAICompat() {
-			backfillThoughtSignatures(at.parsed, at.h.sigCache)
-		}
-	}
-	upstreamBody := at.bodyBytes
-	effectivePath := at.path
-	effectiveFormat := at.entryFormat
-	compat := false
-	if at.cfgProvider != nil {
-		for _, mm := range at.cfgProvider.Models {
-			if mm.ID == at.upstreamModel && mm.ChatResponsesCompat {
-				compat = true
-				break
+	// 将不变的预处理与序列化结果缓存在 attemptContext 上，重试时直接复用；
+	// 仅在 stream_options strip 或 upstreamModel 变更时重新构建。
+	if !at.bodyPrepared || at.bodyDirty || at.preparedModel != at.upstreamModel {
+		builtBody := at.bodyBytes
+		builtPath := at.path
+		builtFormat := at.entryFormat
+		googleClean := false
+		if at.parsed != nil {
+			at.parsed["model"] = at.upstreamModel
+			if !at.bodyPrepared {
+				ensureToolCallIDs(at.parsed)
+				if at.cfgProvider != nil && at.cfgProvider.IsGeminiOpenAICompat() {
+					backfillThoughtSignatures(at.parsed, at.h.sigCache)
+				}
 			}
 		}
-	}
-	if rewritten, rp, ok := maybeRewriteChatVisionToResponses(nil, at.path, at.parsed, at.upstreamModel, compat); ok {
-		upstreamBody = rewritten
-		effectivePath = rp
-		if rp == "/v1/responses" {
-			effectiveFormat = combo.EntryFormatOpenAIResponses
+		compat := false
+		if at.cfgProvider != nil {
+			for _, mm := range at.cfgProvider.Models {
+				if mm.ID == at.upstreamModel && mm.ChatResponsesCompat {
+					compat = true
+					break
+				}
+			}
 		}
-	} else {
-		// Not rewritten — marshal the (possibly tool-call-patched) parsed body.
-		// This must happen even when bodyBytes is nil (programmatic callers
-		// in tests pass parsed only), otherwise an empty upstream body is sent.
-		if at.parsed != nil {
-			nb, err := json.Marshal(at.parsed)
+		if rewritten, rp, ok := maybeRewriteChatVisionToResponses(nil, at.path, at.parsed, at.upstreamModel, compat); ok {
+			builtBody = rewritten
+			builtPath = rp
+			if rp == "/v1/responses" {
+				builtFormat = combo.EntryFormatOpenAIResponses
+			}
+		} else if at.parsed != nil {
+			// Not rewritten — marshal the (possibly tool-call-patched) parsed body.
+			// This must happen even when bodyBytes is nil (programmatic callers
+			// in tests pass parsed only), otherwise an empty upstream body is sent.
+			marshalTarget := at.parsed
+			if at.entryFormat == combo.EntryFormatGoogle && !(at.cfgProvider != nil && isBridgedAugmenterType(at.cfgProvider.APIType) && at.h.augmenter != nil) {
+				// Google 入口将 model 放进 URL 路径，首次序列化时浅拷贝剔除 model/stream，
+				// 保留 at.parsed 原字段以防 reroute 到其他协议入口时丢失 stream；
+				// bridged augmenter 路径保留原始 body 契约，交由 upstream.go 先执行 augmenter。
+				gmap := make(map[string]any, len(at.parsed))
+				for k, v := range at.parsed {
+					if k == "model" || k == "stream" {
+						continue
+					}
+					gmap[k] = v
+				}
+				marshalTarget = gmap
+				googleClean = true
+			}
+			nb, err := json.Marshal(marshalTarget)
 			if err != nil {
 				at.h.logger.Error("failed to marshal upstream body: %v", err)
 				// Internal defect, not a key failure: write the terminal 500
@@ -530,9 +577,19 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 				writeProxyError(w, at.reqID, sel, http.StatusInternalServerError, "internal marshalling error")
 				return attemptResult{next: outcomeStop, written: true}
 			}
-			upstreamBody = nb
+			builtBody = nb
 		}
+		at.preparedBody = builtBody
+		at.preparedPath = builtPath
+		at.preparedFormat = builtFormat
+		at.preparedModel = at.upstreamModel
+		at.preparedGoogleClean = googleClean
+		at.bodyPrepared = true
+		at.bodyDirty = false
 	}
+	upstreamBody := at.preparedBody
+	effectivePath := at.preparedPath
+	effectiveFormat := at.preparedFormat
 	at.h.logger.Debug("[%s] SEND %s | %s | body=%dB", at.logTag, sel.Provider.Name, resolveDisplayModel(sel.Provider.Name, at.upstreamModel, at.originalModel, at.h.aliases), len(upstreamBody))
 
 	// Create a processing usage entry now that we are about to forward the
@@ -569,7 +626,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		// 净化发生在响应结束之后。
 		rb = RedactBodyForTrace(rb, r.Header.Get("Content-Type"))
 		processingEntry.InputTokens = len(rb) / 4 // rough estimate after media redaction
-		processingEntry.ReqPayload = captureBody(rb)
+		processingEntry.ReqPayload = captureBodyPrepared(rb, true)
 	}
 	if redact {
 		processingEntry.ReqHeaders = http.Header(at.h.maskHeaderMap(r.Header, credential))
@@ -578,7 +635,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 		processingEntry.ReqHeaders = cloneHeaderMap(r.Header)
 		processingEntry.UpstreamURL = upstreamURL
 	}
-	at.h.EntryTracker.Register(processingEntry)
+	entryRegistered = at.h.EntryTracker.Register(processingEntry)
 	at.h.broadcastRequestStart(at.reqID, processingEntry)
 
 	// NOTE: a non-streaming keep-alive byte-flush goroutine used to live here.
@@ -596,6 +653,9 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 	fwdBaseCtx, stopWatch, cancelFwd := at.upstreamContext(r.Context())
 	defer cancelFwd()
 	fwdCtx := WithClientRequest(fwdBaseCtx, r)
+	if at.preparedGoogleClean {
+		fwdCtx = withGoogleBodyPrepared(fwdCtx)
+	}
 	resp, err := at.h.forwardUpstream(fwdCtx, sel, upstreamBody, r.Header, at.isStream, effectivePath, effectiveFormat, at.upstreamModel)
 	// Stop watching once upstream headers arrive: a 2xx response stream must
 	// not be aborted mid-output, and error branches check stale() explicitly.
@@ -810,6 +870,7 @@ func (h *Handler) forwardAttempt(at *attemptContext, w http.ResponseWriter, r *h
 			_ = resp.Body.Close()
 			delete(at.parsed, "stream_options")
 			at.streamOptsStripped = true
+			at.bodyDirty = true
 			at.h.logger.Debug("[%s] upstream rejected injected stream_options (%d) → stripped and retrying once", at.logTag, resp.StatusCode)
 			return attemptResult{next: outcomeRetry}
 		}

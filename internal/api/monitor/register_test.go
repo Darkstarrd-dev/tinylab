@@ -13,6 +13,7 @@ import (
 	"github.com/tinylab/tinylab/internal/console"
 	"github.com/tinylab/tinylab/internal/proxy"
 	"github.com/tinylab/tinylab/internal/registry"
+	"github.com/tinylab/tinylab/internal/rotation"
 	"github.com/tinylab/tinylab/internal/usage"
 )
 
@@ -150,5 +151,96 @@ func TestMonitor_InflightSortedBeforeLimitSlicing(t *testing.T) {
 	}
 	if len(pgResp2.Entries) == 0 || pgResp2.Entries[0].ID != "inf-assist" {
 		t.Fatalf("expected inf-assist first in /monitor/playground, got %+v", pgResp2.Entries)
+	}
+}
+
+func TestCurrentKey_RespectsStickyLimit(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Rotation.Strategy = "round-robin"
+	cfg.Rotation.StickyLimit = 3
+	cfg.Providers = []config.Provider{
+		{
+			ID:               "p-rr",
+			Name:             "RR",
+			Prefix:           "rr",
+			IsActive:         true,
+			RotationStrategy: "round-robin",
+			StickyLimit:      2, // 覆盖全局 3
+			Keys: []config.Key{
+				{ID: "k1", Name: "K1", IsActive: true, Priority: 1},
+				{ID: "k2", Name: "K2", IsActive: true, Priority: 2},
+			},
+		},
+	}
+	reg := registry.New(cfg)
+	sel := rotation.New(reg, &cfg.Rotation)
+	h := NewHandler(&apibase.Deps{Reg: reg, Selector: sel})
+
+	now := time.Now()
+	st1 := reg.GetKeyState("p-rr", "k1")
+	st2 := reg.GetKeyState("p-rr", "k2")
+	st1.Lock()
+	st1.LastUsedAt = now.Add(-1 * time.Second)
+	st1.ConsecCount = 1 // < provider StickyLimit(2)，应保持 k1
+	st1.Unlock()
+	st2.Lock()
+	st2.LastUsedAt = now.Add(-10 * time.Second)
+	st2.ConsecCount = 0
+	st2.Unlock()
+
+	if got := h.currentKey("RR", "m1"); got.ID != "k1" {
+		t.Fatalf("expected sticky key k1 while consec<2, got %+v", got)
+	}
+
+	st1.Lock()
+	st1.ConsecCount = 2 // 达到 provider StickyLimit(2)，应切到 LRU oldest k2
+	st1.Unlock()
+	if got := h.currentKey("RR", "m1"); got.ID != "k2" {
+		t.Fatalf("expected LRU key k2 once consec>=2, got %+v", got)
+	}
+}
+
+func TestCurrentKey_RespectsNIMReqCount(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Rotation.Strategy = "failover"
+	cfg.Providers = []config.Provider{
+		{
+			ID:       "nv",
+			Name:     "NVIDIA",
+			Prefix:   "nv",
+			BaseURL:  "https://integrate.api.nvidia.com/v1",
+			APIType:  "nim",
+			IsActive: true,
+			NIMConfig: &config.NIMSettings{
+				RequestCountPerKey: 3,
+				MinIntervalMs:      100,
+			},
+			Keys: []config.Key{
+				{ID: "k1", Name: "K1", IsActive: true, Priority: 1},
+				{ID: "k2", Name: "K2", IsActive: true, Priority: 1},
+			},
+		},
+	}
+	reg := registry.New(cfg)
+	sel := rotation.New(reg, &cfg.Rotation)
+	h := NewHandler(&apibase.Deps{Reg: reg, Selector: sel})
+
+	st1 := reg.GetKeyState("nv", "k1")
+	st2 := reg.GetKeyState("nv", "k2")
+
+	// k1 达到 NIM reqCount 上限，k2 未达上限 → 必须选 k2
+	st1.Lock()
+	st1.NIMRequestCount = 3
+	st1.Unlock()
+	if got := h.currentKey("NVIDIA", "m1"); got.ID != "k2" {
+		t.Fatalf("expected k2 when k1 hit NIM reqCount, got %+v", got)
+	}
+
+	// k1 与 k2 全部达到上限 → 回退全集（按 failover 顺序选 k1）
+	st2.Lock()
+	st2.NIMRequestCount = 3
+	st2.Unlock()
+	if got := h.currentKey("NVIDIA", "m1"); got.ID != "k1" {
+		t.Fatalf("expected fallback to k1 when all keys hit NIM reqCount, got %+v", got)
 	}
 }

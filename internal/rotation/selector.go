@@ -27,6 +27,7 @@ type KeySelector interface {
 	Settings() config.RotationConfig
 	IsNIMEnabled(providerID, model string) bool
 	WaitNIMInterval(providerID, keyID, model string) time.Duration
+	ReserveNIMInterval(providerID, keyID, model string) time.Duration
 	OnNIMRequestSuccess(providerID, keyID, model string)
 	MarkNIM429(providerID, keyID, model string) time.Time
 }
@@ -170,9 +171,9 @@ func (s *Selector) SelectKey(providerID, model string, excludeKeyIDs []string) (
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("no available keys for provider %s (model %s)", provider.Name, model)
 	}
-	// Apply NIM per-key request-count filter when NIM throttling is active.
-	if s.IsNIMEnabled(providerID, model) {
-		candidates = s.filterNIMCandidates(provider.ID, model, candidates)
+	// 复用已取出的 provider，避免 SelectKey 内重复调用 GetProvider。
+	if isNIMEnabledFor(provider, model) {
+		candidates = s.filterNIMCandidatesFor(provider, model, candidates)
 	}
 	var chosen config.Key
 	var chosenOk bool
@@ -223,8 +224,8 @@ func (s *Selector) OnKeyFailure(providerID, keyID, model string, statusCode int,
 		s.MarkUnavailable(providerID, keyID, model, statusCode, body)
 		return
 	}
-	// NIM 429 uses NIM-specific cooldown ladder, not exponential backoff.
-	if statusCode == 429 && s.IsNIMEnabled(providerID, model) {
+	// 复用已取出的 provider，避免 OnKeyFailure 内重复调用 GetProvider。
+	if statusCode == 429 && isNIMEnabledFor(provider, model) {
 		s.MarkNIM429(providerID, keyID, model)
 		return
 	}
@@ -277,11 +278,7 @@ func (s *Selector) IsNIMEnabled(providerID, model string) bool {
 	if !ok {
 		return false
 	}
-	if provider.IsNIM() {
-		return true
-	}
-	modelNIM := s.getModelNIMOverride(providerID, model)
-	return modelNIM != nil && modelNIM.Enabled
+	return isNIMEnabledFor(provider, model)
 }
 
 // IsModelAvailable reports whether at least one active key in the given provider
